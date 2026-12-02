@@ -14,7 +14,6 @@
 
 # Default initial positions for openarm's ros2_control fake system
 initial_positions:
-  openarmx_left_finger_joint1: 0
   openarmx_left_joint1: 0
   openarmx_left_joint2: 0
   openarmx_left_joint3: 0
