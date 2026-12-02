@@ -788,6 +788,8 @@ class PaintingWorkPage(QFrame):
                     process.waitForFinished(1500)
 
             if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+                process.waitForFinished(1500)
+            if process is not None and process.state() != QProcess.ProcessState.NotRunning:
                 self._closing = False
                 raise RuntimeError(
                     f"Could not stop {attribute}; its launcher is still running."
@@ -795,3 +797,8 @@ class PaintingWorkPage(QFrame):
 
             self._process_groups.pop(attribute, None)
             self._stopping.discard(attribute)
+            if process is not None:
+                process.deleteLater()
+                setattr(self, attribute, None)
+            if attribute == "environment_process":
+                self._environment_mode = None
