@@ -509,6 +509,14 @@ class PaintingWorkPage(QFrame):
             return
         if "painting_process" in self._stopping:
             return
+        if self._process_active("home_process") or terminal_process_group_exists(
+            self._process_groups.get("home_process")
+        ):
+            QMessageBox.warning(
+                self, "HOME MOTION IN PROGRESS",
+                "Wait for the home motion to finish before starting painting.",
+            )
+            return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
                 self, "CSV PATH REQUIRED",
@@ -552,9 +560,13 @@ class PaintingWorkPage(QFrame):
             f"cd {shlex.quote(str(self.MONITOR_DIR))} && "
             "exec python3 arm_monitor_ui.py"
         )
-        self._launch_managed_process(
-            "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
-        )
+        if not (
+            self._process_active("monitor_process")
+            or terminal_process_group_exists(self._process_groups.get("monitor_process"))
+        ):
+            self._launch_managed_process(
+                "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
+            )
 
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -571,7 +583,11 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def return_to_home(self):
-        if not self._process_active("environment_process"):
+        environment_active = (
+            self._process_active("environment_process")
+            or terminal_process_group_exists(self._process_groups.get("environment_process"))
+        )
+        if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
                 self, "ROBOT ENVIRONMENT REQUIRED",
                 "Start the simulation or real robot environment before returning home.",
@@ -610,7 +626,7 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-            f"exec bash -lc {shlex.quote(commands)}"
+            f"{commands}"
         )
         self._launch_managed_process(
             "home_process", command, self.PAINT_DIR, "RETURN TO HOME"
@@ -811,10 +827,6 @@ class PaintingWorkPage(QFrame):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
             self.painting_status.setText("PAINTING READY")
-            if self._process_active("monitor_process") or terminal_process_group_exists(
-                self._process_groups.get("monitor_process")
-            ):
-                self._request_stop("monitor_process")
         if attribute == "home_process":
             self._log("HOME MOTION PROCESS FINISHED")
 
