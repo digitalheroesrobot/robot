@@ -1,5 +1,7 @@
 """Robot parameter inspection and hardware build page."""
 
+from PySide6.QtCore import QSettings
+
 from ..common import (
     json,
     os,
@@ -65,6 +67,19 @@ class ParametersPage(QWidget):
         self.build_exit_file = None
         self.build_source_backup = None
         self.PARAM_DIR.mkdir(parents=True, exist_ok=True)
+        self.calibration_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        try:
+            zero_tolerance = float(
+                self.calibration_settings.value(
+                    "zero_calibration/tolerance_degrees", 2.0
+                )
+            )
+        except (TypeError, ValueError):
+            zero_tolerance = 2.0
+        if not 0.1 <= zero_tolerance <= 5.0:
+            zero_tolerance = 2.0
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
@@ -88,6 +103,35 @@ class ParametersPage(QWidget):
         )
         mode_note.setStyleSheet(f"color: {COLORS['yellow']}; font-weight: bold;")
         outer.addWidget(mode_note)
+
+        zero_panel = HUDPanel("ZERO CALIBRATION")
+        zero_row = QHBoxLayout()
+        zero_label = QLabel("ACCEPTABLE ZERO POSITION ERROR")
+        zero_label.setObjectName("Dim")
+        self.zero_tolerance_spin = QDoubleSpinBox()
+        self.zero_tolerance_spin.setDecimals(2)
+        self.zero_tolerance_spin.setRange(0.10, 5.00)
+        self.zero_tolerance_spin.setSingleStep(0.10)
+        self.zero_tolerance_spin.setSuffix(" °")
+        self.zero_tolerance_spin.setKeyboardTracking(False)
+        self.zero_tolerance_spin.setValue(zero_tolerance)
+        self.zero_tolerance_spin.valueChanged.connect(
+            self._save_zero_tolerance
+        )
+        self.zero_tolerance_status = QLabel("SAVED AUTOMATICALLY")
+        self.zero_tolerance_status.setObjectName("Dim")
+        zero_row.addWidget(zero_label, 1)
+        zero_row.addWidget(self.zero_tolerance_spin)
+        zero_row.addWidget(self.zero_tolerance_status)
+        zero_panel.add_layout(zero_row)
+        zero_note = QLabel(
+            "Applied to each of the 15 arm motors. Communication, fault, "
+            "and motion checks remain mandatory."
+        )
+        zero_note.setObjectName("Dim")
+        zero_note.setWordWrap(True)
+        zero_panel.add_widget(zero_note)
+        outer.addWidget(zero_panel)
 
         tables = QHBoxLayout()
         tables.setSpacing(12)
@@ -193,6 +237,13 @@ class ParametersPage(QWidget):
         self.refresh_backups()
         self._log("PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.")
         self._log("Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
+
+    def _save_zero_tolerance(self, value):
+        self.calibration_settings.setValue(
+            "zero_calibration/tolerance_degrees", float(value)
+        )
+        self.zero_tolerance_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Zero-position tolerance saved: ±{value:.2f} degrees.")
 
     def _log(self, message):
         self.build_terminal_output.append_output(f"[PARAMETERS] {message}\n")
