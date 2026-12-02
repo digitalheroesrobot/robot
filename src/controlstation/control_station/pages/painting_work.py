@@ -605,7 +605,7 @@ class PaintingWorkPage(QFrame):
                 self._stopping.add(attribute)
                 self._signal_group(attribute, signal.SIGTERM)
             QTimer.singleShot(
-                1500, lambda attr=attribute: self._force_cleanup_group(attr)
+                5000, lambda attr=attribute: self._force_cleanup_group(attr)
             )
         else:
             self._complete_process_stop(attribute)
