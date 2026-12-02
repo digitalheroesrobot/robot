@@ -1,3 +1,6 @@
+# Prerequirement
+OS Ubuntu 22.04
+
 # 1. CAN Communcation Check
 ```
 lsusb
