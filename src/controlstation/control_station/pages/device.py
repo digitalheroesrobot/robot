@@ -63,6 +63,7 @@ class DevicePage(QWidget):
         self.can_ready = False
         self.auto_retry_blocked = False
         self.auto_retry_delay_ms = 3000
+        self.last_connection_error = None
         self.motor_process = None
         self.motor_pid_file = None
         self.motor_manager_process = None
@@ -446,6 +447,11 @@ class DevicePage(QWidget):
             return
 
         usb_present = usb_count >= self.REQUIRED_USB_COUNT
+        if not usb_present:
+            # A physical USB disconnect/reconnect is a new recovery opportunity.
+            self.auto_retry_blocked = False
+            self.auto_retry_timer.stop()
+            self.auto_retry_delay_ms = 3000
         self.usb_summary.setText(
             f"USB OK — {usb_count} / {self.REQUIRED_USB_COUNT} PEAK ADAPTERS"
             if usb_present else
@@ -479,6 +485,7 @@ class DevicePage(QWidget):
             all(self.can_interface_ready(interfaces.get(name, {})) for name in ("can0", "can1"))
         )
         if self.can_ready:
+            self.last_connection_error = None
             self.auto_retry_timer.stop()
             self.auto_retry_blocked = False
             self.auto_retry_delay_ms = 3000
@@ -521,7 +528,9 @@ class DevicePage(QWidget):
         self.connection_message.setStyleSheet(
             f"color: {COLORS['red']}; font-weight: bold;"
         )
-        self.write_terminal(message)
+        if message != self.last_connection_error:
+            self.write_terminal(message)
+            self.last_connection_error = message
 
     def _schedule_auto_retry(self, delay_ms=None):
         if self.can_ready or self.auto_retry_blocked:
