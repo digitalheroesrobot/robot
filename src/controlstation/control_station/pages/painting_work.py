@@ -227,8 +227,19 @@ class PaintingWorkPage(QFrame):
                 ))
             self.profile_path = path
             self.profile_name = str(active_name)
+            model = str(active.get("model", "")).strip()
+            technology = str(active.get("technology", "")).strip()
+            nozzle = active.get("nozzle_orifice_mm")
+            standoff = active.get("standoff_mm")
+            details = " · ".join(value for value in (model, technology) if value)
+            measurements = []
+            if nozzle is not None:
+                measurements.append(f"{translate('NOZZLE')}: {nozzle} mm")
+            if standoff is not None:
+                measurements.append(f"{translate('STANDOFF')}: {standoff} mm")
             self.profile_status.setText(
-                f"{translate('ACTIVE PROFILE')}: {self.profile_name}\n{path.name}"
+                f"{translate('ACTIVE PROFILE')}: {self.profile_name}\n"
+                f"{details}\n{' · '.join(measurements)}\n{path.name}"
             )
             self._log(
                 f"{translate('PROFILE LOADED')}: {self.profile_name} ({path})"

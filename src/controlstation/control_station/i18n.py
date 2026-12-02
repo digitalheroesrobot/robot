@@ -700,6 +700,16 @@ EN.update({
     "Stop painting before changing the robot environment.": "Stop painting before changing the robot environment."
 });
 
+
+ZH.update({
+    "NOZZLE": "喷嘴口径",
+    "STANDOFF": "喷涂距离"
+});
+EN.update({
+    "NOZZLE": "NOZZLE",
+    "STANDOFF": "STANDOFF"
+});
+
 def translate(source):
     if source is None:
         return source
