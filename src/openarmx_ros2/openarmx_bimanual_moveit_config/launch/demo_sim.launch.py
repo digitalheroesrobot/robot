@@ -5,7 +5,7 @@
 #
 # This work is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike
 # 4.0 International License (CC BY-NC-SA 4.0).
-# To view a copy of this license, visit:
+# To view a copy of the license, visit:
 #
 # http://creativecommons.org/licenses/by-nc-sa/4.0/
 #
@@ -285,9 +285,10 @@ def generate_launch_description():
     ).to_moveit_configs()
 
     moveit_params = moveit_config.to_dict()
-    # This simulation launch has no depth camera. Avoid loading optional
-    # DepthImageOctomapUpdater plugins for sensors that are not present.
-    moveit_params["sensors"] = []
+    # This simulation launch has no depth camera. Omit the optional sensor
+    # parameter entirely; an empty list is normalized to an unsupported
+    # empty tuple by launch_ros parameter handling on this ROS 2 setup.
+    moveit_params.pop("sensors", None)
 
     # Move group node
     run_move_group_node = Node(
