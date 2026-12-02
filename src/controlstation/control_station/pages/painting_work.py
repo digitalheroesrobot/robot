@@ -773,7 +773,14 @@ class PaintingWorkPage(QFrame):
 
             if pgid and terminal_process_group_exists(pgid):
                 grace = 16.0 if attribute == "painting_process" else 5.0
-                stop_terminal_process_group(pgid, graceful_seconds=grace)
+                stopped = stop_terminal_process_group(
+                    pgid, graceful_seconds=grace
+                )
+                if not stopped or terminal_process_group_exists(pgid):
+                    self._closing = False
+                    raise RuntimeError(
+                        f"Could not stop {attribute} process group {pgid}."
+                    )
             elif process is not None and process.state() != QProcess.ProcessState.NotRunning:
                 process.terminate()
                 if not process.waitForFinished(2000):
@@ -781,7 +788,10 @@ class PaintingWorkPage(QFrame):
                     process.waitForFinished(1500)
 
             if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-                process.waitForFinished(1500)
+                self._closing = False
+                raise RuntimeError(
+                    f"Could not stop {attribute}; its launcher is still running."
+                )
 
             self._process_groups.pop(attribute, None)
             self._stopping.discard(attribute)
