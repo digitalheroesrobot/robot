@@ -68,3 +68,19 @@ source ~/openarmx_ws/install/setup.bash
 cd ~/openarmx_ws/src/openarmx-control/scripts/
 python3 backhome.py --arm left --duration 5
 ```
+
+# 7. Run Motor Manager
+```
+source /opt/ros/humble/setup.bash
+source ~/openarmx_ws/install/setup.bash
+cd ~/openarmx_ws/src/openarmx_motor_manager
+python3 GUI_MultiRobot.py
+``` 
+
+# 8. Run Motor control script
+```
+source /opt/ros/humble/setup.bash
+source ~/openarmx_ws/install/setup.bash
+cd ~/openarmx_ws/src/controlstation
+python3 motor_calibration.py
+```

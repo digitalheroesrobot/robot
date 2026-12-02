@@ -1,1 +1,0 @@
-~/miniconda3/envs/motor/bin/python GUI_MultiRobot.py
