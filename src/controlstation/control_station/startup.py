@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-
 from .common import cleanup_all_ros_rviz_processes
 from .shutdown import stop_ros2_daemon, verify_ros_rviz_stopped, _process_snapshot
 
