@@ -208,6 +208,8 @@ class PaintingWorkPage(QFrame):
         path = Path(filename).expanduser().resolve()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError(translate("Profile root must be a JSON object."))
             profiles = data.get("profiles")
             active_name = data.get("active_profile")
             if not isinstance(profiles, list) or not active_name:
@@ -257,7 +259,9 @@ class PaintingWorkPage(QFrame):
             for row_number, row in enumerate(reader, start=2):
                 group_id = (row.get("group_id") or "").strip()
                 if not group_id:
-                    raise ValueError(f"Empty group_id at CSV row {row_number}.")
+                    raise ValueError(
+                        f"{translate('Empty group_id at CSV row')} {row_number}."
+                    )
 
                 values = {}
                 for name in required[:-1]:
@@ -266,17 +270,21 @@ class PaintingWorkPage(QFrame):
                         value = float(raw)
                     except (TypeError, ValueError):
                         raise ValueError(
-                            f"Invalid number at CSV row {row_number}, column {name}."
+                            f"{translate('Invalid CSV number at row')} {row_number}, "
+                            f"{translate('COLUMN')} {name}."
                         )
                     if not math.isfinite(value):
                         raise ValueError(
-                            f"Non-finite number at CSV row {row_number}, column {name}."
+                            f"{translate('Non-finite CSV number at row')} {row_number}, "
+                            f"{translate('COLUMN')} {name}."
                         )
                     values[name] = value
 
                 q_norm = math.sqrt(sum(values[key] ** 2 for key in ("qx", "qy", "qz", "qw")))
-                if q_norm < 1e-12:
-                    raise ValueError(f"Invalid zero quaternion at CSV row {row_number}.")
+                if not math.isfinite(q_norm) or q_norm < 1e-12:
+                    raise ValueError(
+                        f"{translate('Invalid zero quaternion at CSV row')} {row_number}."
+                    )
 
                 point = (values["x"], values["y"], values["z"])
                 previous = groups.setdefault(group_id, [])
@@ -628,6 +636,9 @@ class PaintingWorkPage(QFrame):
         self._process_groups.pop(attribute, None)
         self._registration_attempts.pop(attribute, None)
         self._stopping.discard(attribute)
+        if process is not None:
+            process.deleteLater()
+            setattr(self, attribute, None)
 
         if attribute == "environment_process":
             self._environment_mode = None

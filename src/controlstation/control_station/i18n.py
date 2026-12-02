@@ -652,6 +652,36 @@ EN.update({
     "CSV TCP PAINTING": "CSV TCP PAINTING"
 });
 
+
+ZH.update({
+    "PROCESS OUTPUT": "进程输出",
+    "PAINTING": "喷涂中",
+    "STOPPING...": "正在停止...",
+    "COLUMN": "列",
+    "CSV file has no header.": "CSV 文件缺少表头。",
+    "Invalid CSV number at row": "CSV 第",
+    "Non-finite CSV number at row": "CSV 第",
+    "Empty group_id at CSV row": "CSV 第",
+    "Invalid zero quaternion at CSV row": "CSV 第",
+    "Profile root must be a JSON object.": "配置文件顶层必须是 JSON 对象。",
+    "Launch Directory Not Found": "未找到启动目录",
+    "Launch Script Not Found": "未找到启动脚本"
+});
+EN.update({
+    "PROCESS OUTPUT": "PROCESS OUTPUT",
+    "PAINTING": "PAINTING",
+    "STOPPING...": "STOPPING...",
+    "COLUMN": "column",
+    "CSV file has no header.": "CSV file has no header.",
+    "Invalid CSV number at row": "Invalid CSV number at row",
+    "Non-finite CSV number at row": "Non-finite CSV number at row",
+    "Empty group_id at CSV row": "Empty group_id at CSV row",
+    "Invalid zero quaternion at CSV row": "Invalid zero quaternion at CSV row",
+    "Profile root must be a JSON object.": "Profile root must be a JSON object.",
+    "Launch Directory Not Found": "Launch Directory Not Found",
+    "Launch Script Not Found": "Launch Script Not Found"
+});
+
 def translate(source):
     if source is None:
         return source
