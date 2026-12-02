@@ -151,6 +151,10 @@ class QComboBox(_QComboBox):
         for source in texts:
             self.addItem(source)
 
+    def clear(self):
+        super().clear()
+        self._i18n_items.clear()
+
     def setItemText(self, index, text):
         self._i18n_items[index] = str(text)
         super().setItemText(index, translate(text))

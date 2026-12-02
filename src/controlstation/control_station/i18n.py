@@ -117,7 +117,6 @@ ZH = {
 "Preparing startup checks...":"正在准备启动检查..."
 }
 EN = {
-EN = {
 "LANGUAGE":"LANGUAGE","01  DEVICE CONNECTION":"01  DEVICE CONNECTION","02  ROBOT CONTROL":"02  ROBOT CONTROL","03  PARAMETERS":"03  PARAMETERS",
 "OPEN MOTOR CALIBRATION":"OPEN MOTOR CALIBRATION","MOTOR MANAGER":"MOTOR MANAGER","RETRY CONNECTION":"RETRY CONNECTION",
 "RECONNECTING...":"RECONNECTING...","CHECKING USB ADAPTERS AND CAN INTERFACES...":"CHECKING USB ADAPTERS AND CAN INTERFACES...",
@@ -221,16 +220,39 @@ def translate(source):
     if value in mapping:
         return mapping[value]
     if _LANGUAGE == "zh":
-        value = value.replace("USB OK —", "USB 正常 —")
-        value = value.replace("USB CONNECTION ERROR —", "USB 连接错误 —")
-        value = value.replace(" CAN LINK UP", " CAN 已连接")
-        value = value.replace("STATUS:", "状态：")
+        replacements = (
+            ("USB OK —", "USB 正常 —"),
+            ("USB CONNECTION ERROR —", "USB 连接错误 —"),
+            (" CAN LINK UP", " CAN 已连接"),
+            ("STATUS:", "状态："),
+            ("USB 검사 오류:", "USB 检查错误："),
+            ("CAN 연결 실행 오류:", "CAN 连接执行错误："),
+            ("자동 CAN 연결 중...", "正在自动连接 CAN..."),
+            ("CAN 재연결을 실행합니다...", "正在执行 CAN 重新连接..."),
+            ("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.", "正在检查设备状态，请稍后重试。"),
+            ("Closing the Control Station will stop all jobs launched by this application,", "关闭控制站将停止此应用程序启动的所有任务，"),
+            ("Active jobs:", "正在运行的任务："),
+            ("Continue with complete shutdown?", "是否继续完全关闭？"),
+            ("This operation will:", "此操作将执行以下操作："),
+            ("The Real Robot process is already running.", "真实机器人进程已经在运行。"),
+            ("Use READ RUNTIME KP/KD to verify it.", "请使用“读取运行时 KP/KD”进行验证。"),
+            ("There is no saved KP/KD backup to restore.", "没有可恢复的 KP/KD 备份。"),
+            ("Exit code:", "退出代码："),
+            ("Stop the CSV Servo Player before sending the arm home.", "发送机械臂返回原点命令前，请先停止 CSV 伺服执行器。"),
+            ("ROBOT CONTROL page is not connected.", "机器人控制页面尚未连接。"),
+        )
+        for source, target in replacements:
+            value = value.replace(source, target)
     else:
-        value = value.replace("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.", "Device status is being checked. Please try again shortly.")
-        value = value.replace("자동 CAN 연결 중...", "Automatically connecting CAN...")
-        value = value.replace("CAN 재연결을 실행합니다...", "Retrying CAN connection...")
-        value = value.replace("USB 검사 오류:", "USB inspection error:")
-        value = value.replace("CAN 연결 실행 오류:", "CAN connection execution error:")
+        replacements = (
+            ("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.", "Device status is being checked. Please try again shortly."),
+            ("자동 CAN 연결 중...", "Automatically connecting CAN..."),
+            ("CAN 재연결을 실행합니다...", "Retrying CAN connection..."),
+            ("USB 검사 오류:", "USB inspection error:"),
+            ("CAN 연결 실행 오류:", "CAN connection execution error:"),
+        )
+        for source, target in replacements:
+            value = value.replace(source, target)
     return value
 
 def register_widget(widget):
