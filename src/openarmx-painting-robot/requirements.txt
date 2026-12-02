@@ -1,0 +1,8 @@
+
+numpy
+trimesh
+pyvista
+pyvistaqt
+PySide6
+scipy
+cadquery-ocp
