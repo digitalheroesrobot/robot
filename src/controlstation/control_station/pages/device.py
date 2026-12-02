@@ -279,20 +279,35 @@ class DevicePage(QWidget):
             )
 
     @staticmethod
-    def create_led(color):
-        led = QLabel()
-        led.setFixedSize(18, 18)
-        led.setStyleSheet(
-            f"background-color: {color};"
-            "border: 1px solid #AAB7C4; border-radius: 9px;"
+    def _led_style(color):
+        # Static radial gradients create a polished lens without animation.
+        palettes = {
+            COLORS["green"]: ("#E4FFF4", "#00FF9C", "#00A96C", "#075B43"),
+            COLORS["blue"]: ("#E5F2FF", "#55B5FF", "#1676E8", "#083D83"),
+            COLORS["red"]: ("#FFE8EC", "#FF526F", "#D51E43", "#74132A"),
+            COLORS["orange"]: ("#FFF2D9", "#FFB547", "#D9790B", "#75400A"),
+            COLORS["dead"]: ("#D5D9DC", "#818B94", "#515B64", "#303840"),
+        }
+        highlight, bright, mid, edge = palettes.get(
+            color, ("#DCEAF2", color, color, "#263746")
         )
+        return (
+            "background: qradialgradient(cx: 0.32, cy: 0.27, radius: 0.92, "
+            "fx: 0.32, fy: 0.27, "
+            f"stop: 0 {highlight}, stop: 0.20 {bright}, "
+            f"stop: 0.66 {mid}, stop: 1 {edge});"
+            f"border: 1px solid {edge}; border-radius: 11px;"
+        )
+
+    @classmethod
+    def create_led(cls, color):
+        led = QLabel()
+        led.setFixedSize(22, 22)
+        led.setStyleSheet(cls._led_style(color))
         return led
 
     def set_led(self, led, color):
-        led.setStyleSheet(
-            f"background-color: {color};"
-            "border: 1px solid #AAB7C4; border-radius: 9px;"
-        )
+        led.setStyleSheet(self._led_style(color))
 
     def create_can_panel(self, interface, arm):
         panel = QFrame()
@@ -419,7 +434,7 @@ class DevicePage(QWidget):
     def set_can_display(self, interface, connected, detail=None, usb_present=False):
         widgets = self.can_widgets[interface]
         if connected:
-            color = COLORS["green"]
+            color = COLORS["blue"]
             status_text = f"{interface.upper()} CONNECTED"
         elif detail == "CAN CONNECTION / RECOVERY IN PROGRESS":
             color = COLORS["orange"]
