@@ -41,17 +41,14 @@ REFERENCE_FRAME = "openarmx_body_link0"
 
 # Product position in robot base frame (meters)
 PRODUCT_POSITION = (
-    0.04, 0.63, 0.34
+    0.12, 0.725, 0.44
 )
 # 0.283423436, 0.227139253, 0.185159724
 # Product orientation (degrees)
 PRODUCT_RPY = (
-    # 39.04,
-    # -17.71,
-    # 57.72
-    -122.58,
-    -13.93,
-    81.52
+    118.83,
+    16.25,
+    -93.64
 )
 
 # CSV coordinates: m -> m
