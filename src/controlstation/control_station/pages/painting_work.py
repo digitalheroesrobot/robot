@@ -1,8 +1,8 @@
 """Dedicated painting workflow page for profile, CSV, MoveIt and paint execution."""
 
 from ..common import (
-    QApplication,
     COLORS,
+    QApplication,
     csv,
     EmbeddedTerminal,
     HUDPanel,
@@ -10,15 +10,16 @@ from ..common import (
     math,
     os,
     Path,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QFileDialog,
     QMessageBox,
+    QProcess,
     QPushButton,
+    Qt,
     QTimer,
     QVBoxLayout,
-    Qt,
     shlex,
     signal,
     start_embedded_command,
@@ -26,8 +27,7 @@ from ..common import (
     sys,
     terminal_process_group_exists,
     time,
-)
-from ..i18n import translate
+)from ..i18n import translate
 
 
 class PaintingWorkPage(QFrame):
