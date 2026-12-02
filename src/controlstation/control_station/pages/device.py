@@ -133,7 +133,7 @@ class DevicePage(QWidget):
         can_grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 1)
         visual_layout.addLayout(can_grid)
         connection_panel.add_layout(visual_layout)
-        main.add_widget(connection_panel)
+        main.addWidget(connection_panel)
 
         action_panel = HUDPanel("CONNECTION CONTROL")
         self.connect_button = QPushButton("RETRY CONNECTION")
@@ -151,7 +151,7 @@ class DevicePage(QWidget):
             f"color: {COLORS['dim']}; font-size: 14px; font-weight: bold;"
         )
         action_panel.add_widget(self.connection_message)
-        main.add_widget(action_panel)
+        main.addWidget(action_panel)
 
         # Launch the original motor dashboard as a separate application.
         self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
