@@ -60,6 +60,10 @@ class DevicePage(QWidget):
         self.last_usb_count = None
         self.last_usb_info = []
         self.can_command_exit_code = None
+        self.can_ready = False
+        self.auto_retry_blocked = False
+        self.auto_retry_delay_ms = 3000
+        self.last_connection_error = None
         self.motor_process = None
         self.motor_pid_file = None
         self.motor_manager_process = None
@@ -107,16 +111,16 @@ class DevicePage(QWidget):
         main.addLayout(can_grid)
 
         action_panel = HUDPanel("CONNECTION CONTROL")
-        self.connect_button = QPushButton("CONNECT BOTH CAN INTERFACES")
+        self.connect_button = QPushButton("RETRY CONNECTION")
         self.connect_button.setMinimumHeight(48)
         self.connect_button.setStyleSheet(
             f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
             "font-size: 12px;"
         )
-        self.connect_button.clicked.connect(self.connect_both_can)
+        self.connect_button.clicked.connect(self.retry_connection)
         action_panel.add_widget(self.connect_button)
 
-        self.connection_message = QLabel("STANDBY — PRESS CONNECT")
+        self.connection_message = QLabel("CHECKING USB ADAPTERS AND CAN INTERFACES...")
         self.connection_message.setObjectName("Dim")
         action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
@@ -153,8 +157,10 @@ class DevicePage(QWidget):
         device_terminal_panel.add_widget(self.terminal_output)
         main.addWidget(device_terminal_panel)
 
-        # USB presence is polled continuously: green = both adapters detected.
-        # Blue = Linux CAN interfaces configured as classic CAN at 1 Mbps and UP.
+        # Monitor hardware continuously; all shell inspection runs in QThread.
+        self.auto_retry_timer = QTimer(self)
+        self.auto_retry_timer.setSingleShot(True)
+        self.auto_retry_timer.timeout.connect(self._run_auto_retry)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_status)
         self.refresh_timer.start(2000)
@@ -428,147 +434,245 @@ class DevicePage(QWidget):
         interfaces = result["interfaces"]
         self.last_usb_count = usb_count
         self.last_usb_info = usb_info if isinstance(usb_info, list) else []
-        if usb_count is None:
-            self.usb_summary.setText("USB CHECK ERROR")
-            self.usb_summary.setStyleSheet(f"color: {COLORS['orange']};")
-            self.usb_detail.setText(str(usb_info))
-            for interface in ("can0", "can1"):
-                self.set_can_display(interface, False, "USB DETECTION ERROR")
-        else:
-            usb_present = usb_count >= self.REQUIRED_USB_COUNT
-            self.usb_summary.setText(
-                f"USB CHECK PASSED — {usb_count} PEAK ADAPTERS DETECTED"
-                if usb_present else
-                f"USB NOT READY — FOUND {usb_count} / REQUIRED {self.REQUIRED_USB_COUNT}"
-            )
-            self.usb_summary.setStyleSheet(
-                f"color: {COLORS['green'] if usb_present else COLORS['orange']};"
-            )
-            self.usb_detail.setText(
-                " | ".join(usb_info) if usb_present else
-                "Detected: " + (" | ".join(usb_info) if usb_info else "No PEAK adapter found")
-            )
-            for interface, info in interfaces.items():
-                ready = usb_present and self.can_interface_ready(info)
-                state = info.get("can_state") or "UNKNOWN"
-                detail = (
-                    f"CLASSIC CAN  |  1,000,000 bit/s  |  LOWER_UP={info.get('lower_up')}  |  STATE={state}"
-                    if ready else info.get("error") or (
-                        f"KIND={info.get('kind')}  UP={info.get('up')}  "
-                        f"LOWER_UP={info.get('lower_up')}  BITRATE={info.get('bitrate')}  STATE={state}"
-                    )
-                )
-                self.set_can_display(interface, ready, detail, usb_present=usb_present)
 
-        if self.can_command_exit_code is not None:
-            code = self.can_command_exit_code
-            ready = (
-                usb_count is not None and usb_count >= self.REQUIRED_USB_COUNT and
-                all(self.can_interface_ready(interfaces[name]) for name in ("can0", "can1"))
-            )
-            if code == 0 and ready:
-                self.connection_message.setText("BOTH CAN INTERFACES READY — ERROR-ACTIVE / 1 Mbps")
-                self.connection_message.setStyleSheet(f"color: {COLORS['green']}; font-weight: bold;")
-            else:
-                self.connection_message.setText(
-                    f"CAN NOT READY — COMMAND EXIT {code}; CHECK INTERFACE DETAILS"
+        if usb_count is None:
+            error_text = str(usb_info)
+            self.usb_summary.setText("USB DETECTION ERROR")
+            self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
+            self.usb_detail.setText(error_text)
+            for interface in ("can0", "can1"):
+                self.set_can_display(interface, False, "USB CHECK FAILED")
+            self.can_ready = False
+            self._show_connection_error(f"USB 검사 오류: {error_text}")
+            return
+
+        usb_present = usb_count >= self.REQUIRED_USB_COUNT
+        if not usb_present:
+            # A physical USB disconnect/reconnect is a new recovery opportunity.
+            self.auto_retry_blocked = False
+            self.auto_retry_timer.stop()
+            self.auto_retry_delay_ms = 3000
+        self.usb_summary.setText(
+            f"USB OK — {usb_count} / {self.REQUIRED_USB_COUNT} PEAK ADAPTERS"
+            if usb_present else
+            f"USB CONNECTION ERROR — {usb_count} / {self.REQUIRED_USB_COUNT} DETECTED"
+        )
+        self.usb_summary.setStyleSheet(
+            f"color: {COLORS['green'] if usb_present else COLORS['red']};"
+        )
+        self.usb_detail.setText(
+            " | ".join(usb_info) if usb_info else
+            "Required: 2 × PEAK PCAN-USB FD (USB ID 0c72:0012)"
+        )
+
+        for interface in ("can0", "can1"):
+            info = interfaces.get(interface, {})
+            ready = usb_present and self.can_interface_ready(info)
+            state = info.get("can_state") or "UNKNOWN"
+            detail = (
+                f"CLASSIC CAN | 1 Mbps | LOWER_UP={info.get('lower_up')} | STATE={state}"
+                if ready else
+                info.get("error") or (
+                    f"KIND={info.get('kind')} | UP={info.get('up')} | "
+                    f"LOWER_UP={info.get('lower_up')} | BITRATE={info.get('bitrate')} | "
+                    f"STATE={state} | TX ERR={info.get('tx_errors')} | RX ERR={info.get('rx_errors')}"
                 )
-                self.connection_message.setStyleSheet(f"color: {COLORS['red']}; font-weight: bold;")
-            self.can_command_exit_code = None
+            )
+            self.set_can_display(interface, ready, detail, usb_present=usb_present)
+
+        self.can_ready = (
+            usb_present and
+            all(self.can_interface_ready(interfaces.get(name, {})) for name in ("can0", "can1"))
+        )
+        if self.can_ready:
+            self.last_connection_error = None
+            self.auto_retry_timer.stop()
+            self.auto_retry_blocked = False
+            self.auto_retry_delay_ms = 3000
+            self.connection_message.setText(
+                "CONNECTED — BOTH PEAK ADAPTERS AND CAN0/CAN1 READY"
+            )
+            self.connection_message.setStyleSheet(
+                f"color: {COLORS['green']}; font-weight: bold;"
+            )
+            return
+
+        if not usb_present:
+            self._show_connection_error(
+                f"USB 연결 오류: PEAK 어댑터 2개가 필요하지만 {usb_count}개만 감지되었습니다. "
+                "USB 연결을 확인하면 자동으로 다시 연결합니다."
+            )
+            return
+
+        failures = []
+        for name in ("can0", "can1"):
+            info = interfaces.get(name, {})
+            if not self.can_interface_ready(info):
+                state = info.get("can_state") or "UNKNOWN"
+                failures.append(
+                    f"{name}: {info.get('error') or 'CAN not ready'} "
+                    f"(state={state}, bitrate={info.get('bitrate')}, "
+                    f"LOWER_UP={info.get('lower_up')})"
+                )
+        message = "CAN 통신 오류: " + " / ".join(failures)
+        if self.auto_retry_blocked:
+            message += " — 관리자 인증이 취소되었거나 실패했습니다. RETRY CONNECTION을 누르십시오."
+        else:
+            message += " — 자동 재연결을 시도합니다."
+        self._show_connection_error(message)
+        if not self.auto_retry_blocked:
+            self._schedule_auto_retry()
+
+    def _show_connection_error(self, message):
+        self.connection_message.setText(message)
+        self.connection_message.setStyleSheet(
+            f"color: {COLORS['red']}; font-weight: bold;"
+        )
+        if message != self.last_connection_error:
+            self.write_terminal(message)
+            self.last_connection_error = message
+
+    def _schedule_auto_retry(self, delay_ms=None):
+        if self.can_ready or self.auto_retry_blocked:
+            return
+        if self.last_usb_count is None or self.last_usb_count < self.REQUIRED_USB_COUNT:
+            return
+        if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not self.auto_retry_timer.isActive():
+            self.auto_retry_timer.start(
+                self.auto_retry_delay_ms if delay_ms is None else delay_ms
+            )
+
+    def _run_auto_retry(self):
+        if self.can_ready or self.auto_retry_blocked:
+            return
+        if self.status_worker is not None and self.status_worker.isRunning():
+            self.auto_retry_timer.start(500)
+            return
+        self._start_can_configuration(manual=False)
+
+    def retry_connection(self):
+        """The single operator action: clear retry lock and request reconnection."""
+        self.auto_retry_blocked = False
+        self.auto_retry_delay_ms = 3000
+        self.auto_retry_timer.stop()
+        self._start_can_configuration(manual=True)
 
     def connect_both_can(self):
+        # Backward-compatible slot name for any existing internal callers.
+        self.retry_connection()
+
+    def _start_can_configuration(self, manual=False):
         if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
             return
         if self.status_worker is not None and self.status_worker.isRunning():
-            self.connection_message.setText("DEVICE CHECK RUNNING — PLEASE WAIT")
+            if manual:
+                self.connection_message.setText("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.")
+            else:
+                self.auto_retry_timer.start(500)
             return
         if self.last_usb_count is None:
-            self.connection_message.setText("USB CHECK NOT READY — WAIT FOR STATUS UPDATE")
+            if manual:
+                self._show_connection_error("USB 장치 검사 중입니다. 잠시 기다려 주십시오.")
             self.refresh_status()
             return
         if self.last_usb_count < self.REQUIRED_USB_COUNT:
-            message = (
-                f"USB CHECK FAILED: found {self.last_usb_count}, "
-                f"but {self.REQUIRED_USB_COUNT} PEAK adapters are required."
+            self._show_connection_error(
+                f"USB 연결 오류: PEAK 어댑터 2개가 필요하지만 {self.last_usb_count}개만 감지되었습니다. "
+                "USB를 다시 연결하면 자동으로 복구합니다."
             )
-            self.connection_message.setText("USB CHECK FAILED — CAN COMMANDS NOT RUN")
-            self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
-            QMessageBox.warning(self, "PEAK USB CHECK FAILED", message)
             return
 
-        self.set_can_display("can0", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
-        self.set_can_display("can1", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
-        self.refresh_timer.stop()
+        self.auto_retry_timer.stop()
+        self.set_can_display("can0", False, "CAN CONNECTION / RECOVERY IN PROGRESS", usb_present=True)
+        self.set_can_display("can1", False, "CAN CONNECTION / RECOVERY IN PROGRESS", usb_present=True)
+        self.connect_button.setEnabled(False)
+        self.connect_button.setText("RECONNECTING...")
+        self.connection_message.setText(
+            "자동 CAN 연결 중..." if not manual else "CAN 재연결을 실행합니다..."
+        )
+        self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
 
         script = r"""
 set -e
 echo "=== CONFIGURE CAN0 (RIGHT ARM) ==="
-echo "$ ip link set can0 down"
 ip link set can0 down
-echo "$ ip link set can0 type can bitrate 1000000"
 ip link set can0 type can bitrate 1000000
-echo "$ ip link set can0 up"
 ip link set can0 up
-
 echo "=== CONFIGURE CAN1 (LEFT ARM) ==="
-echo "$ ip link set can1 down"
 ip link set can1 down
-echo "$ ip link set can1 type can bitrate 1000000"
 ip link set can1 type can bitrate 1000000
-echo "$ ip link set can1 up"
 ip link set can1 up
 echo "CAN0 AND CAN1 COMMANDS COMPLETED"
 """
-
         try:
             pkexec = shutil.which("pkexec")
             if not pkexec:
-                raise RuntimeError("pkexec is required for the graphical administrator authorization dialog.")
+                raise RuntimeError("pkexec is required for graphical administrator authorization.")
             command = f"{shlex.quote(pkexec)} bash -lc {shlex.quote(script)}"
-
-            self.connect_button.setEnabled(False)
-            self.connect_button.setText("CAN SETUP RUNNING...")
-            self.connection_message.setText("WAITING FOR ADMINISTRATOR AUTHORIZATION")
-            self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
             self.can_process = start_embedded_command(
-                self, command, Path.home(), self.terminal_output, "CAN INTERFACE SETUP"
+                self, command, Path.home(), self.terminal_output, "CAN AUTO CONNECTION"
             )
             self.can_process.finished.connect(self.on_can_process_finished)
             self.can_process.errorOccurred.connect(self.on_can_process_error)
             self.can_process.start("setsid", ["bash", "-lc", command])
         except Exception as exc:
             self.connect_button.setEnabled(True)
-            self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
-            self.connection_message.setText(f"TERMINAL LAUNCH FAILED: {exc}")
-            self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
+            self.connect_button.setText("RETRY CONNECTION")
             self.can_process = None
-            self.refresh_timer.start(2000)
-            self.refresh_status()
-            QMessageBox.critical(self, "CAN Terminal Launch Failed", str(exc))
+            self._show_connection_error(f"CAN 연결 실행 오류: {exc}")
+            if manual:
+                QMessageBox.critical(self, "CAN Connection Error", str(exc))
+            else:
+                self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
+                self._schedule_auto_retry(self.auto_retry_delay_ms)
 
     def on_can_process_finished(self, terminal_exit_code, exit_status):
         self.connect_button.setEnabled(True)
-        self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
-        self.can_command_exit_code = (
+        self.connect_button.setText("RETRY CONNECTION")
+        exit_code = (
             terminal_exit_code
             if exit_status == QProcess.ExitStatus.NormalExit else 130
         )
         self.can_process = None
+        if exit_code in (126, 127):
+            # Do not repeatedly open an administrator dialog after cancellation
+            # or when no PolicyKit authentication agent is available.
+            self.auto_retry_blocked = True
+            self._show_connection_error(
+                "관리자 인증이 취소되었거나 인증 서비스를 사용할 수 없습니다. "
+                "인증 환경을 확인한 뒤 RETRY CONNECTION을 누르십시오."
+            )
+        elif exit_code != 0:
+            self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
+            self._show_connection_error(
+                f"CAN 설정 명령 실패 (exit {exit_code}). {self.auto_retry_delay_ms // 1000}초 후 재시도합니다."
+            )
+        else:
+            self.auto_retry_delay_ms = 3000
+            self.write_terminal("CAN 설정 명령 완료. 실제 링크 상태를 확인합니다.")
         self.refresh_timer.start(2000)
         self.refresh_status()
+        if exit_code not in (126, 127) and not self.can_ready:
+            self._schedule_auto_retry(self.auto_retry_delay_ms)
 
     def on_can_process_error(self, error):
         self.connect_button.setEnabled(True)
-        self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
-        self.connection_message.setText(f"TERMINAL PROCESS ERROR: {error}")
-        self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
+        self.connect_button.setText("RETRY CONNECTION")
         self.can_process = None
+        self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
+        self._show_connection_error(
+            f"CAN 연결 프로세스 오류: {error}. 자동 재시도를 준비합니다."
+        )
         self.refresh_timer.start(2000)
         self.refresh_status()
+        self._schedule_auto_retry(self.auto_retry_delay_ms)
 
     def shutdown_all(self):
         """Stop every child application/terminal launched from this page."""
         self.refresh_timer.stop()
+        self.auto_retry_timer.stop()
         if self.status_worker is not None and self.status_worker.isRunning():
             # Each bounded system command can take up to three seconds; wait
             # for the worker before Qt destroys its owning page.
