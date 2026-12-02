@@ -809,9 +809,8 @@ class PaintingWorkPage(QFrame):
         # CSV validation remains in toggle_painting(), which explains the
         # missing-path requirement if the user presses START without a file.
         self.paint_button.setEnabled(
-            not paint_stopping and paint_active or (
-                not paint_stopping and env_active and not env_stopping
-            )
+            not paint_stopping
+            and (paint_active or (env_active and not env_stopping))
         )
         self.arm_selector.setEnabled(not paint_active)
         self._update_csv_summary()
