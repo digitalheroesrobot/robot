@@ -78,6 +78,14 @@ class PaintingWorkPage(QFrame):
         panel = HUDPanel("WORKFLOW CONTROL")
         panel.setFixedWidth(238)
 
+        panel.add_widget(QLabel("ARM MODE"))
+        self.arm_selector = QComboBox()
+        self.arm_selector.addItem("LEFT ARM", "left")
+        self.arm_selector.addItem("RIGHT ARM", "right")
+        self.arm_selector.addItem("BOTH ARMS", "both")
+        self.arm_selector.currentIndexChanged.connect(self._update_csv_summary)
+        panel.add_widget(self.arm_selector)
+
         self.csv_button = QPushButton("LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
@@ -87,14 +95,6 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setObjectName("Dim")
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
-
-        panel.add_widget(QLabel("ARM MODE"))
-        self.arm_selector = QComboBox()
-        self.arm_selector.addItem("LEFT ARM", "left")
-        self.arm_selector.addItem("RIGHT ARM", "right")
-        self.arm_selector.addItem("BOTH ARMS", "both")
-        self.arm_selector.currentIndexChanged.connect(self._update_csv_summary)
-        panel.add_widget(self.arm_selector)
 
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.HLine)
