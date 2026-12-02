@@ -9,9 +9,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
+    QPixmap,
 )
 
-from PySide6.QtSvgWidgets import QSvgWidget
 
 from .common import cleanup_all_ros_rviz_processes
 from .shutdown import stop_ros2_daemon, verify_ros_rviz_stopped, _process_snapshot
@@ -100,6 +100,34 @@ class StartupCleanupWorker(QThread):
             self.completed.emit(False, history)
 
 
+class _SplashArtwork(QLabel):
+    """Display a small bundled raster image without blocking startup work."""
+
+    def __init__(self, image_path, parent=None):
+        super().__init__(parent)
+        self._source = QPixmap(str(image_path))
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumHeight(180)
+        self.setStyleSheet("background:#071018; color:#607987; font-size:10px;")
+        if self._source.isNull():
+            self.setText("OPENARMX V10  |  PAINTING ROBOT")
+        else:
+            self._refresh_pixmap()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_pixmap()
+
+    def _refresh_pixmap(self):
+        if not self._source.isNull() and self.width() > 0 and self.height() > 0:
+            self.setPixmap(self._source.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
+
+
 class StartupGateDialog(QDialog):
     """Clean, artwork-first splash with a slim, truthful startup progress indicator."""
 
@@ -147,12 +175,11 @@ class StartupGateDialog(QDialog):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(7)
 
-        # The supplied robot artwork is the entire visual focus of the splash.
-        self.artwork = QSvgWidget(
-            str(Path(__file__).resolve().parent / "assets" / "openarmx_painting_hero.svg")
+        # Small, pre-optimized WebP artwork; it is decorative and never gates startup.
+        self.artwork = _SplashArtwork(
+            Path(__file__).resolve().parent / "assets" / "splash_screen.webp"
         )
         self.artwork.setObjectName("SplashArtwork")
-        self.artwork.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         root.addWidget(self.artwork, 1)
 
         # Compact Photoshop-style stage rail directly above the progress line.
