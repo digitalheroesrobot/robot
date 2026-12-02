@@ -4,7 +4,7 @@ import weakref
 from PySide6.QtCore import QSettings
 
 _LANGUAGE = "zh"
-_WIDGETS = weakref.WeakSet()
+_WIDGETS = []
 _SETTINGS = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
 
 ZH = {
@@ -256,18 +256,21 @@ def translate(source):
     return value
 
 def register_widget(widget):
-    try:
-        _WIDGETS.add(widget)
-    except TypeError:
-        pass
+    _WIDGETS.append(weakref.ref(widget))
 
 def set_language(language, persist=True):
     global _LANGUAGE
     _LANGUAGE = language if language in ("zh", "en") else "zh"
     if persist:
         _SETTINGS.setValue("language", _LANGUAGE)
-    for widget in tuple(_WIDGETS):
+    alive = []
+    for reference in _WIDGETS:
+        widget = reference()
+        if widget is None:
+            continue
+        alive.append(reference)
         try:
             widget.retranslate()
         except RuntimeError:
-            _WIDGETS.discard(widget)
+            continue
+    _WIDGETS[:] = alive

@@ -153,7 +153,8 @@ class QComboBox(_QComboBox):
 
     def clear(self):
         super().clear()
-        self._i18n_items.clear()
+        if hasattr(self, "_i18n_items"):
+            self._i18n_items.clear()
 
     def setItemText(self, index, text):
         self._i18n_items[index] = str(text)
