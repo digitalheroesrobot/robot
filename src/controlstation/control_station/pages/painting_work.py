@@ -27,7 +27,8 @@ from ..common import (
     sys,
     terminal_process_group_exists,
     time,
-)from ..i18n import translate
+)
+from ..i18n import translate
 
 
 class PaintingWorkPage(QFrame):
