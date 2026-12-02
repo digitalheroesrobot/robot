@@ -592,6 +592,52 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # Execution
     # ------------------------------------------------------------------
+    def _cancel_execution_goal(self, goal_handle, result_future, label):
+        self.get_logger().warning(
+            f'{label}: STOP requested; cancelling the active MoveIt trajectory.'
+        )
+        self._emit_status(
+            'STOP_REQUESTED',
+            f'{label}: user requested trajectory cancellation.'
+        )
+        cancel_future = goal_handle.cancel_goal_async()
+        try:
+            rclpy.spin_until_future_complete(
+                self, cancel_future, timeout_sec=10.0
+            )
+        except KeyboardInterrupt:
+            self.get_logger().error(
+                f'{label}: second interrupt while waiting for cancellation.'
+            )
+
+        if not cancel_future.done():
+            self._emit_status(
+                'EXEC_CANCEL_TIMEOUT',
+                f'{label}: cancellation acknowledgement timed out.'
+            )
+            return False
+
+        try:
+            rclpy.spin_until_future_complete(
+                self, result_future, timeout_sec=5.0
+            )
+        except KeyboardInterrupt:
+            self.get_logger().error(
+                f'{label}: interrupt while waiting for the cancelled result.'
+            )
+
+        if result_future.done():
+            self._emit_status(
+                'EXEC_CANCELLED',
+                f'{label}: MoveIt completed the cancellation sequence.'
+            )
+        else:
+            self._emit_status(
+                'EXEC_CANCEL_TIMEOUT',
+                f'{label}: cancellation was acknowledged but the result did not settle.'
+            )
+        return False
+
     def execute_trajectory(self, trajectory, label):
         self.get_logger().info(f'Executing trajectory: {label}')
 
@@ -616,7 +662,34 @@ class OpenArmXCSVCircle(Node):
         goal.trajectory = trajectory
 
         send_future = self.execute_client.send_goal_async(goal)
-        rclpy.spin_until_future_complete(self, send_future, timeout_sec=30.0)
+        try:
+            rclpy.spin_until_future_complete(
+                self, send_future, timeout_sec=30.0
+            )
+        except KeyboardInterrupt:
+            self.get_logger().warning(
+                f'{label}: STOP requested while submitting the execution goal.'
+            )
+            try:
+                rclpy.spin_until_future_complete(
+                    self, send_future, timeout_sec=5.0
+                )
+            except KeyboardInterrupt:
+                pass
+            if send_future.done():
+                pending_handle = send_future.result()
+                if pending_handle is not None and pending_handle.accepted:
+                    return self._cancel_execution_goal(
+                        pending_handle,
+                        pending_handle.get_result_async(),
+                        label,
+                    )
+            self._emit_status(
+                'EXEC_CANCEL_TIMEOUT',
+                f'{label}: could not confirm the submitted goal before shutdown.'
+            )
+            return False
+
         if not send_future.done():
             self._emit_status(
                 'EXEC_FAIL',
@@ -638,49 +711,13 @@ class OpenArmXCSVCircle(Node):
 
         result_future = goal_handle.get_result_async()
         try:
-            rclpy.spin_until_future_complete(self, result_future, timeout_sec=180.0)
+            rclpy.spin_until_future_complete(
+                self, result_future, timeout_sec=180.0
+            )
         except KeyboardInterrupt:
-            self.get_logger().warning(
-                f'{label}: STOP requested; cancelling the active MoveIt trajectory.'
+            return self._cancel_execution_goal(
+                goal_handle, result_future, label
             )
-            self._emit_status(
-                'STOP_REQUESTED',
-                f'{label}: user requested trajectory cancellation.'
-            )
-            cancel_future = goal_handle.cancel_goal_async()
-            try:
-                rclpy.spin_until_future_complete(
-                    self, cancel_future, timeout_sec=10.0
-                )
-            except KeyboardInterrupt:
-                self.get_logger().error(
-                    f'{label}: second interrupt while waiting for cancellation.'
-                )
-            if cancel_future.done():
-                try:
-                    rclpy.spin_until_future_complete(
-                        self, result_future, timeout_sec=5.0
-                    )
-                except KeyboardInterrupt:
-                    self.get_logger().error(
-                        f'{label}: interrupt while waiting for the cancelled result.'
-                    )
-                if result_future.done():
-                    self._emit_status(
-                        'EXEC_CANCELLED',
-                        f'{label}: MoveIt completed the cancellation sequence.'
-                    )
-                else:
-                    self._emit_status(
-                        'EXEC_CANCEL_TIMEOUT',
-                        f'{label}: cancellation was acknowledged but the result did not settle.'
-                    )
-            else:
-                self._emit_status(
-                    'EXEC_CANCEL_TIMEOUT',
-                    f'{label}: cancellation acknowledgement timed out.'
-                )
-            return False
 
         if not result_future.done():
             self._emit_status(
