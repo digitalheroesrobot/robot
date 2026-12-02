@@ -101,175 +101,246 @@ class StartupCleanupWorker(QThread):
 
 
 class StartupGateDialog(QDialog):
-    """Product splash screen with a service-check gate before the main HUD."""
+    """Brand-led OPENARMX V10 painting-robot splash with a verified startup gate."""
 
     CHECKS = (
-        ("PROCESS SCAN", "Detecting active ROS 2 nodes and RViz sessions"),
-        ("SESSION CLEANUP", "Removing a previous Control Station session"),
-        ("ROS 2 DAEMON", "Stopping the ROS 2 CLI daemon"),
-        ("FINAL VERIFICATION", "Confirming the startup environment is clear"),
+        ("01", "PROCESS SCAN", "ROS 2  /  RViz"),
+        ("02", "SESSION CLEANUP", "Previous session"),
+        ("03", "ROS 2 DAEMON", "CLI daemon"),
+        ("04", "FINAL VERIFY", "Environment check"),
     )
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("OPENARMX — PAINTING ROBOT CONTROL")
+        from pathlib import Path
+        from PySide6.QtSvgWidgets import QSvgWidget
+        from PySide6.QtWidgets import QSizePolicy
+
+        self.setWindowTitle("OPENARMX V10  |  AI PAINTING ROBOT")
         self.setModal(True)
         self.setWindowFlags(
             Qt.WindowType.Dialog
             | Qt.WindowType.CustomizeWindowHint
             | Qt.WindowType.WindowTitleHint
         )
-        self.setFixedSize(760, 620)
+        self.setFixedSize(1040, 760)
         self.setObjectName("StartupHUD")
         self._check_success = False
         self._check_details = []
-        self._check_rows = {}
+        self._step_labels = []
+        self._active_step = 1
 
         self.setStyleSheet("""
-            QDialog#StartupHUD { background:#070B10; color:#DCEAF2; }
-            QFrame#Hero { background:#0D141C; border:1px solid #20303D; border-radius:8px; }
-            QFrame#Mark { background:#071D26; border:1px solid #00AFC5; border-radius:8px; }
-            QLabel#MarkText { color:#00E5FF; font-size:25px; font-weight:900; }
-            QLabel#Eyebrow { color:#00E5FF; font-size:10px; font-weight:700; letter-spacing:3px; }
-            QLabel#Headline { color:#E8F5FA; font-size:25px; font-weight:800; }
-            QLabel#Subhead { color:#8299A5; font-size:11px; }
-            QLabel#Version { color:#536B78; font-size:10px; }
-            QFrame#CheckPanel { background:#0D141C; border:1px solid #20303D; border-radius:7px; }
-            QFrame#CheckRow { background:#101A23; border:1px solid #1B2A35; border-radius:5px; }
-            QLabel#CheckNumber { color:#00E5FF; font-size:10px; font-weight:800; }
-            QLabel#CheckTitle { color:#DCEAF2; font-size:10px; font-weight:800; }
-            QLabel#CheckDetail { color:#718895; font-size:9px; }
-            QLabel#CheckState { color:#718895; font-size:9px; font-weight:800; }
-            QLabel#State { color:#00E5FF; font-size:11px; font-weight:800; }
-            QProgressBar { background:#05080C; border:1px solid #20303D; border-radius:4px;
-                           min-height:10px; max-height:10px; text-align:center; }
-            QProgressBar::chunk { background:#00D5E8; border-radius:3px; }
-            QPlainTextEdit { background:#05080C; color:#AFC8D3; border:1px solid #20303D;
-                             border-radius:4px; padding:8px; font-family:monospace; font-size:9px; }
-            QPushButton { min-height:36px; padding:0 16px; border-radius:4px; font-size:10px; font-weight:800; }
-            QPushButton#Continue { background:#063D3A; color:#00FF9C; border:1px solid #00A878; }
-            QPushButton#Continue:hover { background:#07564F; }
-            QPushButton#Cancel { background:#35121B; color:#FF8295; border:1px solid #A8324B; }
+            QDialog#StartupHUD { background:#060A10; color:#E7F2F7; }
+            QFrame#TopBar { background:transparent; border-bottom:1px solid #1D303D; }
+            QLabel#BrandMark { color:#00E5FF; font-size:17px; font-weight:900; letter-spacing:2px; }
+            QLabel#BrandMeta { color:#66808E; font-size:9px; font-weight:700; letter-spacing:2px; }
+            QLabel#Eyebrow { color:#00DDF5; font-size:9px; font-weight:800; letter-spacing:3px; }
+            QLabel#HeroTitle { color:#F0F8FB; font-size:36px; font-weight:900; letter-spacing:1px; }
+            QLabel#HeroAccent { color:#00E5FF; font-size:36px; font-weight:900; letter-spacing:1px; }
+            QLabel#HeroCopy { color:#91A9B5; font-size:12px; }
+            QLabel#ModelTag { color:#C7E7EF; background:#10232D; border:1px solid #245064;
+                              border-radius:4px; padding:7px 10px; font-size:9px; font-weight:800; }
+            QLabel#StatusPill { color:#00F0B0; background:#08251F; border:1px solid #12624F;
+                                border-radius:4px; padding:6px 9px; font-size:9px; font-weight:800; }
+            QFrame#HeroPanel { background:#0A121B; border:1px solid #1D3543; border-radius:9px; }
+            QFrame#ArtPanel { background:#07111A; border:1px solid #17303D; border-radius:7px; }
+            QFrame#Diagnostics { background:#0B141D; border:1px solid #1B303D; border-radius:8px; }
+            QLabel#SectionTitle { color:#00DDF5; font-size:10px; font-weight:900; letter-spacing:2px; }
+            QLabel#SectionHint { color:#6F8794; font-size:9px; }
+            QLabel#StepNumber { color:#66818E; font-size:9px; font-weight:900; }
+            QLabel#StepTitle { color:#A8BBC4; font-size:9px; font-weight:800; }
+            QLabel#StepState { color:#617986; font-size:8px; font-weight:800; }
+            QLabel#CurrentState { color:#00E5FF; font-size:10px; font-weight:800; }
+            QLabel#Percent { color:#DCEAF2; font-size:11px; font-weight:900; }
+            QProgressBar { background:#03070B; border:1px solid #243A47; border-radius:4px;
+                           min-height:13px; max-height:13px; text-align:center; }
+            QProgressBar::chunk { background:#00D9E8; border-radius:3px; }
+            QPlainTextEdit { background:#05090E; color:#9CB6C2; border:1px solid #1B303D;
+                             border-radius:4px; padding:7px; font-family:monospace; font-size:8px; }
+            QPushButton { min-height:34px; padding:0 15px; border-radius:4px; font-size:9px; font-weight:900; }
+            QPushButton#Continue { background:#073D38; color:#00FFB0; border:1px solid #00A878; }
+            QPushButton#Continue:hover { background:#095449; }
+            QPushButton#Cancel { background:#35121B; color:#FF91A2; border:1px solid #A8324B; }
             QPushButton#Cancel:hover { background:#501A28; }
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
+        root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
 
+        # Product identity strip
+        top = QFrame()
+        top.setObjectName("TopBar")
+        top_layout = QHBoxLayout(top)
+        top_layout.setContentsMargins(2, 0, 2, 12)
+        top_layout.setSpacing(12)
+        brand = QLabel("DH")
+        brand.setObjectName("BrandMark")
+        brand.setFixedWidth(34)
+        top_layout.addWidget(brand)
+        brand_text = QVBoxLayout()
+        brand_name = QLabel("DIGITAL HEROES  /  ROBOTICS")
+        brand_name.setObjectName("BrandMark")
+        brand_name.setStyleSheet("font-size:11px;")
+        brand_text.addWidget(brand_name)
+        brand_sub = QLabel("INTELLIGENT SURFACE FINISHING SYSTEMS")
+        brand_sub.setObjectName("BrandMeta")
+        brand_text.addWidget(brand_sub)
+        top_layout.addLayout(brand_text)
+        top_layout.addStretch()
+        top_right = QLabel("CONTROL STATION     •     V1.0")
+        top_right.setObjectName("BrandMeta")
+        top_layout.addWidget(top_right)
+        root.addWidget(top)
+
+        # Main hero: product message and original vector robot artwork
         hero = QFrame()
-        hero.setObjectName("Hero")
+        hero.setObjectName("HeroPanel")
         hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(18, 16, 18, 16)
-        hero_layout.setSpacing(16)
+        hero_layout.setContentsMargins(24, 22, 18, 20)
+        hero_layout.setSpacing(18)
 
-        mark = QFrame()
-        mark.setObjectName("Mark")
-        mark.setFixedSize(76, 76)
-        mark_layout = QVBoxLayout(mark)
-        mark_layout.setContentsMargins(0, 0, 0, 0)
-        mark_label = QLabel("OX")
-        mark_label.setObjectName("MarkText")
-        mark_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mark_layout.addWidget(mark_label)
-        hero_layout.addWidget(mark)
-
-        identity = QVBoxLayout()
-        eyebrow = QLabel("DIGITAL HEROES  /  ROBOTICS")
+        copy = QVBoxLayout()
+        copy.setSpacing(9)
+        eyebrow = QLabel("AI-POWERED INDUSTRIAL AUTOMATION")
         eyebrow.setObjectName("Eyebrow")
-        identity.addWidget(eyebrow)
-        headline = QLabel("OPENARMX")
-        headline.setObjectName("Headline")
-        identity.addWidget(headline)
-        subhead = QLabel("PAINTING ROBOT  /  CONTROL & MONITORING SYSTEM")
-        subhead.setObjectName("Subhead")
-        identity.addWidget(subhead)
-        hero_layout.addLayout(identity, 1)
+        copy.addWidget(eyebrow)
 
-        version = QLabel("SYSTEM\nINITIALIZATION")
-        version.setObjectName("Version")
-        version.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        hero_layout.addWidget(version)
-        root.addWidget(hero)
+        title = QLabel("OPENARMX")
+        title.setObjectName("HeroTitle")
+        copy.addWidget(title)
+        accent = QLabel("V10  PAINTING ROBOT")
+        accent.setObjectName("HeroAccent")
+        accent.setStyleSheet("font-size:25px;")
+        copy.addWidget(accent)
 
-        section_row = QHBoxLayout()
-        section = QLabel("PRE-FLIGHT SERVICE DIAGNOSTICS")
-        section.setObjectName("Eyebrow")
-        section_row.addWidget(section)
-        section_row.addStretch()
-        self.overall_label = QLabel("CHECKING")
-        self.overall_label.setObjectName("State")
-        section_row.addWidget(self.overall_label)
-        root.addLayout(section_row)
+        description = QLabel(
+            "Precision robotic motion meets intelligent spray planning.\n"
+            "One command center for robot control, coating workflows\n"
+            "and real-time system monitoring."
+        )
+        description.setObjectName("HeroCopy")
+        description.setWordWrap(True)
+        copy.addWidget(description)
 
-        check_panel = QFrame()
-        check_panel.setObjectName("CheckPanel")
-        checks_layout = QVBoxLayout(check_panel)
-        checks_layout.setContentsMargins(10, 10, 10, 10)
-        checks_layout.setSpacing(6)
+        copy.addSpacing(5)
+        tags = QHBoxLayout()
+        tags.setSpacing(6)
+        for text in ("AI PATH PLANNING", "DUAL-ARM PLATFORM", "SMART COATING"):
+            tag = QLabel(text)
+            tag.setObjectName("ModelTag")
+            tags.addWidget(tag)
+        tags.addStretch()
+        copy.addLayout(tags)
+        copy.addStretch()
 
-        for index, (title, detail) in enumerate(self.CHECKS, start=1):
-            row = QFrame()
-            row.setObjectName("CheckRow")
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(10, 8, 10, 8)
-            number = QLabel(f"{index:02d}")
-            number.setObjectName("CheckNumber")
-            number.setFixedWidth(24)
-            row_layout.addWidget(number)
-            labels = QVBoxLayout()
-            title_label = QLabel(title)
-            title_label.setObjectName("CheckTitle")
+        promise = QLabel("DESIGNED FOR PRECISION. BUILT FOR THE FINISH.")
+        promise.setObjectName("BrandMeta")
+        promise.setStyleSheet("color:#86A7B4; letter-spacing:1px;")
+        copy.addWidget(promise)
+        hero_layout.addLayout(copy, 5)
+
+        art_frame = QFrame()
+        art_frame.setObjectName("ArtPanel")
+        art_layout = QVBoxLayout(art_frame)
+        art_layout.setContentsMargins(4, 4, 4, 4)
+        art = QSvgWidget(str(Path(__file__).resolve().parent / "assets" / "openarmx_painting_hero.svg"))
+        art.setMinimumSize(420, 300)
+        art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        art_layout.addWidget(art)
+        hero_layout.addWidget(art_frame, 6)
+        root.addWidget(hero, 1)
+
+        tagline = QHBoxLayout()
+        tagline.setContentsMargins(2, 0, 2, 0)
+        left_tag = QLabel("SENSE  /  PLAN  /  PAINT  /  VERIFY")
+        left_tag.setObjectName("Eyebrow")
+        tagline.addWidget(left_tag)
+        tagline.addStretch()
+        right_tag = QLabel("OPENARMX V10  •  ROS 2 HUMBLE PLATFORM")
+        right_tag.setObjectName("BrandMeta")
+        tagline.addWidget(right_tag)
+        root.addLayout(tagline)
+
+        # Photoshop-like single horizontal stage rail and determinate progress bar
+        diagnostics = QFrame()
+        diagnostics.setObjectName("Diagnostics")
+        diag = QVBoxLayout(diagnostics)
+        diag.setContentsMargins(16, 13, 16, 13)
+        diag.setSpacing(9)
+
+        diag_head = QHBoxLayout()
+        section = QLabel("SYSTEM PREFLIGHT")
+        section.setObjectName("SectionTitle")
+        diag_head.addWidget(section)
+        diag_head.addStretch()
+        self.overall_label = QLabel("INITIALIZING")
+        self.overall_label.setObjectName("StatusPill")
+        diag_head.addWidget(self.overall_label)
+        diag.addLayout(diag_head)
+
+        steps = QHBoxLayout()
+        steps.setSpacing(0)
+        for index, (number, name, detail) in enumerate(self.CHECKS):
+            step = QVBoxLayout()
+            step.setSpacing(3)
+            number_label = QLabel(number)
+            number_label.setObjectName("StepNumber")
+            name_label = QLabel(name)
+            name_label.setObjectName("StepTitle")
             detail_label = QLabel(detail)
-            detail_label.setObjectName("CheckDetail")
-            labels.addWidget(title_label)
-            labels.addWidget(detail_label)
-            row_layout.addLayout(labels, 1)
-            state = QLabel("WAITING")
-            state.setObjectName("CheckState")
-            row_layout.addWidget(state)
-            checks_layout.addWidget(row)
-            self._check_rows[index] = state
-        root.addWidget(check_panel)
+            detail_label.setObjectName("SectionHint")
+            state_label = QLabel("QUEUED")
+            state_label.setObjectName("StepState")
+            step.addWidget(number_label)
+            step.addWidget(name_label)
+            step.addWidget(detail_label)
+            step.addWidget(state_label)
+            steps.addLayout(step, 1)
+            self._step_labels.append((number_label, name_label, state_label))
+            if index < len(self.CHECKS) - 1:
+                separator = QLabel("›")
+                separator.setStyleSheet("color:#355363; font-size:18px; padding:0 10px;")
+                steps.addWidget(separator)
+        diag.addLayout(steps)
 
-        self.state_label = QLabel("INITIALIZING STARTUP CHECK...")
-        self.state_label.setObjectName("State")
-        root.addWidget(self.state_label)
+        progress_head = QHBoxLayout()
+        self.state_label = QLabel("Preparing startup diagnostics...")
+        self.state_label.setObjectName("CurrentState")
+        progress_head.addWidget(self.state_label, 1)
+        self.percent_label = QLabel("0%")
+        self.percent_label.setObjectName("Percent")
+        progress_head.addWidget(self.percent_label)
+        diag.addLayout(progress_head)
 
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
-        root.addWidget(self.progress_bar)
-
-        log_heading = QLabel("DIAGNOSTIC OUTPUT")
-        log_heading.setObjectName("Eyebrow")
-        root.addWidget(log_heading)
+        diag.addWidget(self.progress_bar)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(300)
-        self.log.setMinimumHeight(112)
+        self.log.setFixedHeight(66)
         self.log.setPlainText(
-            "OPENARMX CONTROL STATION INITIALIZED\n"
-            "ROS 2 / RViz SESSION CHECK      : PENDING\n"
-            "PREVIOUS SESSION CLEANUP        : PENDING\n"
-            "ROS 2 CLI DAEMON                : PENDING\n"
-            "FINAL VERIFICATION              : PENDING"
+            "OPENARMX CONTROL STATION  |  STARTUP SERVICE CHECK\n"
+            "ROS 2 / RViz process scan  •  previous session cleanup  •  daemon stop  •  final verification"
         )
-        root.addWidget(self.log, 1)
+        diag.addWidget(self.log)
+        root.addWidget(diagnostics)
 
         footer = QHBoxLayout()
-        self.status_hint = QLabel("PLEASE WAIT — VERIFYING THE ROBOT SOFTWARE SESSION")
-        self.status_hint.setObjectName("Subhead")
+        self.status_hint = QLabel("VERIFYING THE SOFTWARE SESSION BEFORE OPENING THE CONTROL HUD")
+        self.status_hint.setObjectName("SectionHint")
         footer.addWidget(self.status_hint, 1)
-
         self.continue_button = QPushButton("CONTINUE ANYWAY")
         self.continue_button.setObjectName("Continue")
         self.continue_button.clicked.connect(self.accept)
         self.continue_button.hide()
         footer.addWidget(self.continue_button)
-
-        self.cancel_button = QPushButton("CLEAN UP SERVICES")
+        self.cancel_button = QPushButton("RETRY CLEANUP")
         self.cancel_button.setObjectName("Cancel")
         self.cancel_button.clicked.connect(self._stop_services_and_continue)
         self.cancel_button.hide()
@@ -282,41 +353,51 @@ class StartupGateDialog(QDialog):
         self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
 
-    def _set_check(self, index, state, color=None):
-        label = self._check_rows[index]
-        label.setText(state)
-        if color:
-            label.setStyleSheet(f"color:{color}; font-size:9px; font-weight:800;")
+    def _set_step(self, index, state, color):
+        number, name, status = self._step_labels[index - 1]
+        for label in (number, name, status):
+            label.setStyleSheet(f"color:{color}; font-weight:900;")
+        status.setText(state)
+
+    def _set_progress(self, value):
+        self.progress_bar.setValue(value)
+        self.percent_label.setText(f"{value}%")
 
     def _on_progress(self, message):
         self.state_label.setText(message)
         self.log.appendPlainText(message)
         if message.startswith("[01/04]"):
-            self._set_check(1, "RUNNING", "#00E5FF")
+            self._active_step = 1
+            self._set_progress(5)
+            self._set_step(1, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[02/04]"):
-            self._set_check(1, "COMPLETE", "#00FF9C")
-            self._set_check(2, "RUNNING", "#00E5FF")
+            self._active_step = 2
+            self._set_progress(30)
+            self._set_step(1, "COMPLETE", "#00FF9C")
+            self._set_step(2, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[03/04]"):
-            self._set_check(1, "COMPLETE", "#00FF9C")
-            self._set_check(2, "COMPLETE", "#00FF9C")
-            self._set_check(3, "RUNNING", "#00E5FF")
+            self._active_step = 3
+            self._set_progress(55)
+            self._set_step(1, "COMPLETE", "#00FF9C")
+            self._set_step(2, "COMPLETE", "#00FF9C")
+            self._set_step(3, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[04/04]"):
-            self._set_check(3, "COMPLETE", "#00FF9C")
-            self._set_check(4, "RUNNING", "#00E5FF")
+            self._active_step = 4
+            self._set_progress(80)
+            self._set_step(3, "COMPLETE", "#00FF9C")
+            self._set_step(4, "IN PROGRESS", "#00E5FF")
 
     def _stop_services_and_continue(self):
         """Retry cleanup; never close the Control Station as a side effect."""
         if hasattr(self, "cleanup_worker") and self.cleanup_worker.isRunning():
             return
-
         self.cancel_button.setEnabled(False)
         self.continue_button.setEnabled(False)
-        self.state_label.setText("STOPPING ROS 2 / RViz SERVICES")
+        self.state_label.setText("RETRYING ROS 2 / RViz CLEANUP")
         self.overall_label.setText("CLEANUP")
         self.status_hint.setText("CLEANUP RUNNING — PLEASE WAIT")
-        self.progress_bar.setRange(0, 0)
-        self.log.appendPlainText("\n[USER ACTION] CLEAN UP ROS 2 / RViz SERVICES")
-
+        self._set_progress(10)
+        self.log.appendPlainText("\n[USER ACTION] RETRY ROS 2 / RViz CLEANUP")
         self.cleanup_worker = StartupCleanupWorker(self)
         self.cleanup_worker.progress.connect(self._on_progress)
         self.cleanup_worker.completed.connect(self._on_cleanup_completed)
@@ -324,47 +405,44 @@ class StartupGateDialog(QDialog):
 
     def _on_cleanup_completed(self, success, details):
         self.log.appendPlainText("\n".join(details))
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(100 if success else 0)
-
         if success:
-            for index in self._check_rows:
-                self._set_check(index, "VERIFIED", "#00FF9C")
+            for index in range(1, 5):
+                self._set_step(index, "VERIFIED", "#00FF9C")
+            self._set_progress(100)
             self.overall_label.setText("READY")
-            self.state_label.setText("ALL ROS 2 / RViz SERVICES VERIFIED STOPPED")
+            self.state_label.setText("STARTUP ENVIRONMENT VERIFIED")
             self.status_hint.setText("CLEANUP VERIFIED — OPENING CONTROL STATION")
             QTimer.singleShot(500, self.accept)
             return
-
+        self._set_progress(0)
         self.overall_label.setText("ATTENTION")
         self.state_label.setText("SOME PROCESSES COULD NOT BE VERIFIED STOPPED")
-        self.status_hint.setText("CONTROL STATION IS STILL RUNNING — REVIEW DIAGNOSTICS")
+        self.status_hint.setText("CONTROL STATION REMAINS OPEN — REVIEW DIAGNOSTICS")
         self.cancel_button.setEnabled(True)
         self.continue_button.setEnabled(True)
 
     def _on_completed(self, success, details):
         self._check_success = success
         self._check_details = details
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(100 if success else 0)
         self.log.appendPlainText("\n".join(details))
         if success:
-            for index in self._check_rows:
-                self._set_check(index, "VERIFIED", "#00FF9C")
+            for index in range(1, 5):
+                self._set_step(index, "VERIFIED", "#00FF9C")
+            self._set_progress(100)
         else:
-            self._set_check(4, "REVIEW", "#FF9F1C")
+            self._set_step(self._active_step, "REVIEW", "#FF9F1C")
+            self._set_progress(80 if self._active_step == 4 else self.progress_bar.value())
 
     def _on_worker_finished(self):
         if self._check_success:
             self.overall_label.setText("READY")
-            self.state_label.setText("STARTUP CHECK PASSED")
+            self.state_label.setText("SOFTWARE SESSION CHECK PASSED")
             self.status_hint.setText("SYSTEM READY — STARTING CONTROL STATION")
             QTimer.singleShot(900, self.accept)
             return
-
         self.overall_label.setText("ATTENTION REQUIRED")
         self.state_label.setText("STARTUP CHECK INCOMPLETE — USER DECISION REQUIRED")
-        self.status_hint.setText("Review the diagnostic output before proceeding.")
+        self.status_hint.setText("Review diagnostic output. Hardware and robot readiness are not tested here.")
         self.continue_button.show()
         self.cancel_button.show()
 
