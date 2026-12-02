@@ -23,8 +23,8 @@ from .common import (
 from .i18n import current_language, set_language, translate
 from .pages.device import DevicePage
 from .pages.parameters import ParametersPage
-from .pages.robot_control import RobotControlPage
 from .pages.painting_work import PaintingWorkPage
+from .pages.robot_control import RobotControlPage
 from .shutdown import (
     stop_process_category,
     stop_ros2_daemon,
