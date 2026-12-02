@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -60,15 +61,15 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QDoubleSpinBox,
     QComboBox as _QComboBox,
-    QFileDialog,
+    QFileDialog as _QFileDialog,
     QProgressBar,
-    QTableWidget,
-    QTableWidgetItem,
+    QTableWidget as _QTableWidget,
+    QTableWidgetItem as _QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
     QDialog as _QDialog,
-    QDialogButtonBox,
-    QFormLayout,
+    QDialogButtonBox as _QDialogButtonBox,
+    QFormLayout as _QFormLayout,
     QSpinBox,
     QProgressDialog as _QProgressDialog,
     QLabel as _QLabel,
@@ -166,6 +167,100 @@ class QComboBox(_QComboBox):
                 _QComboBox.setItemText(self, index, translate(source))
 
 
+
+class QFormLayout(_QFormLayout):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        register_widget(self)
+
+    def addRow(self, *args):
+        if len(args) == 2 and isinstance(args[0], str):
+            label = QLabel(args[0])
+            return super().addRow(label, args[1])
+        return super().addRow(*args)
+
+    def retranslate(self):
+        for index in range(self.rowCount()):
+            label_item = self.itemAt(index, QFormLayout.ItemRole.LabelRole)
+            if label_item and label_item.widget() is not None:
+                label = label_item.widget()
+                if hasattr(label, "retranslate"):
+                    label.retranslate()
+
+
+class QTableWidget(_QTableWidget):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_headers = []
+        self._i18n_items = []
+        register_widget(self)
+
+    def setItem(self, row, column, item):
+        super().setItem(row, column, item)
+        if hasattr(item, "retranslate") and item not in self._i18n_items:
+            self._i18n_items.append(item)
+
+    def setHorizontalHeaderLabels(self, labels):
+        self._i18n_headers = [str(label) for label in labels]
+        super().setHorizontalHeaderLabels([translate(label) for label in self._i18n_headers])
+
+    def retranslate(self):
+        if self._i18n_headers:
+            _QTableWidget.setHorizontalHeaderLabels(
+                self, [translate(label) for label in self._i18n_headers]
+            )
+        for item in self._i18n_items:
+            item.retranslate()
+
+
+class QTableWidgetItem(_QTableWidgetItem):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_source = _QTableWidgetItem.text(self)
+        self.retranslate()
+
+    def setText(self, text):
+        self._i18n_source = str(text)
+        _QTableWidgetItem.setText(self, translate(self._i18n_source))
+
+    def retranslate(self):
+        _QTableWidgetItem.setText(self, translate(self._i18n_source))
+
+
+class QFileDialog(_QFileDialog):
+    @staticmethod
+    def getOpenFileName(parent=None, caption="", directory="", filter="", *args, **kwargs):
+        return _QFileDialog.getOpenFileName(
+            parent, translate(caption), directory, translate(filter), *args, **kwargs
+        )
+
+
+class QDialogButtonBox(_QDialogButtonBox):
+    _BUTTON_TEXT = {
+        _QDialogButtonBox.StandardButton.Ok: "OK",
+        _QDialogButtonBox.StandardButton.Save: "Save",
+        _QDialogButtonBox.StandardButton.Cancel: "Cancel",
+        _QDialogButtonBox.StandardButton.Close: "Close",
+        _QDialogButtonBox.StandardButton.Yes: "Yes",
+        _QDialogButtonBox.StandardButton.No: "No",
+        _QDialogButtonBox.StandardButton.Apply: "Apply",
+        _QDialogButtonBox.StandardButton.Reset: "Reset",
+        _QDialogButtonBox.StandardButton.Discard: "Discard",
+        _QDialogButtonBox.StandardButton.RestoreDefaults: "Restore Defaults",
+    }
+
+    def __init__(self, buttons, *args, **kwargs):
+        super().__init__(buttons, *args, **kwargs)
+        register_widget(self)
+        self.retranslate()
+
+    def retranslate(self):
+        for standard, source in self._BUTTON_TEXT.items():
+            button = self.button(standard)
+            if button is not None:
+                button.setText(translate(source))
+
+
 class QDialog(_QDialog):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -204,20 +299,46 @@ class QProgressDialog(_QProgressDialog):
 
 class QMessageBox(_QMessageBox):
     @staticmethod
+    def _show(icon, parent, title, text, *args, **kwargs):
+        buttons = args[0] if args else kwargs.pop("buttons", _QMessageBox.StandardButton.Ok)
+        default = args[1] if len(args) > 1 else kwargs.pop(
+            "defaultButton", _QMessageBox.StandardButton.NoButton
+        )
+        box = _QMessageBox(icon, translate(title), translate(text), buttons, parent)
+        if default != _QMessageBox.StandardButton.NoButton:
+            box.setDefaultButton(default)
+        button_names = {
+            _QMessageBox.StandardButton.Ok: "OK",
+            _QMessageBox.StandardButton.Save: "Save",
+            _QMessageBox.StandardButton.Cancel: "Cancel",
+            _QMessageBox.StandardButton.Close: "Close",
+            _QMessageBox.StandardButton.Yes: "Yes",
+            _QMessageBox.StandardButton.No: "No",
+            _QMessageBox.StandardButton.Apply: "Apply",
+            _QMessageBox.StandardButton.Discard: "Discard",
+            _QMessageBox.StandardButton.RestoreDefaults: "Restore Defaults",
+        }
+        for standard, source in button_names.items():
+            button = box.button(standard)
+            if button is not None:
+                button.setText(translate(source))
+        return box.exec()
+
+    @staticmethod
     def critical(parent, title, text, *args, **kwargs):
-        return _QMessageBox.critical(parent, translate(title), translate(text), *args, **kwargs)
+        return QMessageBox._show(_QMessageBox.Icon.Critical, parent, title, text, *args, **kwargs)
 
     @staticmethod
     def warning(parent, title, text, *args, **kwargs):
-        return _QMessageBox.warning(parent, translate(title), translate(text), *args, **kwargs)
+        return QMessageBox._show(_QMessageBox.Icon.Warning, parent, title, text, *args, **kwargs)
 
     @staticmethod
     def information(parent, title, text, *args, **kwargs):
-        return _QMessageBox.information(parent, translate(title), translate(text), *args, **kwargs)
+        return QMessageBox._show(_QMessageBox.Icon.Information, parent, title, text, *args, **kwargs)
 
     @staticmethod
     def question(parent, title, text, *args, **kwargs):
-        return _QMessageBox.question(parent, translate(title), translate(text), *args, **kwargs)
+        return QMessageBox._show(_QMessageBox.Icon.Question, parent, title, text, *args, **kwargs)
 
 
 # ============================================================
@@ -376,24 +497,43 @@ class HUDPanel(QFrame):
 # ============================================================
 
 class EmbeddedTerminal(QPlainTextEdit):
-    """Read-only terminal-style output panel embedded in the Control Station."""
+    """Bounded terminal output with live language switching for readable messages."""
 
     def __init__(self, parent=None, max_blocks=3000):
         super().__init__(parent)
+        self._max_blocks = max_blocks
+        self._raw_lines = deque(maxlen=max_blocks)
+        self._pending_text = ""
         self.setReadOnly(True)
         self.setMaximumBlockCount(max_blocks)
         self.setObjectName("EmbeddedTerminal")
-        self.setPlaceholderText(translate("Process output will appear here..."))
+        self._placeholder_source = "Process output will appear here..."
+        self.setPlaceholderText(translate(self._placeholder_source))
         self.setStyleSheet(
             "QPlainTextEdit { background:#05080C; color:#B9D4DF; "
             "border:1px solid #20303D; font-family:monospace; font-size:11px; }"
         )
+        register_widget(self)
 
     def append_output(self, text):
-        if text:
+        if not text:
+            return
+        combined = self._pending_text + str(text)
+        lines = combined.splitlines(keepends=True)
+        self._pending_text = ""
+        if lines and not lines[-1].endswith(("\\n", "\\r")):
+            self._pending_text = lines.pop()
+        for line in lines:
+            self._raw_lines.append(line)
             self.moveCursor(QTextCursor.MoveOperation.End)
-            self.insertPlainText(str(text))
-            self.moveCursor(QTextCursor.MoveOperation.End)
+            self.insertPlainText(translate(line))
+        self.moveCursor(QTextCursor.MoveOperation.End)
+
+    def retranslate(self):
+        self.setPlaceholderText(translate(self._placeholder_source))
+        raw = "".join(self._raw_lines) + self._pending_text
+        self.setPlainText(translate(raw))
+        self.moveCursor(QTextCursor.MoveOperation.End)
 
 
 def start_embedded_command(parent, command, working_directory, terminal, title):
