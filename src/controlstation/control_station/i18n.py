@@ -1,6 +1,7 @@
 """Lightweight runtime language support for the Control Station."""
 
 import weakref
+import re
 from PySide6.QtCore import QSettings
 
 _LANGUAGE = "zh"
@@ -296,6 +297,156 @@ ZH.update({
 "Use RESTART REAL ROBOT + VERIFY, then READ RUNTIME KP/KD.":"请使用“重启真实机器人并验证”，然后执行“读取运行时 KP/KD”。"
 });
 
+ZH.update({
+"USB OK —":"USB 正常 —","USB CONNECTION ERROR —":"USB 连接错误 —","PEAK ADAPTERS":"PEAK 适配器",
+"DETECTED":"已检测到","CAN LINK UP":"CAN 已连接","NOT CONNECTED":"未连接",
+"USB DETECTED — CAN NOT CONFIGURED":"已检测到 USB — CAN 尚未配置",
+"CLASSIC CAN":"标准 CAN","LOWER_UP":"物理链路已启用","BITRATE":"波特率",
+"STATE":"状态","TX ERR":"发送错误","RX ERR":"接收错误","KIND":"类型","UP":"已启用",
+"UNKNOWN":"未知","USB CHECK FAILED":"USB 检查失败","WAITING FOR CONNECTION":"等待连接",
+"USB DETECTION ERROR":"USB 检测错误","USB HARDWARE CHECK":"USB 硬件检查",
+"ROS2: STANDBY":"ROS 2：待机","CAN0: MONITORED IN DEVICE PAGE":"CAN0：在设备页面监控",
+"CAN1: MONITORED IN DEVICE PAGE":"CAN1：在设备页面监控",
+"LEFT ARM: STANDBY":"左臂：待机","RIGHT ARM: STANDBY":"右臂：待机",
+"SIMULATION ENVIRONMENT":"仿真环境","REAL ROBOT ENVIRONMENT":"真实机器人环境",
+"Launch the bimanual MoveIt 2 simulation without connecting to real motors.":"启动双臂 MoveIt 2 仿真，不连接真实电机。",
+"Launch bimanual MoveIt 2 with the CAN 2.0 hardware interface.":"通过 CAN 2.0 硬件接口启动双臂 MoveIt 2。",
+"Launch the left-arm MoveIt Servo interface using left_servo.launch.py.":"使用 left_servo.launch.py 启动左臂 MoveIt Servo 接口。",
+"CSV SERVO PLAYER":"CSV 伺服轨迹执行器",
+"Run openarmx_csv_servo_player.py in preview mode or send its trajectory to the real robot.":"以预览模式运行 openarmx_csv_servo_player.py，或将轨迹发送到真实机器人。",
+"SELECT PYTHON FILE":"选择 Python 文件","RUN SELECTED FILE":"运行所选文件",
+"EXECUTE ON ROBOT":"在机器人上执行","BACK HOME — LEFT ARM":"左臂返回原点",
+"STOP SIMULATION":"停止仿真","STOP REAL ROBOT":"停止真实机器人","STOP LEFT SERVO":"停止左臂伺服",
+"START SIMULATION":"启动仿真","START REAL ROBOT":"启动真实机器人","START LEFT SERVO":"启动左臂伺服",
+"STATUS: STANDBY":"状态：待机","BACK HOME: STANDBY":"返回原点：待机",
+"PROCESS TERMINALS  /  LIVE OUTPUT":"进程终端  /  实时输出","REAL ROBOT":"真实机器人",
+"SIMULATION":"仿真","LEFT SERVO":"左臂伺服","CONTROL / CSV PLAYER":"控制 / CSV 执行器",
+"Joint limit margin":"关节限位裕量","Limit replan attempts":"限位重新规划次数",
+"Position tolerance":"位置容差","Orientation tolerance":"姿态容差","Servo rate":"伺服频率",
+"Servo linear gain":"伺服线性增益","Servo angular gain":"伺服角度增益",
+"Maximum linear speed":"最大线速度","Maximum angular speed":"最大角速度",
+"Cartesian max step":"笛卡尔最大步长","Cartesian min fraction":"笛卡尔最小比例",
+"Maximum CSV jump":"CSV 最大跳跃距离","Maximum correction time":"最大修正时间",
+"Maximum linear acceleration":"最大线加速度","Maximum angular acceleration":"最大角加速度",
+"Servo log period":"伺服日志周期","Command TF cache period":"命令 TF 缓存周期",
+"Maximum feedback age":"最大反馈时长","JOINT":"关节","PHYSICAL LOWER":"物理下限",
+"PHYSICAL UPPER":"物理上限","Save":"保存","Cancel":"取消","OK":"确定","Close":"关闭",
+"Apply":"应用","Yes":"是","No":"否","Discard":"放弃","Restore Defaults":"恢复默认值",
+"Confirm Player Configuration Changes":"确认轨迹执行器配置更改",
+"You are about to save these Player settings to the JSON configuration file.":"即将把这些轨迹执行器设置保存到 JSON 配置文件。",
+"Incorrect values can change robot motion, speed, tolerance, or joint-limit behavior on the next launch.":"错误的数值可能在下次启动时改变机器人运动、速度、容差或关节限位行为。",
+"Have you checked every value and do you want to save these changes?":"您是否已检查所有数值，并确认保存这些更改？",
+"Select Python Program":"选择 Python 程序","Python files (*.py)":"Python 文件 (*.py)",
+"All files (*)":"所有文件 (*)","Process output will appear here...":"进程输出将显示在此处。",
+"ROS 2: STANDBY":"ROS 2：待机"
+});
+
+EN.update({
+"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection setup error:",
+"USB 연결 오류:":"USB connection error:","CAN 통신 오류:":"CAN communication error:",
+"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
+"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
+"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after reconnecting the USB adapters.",
+"개만 감지되었습니다.":" detected.","PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
+"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed.",
+"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
+"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait.",
+"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
+"자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection..."
+});
+
+ZH.update({
+"REAL ROBOT START":"启动真实机器人","PYTHON PROGRAM EXECUTION":"Python 程序执行",
+"CSV Servo Player Is Running":"CSV 伺服执行器正在运行",
+"Stop the CSV Servo Player before sending the arm home.":"发送机械臂返回原点命令前，请先停止 CSV 伺服执行器。",
+"RETURN LEFT ARM TO HOME":"使左臂返回原点",
+"This command will move the REAL LEFT ARM using backhome.py.":"此命令将通过 backhome.py 移动真实左臂。",
+"Command: python3 backhome.py --arm left --duration 5":"命令：python3 backhome.py --arm left --duration 5",
+"Make sure the robot workspace is clear and it is safe to move.":"请确认机器人工作区域畅通，并确保移动安全。",
+"Continue?":"是否继续？","Select Python Program":"选择 Python 程序",
+"Invalid Python Program":"Python 程序无效","Please select an existing .py file.":"请选择一个已存在的 .py 文件。",
+"The selected file must have a .py extension.":"所选文件必须使用 .py 扩展名。",
+"Python Program Not Found":"未找到 Python 程序","Cannot find selected Python program:":"找不到所选 Python 程序：",
+"Cannot Verify CSV Player":"无法验证 CSV 执行器","Cannot read selected player source:":"无法读取所选执行器源文件：",
+"CSV Player Requires STOP & HOLD Update":"CSV 执行器需要更新 STOP & HOLD 功能",
+"Real execution of the original CSV Servo Player is blocked ":"原始 CSV 伺服执行器的真实执行已被阻止，",
+"because its source does not contain the expected controlled ":"因为其源文件不包含预期的受控",
+"trajectory-cancellation and SIGINT handling.":"轨迹取消和 SIGINT 处理逻辑。",
+"The selected Python program will be executed.":"即将执行所选 Python 程序。",
+"If this program commands the real robot, the robot may move.":"如果此程序控制真实机器人，机器人可能会移动。",
+"STOP & HOLD sends SIGINT to the managed process group.":"STOP & HOLD 会向受管理的进程组发送 SIGINT。",
+"A selected custom script must implement its own safe ":"所选自定义脚本必须自行实现安全的",
+"SIGINT / trajectory-cancellation handling; the Control ":"SIGINT / 轨迹取消处理；控制站",
+"Station cannot guarantee that an arbitrary script will ":"无法保证任意脚本都能安全地",
+"stop the robot safely.":"停止机器人。",
+"Confirm the robot workspace is clear. Continue?":"请确认机器人工作区域畅通。是否继续？",
+"This will start MoveIt 2 with the real robot CAN hardware interface.":"此操作将通过真实机器人 CAN 硬件接口启动 MoveIt 2。",
+"Make sure the robot area is clear and both CAN interfaces are correctly connected.":"请确认机器人区域畅通，且两个 CAN 接口均已正确连接。",
+"Do you want to continue?":"是否继续？",
+"Confirm Player Configuration Changes":"确认轨迹执行器配置更改",
+"You are about to save these Player settings to the JSON configuration file.":"即将把这些轨迹执行器设置保存到 JSON 配置文件。",
+"Incorrect values can change robot motion, speed, tolerance, or joint-limit ":"错误的数值可能改变机器人运动、速度、容差或关节限位",
+"behavior on the next launch.":"行为。",
+"Have you checked every value and do you want to save these changes?":"您是否已检查所有数值，并确认保存这些更改？",
+"Select Python Program":"选择 Python 程序","Python files (*.py);;All files (*)":"Python 文件 (*.py);;所有文件 (*)",
+"SHUT DOWN OPENARMX CONTROL STATION":"关闭 OPENARMX 控制站",
+"Closing the Control Station will stop all jobs launched by this application, ":"关闭控制站将停止此应用程序启动的所有任务，",
+"including their ROS 2 process groups and embedded terminal sessions.":"包括其 ROS 2 进程组和嵌入式终端会话。",
+"Active jobs:":"正在运行的任务：","Continue with complete shutdown?":"是否继续完全关闭？",
+"SHUTDOWN INCOMPLETE":"关闭未完成",
+"Some ROS 2/RViz processes could not be confirmed stopped. The Control Station will remain open.":"无法确认部分 ROS 2/RViz 进程已停止。控制站将保持打开。",
+"A shutdown step failed. The Control Station will remain open so you can inspect the issue.":"关闭步骤失败。控制站将保持打开，以便检查问题。",
+"All ROS/RViz services are stopped. Control Station is closing.":"所有 ROS/RViz 服务均已停止。控制站正在关闭。",
+"FINAL CHECK: PASS — no ROS 2 or RViz processes remain.":"最终检查：通过 — 没有剩余 ROS 2 或 RViz 进程。",
+"Exit code:":"退出代码：","No such device":"设备不存在","Cannot find device":"找不到设备",
+"Operation not permitted":"操作不允许","Permission denied":"权限被拒绝",
+"command not found":"找不到命令","No such file or directory":"文件或目录不存在",
+"Connection timed out":"连接超时","Input/output error":"输入/输出错误"
+});
+
+ZH.update({
+"lsusb command not found (install usbutils)":"找不到 lsusb 命令（请安装 usbutils）",
+"ip command not found":"找不到 ip 命令",
+"interface not found":"接口不存在","empty ip link JSON response":"ip link JSON 响应为空",
+"cannot inspect CAN interface:":"无法检查 CAN 接口：",
+"USB detection error":"USB 检测错误","CAN connection setup error":"CAN 连接配置错误",
+"CAN not ready":"CAN 尚未就绪","USB CONNECTION ERROR":"USB 连接错误",
+"USB OK":"USB 正常","RECONNECTING...":"正在重新连接...",
+"CHECKING USB ADAPTERS AND CAN INTERFACES...":"正在检查 USB 适配器和 CAN 接口...",
+"CONNECTED — BOTH PEAK ADAPTERS AND CAN0/CAN1 READY":"已连接 — 两个 PEAK 适配器及 CAN0/CAN1 均已就绪",
+"STATUS: OPENING TERMINAL...":"状态：正在打开终端...",
+"STATUS: EXITED":"状态：已退出","STATUS: PROCESS LAUNCH ERROR":"状态：进程启动错误",
+"STATUS: VERIFYING PROCESS GROUP EXIT...":"状态：正在验证进程组退出...",
+"STATUS: CHECKING REMAINING ROS PROCESSES...":"状态：正在检查剩余 ROS 进程...",
+"STATUS: STOPPED — PROCESS GROUP CLEANED":"状态：已停止 — 进程组已清理",
+"STATUS: STOP REQUEST PENDING — VERIFY ROBOT":"状态：停止请求待处理 — 请确认机器人状态",
+"STATUS: GRACEFUL SHUTDOWN REQUESTED":"状态：已请求正常关闭",
+"STATUS: PROCESS ID NOT AVAILABLE — RETRY STOP":"状态：无法获取进程 ID — 请重试停止",
+"STATUS: STOP & HOLD — WAITING FOR MOVEIT / SERVO":"状态：停止并保持 — 正在等待 MoveIt / Servo",
+"STATUS: PROGRAM NOT FOUND":"状态：程序不存在",
+"STATUS: DIRECTORY NOT FOUND":"状态：目录不存在",
+"STATUS: INVALID LAUNCH CONFIGURATION":"状态：启动配置无效",
+"STATUS: SCRIPT NOT FOUND":"状态：启动脚本不存在",
+"STATUS: HARDWARE BUILD FAILED — CHECK LOG":"状态：硬件编译失败 — 请检查日志",
+"STATUS: BUILD SUCCESS — RESTART REAL ROBOT TO LOAD COMPILED DEFAULTS":"状态：编译成功 — 请重启真实机器人以加载编译后的默认值",
+"STATUS: COLCON BUILD RUNNING — SEE INTEGRATED BUILD TERMINAL":"状态：Colcon 正在编译 — 请查看集成编译终端",
+"STATUS: REAL ROBOT RESTARTING — RUNTIME VERIFY SCHEDULED":"状态：真实机器人正在重启 — 已安排运行时验证",
+"STATUS: HARDWARE SOURCE OPENED — EDIT KP/KD DEFAULT ARRAYS, SAVE, THEN BUILD":"状态：已打开硬件源文件 — 编辑 KP/KD 默认数组，保存后编译",
+"STATUS: RUNTIME KP/KD READBACK SUCCESSFUL — ROS PARAMETER STORE":"状态：运行时 KP/KD 读取成功 — ROS 参数存储",
+"STATUS: RUNTIME READ FAILED — CHECK REAL ROBOT / ROS DOMAIN":"状态：运行时读取失败 — 请检查真实机器人 / ROS 域",
+"STATUS: APPLIED + VERIFIED — 28 ROS PARAMETERS READ BACK (MIT MODE REQUIRED)":"状态：已应用并验证 — 已回读 28 个 ROS 参数（需要 MIT 模式）",
+"STATUS: APPLY / VERIFICATION FAILED":"状态：应用 / 验证失败",
+"STATUS: CONFIGURATION BACKED UP":"状态：配置已备份",
+"STATUS: BACKUP LOADED INTO EDITOR":"状态：备份已载入编辑器",
+"STATUS: HARDWARE BUILD FAILED / CANCELLED":"状态：硬件编译失败 / 已取消",
+"STATUS: BUILD TERMINAL ERROR —":"状态：编译终端错误 —",
+"STATUS: CSV PLAYER IS NOT RUNNING":"状态：CSV 执行器未运行",
+"STATUS: UPDATE CSV PLAYER FOR SAFE STOP":"状态：请更新 CSV 执行器以支持安全停止",
+"STATUS: NOT RUNNING":"状态：未运行",
+"STATUS: BACK HOME: STANDBY":"状态：返回原点待机",
+"STATUS: BACK HOME":"状态：返回原点"
+});
+
 def get_language():
     value = _SETTINGS.value("language", "zh", type=str)
     return value if value in ("zh", "en") else "zh"
@@ -370,6 +521,24 @@ def translate(source):
             ("USB 장치 검사 중입니다. 잠시 기다려 주십시오.", "Checking USB devices. Please wait."),
         )
         for source, target in replacements:
+            value = value.replace(source, target)
+    if _LANGUAGE == "zh":
+        value = re.sub(r'Device "(can[0-9]+)" does not exist[.]', r'设备 "\1" 不存在。', value)
+        value = re.sub(r"\bUP=", "已启用=", value)
+        for source, target in (
+            ("PEAK ADAPTERS", "PEAK 适配器"),
+            ("DETECTED", "已检测到"),
+            ("CLASSIC CAN", "标准 CAN"),
+            ("LOWER_UP", "物理链路已启用"),
+            ("BITRATE", "波特率"),
+            ("STATE", "状态"),
+            ("TX ERR", "发送错误"),
+            ("RX ERR", "接收错误"),
+            ("KIND", "类型"),
+            ("UNKNOWN", "未知"),
+            ("NOT CONNECTED", "未连接"),
+            ("CAN LINK UP", "CAN 已连接"),
+        ):
             value = value.replace(source, target)
     return value
 
