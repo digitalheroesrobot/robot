@@ -33,9 +33,9 @@ class OpenArmXCSVCircle(Node):
     def __init__(self):
         super().__init__('openarmx_csv_group_painting')
 
-        # CSV의 pose를 TCP(openarmx_left_hand_tcp)의 목표 pose로 직접 사용.
-        # 전제: CSV의 좌표계가 base_frame(world)이고 CSV 기준점이
-        # 실제 openarmx_left_hand_tcp와 일치해야 함.
+        # Use the CSV pose directly as the target pose of the TCP (openarmx_left_hand_tcp).
+        # Assumption: the CSV coordinate system is base_frame (world), and the CSV reference point
+        # matches the actual openarmx_left_hand_tcp.
         self.base_frame = 'world'
         self.tcp_link = 'openarmx_left_hand_tcp'
         self.group_name = 'left_arm'
@@ -263,7 +263,7 @@ class OpenArmXCSVCircle(Node):
                 pose.orientation.z = q[2]
                 pose.orientation.w = q[3]
 
-                # 오프셋 변환 없이 CSV pose를 TCP pose로 그대로 저장.
+                # Store the CSV pose directly as the TCP pose without an offset transform.
                 groups[group_id].append(pose)
                 metadata.append({
                     'row': row_number,
@@ -750,7 +750,7 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f'Target link: {self.tcp_link}')
         self.get_logger().info('==========================================')
 
-        # 초기 위치 역시 TCP 링크 기준으로 저장.
+        # Store the initial position relative to the TCP link as well.
         self.get_logger().info('Waiting for initial stable TCP pose...')
         initial_pose = self.get_current_tcp_pose()
         if initial_pose is None:
@@ -765,7 +765,7 @@ class OpenArmXCSVCircle(Node):
 
         self.print_csv_summary(csv_groups)
 
-        # 좌표 변환 없음: CSV pose 자체가 TCP 목표 pose.
+        # No coordinate transformation: the CSV pose itself is the TCP target pose.
         tcp_groups = csv_groups
         self.get_logger().info(
             'CSV waypoints will be sent directly as TCP target poses; '

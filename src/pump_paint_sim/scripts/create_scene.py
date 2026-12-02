@@ -17,11 +17,11 @@ from geometry_msgs.msg import Pose, Point
 from scipy.spatial.transform import Rotation
 
 
-# 현재 create_scene.py가 있는 디렉터리
+# Directory containing the current create_scene.py file
 SCRIPT_DIR = Path(__file__).resolve().parent
 MESH_DIR = SCRIPT_DIR.parent / "meshes"
 
-# 현재 코드에서 사용하던 좌표계
+# Coordinate system used by the current code
 PLANNING_FRAME = "openarmx_body_link0"
 
 
@@ -110,7 +110,7 @@ class SceneApplier(Node):
         scene.robot_state.is_diff = True
 
         # -------------------------
-        # J형 쇠갈고리
+        # J-shaped metal hook
         # -------------------------
 
         hook = CollisionObject()
@@ -134,7 +134,7 @@ class SceneApplier(Node):
         hook.operation = CollisionObject.ADD
 
         # -------------------------
-        # 펌프
+        # Pump
         # -------------------------
 
         pump = CollisionObject()

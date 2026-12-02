@@ -6,29 +6,29 @@ from pathlib import Path
 
 
 # ============================================================
-# 사용자 설정
+# User settings
 # ============================================================
 
-# 제품의 로봇 기준 위치 (m)
+# Product position relative to the robot (m)
 PRODUCT_POSITION = (0.250201285, 0.164090295, 0.235285316)
 
-# 제품의 로봇 기준 자세 (radian)
-# 순서: roll, pitch, yaw
+# Product orientation relative to the robot (radian)
+# Order: roll, pitch, yaw
 PRODUCT_RPY = (0.681377, -0.309098, 1.007404)
 
-# 입력 CSV의 위치 단위
+# Position unit in the input CSV
 # mm -> m : 0.001
 CSV_POSITION_SCALE = 0.001
 
 
 # ============================================================
-# Quaternion 계산 함수
-# Quaternion 순서: (qx, qy, qz, qw)
+# Quaternion calculation functions
+# Quaternion order: (qx, qy, qz, qw)
 # ============================================================
 
 def quaternion_from_rpy(roll, pitch, yaw):
     """
-    RPY (radian)를 quaternion으로 변환
+    Convert RPY angles (radians) to a quaternion
     """
     cr = math.cos(roll / 2.0)
     sr = math.sin(roll / 2.0)
@@ -49,7 +49,7 @@ def quaternion_from_rpy(roll, pitch, yaw):
 
 def quaternion_multiply(q1, q2):
     """
-    Quaternion 곱셈: q1 * q2
+    Quaternion multiplication: q1 * q2
     """
     x1, y1, z1, w1 = q1
     x2, y2, z2, w2 = q2
@@ -64,19 +64,19 @@ def quaternion_multiply(q1, q2):
 
 def normalize_quaternion(q):
     """
-    Quaternion 정규화
+    Normalize the quaternion
     """
     norm = math.sqrt(sum(v*v for v in q))
 
     if norm < 1e-12:
-        raise ValueError("Quaternion의 크기가 0에 가깝습니다.")
+        raise ValueError("The quaternion magnitude is close to zero.")
 
     return tuple(v / norm for v in q)
 
 
 def rotate_vector(q, vector):
     """
-    Quaternion으로 3차원 벡터 회전
+    Rotate a 3D vector using a quaternion
     """
     qx, qy, qz, qw = q
     vx, vy, vz = vector
@@ -94,7 +94,7 @@ def rotate_vector(q, vector):
 
 
 # ============================================================
-# 제품 자세 설정
+# Product orientation settings
 # ============================================================
 
 def get_product_quaternion():
@@ -110,15 +110,15 @@ Q_BODY_PRODUCT = get_product_quaternion()
 
 
 # ============================================================
-# CSV 좌표 변환
+# CSV coordinate transformation
 # ============================================================
 
 def transform_position(x, y, z):
     """
-    CSV 위치를 제품 좌표계에서 로봇 좌표계로 변환
+    Transform CSV positions from the product frame to the robot frame
 
-    입력: CSV 위치 (mm)
-    출력: 로봇 위치 (m)
+    Input: CSV position (mm)
+    Output: Robot position (m)
     """
 
     # mm -> m
@@ -128,10 +128,10 @@ def transform_position(x, y, z):
         float(z) * CSV_POSITION_SCALE
     )
 
-    # 제품 자세에 따른 회전
+    # Rotation according to the product orientation
     rotated = rotate_vector(Q_BODY_PRODUCT, p_product)
 
-    # 제품의 로봇 기준 위치를 더함
+    # Add the product position relative to the robot
     return (
         rotated[0] + PRODUCT_POSITION[0],
         rotated[1] + PRODUCT_POSITION[1],
@@ -141,7 +141,7 @@ def transform_position(x, y, z):
 
 def transform_orientation(qx, qy, qz, qw):
     """
-    CSV Quaternion을 로봇 좌표계 Quaternion으로 변환
+    Transform the CSV quaternion into the robot-frame quaternion
     """
 
     q_product_tool = normalize_quaternion((
@@ -161,7 +161,7 @@ def transform_orientation(qx, qy, qz, qw):
 
 
 # ============================================================
-# CSV 파일 변환 및 저장
+# Transform and save the CSV file
 # ============================================================
 
 def convert_csv(input_file, output_file):
@@ -176,7 +176,7 @@ def convert_csv(input_file, output_file):
 
     with open(input_file, "r", newline="", encoding="utf-8-sig") as infile:
 
-        # CSV 구분자 자동 확인
+        # Automatically detect the CSV delimiter
         sample = infile.read(4096)
         infile.seek(0)
 
@@ -191,7 +191,7 @@ def convert_csv(input_file, output_file):
         reader = csv.DictReader(infile, dialect=dialect)
 
         if reader.fieldnames is None:
-            raise ValueError("CSV 파일에 헤더가 없습니다.")
+            raise ValueError("The CSV file has no header.")
 
         missing = [
             col for col in required_columns
@@ -200,10 +200,10 @@ def convert_csv(input_file, output_file):
 
         if missing:
             raise ValueError(
-                f"CSV에 필요한 열이 없습니다: {missing}"
+                f"Required CSV columns are missing: {missing}"
             )
 
-        # 원래 열 순서와 열 이름 유지
+        # Preserve the original column order and names
         fieldnames = reader.fieldnames
 
         with open(
@@ -223,14 +223,14 @@ def convert_csv(input_file, output_file):
             for line_number, row in enumerate(reader, start=2):
 
                 try:
-                    # 위치 변환
+                    # Transform position
                     x, y, z = transform_position(
                         row["x"],
                         row["y"],
                         row["z"]
                     )
 
-                    # 자세 변환
+                    # Transform orientation
                     qx, qy, qz, qw = transform_orientation(
                         row["qx"],
                         row["qy"],
@@ -238,7 +238,7 @@ def convert_csv(input_file, output_file):
                         row["qw"]
                     )
 
-                    # 변환 결과 반영
+                    # Apply the transformation result
                     row["x"] = f"{x:.9f}"
                     row["y"] = f"{y:.9f}"
                     row["z"] = f"{z:.9f}"
@@ -248,43 +248,43 @@ def convert_csv(input_file, output_file):
                     row["qz"] = f"{qz:.9f}"
                     row["qw"] = f"{qw:.9f}"
 
-                    # t, group_id 등 나머지 열은 그대로 유지
+                    # Preserve remaining columns such as t and group_id
                     writer.writerow(row)
 
                     converted_count += 1
 
                 except (ValueError, TypeError, KeyError) as error:
                     raise ValueError(
-                        f"{line_number}번째 행 변환 오류: {error}"
+                        f"Error transforming row {line_number}: {error}"
                     ) from error
 
     print("===================================")
-    print("CSV 좌표 변환 완료")
-    print(f"입력 파일 : {input_file}")
-    print(f"출력 파일 : {output_file}")
-    print(f"변환 행 수: {converted_count}")
+    print("CSV coordinate transformation completed")
+    print(f"Input file : {input_file}")
+    print(f"Output file : {output_file}")
+    print(f"Transformed row count: {converted_count}")
     print("===================================")
 
 
 # ============================================================
-# 프로그램 실행
+# Run the program
 # ============================================================
 
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(
-        description="제품 좌표계 CSV를 로봇 좌표계 CSV로 변환"
+        description="Transform a product-frame CSV into a robot-frame CSV"
     )
 
     parser.add_argument(
         "input",
-        help="입력 CSV 파일 경로"
+        help="Path to the input CSV file"
     )
 
     parser.add_argument(
         "-o", "--output",
         default=None,
-        help="출력 CSV 파일 경로"
+        help="Path to the output CSV file"
     )
 
     args = parser.parse_args()

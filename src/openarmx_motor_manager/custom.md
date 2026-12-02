@@ -87,16 +87,16 @@ And observed:
 ![alt text](image-1.png)
 
 
-항목	Motor 1 설정
-모델	RS04
-토크 입력 범위	-120 ~ +120 Nm
-위치 범위	-12.57 ~ +12.57 rad
-속도 범위	-15 ~ +15 rad/s
-Kp 범위	0 ~ 5000
-Kd 범위	0 ~ 100
-방향 계수	-1.0
+Item	Motor 1 settings
+Model	RS04
+Torque input range	-120 ~ +120 Nm
+Position range	-12.57 ~ +12.57 rad
+Velocity range	-15 ~ +15 rad/s
+Kp range	0 ~ 5000
+Kd range	0 ~ 100
+Direction coefficient	-1.0
 
-특히 실제 위치가 목표에서 멀어질수록 토크 피드백이 커진다.
-Motor Manager의 방향 변환 로직 자체는 명확하게 구현되어 있습니다.
+In particular, the torque feedback increases as the actual position moves farther from the target.
+The Motor Manager direction-conversion logic is clearly implemented.
 
 openarmx-arm-driver version 1.3.3.

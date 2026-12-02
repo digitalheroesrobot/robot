@@ -55,8 +55,8 @@ class OpenArmXCSVCircle(Node):
 
         # Virtual Spray Tip -> Robot Hand offset
         #
-        # CSV 좌표는 Virtual Spray Tip 기준 좌표이며,
-        # MoveIt에 전달하는 좌표는 실제 Hand 기준 좌표입니다.
+        # CSV coordinates are based on the Virtual Spray Tip,
+        # while the coordinates passed to MoveIt are based on the actual Hand.
         #
         # P_hand = P_tip - R(q) * tool_offset
 
@@ -76,7 +76,7 @@ class OpenArmXCSVCircle(Node):
             default_csv
         )
 
-        # 같은 group 내부의 연속 waypoint 간 최대 거리
+        # Maximum distance between consecutive waypoints within the same group
         # 50 mm
         self.max_csv_jump = 0.50
 

@@ -80,13 +80,13 @@ class OpenArmNode:
         self.actual = {}
         self.velocity = {}
 
-        # Controller에서 받은 보간 위치
+        # Interpolated position received from the controller
         self.arm_commands = {}
 
-        # 마지막으로 전송한 목표 위치
+        # Last transmitted target position
         self.command_targets = {}
 
-        # 마지막으로 전송한 그리퍼 목표 위치
+        # Last transmitted gripper target position
         self.gripper_commands = {}
 
         self.last_feedback_time = None
@@ -141,32 +141,32 @@ class OpenArmNode:
         #     "/right_gripper_controller/gripper_cmd"
         # )
 
-        # ARM action 상태
+        # ARM action state
         self.arm_busy = {
             "left": False,
             "right": False
         }
 
-        # 현재 활성 Action handle
+        # Currently active action handle
         self.active_arm_handles = {
             "left": None,
             "right": None
         }
 
-        # Goal 전송 요청이 아직 응답되지 않았는지 여부
+        # Whether a goal transmission request has not received a response
         self.arm_request_in_flight = {
             "left": False,
             "right": False
         }
 
-        # 전송 대기 중인 최신 Goal
-        # 빠르게 여러 번 SET하면 가장 마지막 요청으로 갱신
+        # Latest goal waiting to be transmitted
+        # Multiple rapid SET requests update the latest request
         self.pending_arm_goals = {
             "left": None,
             "right": None
         }
 
-        # 오래된 Action callback 구분용
+        # Used to distinguish stale action callbacks
         self.arm_generation = {
             "left": 0,
             "right": 0
@@ -252,10 +252,10 @@ class OpenArmNode:
             self.arm_generation[side] += 1
             generation = self.arm_generation[side]
 
-            # 가장 최근 요청 목표를 보관
+            # Store the most recent requested target
             self.requested_arm_targets[side] = dict(targets)
 
-            # 전송 대기 Goal은 최신 요청으로 교체
+            # Replace the queued goal with the latest request
             self.pending_arm_goals[side] = (
                 list(joints),
                 dict(targets),
@@ -265,7 +265,7 @@ class OpenArmNode:
 
             self.arm_busy[side] = True
 
-        # 이미 Goal 요청이 전송 중이면 응답 후 최신 Goal 전송
+        # If a goal request is in progress, send the latest goal after it responds
         self._dispatch_pending_arm_goal(side)
 
 
@@ -309,7 +309,7 @@ class OpenArmNode:
                     )
                     self.arm_busy[side] = False
 
-            # 그 사이 새 명령이 들어왔으면 최신 요청 처리
+            # Process the latest request if a new command arrived meanwhile
             self._dispatch_pending_arm_goal(side)
             return
 
@@ -377,7 +377,7 @@ class OpenArmNode:
 
             else:
                 with self.lock:
-                    # 승인된 목표값은 세대 번호와 무관하게 기록
+                    # Record the accepted target regardless of generation number
                     self.arm_target_valid[side] = True
                     self.accepted_arm_targets[side] = dict(targets)
                     self.command_targets.update(targets)
@@ -405,8 +405,8 @@ class OpenArmNode:
             with self.lock:
                 self.arm_request_in_flight[side] = False
 
-                # 최신 요청이 실패했고 대기 Goal도 없다면
-                # 마지막 승인 목표로 요청값 복구
+                # If the latest request failed and no goal is queued
+                # Restore the requested value to the last accepted target
                 if (
                     self.arm_generation[side] == generation
                     and self.pending_arm_goals[side] is None
@@ -838,16 +838,16 @@ class Dashboard:
             else:
                 self.actual_vars[name].set("—")
 
-            # Command 표시
+            # Display the command
             if name in (LEFT_GRIPPER, RIGHT_GRIPPER):
 
-                # 마지막으로 전송한 그리퍼 목표값
+                # Last transmitted gripper target value
                 command = gripper_commands.get(name, actual.get(name))
 
             else:
 
-                # 마지막으로 전송한 팔의 목표값
-                # 아직 명령하지 않은 경우 실제 위치를 표시
+                # Last transmitted arm target value
+                # Display the actual position when no command has been sent
                 command = arm_commands.get(
                     name,
                     actual.get(name)
@@ -944,7 +944,7 @@ class Dashboard:
     
     def send_targets(self, targets, actual, duration):
 
-        # 마지막으로 요청한 팔 목표값과 그리퍼 명령값 가져오기
+        # Retrieve the last requested arm target and gripper command
         with self.ros.lock:
 
             left_previous = dict(

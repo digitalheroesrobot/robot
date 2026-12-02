@@ -1,7 +1,7 @@
-# 왼팔 -> HOME
+# Left arm -> HOME
 python3 backhome.py --arm left --duration 5
 
-# 오른팔 -> HOME
+# Right arm -> HOME
 python3 backhome.py --arm right --duration 5
 
 # lift and circle (waypoints)

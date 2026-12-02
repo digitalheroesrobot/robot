@@ -27,7 +27,7 @@ def cylinder_between(p1, p2, radius=0.01):
     mesh.apply_translation((p1 + p2) / 2)
     return mesh
 
-# J형 갈고리 중심선
+# Centerline of the J-shaped hook
 points = [
     [0.00, 0.00, 0.30],
     [0.00, 0.00, 0.05]
@@ -35,12 +35,12 @@ points = [
 
 parts = []
 
-# 수직 쇠봉
+# Vertical metal rod
 parts.append(
     cylinder_between(points[0], points[1])
 )
 
-# 반원형 갈고리
+# Semicircular hook
 angles = np.linspace(np.pi, 2*np.pi, 24)
 
 arc = [
@@ -57,7 +57,7 @@ for i in range(len(arc)-1):
         cylinder_between(arc[i], arc[i+1])
     )
 
-# 갈고리 끝부분
+# Tip of the hook
 parts.append(
     cylinder_between(
         [0.10, 0.00, 0.05],
@@ -71,5 +71,5 @@ hook.export(
     "../meshes/j_hook.stl"
 )
 
-print("J형 갈고리 STL 생성 완료")
+print("J-shaped hook STL generated successfully")
 

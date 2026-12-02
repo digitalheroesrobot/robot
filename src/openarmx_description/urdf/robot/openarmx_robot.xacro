@@ -178,7 +178,7 @@
 
     <!-- ============================================ -->
     <!-- SINGLE ARM ROBOT                             -->
-    <!-- 기존 단일 팔 구성 유지                      -->
+    <!-- Preserve the existing single-arm configuration -->
     <!-- ============================================ -->
 
     <xacro:if value="${not bimanual}">

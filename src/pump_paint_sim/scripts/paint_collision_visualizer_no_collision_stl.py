@@ -34,11 +34,11 @@ from moveit_msgs.srv import ApplyPlanningScene
 REFERENCE_FRAME = "openarmx_body_link0"
 
 # Product position in robot base frame (meters)
-# STL 위치에만 적용
+# Apply only to the STL position
 PRODUCT_POSITION = (0.283423436, 0.227139253, 0.185159724)
 
 # Product orientation (degrees)
-# STL 자세에만 적용
+# Apply only to the STL orientation
 # Product orientation (degrees)
 PRODUCT_RPY = (
     # 0.681377,
@@ -49,7 +49,7 @@ PRODUCT_RPY = (
     57.72
 )
 # CSV coordinates: mm -> m
-# 좌표계 회전/이동 변환이 아니라 단위 변환
+# Unit conversion only, not a frame rotation or translation
 CSV_POSITION_SCALE = 0.001
 
 # STL coordinates: mm -> m
@@ -177,12 +177,12 @@ def read_csv_points(csv_path):
 
             points.append({
 
-                # CSV 원본 좌표값 그대로 저장
+                # Store the original CSV coordinate values
                 "x": float(row["x"]),
                 "y": float(row["y"]),
                 "z": float(row["z"]),
 
-                # CSV 원본 quaternion
+                # Original CSV quaternion
                 "qx": float(row["qx"]),
                 "qy": float(row["qy"]),
                 "qz": float(row["qz"]),
@@ -576,7 +576,7 @@ class PaintVisualizer(Node):
 
         # ------------------------------------------
         # CSV GROUP PATHS
-        # CSV 좌표 변환 없음
+        # No CSV coordinate transformation
         # ------------------------------------------
 
         groups = {}
@@ -585,15 +585,15 @@ class PaintVisualizer(Node):
 
             group = item["group_id"]
 
-            # CSV 위치는 그대로 사용
-            # 단, mm -> m 단위 변환만 수행
+            # Use the CSV position as-is
+            # Convert units from mm to m only
             position = (
                 item["x"],
                 item["y"],
                 item["z"]
             )
 
-            # CSV quaternion 그대로 사용
+            # Use the CSV quaternion as-is
             orientation = normalize_quaternion((
                 item["qx"],
                 item["qy"],
@@ -693,8 +693,8 @@ class PaintVisualizer(Node):
                 arrow.pose.position.y = position[1]
                 arrow.pose.position.z = position[2]
 
-                # 화살표 표시 방향 보정
-                # CSV 원본 quaternion 자체는 변경하지 않음
+                # Adjust the displayed arrow direction
+                # Do not modify the original CSV quaternion
                 correction = (
                     0.0,
                     -math.sin(math.pi / 4.0),

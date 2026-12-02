@@ -79,7 +79,7 @@ class OpenArmXCSVCircle(Node):
             default_csv
         )
 
-        # 같은 group 내부의 waypoint 간 최대 거리
+        # Maximum distance between waypoints within the same group
         self.max_csv_jump = 0.5
 
         # ==================================================

@@ -44,24 +44,24 @@ The product frame is the STEP **CAD frame**. Its rotation pivot is always the ST
 The saved record includes the World XYZ definition, CAD-origin rotation pivot, CAD-origin world position, RPY, rotation matrix, homogeneous transform, configurable display-box dimensions, source/display units, and UTC timestamp. This is an operator-defined reference pose, not a depth-camera measurement. Camera and robot frames will be added after their mounting and calibration transforms are known; unknown frames are not drawn at invented positions.
 
 
-그리퍼 상태: 완전히 닫힌 상태로 고정합니다.
+Gripper state: Keep it fixed in the fully closed state.
 
 
 
-가상 TCP: 닫힌 그리퍼 손가락의 끝부분을 분사구 위치로 간주합니다.
+Virtual TCP: Treat the tip of the closed gripper fingers as the spray-nozzle position.
 
 
 
-CSV 좌표: 각 행의 x, y, z는 가상 분사구 끝부분이 도달해야 하는 위치입니다.
+CSV coordinates: The x, y, and z values in each row are the positions that the virtual spray-tip end must reach.
 
 
 
-자세: CSV의 qx, qy, qz, qw를 가상 분사구의 방향으로 사용합니다.
+Orientation: Use the CSV qx, qy, qz, and qw values as the orientation of the virtual spray tip.
 
 
 
-궤도 계획: 같은 group_id 안에서는 Cartesian Path, 그룹 사이에서는 OMPL로 이동합니다.
+Trajectory planning: Use Cartesian Path within the same group_id and OMPL when moving between groups.
 
 
 
-검증: 우선 Fake Hardware와 RViz에서 계획 및 궤도를 확인합니다.
+Validation: First verify planning and trajectories with Fake Hardware and RViz.
