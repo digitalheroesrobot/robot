@@ -11,10 +11,6 @@ from collections import OrderedDict
 
 import rclpy
 import tf2_ros
-from rclpy.action import ActionClient
-from rclpy.node import Node
-from rclpy.signals import SignalHandlerOptions
-from rclpy.time import Time
 
 from geometry_msgs.msg import Pose
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
@@ -24,10 +20,14 @@ from moveit_msgs.msg import (
     OrientationConstraint,
     PositionConstraint,
     RobotState,
-    RobotTrajectory
+    RobotTrajectory,
 )
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from moveit_msgs.srv import GetCartesianPath
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 
