@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "active_profile": "default sprayer",
+  "profiles": [
+    {
+      "name": "default sprayer",
+      "manufacturer": "Unspecified",
+      "model": "Generic HVLP starting profile",
+      "technology": "HVLP air spray",
+      "pattern_type": "round_cone",
+      "profile_notes": "Generic starting values, not a certified sprayer specification or a verified specification for a particular Chinese product. Gun body length 220 mm and maximum body diameter 45 mm are provisional collision-envelope estimates; measure the actual purchased sprayer and replace both values before relying on collision results. Confirm all settings against the actual sprayer and coating.",
+      "standoff_mm": 50.0,
+      "spray_cone_angle_deg": 50.0,
+      "overlap_percent": 50.0,
+      "nozzle_orifice_mm": 1.4,
+      "nozzle_length_mm": 25.0,
+      "gun_body_length_mm": 220.0,
+      "gun_body_diameter_mm": 45.0,
+      "gun_collision_clearance_mm": 2.0,
+      "deposition_beta": 2.0,
+      "core_deposition_fraction": 0.9,
+      "overspray_tail_fraction": 0.1,
+      "overspray_tail_sigma_fraction": 0.35,
+      "tcp_to_nozzle_tip_mm": 0.0,
+      "atomizing_air_pressure_bar": 1.7,
+      "fluid_pressure_bar": 0.0,
+      "nozzle_length_is_estimate": true
+    }
+  ]
+}
