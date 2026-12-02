@@ -20,6 +20,7 @@ from ..common import (
     QHBoxLayout,
     QGridLayout,
     QFrame,
+    Qt,
     QLabel,
     QPushButton,
     QMessageBox,
@@ -46,7 +47,7 @@ class DeviceStatusWorker(QThread):
 
 class DevicePage(QWidget):
     PEAK_USB_ID = "0c72:0012"
-    REQUIRED_USB_COUNT = 2
+    REQUIRED_USB_COUNT = 1
     CAN_BITRATE = 1000000
 
     def __init__(self, log_callback=None):
@@ -81,34 +82,58 @@ class DevicePage(QWidget):
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
-        heading = QLabel("DEVICE CONNECTION")
-        heading.setObjectName("Section")
-        main.addWidget(heading)
+        # Operator-first connection diagram: one physical USB converter,
+        # with two independent CAN channels branching from the same device.
+        connection_panel = HUDPanel("CONNECTION STATUS")
+        visual_layout = QVBoxLayout()
+        visual_layout.setSpacing(12)
 
-        description = QLabel(
-            "DUAL PEAK PCAN-USB FD  /  CLASSIC CAN 1 Mbps  /  CAN0 RIGHT · CAN1 LEFT"
+        adapter_card = QFrame()
+        adapter_card.setStyleSheet(
+            "QFrame { background: #101a22; border: 1px solid #2d4654; border-radius: 8px; }"
         )
-        description.setObjectName("Dim")
-        main.addWidget(description)
+        adapter_row = QHBoxLayout(adapter_card)
+        adapter_row.setContentsMargins(18, 12, 18, 12)
+        adapter_row.setSpacing(16)
 
-        usb_panel = HUDPanel("USB HARDWARE CHECK")
-        usb_row = QHBoxLayout()
-        self.usb_summary = QLabel("WAITING FOR CONNECTION COMMAND")
-        self.usb_summary.setObjectName("Value")
-        usb_row.addWidget(self.usb_summary, 1)
-        usb_panel.add_layout(usb_row)
-        self.usb_detail = QLabel(
-            "Required: 2 × PEAK PCAN-USB FD (USB ID 0c72:0012)"
+        self.usb_icon = QLabel("USB")
+        self.usb_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.usb_icon.setFixedSize(62, 48)
+        self.usb_icon.setStyleSheet(
+            f"color: {COLORS['cyan']}; border: 2px solid {COLORS['cyan']}; "
+            "border-radius: 6px; font-size: 18px; font-weight: bold;"
         )
-        self.usb_detail.setObjectName("Dim")
-        usb_panel.add_widget(self.usb_detail)
-        main.addWidget(usb_panel)
+        adapter_row.addWidget(self.usb_icon)
+
+        adapter_identity = QVBoxLayout()
+        adapter_title = QLabel("DUAL-CAN FD ADAPTER")
+        adapter_title.setStyleSheet("font-size: 15px; font-weight: bold; color: #e6edf3;")
+        adapter_subtitle = QLabel("1 USB CONNECTION  →  2 CAN CHANNELS")
+        adapter_subtitle.setObjectName("Dim")
+        adapter_identity.addWidget(adapter_title)
+        adapter_identity.addWidget(adapter_subtitle)
+        adapter_row.addLayout(adapter_identity, 1)
+
+        self.usb_status = QLabel("CHECKING...")
+        self.usb_status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.usb_status.setStyleSheet(
+            f"color: {COLORS['dim']}; font-size: 17px; font-weight: bold;"
+        )
+        adapter_row.addWidget(self.usb_status)
+        visual_layout.addWidget(adapter_card)
+
+        branch = QLabel("┌───────────────────────┴───────────────────────┐")
+        branch.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        branch.setStyleSheet(f"color: {COLORS['cyan']}; font-size: 18px;")
+        visual_layout.addWidget(branch)
 
         can_grid = QGridLayout()
         can_grid.setSpacing(12)
         can_grid.addWidget(self.create_can_panel("can0", "RIGHT ARM"), 0, 0)
         can_grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 1)
-        main.addLayout(can_grid)
+        visual_layout.addLayout(can_grid)
+        connection_panel.add_layout(visual_layout)
+        main.add_widget(connection_panel)
 
         action_panel = HUDPanel("CONNECTION CONTROL")
         self.connect_button = QPushButton("RETRY CONNECTION")
@@ -120,10 +145,13 @@ class DevicePage(QWidget):
         self.connect_button.clicked.connect(self.retry_connection)
         action_panel.add_widget(self.connect_button)
 
-        self.connection_message = QLabel("CHECKING USB ADAPTERS AND CAN INTERFACES...")
-        self.connection_message.setObjectName("Dim")
+        self.connection_message = QLabel("CHECKING CONNECTION...")
+        self.connection_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.connection_message.setStyleSheet(
+            f"color: {COLORS['dim']}; font-size: 14px; font-weight: bold;"
+        )
         action_panel.add_widget(self.connection_message)
-        main.addWidget(action_panel)
+        main.add_widget(action_panel)
 
         # Launch the original motor dashboard as a separate application.
         self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
@@ -267,27 +295,30 @@ class DevicePage(QWidget):
         )
 
     def create_can_panel(self, interface, arm):
-        panel = HUDPanel(f"{interface.upper()}  /  {arm}")
+        panel = QFrame()
+        panel.setStyleSheet(
+            "QFrame { background: #101a22; border: 1px solid #2d4654; border-radius: 8px; }"
+        )
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+
+        title = QLabel(f"{interface.upper()}  ·  {arm}")
+        title.setStyleSheet("color: #dce7ee; font-size: 14px; font-weight: bold;")
+        layout.addWidget(title)
+
         row = QHBoxLayout()
         led = self.create_led(COLORS["dead"])
+        led.setFixedSize(22, 22)
         row.addWidget(led)
-
-        status = QLabel("NOT CONNECTED")
+        status = QLabel("CHECKING...")
         status.setStyleSheet(
-            f"color: {COLORS['dim']}; font-size: 16px; font-weight: bold;"
+            f"color: {COLORS['dim']}; font-size: 17px; font-weight: bold;"
         )
         row.addWidget(status, 1)
-        panel.add_layout(row)
+        layout.addLayout(row)
 
-        detail = QLabel("WAITING FOR CONNECTION")
-        detail.setObjectName("Dim")
-        panel.add_widget(detail)
-
-        self.can_widgets[interface] = {
-            "led": led,
-            "status": status,
-            "detail": detail,
-        }
+        self.can_widgets[interface] = {"led": led, "status": status}
         return panel
 
     @staticmethod
@@ -385,24 +416,26 @@ class DevicePage(QWidget):
                     "tx_errors": None, "rx_errors": None,
                     "error": f"cannot inspect CAN interface: {exc}"}
 
-    def set_can_display(self, interface, connected, detail, usb_present=False):
+    def set_can_display(self, interface, connected, detail=None, usb_present=False):
         widgets = self.can_widgets[interface]
         if connected:
-            color = COLORS["blue"]
-            status_text = f"{interface.upper()} CAN LINK UP"
-        elif usb_present:
             color = COLORS["green"]
-            status_text = "USB DETECTED — CAN NOT CONFIGURED"
+            status_text = f"{interface.upper()} CONNECTED"
+        elif detail == "CAN CONNECTION / RECOVERY IN PROGRESS":
+            color = COLORS["orange"]
+            status_text = "CONNECTING..."
+        elif usb_present:
+            color = COLORS["red"]
+            status_text = f"{interface.upper()} NOT CONNECTED"
         else:
             color = COLORS["dead"]
-            status_text = f"{interface.upper()} NOT CONNECTED"
+            status_text = "WAITING FOR USB"
 
         self.set_led(widgets["led"], color)
         widgets["status"].setText(status_text)
         widgets["status"].setStyleSheet(
-            f"color: {color}; font-size: 14px; font-weight: bold;"
+            f"color: {color}; font-size: 17px; font-weight: bold;"
         )
-        widgets["detail"].setText(detail)
 
     def refresh_status(self):
         """Schedule one background status check; never block or overlap the UI."""
@@ -437,9 +470,12 @@ class DevicePage(QWidget):
 
         if usb_count is None:
             error_text = str(usb_info)
-            self.usb_summary.setText("USB DETECTION ERROR")
-            self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
-            self.usb_detail.setText(error_text)
+            self.usb_status.setText("USB CHECK ERROR")
+            self.usb_status.setStyleSheet(f"color: {COLORS['red']}; font-size: 17px; font-weight: bold;")
+            self.usb_icon.setStyleSheet(
+                f"color: {COLORS['red']}; border: 2px solid {COLORS['red']}; "
+                "border-radius: 6px; font-size: 18px; font-weight: bold;"
+            )
             for interface in ("can0", "can1"):
                 self.set_can_display(interface, False, "USB CHECK FAILED")
             self.can_ready = False
@@ -452,17 +488,14 @@ class DevicePage(QWidget):
             self.auto_retry_blocked = False
             self.auto_retry_timer.stop()
             self.auto_retry_delay_ms = 3000
-        self.usb_summary.setText(
-            f"USB OK — {usb_count} / {self.REQUIRED_USB_COUNT} PEAK ADAPTERS"
-            if usb_present else
-            f"USB CONNECTION ERROR — {usb_count} / {self.REQUIRED_USB_COUNT} DETECTED"
+        self.usb_status.setText("USB CONNECTED" if usb_present else "USB NOT CONNECTED")
+        usb_color = COLORS["green"] if usb_present else COLORS["red"]
+        self.usb_status.setStyleSheet(
+            f"color: {usb_color}; font-size: 17px; font-weight: bold;"
         )
-        self.usb_summary.setStyleSheet(
-            f"color: {COLORS['green'] if usb_present else COLORS['red']};"
-        )
-        self.usb_detail.setText(
-            " | ".join(usb_info) if usb_info else
-            "Required: 2 × PEAK PCAN-USB FD (USB ID 0c72:0012)"
+        self.usb_icon.setStyleSheet(
+            f"color: {usb_color}; border: 2px solid {usb_color}; "
+            "border-radius: 6px; font-size: 18px; font-weight: bold;"
         )
 
         for interface in ("can0", "can1"):
@@ -489,9 +522,7 @@ class DevicePage(QWidget):
             self.auto_retry_timer.stop()
             self.auto_retry_blocked = False
             self.auto_retry_delay_ms = 3000
-            self.connection_message.setText(
-                "CONNECTED — BOTH PEAK ADAPTERS AND CAN0/CAN1 READY"
-            )
+            self.connection_message.setText("ALL CONNECTIONS READY")
             self.connection_message.setStyleSheet(
                 f"color: {COLORS['green']}; font-weight: bold;"
             )
@@ -499,8 +530,7 @@ class DevicePage(QWidget):
 
         if not usb_present:
             self._show_connection_error(
-                f"USB 연결 오류: PEAK 어댑터 2개가 필요하지만 {usb_count}개만 감지되었습니다. "
-                "USB 연결을 확인하면 자동으로 다시 연결합니다."
+                f"USB 연결 오류: USB-CAN FD 어댑터가 감지되지 않았습니다. 감지 수={usb_count}"
             )
             return
 
@@ -524,9 +554,17 @@ class DevicePage(QWidget):
             self._schedule_auto_retry()
 
     def _show_connection_error(self, message):
-        self.connection_message.setText(message)
+        if "USB 검사 오류" in message:
+            operator_text = "USB CHECK ERROR"
+        elif "USB 연결 오류" in message:
+            operator_text = "USB NOT CONNECTED"
+        elif "CAN" in message:
+            operator_text = "CAN CONNECTION PROBLEM"
+        else:
+            operator_text = "CHECK CONNECTION"
+        self.connection_message.setText(operator_text)
         self.connection_message.setStyleSheet(
-            f"color: {COLORS['red']}; font-weight: bold;"
+            f"color: {COLORS['red']}; font-size: 14px; font-weight: bold;"
         )
         if message != self.last_connection_error:
             self.write_terminal(message)
@@ -579,7 +617,7 @@ class DevicePage(QWidget):
             return
         if self.last_usb_count < self.REQUIRED_USB_COUNT:
             self._show_connection_error(
-                f"USB 연결 오류: PEAK 어댑터 2개가 필요하지만 {self.last_usb_count}개만 감지되었습니다. "
+                f"USB 연결 오류: USB-CAN FD 어댑터가 감지되지 않았습니다. 감지 수={self.last_usb_count} "
                 "USB를 다시 연결하면 자동으로 복구합니다."
             )
             return
