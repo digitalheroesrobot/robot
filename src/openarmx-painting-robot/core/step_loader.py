@@ -88,8 +88,15 @@ def _ocp_imports():
             TopAbs_VERTEX, TopAbs_REVERSED,
         )
         from OCP.TopExp import TopExp, TopExp_Explorer
-        # OCP 8 moved indexed TopoDS maps from OCP.TopTools to OCP.collections.
-        from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher
+        try:
+            from OCP.collections import (
+                IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher,
+            )
+        except ImportError:
+            from OCP.TopTools import (
+                TopTools_IndexedMapOfShape
+                as IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher,
+            )
         from OCP.TopoDS import TopoDS
         from OCP.TopLoc import TopLoc_Location
         from OCP.GeomAbs import (
