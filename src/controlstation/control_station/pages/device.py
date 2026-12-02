@@ -145,12 +145,6 @@ class DevicePage(QWidget):
         self.connect_button.clicked.connect(self.retry_connection)
         action_panel.add_widget(self.connect_button)
 
-        self.connection_message = QLabel("CHECKING CONNECTION...")
-        self.connection_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.connection_message.setStyleSheet(
-            f"color: {COLORS['dim']}; font-size: 14px; font-weight: bold;"
-        )
-        action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
 
         # Launch the original motor dashboard as a separate application.
@@ -537,10 +531,6 @@ class DevicePage(QWidget):
             self.auto_retry_timer.stop()
             self.auto_retry_blocked = False
             self.auto_retry_delay_ms = 3000
-            self.connection_message.setText("ALL CONNECTIONS READY")
-            self.connection_message.setStyleSheet(
-                f"color: {COLORS['green']}; font-weight: bold;"
-            )
             return
 
         if not usb_present:
@@ -569,18 +559,6 @@ class DevicePage(QWidget):
             self._schedule_auto_retry()
 
     def _show_connection_error(self, message):
-        if "USB inspection error" in message:
-            operator_text = "USB CHECK ERROR"
-        elif "USB connection error" in message:
-            operator_text = "USB NOT CONNECTED"
-        elif "CAN" in message:
-            operator_text = "CAN CONNECTION PROBLEM"
-        else:
-            operator_text = "CHECK CONNECTION"
-        self.connection_message.setText(operator_text)
-        self.connection_message.setStyleSheet(
-            f"color: {COLORS['red']}; font-size: 14px; font-weight: bold;"
-        )
         if message != self.last_connection_error:
             self.write_terminal(message)
             self.last_connection_error = message
@@ -620,9 +598,7 @@ class DevicePage(QWidget):
         if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
             return
         if self.status_worker is not None and self.status_worker.isRunning():
-            if manual:
-                self.connection_message.setText("Device status is being checked. Please try again shortly.")
-            else:
+            if not manual:
                 self.auto_retry_timer.start(500)
             return
         if self.last_usb_count is None:
@@ -642,10 +618,6 @@ class DevicePage(QWidget):
         self.set_can_display("can1", False, "CAN CONNECTION / RECOVERY IN PROGRESS", usb_present=True)
         self.connect_button.setEnabled(False)
         self.connect_button.setText("RECONNECTING...")
-        self.connection_message.setText(
-            "Automatically connecting CAN..." if not manual else "Retrying CAN connection..."
-        )
-        self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
 
         script = r"""
 set -e
