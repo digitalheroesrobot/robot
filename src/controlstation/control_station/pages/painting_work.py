@@ -260,7 +260,8 @@ class PaintingWorkPage(QFrame):
                 group_id = (row.get("group_id") or "").strip()
                 if not group_id:
                     raise ValueError(
-                        f"{translate('Empty group_id at CSV row')} {row_number}."
+                        f"{translate('CSV ROW')} {row_number}: "
+                        f"{translate('EMPTY GROUP ID')}."
                     )
 
                 values = {}
@@ -270,20 +271,21 @@ class PaintingWorkPage(QFrame):
                         value = float(raw)
                     except (TypeError, ValueError):
                         raise ValueError(
-                            f"{translate('Invalid CSV number at row')} {row_number}, "
-                            f"{translate('COLUMN')} {name}."
+                            f"{translate('CSV ROW')} {row_number}: "
+                            f"{translate('INVALID NUMBER IN COLUMN')} {name}."
                         )
                     if not math.isfinite(value):
                         raise ValueError(
-                            f"{translate('Non-finite CSV number at row')} {row_number}, "
-                            f"{translate('COLUMN')} {name}."
+                            f"{translate('CSV ROW')} {row_number}: "
+                            f"{translate('NON-FINITE NUMBER IN COLUMN')} {name}."
                         )
                     values[name] = value
 
                 q_norm = math.sqrt(sum(values[key] ** 2 for key in ("qx", "qy", "qz", "qw")))
                 if not math.isfinite(q_norm) or q_norm < 1e-12:
                     raise ValueError(
-                        f"{translate('Invalid zero quaternion at CSV row')} {row_number}."
+                        f"{translate('CSV ROW')} {row_number}: "
+                        f"{translate('INVALID QUATERNION')}."
                     )
 
                 point = (values["x"], values["y"], values["z"])

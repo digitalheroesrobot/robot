@@ -682,6 +682,24 @@ EN.update({
     "Launch Script Not Found": "Launch Script Not Found"
 });
 
+
+ZH.update({
+    "CSV ROW": "CSV 第",
+    "EMPTY GROUP ID": "行的 group_id 为空",
+    "INVALID NUMBER IN COLUMN": "行的列数值无效：",
+    "NON-FINITE NUMBER IN COLUMN": "行的列数值不是有限数：",
+    "INVALID QUATERNION": "行的四元数无效",
+    "Stop painting before changing the robot environment.": "更改机器人运行环境前，请先停止喷涂任务。"
+});
+EN.update({
+    "CSV ROW": "CSV row",
+    "EMPTY GROUP ID": "has an empty group_id",
+    "INVALID NUMBER IN COLUMN": "has an invalid number in column",
+    "NON-FINITE NUMBER IN COLUMN": "has a non-finite number in column",
+    "INVALID QUATERNION": "has an invalid zero quaternion",
+    "Stop painting before changing the robot environment.": "Stop painting before changing the robot environment."
+});
+
 def translate(source):
     if source is None:
         return source
