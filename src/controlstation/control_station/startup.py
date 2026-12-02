@@ -1,6 +1,7 @@
 """Minimal image-led startup splash and verified ROS 2 / RViz session gate."""
 
 from PySide6.QtCore import QThread, Signal, Qt, QTimer
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -9,7 +10,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
-    QPixmap,
 )
 
 
