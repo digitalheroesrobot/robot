@@ -479,7 +479,7 @@ class DevicePage(QWidget):
             for interface in ("can0", "can1"):
                 self.set_can_display(interface, False, "USB CHECK FAILED")
             self.can_ready = False
-            self._show_connection_error(f"USB 검사 오류: {error_text}")
+            self._show_connection_error(f"USB inspection error: {error_text}")
             return
 
         usb_present = usb_count >= self.REQUIRED_USB_COUNT
@@ -530,7 +530,7 @@ class DevicePage(QWidget):
 
         if not usb_present:
             self._show_connection_error(
-                f"USB 연결 오류: USB-CAN FD 어댑터가 감지되지 않았습니다. 감지 수={usb_count}"
+                f"USB connection error: USB-CAN FD adapter not detected. Detected count={usb_count}"
             )
             return
 
@@ -544,19 +544,19 @@ class DevicePage(QWidget):
                     f"(state={state}, bitrate={info.get('bitrate')}, "
                     f"LOWER_UP={info.get('lower_up')})"
                 )
-        message = "CAN 통신 오류: " + " / ".join(failures)
+        message = "CAN communication error: " + " / ".join(failures)
         if self.auto_retry_blocked:
-            message += " — 관리자 인증이 취소되었거나 실패했습니다. RETRY CONNECTION을 누르십시오."
+            message += " — Administrator authorization was cancelled or failed. Press RETRY CONNECTION."
         else:
-            message += " — 자동 재연결을 시도합니다."
+            message += " — Automatic reconnection will be attempted."
         self._show_connection_error(message)
         if not self.auto_retry_blocked:
             self._schedule_auto_retry()
 
     def _show_connection_error(self, message):
-        if "USB 검사 오류" in message:
+        if "USB inspection error" in message:
             operator_text = "USB CHECK ERROR"
-        elif "USB 연결 오류" in message:
+        elif "USB connection error" in message:
             operator_text = "USB NOT CONNECTED"
         elif "CAN" in message:
             operator_text = "CAN CONNECTION PROBLEM"
@@ -606,19 +606,19 @@ class DevicePage(QWidget):
             return
         if self.status_worker is not None and self.status_worker.isRunning():
             if manual:
-                self.connection_message.setText("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.")
+                self.connection_message.setText("Device status is being checked. Please try again shortly.")
             else:
                 self.auto_retry_timer.start(500)
             return
         if self.last_usb_count is None:
             if manual:
-                self._show_connection_error("USB 장치 검사 중입니다. 잠시 기다려 주십시오.")
+                self._show_connection_error("Checking USB devices. Please wait.")
             self.refresh_status()
             return
         if self.last_usb_count < self.REQUIRED_USB_COUNT:
             self._show_connection_error(
-                f"USB 연결 오류: USB-CAN FD 어댑터가 감지되지 않았습니다. 감지 수={self.last_usb_count} "
-                "USB를 다시 연결하면 자동으로 복구합니다."
+                f"USB connection error: USB-CAN FD adapter not detected. Detected count={self.last_usb_count} "
+                "Reconnect the USB adapter; recovery will resume automatically."
             )
             return
 
@@ -628,7 +628,7 @@ class DevicePage(QWidget):
         self.connect_button.setEnabled(False)
         self.connect_button.setText("RECONNECTING...")
         self.connection_message.setText(
-            "자동 CAN 연결 중..." if not manual else "CAN 재연결을 실행합니다..."
+            "Automatically connecting CAN..." if not manual else "Retrying CAN connection..."
         )
         self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
 
@@ -659,7 +659,7 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
             self.connect_button.setEnabled(True)
             self.connect_button.setText("RETRY CONNECTION")
             self.can_process = None
-            self._show_connection_error(f"CAN 연결 실행 오류: {exc}")
+            self._show_connection_error(f"CAN connection setup error: {exc}")
             if manual:
                 QMessageBox.critical(self, "CAN Connection Error", str(exc))
             else:
@@ -679,17 +679,17 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
             # or when no PolicyKit authentication agent is available.
             self.auto_retry_blocked = True
             self._show_connection_error(
-                "관리자 인증이 취소되었거나 인증 서비스를 사용할 수 없습니다. "
-                "인증 환경을 확인한 뒤 RETRY CONNECTION을 누르십시오."
+                "Administrator authorization was cancelled or the authorization service is unavailable. "
+                "Check the authorization setup, then press RETRY CONNECTION."
             )
         elif exit_code != 0:
             self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
             self._show_connection_error(
-                f"CAN 설정 명령 실패 (exit {exit_code}). {self.auto_retry_delay_ms // 1000}초 후 재시도합니다."
+                f"CAN configuration command failed (exit {exit_code}). {self.auto_retry_delay_ms // 1000} seconds until retry."
             )
         else:
             self.auto_retry_delay_ms = 3000
-            self.write_terminal("CAN 설정 명령 완료. 실제 링크 상태를 확인합니다.")
+            self.write_terminal("CAN configuration commands completed. Verifying actual link state.")
         self.refresh_timer.start(2000)
         self.refresh_status()
         if exit_code not in (126, 127) and not self.can_ready:
@@ -701,7 +701,7 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
         self.can_process = None
         self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
         self._show_connection_error(
-            f"CAN 연결 프로세스 오류: {error}. 자동 재시도를 준비합니다."
+            f"CAN connection process error: {error}. Preparing automatic retry."
         )
         self.refresh_timer.start(2000)
         self.refresh_status()

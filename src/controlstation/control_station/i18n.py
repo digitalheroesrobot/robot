@@ -59,8 +59,8 @@ ZH = {
 "STARTUP ENVIRONMENT VERIFIED":"启动环境已验证","SYSTEM READY":"系统就绪",
 "STARTUP CHECK INCOMPLETE — HARDWARE READINESS IS NOT TESTED HERE":"启动检查未完成 — 此处不会测试硬件是否就绪",
 "RETRYING ROS 2 / RViz CLEANUP...":"正在重试清理 ROS 2 / RViz...","CLEANUP INCOMPLETE — REVIEW AND RETRY":"清理未完成 — 请检查并重试",
-"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"正在检查设备状态，请稍后重试。",
-"자동 CAN 연결 중...":"正在自动连接 CAN...","CAN 재연결을 실행합니다...":"正在执行 CAN 重新连接...",
+"Device status is being checked. Please try again shortly.":"正在检查设备状态，请稍后重试。",
+"Automatically connecting CAN...":"正在自动连接 CAN...","Retrying CAN connection...":"正在执行 CAN 重新连接...",
 "CAN0  /  RIGHT ARM":"CAN0  /  右臂","CAN1  /  LEFT ARM":"CAN1  /  左臂",
 "CAN0 CAN LINK UP":"CAN0 CAN 已连接","CAN1 CAN LINK UP":"CAN1 CAN 已连接",
 "STATUS: DIRECTORY NOT FOUND":"状态：目录不存在","STATUS: INVALID LAUNCH CONFIGURATION":"状态：启动配置无效",
@@ -75,7 +75,7 @@ ZH = {
 "STATUS: PROCESS LAUNCH ERROR":"状态：进程启动错误","STATUS: PROGRAM NOT FOUND":"状态：程序不存在",
 "STATUS: CSV PLAYER IS NOT RUNNING":"状态：CSV 执行器未运行","STATUS: UPDATE CSV PLAYER FOR SAFE STOP":"状态：请更新 CSV 执行器以支持安全停止",
 "STATUS: HARDWARE BUILD FAILED — CHECK LOG":"状态：硬件编译失败 — 请检查日志",
-"USB 검사 오류:":"USB 检查错误：","CAN 연결 실행 오류:":"CAN 连接执行错误：",
+"USB inspection error:":"USB 检查错误：","CAN connection setup error:":"CAN 连接执行错误：",
 "Motor Calibration Not Found":"未找到电机标定程序","Motor Calibration Launch Error":"电机标定启动错误",
 "Motor Manager Not Found":"未找到电机管理器","Motor Manager Launch Error":"电机管理器启动错误",
 "CAN Connection Error":"CAN 连接错误","Launch Directory Not Found":"未找到启动目录",
@@ -129,9 +129,9 @@ EN = {
 "OPEN HARDWARE SOURCE":"OPEN HARDWARE SOURCE","BUILD HARDWARE":"BUILD HARDWARE","RESTART REAL ROBOT + VERIFY":"RESTART REAL ROBOT + VERIFY",
 "INTEGRATED BUILD TERMINAL":"INTEGRATED BUILD TERMINAL","CONTINUE ANYWAY":"CONTINUE ANYWAY","RETRY CHECKS":"RETRY CHECKS",
 "PROCESS SCAN":"PROCESS SCAN","SESSION CLEANUP":"SESSION CLEANUP","ROS 2 DAEMON":"ROS 2 DAEMON","FINAL VERIFY":"FINAL VERIFY",
-"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
-"자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection...",
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection execution error:",
+"Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.",
+"Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection...",
+"USB inspection error:":"USB inspection error:","CAN connection setup error:":"CAN connection execution error:",
 "STATUS: DIRECTORY NOT FOUND":"STATUS: DIRECTORY NOT FOUND","STATUS: INVALID LAUNCH CONFIGURATION":"STATUS: INVALID LAUNCH CONFIGURATION",
 "STATUS: SCRIPT NOT FOUND":"STATUS: SCRIPT NOT FOUND","STATUS: OPENING TERMINAL...":"STATUS: OPENING TERMINAL...",
 "STATUS: NOT RUNNING":"STATUS: NOT RUNNING","STATUS: REQUESTING ROS 2 SHUTDOWN...":"STATUS: REQUESTING ROS 2 SHUTDOWN...",
@@ -145,9 +145,9 @@ EN = {
 "STATUS: PROCESS LAUNCH ERROR":"STATUS: PROCESS LAUNCH ERROR","STATUS: PROGRAM NOT FOUND":"STATUS: PROGRAM NOT FOUND",
 "STATUS: CSV PLAYER IS NOT RUNNING":"STATUS: CSV PLAYER IS NOT RUNNING",
 "STATUS: UPDATE CSV PLAYER FOR SAFE STOP":"STATUS: UPDATE CSV PLAYER FOR SAFE STOP",
-"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
-"자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection...",
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection execution error:"
+"Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.",
+"Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection...",
+"USB inspection error:":"USB inspection error:","CAN connection setup error:":"CAN connection execution error:"
 }
 
 ZH.update({
@@ -166,7 +166,7 @@ ZH.update({
 "STATUS: UPDATE CSV PLAYER FOR SAFE STOP":"状态：请更新 CSV 执行器以支持安全停止",
 "STATUS: HARDWARE BUILD FAILED — CHECK LOG":"状态：硬件编译失败 — 请检查日志",
 "STATUS: CONFIGURATION BACKED UP":"状态：配置已备份","STATUS: BACKUP LOADED INTO EDITOR":"状态：备份已载入编辑器",
-"USB 검사 오류:":"USB 检查错误：","CAN 연결 실행 오류:":"CAN 连接执行错误：",
+"USB inspection error:":"USB 检查错误：","CAN connection setup error:":"CAN 连接执行错误：",
 "Motor Calibration Not Found":"未找到电机标定程序","Motor Calibration Launch Error":"电机标定启动错误",
 "Motor Manager Not Found":"未找到电机管理器","Motor Manager Launch Error":"电机管理器启动错误",
 "CAN Connection Error":"CAN 连接错误","Launch Directory Not Found":"未找到启动目录",
@@ -235,29 +235,29 @@ ZH.update({
 });
 
 EN.update({
-"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
-"자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection...",
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection execution error:",
-"PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
-"개만 감지되었습니다.":" detected.",
-"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
-"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after the USB adapter is reconnected.",
-"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
-"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
-"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait.",
-"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed."
+"Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.",
+"Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection...",
+"USB inspection error:":"USB inspection error:","CAN connection setup error:":"CAN connection execution error:",
+"2 PEAK adapters are required, but only":"2 PEAK adapters are required, but only",
+" detected.":" detected.",
+"Check the USB connection; automatic reconnection will be attempted.":"Check the USB connection; automatic reconnection will be attempted.",
+"Reconnect the USB adapter; recovery will resume automatically.":"The connection will recover automatically after the USB adapter is reconnected.",
+"Press RETRY CONNECTION.":"Press RETRY CONNECTION.",
+"Automatic reconnection will be attempted.":"Automatic reconnection will be attempted.",
+"Checking USB devices. Please wait.":"Checking USB devices. Please wait.",
+"Administrator authorization was cancelled or failed.":"Administrator authorization was cancelled or failed."
 });
 
 ZH.update({
-"USB 연결 오류:":"USB 连接错误：",
-"PEAK 어댑터 2개가 필요하지만":"需要 2 个 PEAK 适配器，但目前仅检测到",
-"개만 감지되었습니다.":"个。",
-"USB 연결을 확인하면 자동으로 다시 연결합니다.":"请检查 USB 连接，系统将自动重试连接。",
-"USB를 다시 연결하면 자동으로 복구합니다.":"重新连接 USB 后，系统将自动恢复。",
-"CAN 통신 오류:":"CAN 通信错误：",
-"관리자 인증이 취소되었거나 실패했습니다. RETRY CONNECTION을 누르십시오.":"管理员授权已取消或失败。请点击“重新连接”。",
-"자동 재연결을 시도합니다.":"系统将尝试自动重新连接。",
-"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"正在检查 USB 设备，请稍候。",
+"USB connection error:":"USB 连接错误：",
+"2 PEAK adapters are required, but only":"需要 2 个 PEAK 适配器，但目前仅检测到",
+" detected.":"个。",
+"Check the USB connection; automatic reconnection will be attempted.":"请检查 USB 连接，系统将自动重试连接。",
+"Reconnect the USB adapter; recovery will resume automatically.":"重新连接 USB 后，系统将自动恢复。",
+"CAN communication error:":"CAN 通信错误：",
+"Administrator authorization was cancelled or failed. Press RETRY CONNECTION.":"管理员授权已取消或失败。请点击“重新连接”。",
+"Automatic reconnection will be attempted.":"系统将尝试自动重新连接。",
+"Checking USB devices. Please wait.":"正在检查 USB 设备，请稍候。",
 "CAN CONNECTION / RECOVERY IN PROGRESS":"CAN 连接 / 恢复进行中",
 "RETURN LEFT ARM TO HOME":"使左臂返回原点",
 "This command will move the REAL LEFT ARM using backhome.py.":"此命令将通过 backhome.py 移动真实左臂。",
@@ -342,17 +342,17 @@ ZH.update({
 });
 
 EN.update({
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection setup error:",
-"USB 연결 오류:":"USB connection error:","CAN 통신 오류:":"CAN communication error:",
-"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
-"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
-"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after reconnecting the USB adapters.",
-"개만 감지되었습니다.":" detected.","PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
-"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed.",
-"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
-"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait.",
-"장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
-"자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection..."
+"USB inspection error:":"USB inspection error:","CAN connection setup error:":"CAN connection setup error:",
+"USB connection error:":"USB connection error:","CAN communication error:":"CAN communication error:",
+"Automatic reconnection will be attempted.":"Automatic reconnection will be attempted.",
+"Check the USB connection; automatic reconnection will be attempted.":"Check the USB connection; automatic reconnection will be attempted.",
+"Reconnect the USB adapter; recovery will resume automatically.":"The connection will recover automatically after reconnecting the USB adapters.",
+" detected.":" detected.","2 PEAK adapters are required, but only":"2 PEAK adapters are required, but only",
+"Administrator authorization was cancelled or failed.":"Administrator authorization was cancelled or failed.",
+"Press RETRY CONNECTION.":"Press RETRY CONNECTION.",
+"Checking USB devices. Please wait.":"Checking USB devices. Please wait.",
+"Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.",
+"Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection..."
 });
 
 ZH.update({
@@ -486,16 +486,16 @@ ZH.update({
 "USB inspection error:":"USB 检查错误：","CAN connection setup error:":"CAN 连接配置错误："
 });
 EN.update({
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection setup error:",
-"USB 연결 오류:":"USB connection error:","CAN 통신 오류:":"CAN communication error:",
-"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
-"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
-"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after reconnecting the USB adapters.",
-"PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
-"개만 감지되었습니다.":" detected.",
-"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed.",
-"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
-"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait."
+"USB inspection error:":"USB inspection error:","CAN connection setup error:":"CAN connection setup error:",
+"USB connection error:":"USB connection error:","CAN communication error:":"CAN communication error:",
+"Automatic reconnection will be attempted.":"Automatic reconnection will be attempted.",
+"Check the USB connection; automatic reconnection will be attempted.":"Check the USB connection; automatic reconnection will be attempted.",
+"Reconnect the USB adapter; recovery will resume automatically.":"The connection will recover automatically after reconnecting the USB adapters.",
+"2 PEAK adapters are required, but only":"2 PEAK adapters are required, but only",
+" detected.":" detected.",
+"Administrator authorization was cancelled or failed.":"Administrator authorization was cancelled or failed.",
+"Press RETRY CONNECTION.":"Press RETRY CONNECTION.",
+"Checking USB devices. Please wait.":"Checking USB devices. Please wait."
 });
 
 ZH.update({
@@ -547,6 +547,9 @@ def get_language():
     value = _SETTINGS.value("language", "zh", type=str)
     return value if value in ("zh", "en") else "zh"
 
+ZH.update({"USB inspection error:":"USB 检查错误：","USB connection error:":"USB 连接错误：","CAN communication error:":"CAN 通信错误：","CAN connection setup error:":"CAN 连接配置错误：","Administrator authorization was cancelled or failed.":"管理员授权已取消或失败。","Administrator authorization was cancelled or the authorization service is unavailable.":"管理员授权已取消，或授权服务不可用。","Check the authorization setup, then press RETRY CONNECTION.":"请检查授权设置，然后点击“重新连接”。","Device status is being checked. Please try again shortly.":"正在检查设备状态，请稍后重试。","Checking USB devices. Please wait.":"正在检查 USB 设备，请稍候。","Reconnect the USB adapter; recovery will resume automatically.":"重新连接 USB 适配器后，系统将自动恢复。","Automatically connecting CAN...":"正在自动连接 CAN...","Retrying CAN connection...":"正在重新连接 CAN...","Automatic reconnection will be attempted.":"系统将尝试自动重新连接。","CAN configuration commands completed. Verifying actual link state.":"CAN 配置命令已完成，正在验证实际链路状态。","CAN connection process error:":"CAN 连接进程错误：","Preparing automatic retry.":"正在准备自动重试。"})
+EN.update({"USB inspection error:":"USB inspection error:","USB connection error:":"USB connection error:","CAN communication error:":"CAN communication error:","CAN connection setup error:":"CAN connection setup error:","Administrator authorization was cancelled or failed.":"Administrator authorization was cancelled or failed.","Administrator authorization was cancelled or the authorization service is unavailable.":"Administrator authorization was cancelled or the authorization service is unavailable.","Check the authorization setup, then press RETRY CONNECTION.":"Check the authorization setup, then press RETRY CONNECTION.","Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.","Checking USB devices. Please wait.":"Checking USB devices. Please wait.","Reconnect the USB adapter; recovery will resume automatically.":"Reconnect the USB adapter; recovery will resume automatically.","Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection...","Automatic reconnection will be attempted.":"Automatic reconnection will be attempted.","CAN configuration commands completed. Verifying actual link state.":"CAN configuration commands completed. Verifying actual link state.","CAN connection process error:":"CAN connection process error:","Preparing automatic retry.":"Preparing automatic retry."})
+
 def current_language():
     return _LANGUAGE
 
@@ -573,17 +576,17 @@ def translate(source):
             ("RETURN LEFT ARM TO HOME", "使左臂返回原点"),
             ("OPENARMX CSV SERVO PLAYER CONFIGURATION", "OPENARMX CSV 伺服执行器配置"),
             ("STATUS:", "状态："),
-            ("USB 검사 오류:", "USB 检查错误："),
-            ("CAN 연결 실행 오류:", "CAN 连接执行错误："),
+            ("USB inspection error:", "USB 检查错误："),
+            ("CAN connection setup error:", "CAN 连接执行错误："),
             ("STATUS: EXITED", "状态：已退出"),
             ("STATUS: BUILD TERMINAL ERROR —", "状态：编译终端错误 —"),
             ("STATUS: CONFIGURATION BACKED UP", "状态：配置已备份"),
             ("STATUS: BACKUP LOADED INTO EDITOR", "状态：备份已载入编辑器"),
             ("RETURN LEFT ARM TO HOME", "使左臂返回原点"),
             ("OPENARMX CSV SERVO PLAYER CONFIGURATION", "OPENARMX CSV 伺服执行器配置"),
-            ("자동 CAN 연결 중...", "正在自动连接 CAN..."),
-            ("CAN 재연결을 실행합니다...", "正在执行 CAN 重新连接..."),
-            ("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.", "正在检查设备状态，请稍后重试。"),
+            ("Automatically connecting CAN...", "正在自动连接 CAN..."),
+            ("Retrying CAN connection...", "正在执行 CAN 重新连接..."),
+            ("Device status is being checked. Please try again shortly.", "正在检查设备状态，请稍后重试。"),
             ("Closing the Control Station will stop all jobs launched by this application,", "关闭控制站将停止此应用程序启动的所有任务，"),
             ("Active jobs:", "正在运行的任务："),
             ("Continue with complete shutdown?", "是否继续完全关闭？"),
@@ -594,27 +597,27 @@ def translate(source):
             ("Exit code:", "退出代码："),
             ("Stop the CSV Servo Player before sending the arm home.", "发送机械臂返回原点命令前，请先停止 CSV 伺服执行器。"),
             ("ROBOT CONTROL page is not connected.", "机器人控制页面尚未连接。"),
-            ("USB 연결 오류:", "USB 连接错误："),
-            ("CAN 통신 오류:", "CAN 通信错误："),
-            ("관리자 인증이 취소되었거나 실패했습니다.", "管理员授权已取消或失败。"),
-            ("자동 재연결을 시도합니다.", "系统将尝试自动重新连接。"),
-            ("USB 장치 검사 중입니다. 잠시 기다려 주십시오.", "正在检查 USB 设备，请稍候。"),
+            ("USB connection error:", "USB 连接错误："),
+            ("CAN communication error:", "CAN 通信错误："),
+            ("Administrator authorization was cancelled or failed.", "管理员授权已取消或失败。"),
+            ("Automatic reconnection will be attempted.", "系统将尝试自动重新连接。"),
+            ("Checking USB devices. Please wait.", "正在检查 USB 设备，请稍候。"),
         )
         for source, target in replacements:
             value = value.replace(source, target)
     else:
         replacements = (
-            ("장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.", "Device status is being checked. Please try again shortly."),
-            ("자동 CAN 연결 중...", "Automatically connecting CAN..."),
-            ("CAN 재연결을 실행합니다...", "Retrying CAN connection..."),
-            ("USB 검사 오류:", "USB inspection error:"),
-            ("CAN 연결 실행 오류:", "CAN connection execution error:"),
-            ("USB 연결 오류:", "USB connection error:"),
-            ("CAN 통신 오류:", "CAN communication error:"),
-            ("관리자 인증이 취소되었거나 실패했습니다.", "Administrator authorization was cancelled or failed."),
-            ("RETRY CONNECTION을 누르십시오.", "Press RETRY CONNECTION."),
-            ("자동 재연결을 시도합니다.", "Automatic reconnection will be attempted."),
-            ("USB 장치 검사 중입니다. 잠시 기다려 주십시오.", "Checking USB devices. Please wait."),
+            ("Device status is being checked. Please try again shortly.", "Device status is being checked. Please try again shortly."),
+            ("Automatically connecting CAN...", "Automatically connecting CAN..."),
+            ("Retrying CAN connection...", "Retrying CAN connection..."),
+            ("USB inspection error:", "USB inspection error:"),
+            ("CAN connection setup error:", "CAN connection execution error:"),
+            ("USB connection error:", "USB connection error:"),
+            ("CAN communication error:", "CAN communication error:"),
+            ("Administrator authorization was cancelled or failed.", "Administrator authorization was cancelled or failed."),
+            ("Press RETRY CONNECTION.", "Press RETRY CONNECTION."),
+            ("Automatic reconnection will be attempted.", "Automatic reconnection will be attempted."),
+            ("Checking USB devices. Please wait.", "Checking USB devices. Please wait."),
         )
         for source, target in replacements:
             value = value.replace(source, target)
