@@ -114,6 +114,7 @@ class StartupGateDialog(QDialog):
         super().__init__(parent)
         from pathlib import Path
         from PySide6.QtSvgWidgets import QSvgWidget
+        from PySide6.QtWidgets import QSizePolicy
 
         self.setWindowTitle("OPENARMX V10  |  AI PAINTING ROBOT")
         self.setModal(True)
@@ -127,6 +128,7 @@ class StartupGateDialog(QDialog):
         self._check_success = False
         self._check_details = []
         self._step_labels = []
+        self._active_step = 1
 
         self.setStyleSheet("""
             QDialog#StartupHUD { background:#060A10; color:#E7F2F7; }
@@ -245,10 +247,7 @@ class StartupGateDialog(QDialog):
         art_layout.setContentsMargins(4, 4, 4, 4)
         art = QSvgWidget(str(Path(__file__).resolve().parent / "assets" / "openarmx_painting_hero.svg"))
         art.setMinimumSize(420, 300)
-        art.setSizePolicy(
-            __import__("PySide6.QtWidgets", fromlist=["QSizePolicy"]).QSizePolicy.Policy.Expanding,
-            __import__("PySide6.QtWidgets", fromlist=["QSizePolicy"]).QSizePolicy.Policy.Expanding,
-        )
+        art.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         art_layout.addWidget(art)
         hero_layout.addWidget(art_frame, 6)
         root.addWidget(hero, 1)
@@ -368,18 +367,22 @@ class StartupGateDialog(QDialog):
         self.state_label.setText(message)
         self.log.appendPlainText(message)
         if message.startswith("[01/04]"):
+            self._active_step = 1
             self._set_progress(5)
             self._set_step(1, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[02/04]"):
+            self._active_step = 2
             self._set_progress(30)
             self._set_step(1, "COMPLETE", "#00FF9C")
             self._set_step(2, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[03/04]"):
+            self._active_step = 3
             self._set_progress(55)
             self._set_step(1, "COMPLETE", "#00FF9C")
             self._set_step(2, "COMPLETE", "#00FF9C")
             self._set_step(3, "IN PROGRESS", "#00E5FF")
         elif message.startswith("[04/04]"):
+            self._active_step = 4
             self._set_progress(80)
             self._set_step(3, "COMPLETE", "#00FF9C")
             self._set_step(4, "IN PROGRESS", "#00E5FF")
@@ -427,8 +430,8 @@ class StartupGateDialog(QDialog):
                 self._set_step(index, "VERIFIED", "#00FF9C")
             self._set_progress(100)
         else:
-            self._set_step(4, "REVIEW", "#FF9F1C")
-            self._set_progress(80)
+            self._set_step(self._active_step, "REVIEW", "#FF9F1C")
+            self._set_progress(80 if self._active_step == 4 else self.progress_bar.value())
 
     def _on_worker_finished(self):
         if self._check_success:
