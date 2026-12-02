@@ -60,10 +60,10 @@ class OpenArmXCSVCircle(Node):
         self.csv_file = default_csv
 
         self.max_csv_jump = 0.50
-        self.velocity_scale = 1.6
-        self.acceleration_scale = 0.8
+        self.velocity_scale = 1.60
+        self.acceleration_scale = 0.80
         self.planning_time = 20.0
-        self.planning_attempts = 50
+        self.planning_attempts = 10
 
         self.approach_position_tolerance = 0.005
         self.approach_orientation_tolerance = 0.02

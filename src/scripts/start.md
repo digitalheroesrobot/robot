@@ -58,3 +58,10 @@ source ~/openarmx_ws/install/setup.bash
 cd ~/openarmx_ws/src/openarmx-control/scripts/
 python3 openarmx_csv_tcp_path.py
 ```
+# 6. Run Back to Home script
+```
+source /opt/ros/humble/setup.bash
+source ~/openarmx_ws/install/setup.bash
+cd ~/openarmx_ws/src/openarmx-control/scripts/
+python3 backhome.py --arm left --duration 5
+```
