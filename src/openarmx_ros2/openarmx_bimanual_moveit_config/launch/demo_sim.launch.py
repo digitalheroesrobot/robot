@@ -272,17 +272,12 @@ def generate_launch_description():
         args=[robot_controller]
     )
 
-    # Gripper controller spawner
-    gripper_spawner = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=["right_gripper_controller", "-c", "/controller_manager"],
-    )
-
+    # The painting simulation only needs the two arm trajectory controllers.
+    # The optional gripper controller depends on a separate controller plugin
+    # that is not required by the spray-painting workflow.
     # Delayed spawners to ensure proper initialization order
     delayed_jsb = TimerAction(period=2.0, actions=[jsb_spawner])
     delayed_arm_ctrl = TimerAction(period=3.0, actions=[controller_spawner_func])
-    delayed_gripper = TimerAction(period=3.5, actions=[gripper_spawner])
 
     # MoveIt configuration
     moveit_config = MoveItConfigsBuilder(
@@ -290,6 +285,9 @@ def generate_launch_description():
     ).to_moveit_configs()
 
     moveit_params = moveit_config.to_dict()
+    # This simulation launch has no depth camera. Avoid loading optional
+    # DepthImageOctomapUpdater plugins for sensors that are not present.
+    moveit_params["sensors"] = []
 
     # Move group node
     run_move_group_node = Node(
@@ -321,7 +319,6 @@ def generate_launch_description():
             robot_nodes_spawner_func,
             delayed_jsb,
             delayed_arm_ctrl,
-            delayed_gripper,
             run_move_group_node,
             rviz_node,
         ]
