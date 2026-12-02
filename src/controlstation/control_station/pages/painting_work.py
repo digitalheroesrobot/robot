@@ -39,7 +39,9 @@ class PaintingWorkPage(QFrame):
         Path.home() / "openarmx_ws" / "src" / "openarmx_ros2"
         / "openarmx_bimanual_moveit_config"
     )
-    PAINT_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control" / "scripts"
+    CONTROL_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control"
+    PAINT_DIR = CONTROL_DIR / "scripts"
+    MONITOR_DIR = CONTROL_DIR / "monitor"
     PAINT_SCRIPTS = {
         "left": "openarmx_csv_tcp_path.py",
         "right": "openarmx_csv_tcp_path_right.py",
@@ -56,6 +58,8 @@ class PaintingWorkPage(QFrame):
         self.csv_estimated_seconds = 0.0
 
         self.environment_process = None
+        self.monitor_process = None
+        self.home_process = None
         self.painting_process = None
         self._environment_mode = None
         self._process_groups = {}
@@ -215,6 +219,17 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.csv_summary)
 
         panel.layout.addStretch(1)
+
+        self.home_button = QPushButton("RETURN TO HOME")
+        self.home_button.setMinimumHeight(44)
+        self.home_button.setStyleSheet(
+            f"color: {COLORS['orange']}; background: #21170E; "
+            f"border: 1px solid {COLORS['orange']}; font-size: 12px; font-weight: bold;"
+            "QPushButton:disabled { color: #77818B; background: #171D23; "
+            "border: 1px solid #39434D; }"
+        )
+        self.home_button.clicked.connect(self.return_to_home)
+        panel.add_widget(self.home_button)
 
         self.paint_button = QPushButton("START PAINTING")
         self.paint_button.setMinimumHeight(62)
@@ -494,6 +509,14 @@ class PaintingWorkPage(QFrame):
             return
         if "painting_process" in self._stopping:
             return
+        if self._process_active("home_process") or terminal_process_group_exists(
+            self._process_groups.get("home_process")
+        ):
+            QMessageBox.warning(
+                self, "HOME MOTION IN PROGRESS",
+                "Wait for the home motion to finish before starting painting.",
+            )
+            return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
                 self, "CSV PATH REQUIRED",
@@ -517,6 +540,34 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        if not self.MONITOR_DIR.is_dir():
+            QMessageBox.critical(
+                self, "MONITOR DIRECTORY NOT FOUND",
+                f"{translate('Cannot find directory:')} {self.MONITOR_DIR}",
+            )
+            return
+        monitor_script = self.MONITOR_DIR / "arm_monitor_ui.py"
+        if not monitor_script.is_file():
+            QMessageBox.critical(
+                self, "MONITOR PROGRAM NOT FOUND",
+                f"{translate('Cannot find monitor program:')} {monitor_script}",
+            )
+            return
+
+        monitor_command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.MONITOR_DIR))} && "
+            "exec python3 arm_monitor_ui.py"
+        )
+        if not (
+            self._process_active("monitor_process")
+            or terminal_process_group_exists(self._process_groups.get("monitor_process"))
+        ):
+            self._launch_managed_process(
+                "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
+            )
+
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -528,6 +579,57 @@ class PaintingWorkPage(QFrame):
         self.painting_status.setText("STATUS: OPENING TERMINAL...")
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR, "PAINTING"
+        )
+        self._refresh_controls()
+
+    def return_to_home(self):
+        environment_active = (
+            self._process_active("environment_process")
+            or terminal_process_group_exists(self._process_groups.get("environment_process"))
+        )
+        if not environment_active or "environment_process" in self._stopping:
+            QMessageBox.warning(
+                self, "ROBOT ENVIRONMENT REQUIRED",
+                "Start the simulation or real robot environment before returning home.",
+            )
+            return
+        if self._process_active("painting_process") or terminal_process_group_exists(
+            self._process_groups.get("painting_process")
+        ):
+            QMessageBox.warning(
+                self, "PAINTING IS RUNNING",
+                "Stop painting before moving the arm to its home position.",
+            )
+            return
+        if self._process_active("home_process") or "home_process" in self._stopping:
+            return
+
+        arm_mode = self.arm_selector.currentData()
+        arms = ("left", "right") if arm_mode == "both" else (arm_mode,)
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                "REAL ROBOT HOME MOTION",
+                f"Move {' and '.join(arms)} arm(s) to the home position? "
+                "Confirm the robot workspace is clear.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        commands = " && ".join(
+            f"python3 backhome.py --arm {arm} --duration 5"
+            for arm in arms
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            f"{commands}"
+        )
+        self._launch_managed_process(
+            "home_process", command, self.PAINT_DIR, "RETURN TO HOME"
         )
         self._refresh_controls()
 
@@ -725,6 +827,8 @@ class PaintingWorkPage(QFrame):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
             self.painting_status.setText("PAINTING READY")
+        if attribute == "home_process":
+            self._log("HOME MOTION PROCESS FINISHED")
 
         self._refresh_controls()
 
@@ -769,6 +873,11 @@ class PaintingWorkPage(QFrame):
         sim_running = env_active and self._environment_mode == "simulation"
         real_running = env_active and self._environment_mode == "real"
         env_stopping = "environment_process" in self._stopping
+        home_active = (
+            self._process_active("home_process")
+            or terminal_process_group_exists(self._process_groups.get("home_process"))
+            or "home_process" in self._stopping
+        )
         paint_active = (
             self._process_active("painting_process")
             or terminal_process_group_exists(self._process_groups.get("painting_process"))
@@ -809,10 +918,14 @@ class PaintingWorkPage(QFrame):
         # CSV validation remains in toggle_painting(), which explains the
         # missing-path requirement if the user presses START without a file.
         self.paint_button.setEnabled(
-            not paint_stopping
+            not paint_stopping and not home_active
             and (paint_active or (env_active and not env_stopping))
         )
-        self.arm_selector.setEnabled(not paint_active)
+        self.home_button.setText("RETURNING HOME..." if home_active else "RETURN TO HOME")
+        self.home_button.setEnabled(
+            env_active and not env_stopping and not paint_active and not home_active
+        )
+        self.arm_selector.setEnabled(not paint_active and not home_active)
         self._update_csv_summary()
 
         if env_stopping:
@@ -846,12 +959,24 @@ class PaintingWorkPage(QFrame):
             or "painting_process" in self._stopping
         ):
             active.append("CSV TCP PAINTING")
+        if (
+            self._process_active("monitor_process")
+            or terminal_process_group_exists(self._process_groups.get("monitor_process"))
+            or "monitor_process" in self._stopping
+        ):
+            active.append("ARM MONITOR")
+        if (
+            self._process_active("home_process")
+            or terminal_process_group_exists(self._process_groups.get("home_process"))
+            or "home_process" in self._stopping
+        ):
+            active.append("RETURN TO HOME")
         return active
 
     def shutdown_all(self):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
-        for attribute in ("painting_process", "environment_process"):
+        for attribute in ("painting_process", "monitor_process", "home_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
