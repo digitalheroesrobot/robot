@@ -355,6 +355,14 @@ class PaintingWorkPage(QFrame):
     def _start_environment(self, mode):
         if self._process_active("environment_process") or "environment_process" in self._stopping:
             return
+        if self._process_active("painting_process") or terminal_process_group_exists(
+            self._process_groups.get("painting_process")
+        ):
+            QMessageBox.warning(
+                self, "PAINTING IS RUNNING",
+                "Stop painting before changing the robot environment.",
+            )
+            return
 
         if not self.MOVEIT_DIR.is_dir():
             QMessageBox.critical(
@@ -666,6 +674,11 @@ class PaintingWorkPage(QFrame):
         sim_running = env_active and self._environment_mode == "simulation"
         real_running = env_active and self._environment_mode == "real"
         env_stopping = "environment_process" in self._stopping
+        paint_active = (
+            self._process_active("painting_process")
+            or terminal_process_group_exists(self._process_groups.get("painting_process"))
+            or "painting_process" in self._stopping
+        )
 
         self.sim_button.setText(
             "STOP SIMULATION" if sim_running else "START SIMULATION"
@@ -674,17 +687,14 @@ class PaintingWorkPage(QFrame):
             "STOP REAL ROBOT" if real_running else "START REAL ROBOT"
         )
         self.sim_button.setEnabled(
-            not env_stopping and (sim_running or not env_active)
+            not env_stopping and not paint_active
+            and (sim_running or not env_active)
         )
         self.real_button.setEnabled(
-            not env_stopping and (real_running or not env_active)
+            not env_stopping and not paint_active
+            and (real_running or not env_active)
         )
 
-        paint_active = (
-            self._process_active("painting_process")
-            or terminal_process_group_exists(self._process_groups.get("painting_process"))
-            or "painting_process" in self._stopping
-        )
         paint_stopping = "painting_process" in self._stopping
         self.paint_button.setText(
             "STOP PAINTING" if paint_active else "START PAINTING"
@@ -755,7 +765,8 @@ class PaintingWorkPage(QFrame):
                     time.sleep(0.05)
 
             if pgid and terminal_process_group_exists(pgid):
-                stop_terminal_process_group(pgid, graceful_seconds=5.0)
+                grace = 16.0 if attribute == "painting_process" else 5.0
+                stop_terminal_process_group(pgid, graceful_seconds=grace)
             elif process is not None and process.state() != QProcess.ProcessState.NotRunning:
                 process.terminate()
                 if not process.waitForFinished(2000):
