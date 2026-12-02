@@ -805,13 +805,12 @@ class PaintingWorkPage(QFrame):
         self.paint_button.setText(
             "STOP PAINTING" if paint_active else "START PAINTING"
         )
+        # Painting is available whenever either robot environment is active.
+        # CSV validation remains in toggle_painting(), which explains the
+        # missing-path requirement if the user presses START without a file.
         self.paint_button.setEnabled(
             not paint_stopping
-            and (paint_active or (
-                self._process_active("environment_process")
-                and self.csv_path is not None
-                and self.csv_path.is_file()
-            ))
+            and (paint_active or (env_active and not env_stopping))
         )
         self.arm_selector.setEnabled(not paint_active)
         self._update_csv_summary()
