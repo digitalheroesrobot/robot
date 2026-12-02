@@ -560,6 +560,156 @@ EN.update({"USB inspection error:":"USB inspection error:","USB connection error
 def current_language():
     return _LANGUAGE
 
+
+ZH.update({
+    "04  PAINTING WORK": "04  喷涂作业",
+    "WORKFLOW CONTROL": "作业控制",
+    "OPEN PROFILE": "打开喷枪配置",
+    "NO PROFILE LOADED": "尚未加载喷枪配置",
+    "LOAD CSV PATH": "加载 CSV 轨迹",
+    "NO CSV LOADED": "尚未加载 CSV 轨迹",
+    "3D PATH VIEW": "3D 轨迹视图",
+    "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW.": "3D 视图区域预留用于轨迹预览。",
+    "CAMERA VIEW": "相机视图",
+    "CAMERA FEED WILL APPEAR HERE.": "相机画面将在此处显示。",
+    "PAINT CONTROL": "喷涂控制",
+    "PAINTING READY": "喷涂就绪",
+    "START PAINTING": "开始喷涂",
+    "STOP PAINTING": "停止喷涂",
+    "ACTIVE PROFILE": "当前配置",
+    "PROFILE LOADED": "已加载配置",
+    "CSV LOADED": "已加载 CSV",
+    "WAYPOINTS": "轨迹点",
+    "GROUPS": "分组",
+    "Profile must contain an active profile and a profiles list.": "配置文件必须包含 active_profile 和 profiles 列表。",
+    "Selected profile was not found in the profile list.": "配置文件中找不到当前选中的配置。",
+    "CSV group has a waypoint jump greater than 0.50 m.": "CSV 分组内轨迹点间距超过 0.50 米。",
+    "CSV contains no waypoints.": "CSV 文件中没有轨迹点。",
+    "Each group needs at least 2 waypoints.": "每个分组至少需要 2 个轨迹点。",
+    "Missing CSV columns:": "缺少 CSV 列：",
+    "Profile file invalid": "配置文件无效",
+    "Could not load profile:": "无法加载配置：",
+    "CSV FILE INVALID": "CSV 文件无效",
+    "Could not load CSV:": "无法加载 CSV：",
+    "CSV PATH REQUIRED": "需要 CSV 轨迹",
+    "Load a CSV trajectory before starting painting.": "开始喷涂前，请先加载 CSV 轨迹文件。",
+    "ROBOT ENVIRONMENT REQUIRED": "需要机器人运行环境",
+    "Start the simulation or real robot environment first.": "请先启动仿真或真实机器人环境。",
+    "PAINT PROGRAM NOT FOUND": "未找到喷涂程序",
+    "REAL ROBOT START": "启动真实机器人",
+    "Start the real robot MoveIt environment? Confirm the robot workspace is clear.": "是否启动真实机器人 MoveIt 环境？请先确认机械臂工作空间安全。",
+    "PAINTING IS RUNNING": "喷涂任务正在运行",
+    "Stop painting before stopping the robot environment.": "停止机器人运行环境前，请先停止喷涂任务。",
+    "Private process group could not be verified; refusing to signal unrelated processes.": "无法验证独立进程组；拒绝向无关进程发送信号。",
+    "Process group still running after forced stop. Retry STOP.": "强制停止后进程组仍在运行。请重试停止。",
+    "PAINTING WORK PAGE READY": "喷涂作业页面已就绪",
+    "PAINTING WORK ENVIRONMENT": "喷涂作业运行环境",
+    "CSV TCP PAINTING": "CSV TCP 喷涂任务"
+});
+EN.update({
+    "04  PAINTING WORK": "04  PAINTING WORK",
+    "WORKFLOW CONTROL": "WORKFLOW CONTROL",
+    "OPEN PROFILE": "OPEN PROFILE",
+    "NO PROFILE LOADED": "NO PROFILE LOADED",
+    "LOAD CSV PATH": "LOAD CSV PATH",
+    "NO CSV LOADED": "NO CSV LOADED",
+    "3D PATH VIEW": "3D PATH VIEW",
+    "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW.": "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW.",
+    "CAMERA VIEW": "CAMERA VIEW",
+    "CAMERA FEED WILL APPEAR HERE.": "CAMERA FEED WILL APPEAR HERE.",
+    "PAINT CONTROL": "PAINT CONTROL",
+    "PAINTING READY": "PAINTING READY",
+    "START PAINTING": "START PAINTING",
+    "STOP PAINTING": "STOP PAINTING",
+    "ACTIVE PROFILE": "ACTIVE PROFILE",
+    "PROFILE LOADED": "PROFILE LOADED",
+    "CSV LOADED": "CSV LOADED",
+    "WAYPOINTS": "WAYPOINTS",
+    "GROUPS": "GROUPS",
+    "Profile must contain an active profile and a profiles list.": "Profile must contain an active profile and a profiles list.",
+    "Selected profile was not found in the profile list.": "Selected profile was not found in the profile list.",
+    "CSV group has a waypoint jump greater than 0.50 m.": "CSV group has a waypoint jump greater than 0.50 m.",
+    "CSV contains no waypoints.": "CSV contains no waypoints.",
+    "Each group needs at least 2 waypoints.": "Each group needs at least 2 waypoints.",
+    "Missing CSV columns:": "Missing CSV columns:",
+    "Profile file invalid": "Profile file invalid",
+    "Could not load profile:": "Could not load profile:",
+    "CSV FILE INVALID": "CSV FILE INVALID",
+    "Could not load CSV:": "Could not load CSV:",
+    "CSV PATH REQUIRED": "CSV PATH REQUIRED",
+    "Load a CSV trajectory before starting painting.": "Load a CSV trajectory before starting painting.",
+    "ROBOT ENVIRONMENT REQUIRED": "ROBOT ENVIRONMENT REQUIRED",
+    "Start the simulation or real robot environment first.": "Start the simulation or real robot environment first.",
+    "PAINT PROGRAM NOT FOUND": "PAINT PROGRAM NOT FOUND",
+    "REAL ROBOT START": "REAL ROBOT START",
+    "Start the real robot MoveIt environment? Confirm the robot workspace is clear.": "Start the real robot MoveIt environment? Confirm the robot workspace is clear.",
+    "PAINTING IS RUNNING": "PAINTING IS RUNNING",
+    "Stop painting before stopping the robot environment.": "Stop painting before stopping the robot environment.",
+    "Private process group could not be verified; refusing to signal unrelated processes.": "Private process group could not be verified; refusing to signal unrelated processes.",
+    "Process group still running after forced stop. Retry STOP.": "Process group still running after forced stop. Retry STOP.",
+    "PAINTING WORK PAGE READY": "PAINTING WORK PAGE READY",
+    "PAINTING WORK ENVIRONMENT": "PAINTING WORK ENVIRONMENT",
+    "CSV TCP PAINTING": "CSV TCP PAINTING"
+});
+
+
+ZH.update({
+    "PROCESS OUTPUT": "进程输出",
+    "PAINTING": "喷涂中",
+    "STOPPING...": "正在停止...",
+    "COLUMN": "列",
+    "CSV file has no header.": "CSV 文件缺少表头。",
+    "Invalid CSV number at row": "CSV 第",
+    "Non-finite CSV number at row": "CSV 第",
+    "Empty group_id at CSV row": "CSV 第",
+    "Invalid zero quaternion at CSV row": "CSV 第",
+    "Profile root must be a JSON object.": "配置文件顶层必须是 JSON 对象。",
+    "Launch Directory Not Found": "未找到启动目录",
+    "Launch Script Not Found": "未找到启动脚本"
+});
+EN.update({
+    "PROCESS OUTPUT": "PROCESS OUTPUT",
+    "PAINTING": "PAINTING",
+    "STOPPING...": "STOPPING...",
+    "COLUMN": "column",
+    "CSV file has no header.": "CSV file has no header.",
+    "Invalid CSV number at row": "Invalid CSV number at row",
+    "Non-finite CSV number at row": "Non-finite CSV number at row",
+    "Empty group_id at CSV row": "Empty group_id at CSV row",
+    "Invalid zero quaternion at CSV row": "Invalid zero quaternion at CSV row",
+    "Profile root must be a JSON object.": "Profile root must be a JSON object.",
+    "Launch Directory Not Found": "Launch Directory Not Found",
+    "Launch Script Not Found": "Launch Script Not Found"
+});
+
+
+ZH.update({
+    "CSV ROW": "CSV 第",
+    "EMPTY GROUP ID": "行的 group_id 为空",
+    "INVALID NUMBER IN COLUMN": "行的列数值无效：",
+    "NON-FINITE NUMBER IN COLUMN": "行的列数值不是有限数：",
+    "INVALID QUATERNION": "行的四元数无效",
+    "Stop painting before changing the robot environment.": "更改机器人运行环境前，请先停止喷涂任务。"
+});
+EN.update({
+    "CSV ROW": "CSV row",
+    "EMPTY GROUP ID": "has an empty group_id",
+    "INVALID NUMBER IN COLUMN": "has an invalid number in column",
+    "NON-FINITE NUMBER IN COLUMN": "has a non-finite number in column",
+    "INVALID QUATERNION": "has an invalid zero quaternion",
+    "Stop painting before changing the robot environment.": "Stop painting before changing the robot environment."
+});
+
+
+ZH.update({
+    "NOZZLE": "喷嘴口径",
+    "STANDOFF": "喷涂距离"
+});
+EN.update({
+    "NOZZLE": "NOZZLE",
+    "STANDOFF": "STANDOFF"
+});
+
 def translate(source):
     if source is None:
         return source
