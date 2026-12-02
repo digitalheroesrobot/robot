@@ -11,6 +11,7 @@ from ..common import (
     Path,
     QFileDialog,
     QFrame,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -39,7 +40,11 @@ class PaintingWorkPage(QFrame):
         / "openarmx_bimanual_moveit_config"
     )
     PAINT_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control" / "scripts"
-    PAINT_SCRIPT = PAINT_DIR / "openarmx_csv_tcp_path.py"
+    PAINT_SCRIPTS = {
+        "left": "openarmx_csv_tcp_path.py",
+        "right": "openarmx_csv_tcp_path_right.py",
+        "both": "openarmx_csv_tcp_path_both.py",
+    }
 
     def __init__(self):
         super().__init__()
@@ -48,6 +53,7 @@ class PaintingWorkPage(QFrame):
         self.csv_path = None
         self.csv_waypoints = 0
         self.csv_groups = 0
+        self.csv_estimated_seconds = 0.0
 
         self.environment_process = None
         self.painting_process = None
@@ -81,6 +87,14 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setObjectName("Dim")
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
+
+        panel.add_widget(QLabel("ARM MODE"))
+        self.arm_selector = QComboBox()
+        self.arm_selector.addItem("LEFT ARM", "left")
+        self.arm_selector.addItem("RIGHT ARM", "right")
+        self.arm_selector.addItem("BOTH ARMS", "both")
+        self.arm_selector.currentIndexChanged.connect(self._update_csv_summary)
+        panel.add_widget(self.arm_selector)
 
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.HLine)
@@ -175,6 +189,16 @@ class PaintingWorkPage(QFrame):
         self.painting_status.setWordWrap(True)
         panel.add_widget(self.painting_status)
 
+        summary_separator = QFrame()
+        summary_separator.setFrameShape(QFrame.Shape.HLine)
+        summary_separator.setStyleSheet("color: #20303D;")
+        panel.add_widget(summary_separator)
+
+        self.csv_summary = QLabel("TRAJECTORY INFORMATION")
+        self.csv_summary.setWordWrap(True)
+        self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        panel.add_widget(self.csv_summary)
+
         panel.layout.addStretch(1)
 
         self.paint_button = QPushButton("START PAINTING")
@@ -198,6 +222,8 @@ class PaintingWorkPage(QFrame):
     def _validate_csv(path):
         required = ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id")
         groups = {}
+        group_times = {}
+        timestamps = []
         total = 0
 
         with path.open("r", newline="", encoding="utf-8-sig") as handle:
@@ -244,6 +270,8 @@ class PaintingWorkPage(QFrame):
 
                 point = (values["x"], values["y"], values["z"])
                 previous = groups.setdefault(group_id, [])
+                group_times.setdefault(group_id, []).append(values["t"])
+                timestamps.append(values["t"])
                 if previous:
                     dx = point[0] - previous[-1][0]
                     dy = point[1] - previous[-1][1]
@@ -259,7 +287,27 @@ class PaintingWorkPage(QFrame):
             raise ValueError(translate("CSV contains no waypoints."))
         if any(len(points) < 2 for points in groups.values()):
             raise ValueError(translate("Each group needs at least 2 waypoints."))
-        return total, len(groups)
+        if all(
+            timestamps[index] >= timestamps[index - 1]
+            for index in range(1, len(timestamps))
+        ):
+            estimated_seconds = max(timestamps) - min(timestamps)
+        else:
+            estimated_seconds = sum(
+                max(values) - min(values) for values in group_times.values()
+            )
+        return total, len(groups), max(0.0, estimated_seconds)
+
+    @staticmethod
+    def _format_duration(seconds):
+        seconds = max(0, int(round(seconds)))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours:
+            return f"{hours}h {minutes:02d}m {seconds:02d}s"
+        if minutes:
+            return f"{minutes}m {seconds:02d}s"
+        return f"{seconds}s"
 
     def open_csv(self):
         start_dir = self.csv_path.parent if self.csv_path else self.PAINT_DIR
@@ -274,7 +322,7 @@ class PaintingWorkPage(QFrame):
 
         path = Path(filename).expanduser().resolve()
         try:
-            total, group_count = self._validate_csv(path)
+            total, group_count, estimated_seconds = self._validate_csv(path)
         except (OSError, ValueError, UnicodeError) as exc:
             QMessageBox.critical(
                 self,
@@ -286,7 +334,9 @@ class PaintingWorkPage(QFrame):
         self.csv_path = path
         self.csv_waypoints = total
         self.csv_groups = group_count
+        self.csv_estimated_seconds = estimated_seconds
         self._update_csv_status()
+        self._update_csv_summary()
         self._log(
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
@@ -302,8 +352,32 @@ class PaintingWorkPage(QFrame):
             f"{translate('WAYPOINTS')} / {self.csv_groups} {translate('GROUPS')}"
         )
 
+    def _update_csv_summary(self, *_):
+        arm_key = self.arm_selector.currentData()
+        arm_label = {
+            "left": translate("LEFT ARM"),
+            "right": translate("RIGHT ARM"),
+            "both": translate("BOTH ARMS"),
+        }.get(arm_key, translate("LEFT ARM"))
+        if self.csv_path is None:
+            filename = translate("NO CSV LOADED")
+            waypoints = groups = duration = "—"
+        else:
+            filename = self.csv_path.name
+            waypoints = str(self.csv_waypoints)
+            groups = str(self.csv_groups)
+            duration = self._format_duration(self.csv_estimated_seconds)
+        self.csv_summary.setText(
+            f"{translate('ARM MODE')}: {arm_label}\n"
+            f"{translate('TRAJECTORY FILE')}: {filename}\n"
+            f"{translate('TOTAL WAYPOINTS')}: {waypoints}\n"
+            f"{translate('GROUP COUNT')}: {groups}\n"
+            f"{translate('ESTIMATED TIME')}: {duration}"
+        )
+
     def retranslate(self):
         self._update_csv_status()
+        self._update_csv_summary()
         self._refresh_controls()
 
     def toggle_simulation(self):
@@ -409,10 +483,14 @@ class PaintingWorkPage(QFrame):
                 "Start the simulation or real robot environment first.",
             )
             return
-        if not self.PAINT_SCRIPT.is_file():
+        arm_mode = self.arm_selector.currentData()
+        script_name = self.PAINT_SCRIPTS.get(arm_mode)
+        script_path = self.PAINT_DIR / script_name if script_name else None
+        if script_path is None or not script_path.is_file():
             QMessageBox.critical(
                 self, "PAINT PROGRAM NOT FOUND",
-                f"{translate('Cannot find program:')} {self.PAINT_SCRIPT}",
+                f"{translate('Selected arm program is not available yet:')} "
+                f"{script_path or arm_mode}",
             )
             return
 
@@ -421,7 +499,7 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
-            "exec python3 openarmx_csv_tcp_path.py "
+            f"exec python3 {shlex.quote(script_name)} "
             f"--csv {shlex.quote(str(self.csv_path))}"
         )
         self.painting_status.setText("STATUS: OPENING TERMINAL...")
@@ -678,6 +756,8 @@ class PaintingWorkPage(QFrame):
                 and self.csv_path.is_file()
             ))
         )
+        self.arm_selector.setEnabled(not paint_active)
+        self._update_csv_summary()
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")

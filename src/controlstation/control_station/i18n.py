@@ -710,6 +710,24 @@ EN.update({
     "STANDOFF": "STANDOFF"
 });
 
+
+ZH.update({
+    "ARM MODE": "机械臂模式", "LEFT ARM": "左臂", "RIGHT ARM": "右臂",
+    "BOTH ARMS": "双臂", "TRAJECTORY INFORMATION": "轨迹信息",
+    "TRAJECTORY FILE": "轨迹文件", "TOTAL WAYPOINTS": "轨迹点总数",
+    "GROUP COUNT": "分组数量", "ESTIMATED TIME": "预计时间",
+    "NO CSV LOADED": "尚未加载 CSV",
+    "Selected arm program is not available yet:": "所选机械臂模式的执行程序尚未添加："
+});
+EN.update({
+    "ARM MODE": "ARM MODE", "LEFT ARM": "LEFT ARM", "RIGHT ARM": "RIGHT ARM",
+    "BOTH ARMS": "BOTH ARMS", "TRAJECTORY INFORMATION": "TRAJECTORY INFORMATION",
+    "TRAJECTORY FILE": "TRAJECTORY FILE", "TOTAL WAYPOINTS": "TOTAL WAYPOINTS",
+    "GROUP COUNT": "GROUP COUNT", "ESTIMATED TIME": "ESTIMATED TIME",
+    "NO CSV LOADED": "NO CSV LOADED",
+    "Selected arm program is not available yet:": "The execution script for this arm mode has not been added yet:"
+});
+
 def translate(source):
     if source is None:
         return source
