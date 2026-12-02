@@ -1,4 +1,4 @@
-"""Dedicated painting workflow page for profile, CSV, MoveIt and paint execution."""
+"""Painting workspace with tabbed views and isolated robot processes."""
 
 from ..common import (
     COLORS,
@@ -91,7 +91,7 @@ class PaintingWorkPage(QFrame):
         self.sim_button.setMinimumHeight(54)
         self.sim_button.setStyleSheet(
             f"color: {COLORS['cyan']}; background: #0B1820; "
-            f"border: 1px solid {COLORS['cyan']}; font-size: 12px; font-weight: bold;"
+            f"border: 1px solid {COLORS['cyan']}; font-size: 12px; font-weight: bold;\n"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
