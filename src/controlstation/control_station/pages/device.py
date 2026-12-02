@@ -149,7 +149,8 @@ class DevicePage(QWidget):
         print(f"[DEVICE CONNECTION] {message}", flush=True)
 
     def open_motor_calibration(self):
-        script_path = Path(__file__).resolve().with_name("motor_calibration.py")
+        workspace = Path.home() / "openarmx_ws"
+        script_path = workspace / "src" / "controlstation" / "motor_calibration.py"
         if not script_path.is_file():
             QMessageBox.critical(
                 self,
@@ -164,9 +165,15 @@ class DevicePage(QWidget):
             return
 
         try:
-            command = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script_path))}"
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                f"source {shlex.quote(str(workspace / 'install' / 'setup.bash'))} && "
+                f"cd {shlex.quote(str(workspace / 'src' / 'controlstation'))} && "
+                f"exec python3 {shlex.quote(str(script_path))}"
+            )
             self.motor_process = start_embedded_command(
-                self, command, script_path.parent, self.terminal_output, "MOTOR CALIBRATION"
+                self, command, workspace / "src" / "controlstation",
+                self.terminal_output, "MOTOR CALIBRATION"
             )
             self.motor_process.start("setsid", ["bash", "-lc", command])
             self.write_terminal(
@@ -181,18 +188,9 @@ class DevicePage(QWidget):
             )
 
     def open_motor_manager(self):
-        manager_dir = Path.home() / "openarmx_ws" / "src" / "openarmx_motor_manager"
-        python_exe = Path.home() / "miniconda3" / "envs" / "motor" / "bin" / "python"
+        workspace = Path.home() / "openarmx_ws"
+        manager_dir = workspace / "src" / "openarmx_motor_manager"
         script_path = manager_dir / "GUI_MultiRobot.py"
-
-        if not python_exe.is_file():
-            QMessageBox.critical(
-                self,
-                "Motor Manager Python Not Found",
-                f"Cannot find the requested Python interpreter:\n{python_exe}"
-            )
-            self.write_terminal(f"ERROR: Motor Manager Python not found: {python_exe}")
-            return
 
         if not script_path.is_file():
             QMessageBox.critical(
@@ -208,7 +206,12 @@ class DevicePage(QWidget):
             return
 
         try:
-            command = f"unset PYTHONPATH && exec {shlex.quote(str(python_exe))} {shlex.quote(str(script_path))}"
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                f"source {shlex.quote(str(workspace / 'install' / 'setup.bash'))} && "
+                f"cd {shlex.quote(str(manager_dir))} && "
+                f"exec python3 {shlex.quote(str(script_path))}"
+            )
             self.motor_manager_process = start_embedded_command(
                 self, command, manager_dir, self.terminal_output, "MOTOR MANAGER"
             )
