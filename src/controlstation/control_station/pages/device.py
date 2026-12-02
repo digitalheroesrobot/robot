@@ -568,6 +568,11 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
 
     def shutdown_all(self):
         """Stop every child application/terminal launched from this page."""
+        self.refresh_timer.stop()
+        if self.status_worker is not None and self.status_worker.isRunning():
+            # Each bounded system command can take up to three seconds; wait
+            # for the worker before Qt destroys its owning page.
+            self.status_worker.wait(16000)
         can_pid = (
             int(self.can_process.processId())
             if self.can_process is not None
