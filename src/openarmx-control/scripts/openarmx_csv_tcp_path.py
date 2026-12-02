@@ -657,10 +657,24 @@ class OpenArmXCSVCircle(Node):
                     f'{label}: second interrupt while waiting for cancellation.'
                 )
             if cancel_future.done():
-                self._emit_status(
-                    'EXEC_CANCELLED',
-                    f'{label}: MoveIt accepted the cancellation request.'
-                )
+                try:
+                    rclpy.spin_until_future_complete(
+                        self, result_future, timeout_sec=5.0
+                    )
+                except KeyboardInterrupt:
+                    self.get_logger().error(
+                        f'{label}: interrupt while waiting for the cancelled result.'
+                    )
+                if result_future.done():
+                    self._emit_status(
+                        'EXEC_CANCELLED',
+                        f'{label}: MoveIt completed the cancellation sequence.'
+                    )
+                else:
+                    self._emit_status(
+                        'EXEC_CANCEL_TIMEOUT',
+                        f'{label}: cancellation was acknowledged but the result did not settle.'
+                    )
             else:
                 self._emit_status(
                     'EXEC_CANCEL_TIMEOUT',

@@ -535,8 +535,10 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
         if not self._signal_group(attribute, signal.SIGINT):
             self._wait_for_group_and_signal(attribute, 0)
-        QTimer.singleShot(5000, lambda attr=attribute: self._escalate_stop(attr, signal.SIGTERM))
-        QTimer.singleShot(7000, lambda attr=attribute: self._escalate_stop(attr, signal.SIGKILL))
+        # Allow the CSV client up to 10 seconds to request MoveIt action
+        # cancellation and a further 5 seconds for the controller to settle.
+        QTimer.singleShot(16000, lambda attr=attribute: self._escalate_stop(attr, signal.SIGTERM))
+        QTimer.singleShot(19000, lambda attr=attribute: self._escalate_stop(attr, signal.SIGKILL))
 
     def _wait_for_group_and_signal(self, attribute, attempt):
         if attribute not in self._stopping:
