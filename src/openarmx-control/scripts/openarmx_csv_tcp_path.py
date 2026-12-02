@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 import csv
 import math
 import os
@@ -9,6 +10,7 @@ import json
 from collections import OrderedDict
 
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 import tf2_ros
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -37,7 +39,7 @@ class OpenArmXCSVCircle(Node):
     observe progress and failure causes in real time.
     """
 
-    def __init__(self):
+    def __init__(self, csv_file=None):
         super().__init__('openarmx_csv_group_painting')
 
         self.base_frame = 'world'
@@ -57,7 +59,7 @@ class OpenArmXCSVCircle(Node):
         default_csv = os.path.expanduser(
             '~/openarmx_ws/src/openarmx-control/scripts/84.csv'
         )
-        self.csv_file = default_csv
+        self.csv_file = os.path.expanduser(csv_file or default_csv)
 
         self.max_csv_jump = 0.50
         self.velocity_scale = 1.60
@@ -635,7 +637,37 @@ class OpenArmXCSVCircle(Node):
             return False
 
         result_future = goal_handle.get_result_async()
-        rclpy.spin_until_future_complete(self, result_future, timeout_sec=180.0)
+        try:
+            rclpy.spin_until_future_complete(self, result_future, timeout_sec=180.0)
+        except KeyboardInterrupt:
+            self.get_logger().warning(
+                f'{label}: STOP requested; cancelling the active MoveIt trajectory.'
+            )
+            self._emit_status(
+                'STOP_REQUESTED',
+                f'{label}: user requested trajectory cancellation.'
+            )
+            cancel_future = goal_handle.cancel_goal_async()
+            try:
+                rclpy.spin_until_future_complete(
+                    self, cancel_future, timeout_sec=10.0
+                )
+            except KeyboardInterrupt:
+                self.get_logger().error(
+                    f'{label}: second interrupt while waiting for cancellation.'
+                )
+            if cancel_future.done():
+                self._emit_status(
+                    'EXEC_CANCELLED',
+                    f'{label}: MoveIt accepted the cancellation request.'
+                )
+            else:
+                self._emit_status(
+                    'EXEC_CANCEL_TIMEOUT',
+                    f'{label}: cancellation acknowledgement timed out.'
+                )
+            return False
+
         if not result_future.done():
             self._emit_status(
                 'EXEC_FAIL',
@@ -967,11 +999,25 @@ class OpenArmXCSVCircle(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    parser = argparse.ArgumentParser(
+        description='Execute an OpenArmX TCP trajectory from a CSV file.'
+    )
+    parser.add_argument(
+        '--csv', '--csv-file',
+        dest='csv_file',
+        default=None,
+        help='CSV trajectory file (defaults to the bundled 84.csv).',
+    )
+    options, ros_args = parser.parse_known_args(args)
+
+    rclpy.init(
+        args=ros_args,
+        signal_handler_options=SignalHandlerOptions.NO,
+    )
     node = None
 
     try:
-        node = OpenArmXCSVCircle()
+        node = OpenArmXCSVCircle(csv_file=options.csv_file)
         success = node.run()
         if success:
             node.get_logger().info('Program finished successfully.')
@@ -999,7 +1045,6 @@ def main(args=None):
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-
 
 if __name__ == '__main__':
     main()
