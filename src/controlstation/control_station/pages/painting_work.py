@@ -426,7 +426,9 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def toggle_painting(self):
-        if self._process_active("painting_process"):
+        if self._process_active("painting_process") or terminal_process_group_exists(
+            self._process_groups.get("painting_process")
+        ):
             self._request_stop("painting_process")
             return
         if "painting_process" in self._stopping:
@@ -652,7 +654,9 @@ class PaintingWorkPage(QFrame):
 
         if attribute == "environment_process":
             self._environment_mode = None
-            if self._process_active("painting_process"):
+            if self._process_active("painting_process") or terminal_process_group_exists(
+                self._process_groups.get("painting_process")
+            ):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
             self.painting_status.setText("PAINTING READY")
@@ -729,7 +733,8 @@ class PaintingWorkPage(QFrame):
     def active_process_names(self):
         active = []
         if (
-            self._process_active("environment_process")
+            self._environment_mode is not None
+            or self._process_active("environment_process")
             or terminal_process_group_exists(self._process_groups.get("environment_process"))
             or "environment_process" in self._stopping
         ):
