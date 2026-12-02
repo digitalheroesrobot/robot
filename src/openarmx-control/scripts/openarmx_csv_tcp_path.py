@@ -55,19 +55,19 @@ class OpenArmXCSVCircle(Node):
         ]
 
         default_csv = os.path.expanduser(
-            '~/openarmx_ws/src/openarmx-painting-robot/scene/scripts/84.csv'
+            '~/openarmx_ws/src/openarmx-control/scripts/84.csv'
         )
         self.csv_file = default_csv
 
         self.max_csv_jump = 0.50
-        self.velocity_scale = 0.20
-        self.acceleration_scale = 0.10
+        self.velocity_scale = 1.6
+        self.acceleration_scale = 0.8
         self.planning_time = 20.0
         self.planning_attempts = 50
 
         self.approach_position_tolerance = 0.005
         self.approach_orientation_tolerance = 0.02
-        self.verify_position_tolerance = 0.025
+        self.verify_position_tolerance = 0.02
         self.verify_orientation_tolerance = math.radians(5.0)
 
         self.max_step = 0.0025

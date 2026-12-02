@@ -484,7 +484,7 @@ class MonitorWindow(QMainWindow):
         self._controller_wp_idx = -1
         self._has_controller_wp = False
 
-        csv_file = '~/openarmx_ws/src/openarmx-painting-robot/scene/scripts/84.csv'
+        csv_file = '~/openarmx_ws/src/openarmx-control/scripts/84.csv'
 
         self.ros_node = MonitorRosNode(self.JOINT_NAMES, csv_file)
         self.ros_node.waypoint_tracker_received.connect(self.on_waypoint_tracker)
