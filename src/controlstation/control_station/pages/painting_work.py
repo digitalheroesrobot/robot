@@ -735,6 +735,30 @@ class PaintingWorkPage(QFrame):
         else:
             self._complete_process_stop(attribute)
 
+    @staticmethod
+    def _apply_state_button_style(button, accent, active):
+        """Make the running mode visually distinct from an idle mode."""
+        border = accent if active else "#34424F"
+        background = "#10202A" if active else "#0B1117"
+        foreground = accent if active else "#AAB4BE"
+        border_width = 2 if active else 1
+        button.setStyleSheet(
+            "QPushButton {"
+            f" color: {foreground}; background: {background};"
+            f" border: {border_width}px solid {border};"
+            " border-radius: 4px; font-size: 12px; font-weight: bold;"
+            " padding: 5px;"
+            "}"
+            "QPushButton:hover:enabled {"
+            f" border-color: {accent};"
+            " background: #172632;"
+            "}"
+            "QPushButton:disabled {"
+            " color: #77818B; background: #171D23;"
+            " border: 1px solid #39434D;"
+            "}"
+        )
+
     def _refresh_controls(self):
         env_active = (
             self._environment_mode is not None
@@ -749,6 +773,16 @@ class PaintingWorkPage(QFrame):
             self._process_active("painting_process")
             or terminal_process_group_exists(self._process_groups.get("painting_process"))
             or "painting_process" in self._stopping
+        )
+
+        self._apply_state_button_style(
+            self.sim_button, COLORS["cyan"], sim_running
+        )
+        self._apply_state_button_style(
+            self.real_button, COLORS["orange"], real_running
+        )
+        self._apply_state_button_style(
+            self.paint_button, COLORS["green"], paint_active
         )
 
         self.sim_button.setText(
