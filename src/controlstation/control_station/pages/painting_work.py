@@ -6,7 +6,6 @@ from ..common import (
     csv,
     EmbeddedTerminal,
     HUDPanel,
-    json,
     math,
     os,
     Path,
@@ -19,6 +18,7 @@ from ..common import (
     QPushButton,
     Qt,
     QTimer,
+    QTabWidget,
     QVBoxLayout,
     shlex,
     signal,
@@ -40,21 +40,11 @@ class PaintingWorkPage(QFrame):
     )
     PAINT_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control" / "scripts"
     PAINT_SCRIPT = PAINT_DIR / "openarmx_csv_tcp_path.py"
-    DEFAULT_PROFILE = (
-        Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
-        / "config" / "sprayer_profiles.json"
-    )
 
     def __init__(self):
         super().__init__()
         self.setObjectName("Panel")
 
-        self.profile_path = None
-        self.profile_name = None
-        self.profile_model = ""
-        self.profile_technology = ""
-        self.profile_nozzle = None
-        self.profile_standoff = None
         self.csv_path = None
         self.csv_waypoints = 0
         self.csv_groups = 0
@@ -82,16 +72,6 @@ class PaintingWorkPage(QFrame):
         panel = HUDPanel("WORKFLOW CONTROL")
         panel.setFixedWidth(238)
 
-        self.profile_button = QPushButton("OPEN PROFILE")
-        self.profile_button.setMinimumHeight(42)
-        self.profile_button.clicked.connect(self.open_profile)
-        panel.add_widget(self.profile_button)
-
-        self.profile_status = QLabel("NO PROFILE LOADED")
-        self.profile_status.setObjectName("Dim")
-        self.profile_status.setWordWrap(True)
-        panel.add_widget(self.profile_status)
-
         self.csv_button = QPushButton("LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
@@ -110,8 +90,10 @@ class PaintingWorkPage(QFrame):
         self.sim_button = QPushButton("START SIMULATION")
         self.sim_button.setMinimumHeight(54)
         self.sim_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
-            "font-size: 12px; font-weight: bold;"
+            f"color: {COLORS['cyan']}; background: #0B1820; "
+            f"border: 1px solid {COLORS['cyan']}; font-size: 12px; font-weight: bold;"
+            "QPushButton:disabled { color: #77818B; background: #171D23; "
+            "border: 1px solid #39434D; }"
         )
         self.sim_button.clicked.connect(self.toggle_simulation)
         panel.add_widget(self.sim_button)
@@ -119,8 +101,10 @@ class PaintingWorkPage(QFrame):
         self.real_button = QPushButton("START REAL ROBOT")
         self.real_button.setMinimumHeight(54)
         self.real_button.setStyleSheet(
-            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
-            "font-size: 12px; font-weight: bold;"
+            f"color: {COLORS['orange']}; background: #21170E; "
+            f"border: 1px solid {COLORS['orange']}; font-size: 12px; font-weight: bold;"
+            "QPushButton:disabled { color: #77818B; background: #171D23; "
+            "border: 1px solid #39434D; }"
         )
         self.real_button.clicked.connect(self.toggle_real_robot)
         panel.add_widget(self.real_button)
@@ -137,35 +121,48 @@ class PaintingWorkPage(QFrame):
         center = QVBoxLayout()
         center.setSpacing(10)
 
-        self.view3d_panel = HUDPanel("3D PATH VIEW")
+        self.view_tabs = QTabWidget()
+        self.view_tabs.setDocumentMode(True)
+        self.view_tabs.setStyleSheet(
+            "QTabWidget::pane { background: #070B10; border: 1px solid #20303D; }"
+            "QTabBar::tab { background: #111820; color: #87929D; "
+            "padding: 9px 18px; border: 1px solid #263542; }"
+            "QTabBar::tab:selected { background: #172632; color: #E6F1F7; "
+            "border-bottom: 2px solid #42C7F5; }"
+        )
+
+        view3d_page = QFrame()
+        view3d_layout = QVBoxLayout(view3d_page)
+        view3d_layout.setContentsMargins(8, 8, 8, 8)
         self.view3d_placeholder = QLabel(
             "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW."
         )
         self.view3d_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.view3d_placeholder.setWordWrap(True)
-        self.view3d_placeholder.setMinimumHeight(230)
         self.view3d_placeholder.setStyleSheet(
             "background:#070B10; color:#59616A; border:1px dashed #20303D;"
         )
-        self.view3d_panel.add_widget(self.view3d_placeholder)
-        center.addWidget(self.view3d_panel, 3)
+        view3d_layout.addWidget(self.view3d_placeholder)
+        self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
 
-        self.camera_panel = HUDPanel("CAMERA VIEW")
+        camera_page = QFrame()
+        camera_layout = QVBoxLayout(camera_page)
+        camera_layout.setContentsMargins(8, 8, 8, 8)
         self.camera_placeholder = QLabel("CAMERA FEED WILL APPEAR HERE.")
         self.camera_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.camera_placeholder.setMinimumHeight(115)
         self.camera_placeholder.setStyleSheet(
             "background:#070B10; color:#59616A; border:1px dashed #20303D;"
         )
-        self.camera_panel.add_widget(self.camera_placeholder)
-        center.addWidget(self.camera_panel, 2)
+        camera_layout.addWidget(self.camera_placeholder)
+        self.view_tabs.addTab(camera_page, "CAMERA VIEW")
+        center.addWidget(self.view_tabs, 1)
 
         terminal_panel = HUDPanel("PROCESS OUTPUT")
         self.terminal = EmbeddedTerminal(self)
         self.terminal.setMinimumHeight(105)
         self.terminal.setMaximumHeight(145)
         terminal_panel.add_widget(self.terminal)
-        center.addWidget(terminal_panel, 1)
+        center.addWidget(terminal_panel, 0)
 
         root.addLayout(center, 1)
 
@@ -183,8 +180,10 @@ class PaintingWorkPage(QFrame):
         self.paint_button = QPushButton("START PAINTING")
         self.paint_button.setMinimumHeight(62)
         self.paint_button.setStyleSheet(
-            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
-            "font-size: 13px; font-weight: bold;"
+            f"color: {COLORS['green']}; background: #102017; "
+            f"border: 1px solid {COLORS['green']}; font-size: 13px; font-weight: bold;"
+            "QPushButton:disabled { color: #77818B; background: #171D23; "
+            "border: 1px solid #39434D; }"
         )
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
@@ -194,57 +193,6 @@ class PaintingWorkPage(QFrame):
     def _log(self, message):
         self.terminal.append_output(str(message) + "\n")
         print("[PAINTING WORK] " + str(message), flush=True)
-
-    def open_profile(self):
-        start_dir = (
-            self.profile_path.parent if self.profile_path
-            else self.DEFAULT_PROFILE.parent
-        )
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "OPEN PROFILE",
-            str(start_dir),
-            "Sprayer profiles (*.json);;JSON files (*.json);;All files (*)",
-        )
-        if not filename:
-            return
-
-        path = Path(filename).expanduser().resolve()
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError(translate("Profile root must be a JSON object."))
-            profiles = data.get("profiles")
-            active_name = data.get("active_profile")
-            if not isinstance(profiles, list) or not active_name:
-                raise ValueError(translate(
-                    "Profile must contain an active profile and a profiles list."
-                ))
-            active = next(
-                (item for item in profiles
-                 if isinstance(item, dict) and item.get("name") == active_name),
-                None,
-            )
-            if active is None:
-                raise ValueError(translate(
-                    "Selected profile was not found in the profile list."
-                ))
-            self.profile_path = path
-            self.profile_name = str(active_name)
-            self.profile_model = str(active.get("model", "")).strip()
-            self.profile_technology = str(active.get("technology", "")).strip()
-            self.profile_nozzle = active.get("nozzle_orifice_mm")
-            self.profile_standoff = active.get("standoff_mm")
-            self._update_profile_status()
-            self._log(
-                f"{translate('PROFILE LOADED')}: {self.profile_name} ({path})"
-            )
-        except (OSError, ValueError, TypeError) as exc:
-            QMessageBox.critical(
-                self,
-                "Profile file invalid",
-                f"{translate('Could not load profile:')} {exc}",
-            )
 
     @staticmethod
     def _validate_csv(path):
@@ -345,28 +293,6 @@ class PaintingWorkPage(QFrame):
         )
         self._refresh_controls()
 
-    def _update_profile_status(self):
-        if self.profile_path is None or self.profile_name is None:
-            self.profile_status.setText(translate("NO PROFILE LOADED"))
-            return
-
-        details = " · ".join(
-            value for value in (self.profile_model, self.profile_technology) if value
-        )
-        measurements = []
-        if self.profile_nozzle is not None:
-            measurements.append(
-                f"{translate('NOZZLE')}: {self.profile_nozzle} mm"
-            )
-        if self.profile_standoff is not None:
-            measurements.append(
-                f"{translate('STANDOFF')}: {self.profile_standoff} mm"
-            )
-        self.profile_status.setText(
-            f"{translate('ACTIVE PROFILE')}: {self.profile_name}\n"
-            f"{details}\n{' · '.join(measurements)}\n{self.profile_path.name}"
-        )
-
     def _update_csv_status(self):
         if self.csv_path is None:
             self.csv_status.setText(translate("NO CSV LOADED"))
@@ -377,7 +303,6 @@ class PaintingWorkPage(QFrame):
         )
 
     def retranslate(self):
-        self._update_profile_status()
         self._update_csv_status()
         self._refresh_controls()
 
@@ -731,6 +656,7 @@ class PaintingWorkPage(QFrame):
         self.real_button.setText(
             "STOP REAL ROBOT" if real_running else "START REAL ROBOT"
         )
+        # Keep the running mode's STOP button available; disable the opposite mode.
         self.sim_button.setEnabled(
             not env_stopping and not paint_active
             and (sim_running or not env_active)
