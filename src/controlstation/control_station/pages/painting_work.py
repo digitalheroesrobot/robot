@@ -172,6 +172,21 @@ class PaintingWorkPage(QFrame):
         center.addWidget(self.view_tabs, 1)
 
         terminal_panel = HUDPanel("PROCESS OUTPUT")
+        terminal_actions = QHBoxLayout()
+        terminal_actions.setSpacing(6)
+
+        self.copy_terminal_button = QPushButton("COPY OUTPUT")
+        self.copy_terminal_button.setFixedHeight(28)
+        self.copy_terminal_button.clicked.connect(self.copy_terminal_output)
+        terminal_actions.addWidget(self.copy_terminal_button)
+
+        self.clear_terminal_button = QPushButton("CLEAR")
+        self.clear_terminal_button.setFixedHeight(28)
+        self.clear_terminal_button.clicked.connect(self.clear_terminal_output)
+        terminal_actions.addWidget(self.clear_terminal_button)
+        terminal_actions.addStretch(1)
+
+        terminal_panel.add_layout(terminal_actions)
         self.terminal = EmbeddedTerminal(self)
         self.terminal.setMinimumHeight(105)
         self.terminal.setMaximumHeight(145)
@@ -213,6 +228,14 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.paint_button)
 
         root.addWidget(panel)
+
+    def copy_terminal_output(self):
+        QApplication.clipboard().setText(self.terminal.toPlainText())
+
+    def clear_terminal_output(self):
+        self.terminal._raw_lines.clear()
+        self.terminal._pending_text = ""
+        self.terminal.clear()
 
     def _log(self, message):
         self.terminal.append_output(str(message) + "\n")
