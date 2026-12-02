@@ -57,25 +57,162 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QGridLayout,
     QFrame,
-    QLabel,
-    QPushButton,
-    QTabWidget,
     QPlainTextEdit,
-    QMessageBox,
     QDoubleSpinBox,
-    QComboBox,
+    QComboBox as _QComboBox,
     QFileDialog,
     QProgressBar,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
     QAbstractItemView,
-    QDialog,
+    QDialog as _QDialog,
     QDialogButtonBox,
     QFormLayout,
     QSpinBox,
-    QProgressDialog,
+    QProgressDialog as _QProgressDialog,
+    QLabel as _QLabel,
+    QPushButton as _QPushButton,
+    QTabWidget as _QTabWidget,
+    QMessageBox as _QMessageBox,
 )
+
+
+
+from .i18n import register_widget, translate
+
+
+class QLabel(_QLabel):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_source = _QLabel.text(self)
+        register_widget(self)
+        self.retranslate()
+
+    def setText(self, text):
+        self._i18n_source = str(text)
+        _QLabel.setText(self, translate(self._i18n_source))
+
+    def retranslate(self):
+        _QLabel.setText(self, translate(self._i18n_source))
+
+
+class QPushButton(_QPushButton):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_source = _QPushButton.text(self)
+        register_widget(self)
+        self.retranslate()
+
+    def setText(self, text):
+        self._i18n_source = str(text)
+        _QPushButton.setText(self, translate(self._i18n_source))
+
+    def retranslate(self):
+        _QPushButton.setText(self, translate(self._i18n_source))
+
+
+class QTabWidget(_QTabWidget):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_tabs = {}
+        register_widget(self)
+
+    def addTab(self, widget, label):
+        index = super().addTab(widget, translate(label))
+        self._i18n_tabs[index] = str(label)
+        return index
+
+    def setTabText(self, index, text):
+        self._i18n_tabs[index] = str(text)
+        super().setTabText(index, translate(text))
+
+    def retranslate(self):
+        for index, source in self._i18n_tabs.items():
+            if index < self.count():
+                _QTabWidget.setTabText(self, index, translate(source))
+
+
+class QComboBox(_QComboBox):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_items = {}
+        register_widget(self)
+
+    def addItem(self, *args):
+        if args and isinstance(args[0], str):
+            source = args[0]
+            result = super().addItem(translate(source), *args[1:])
+            self._i18n_items[self.count() - 1] = source
+            return result
+        return super().addItem(*args)
+
+    def addItems(self, texts):
+        for source in texts:
+            self.addItem(source)
+
+    def setItemText(self, index, text):
+        self._i18n_items[index] = str(text)
+        super().setItemText(index, translate(text))
+
+    def retranslate(self):
+        for index, source in self._i18n_items.items():
+            if index < self.count():
+                _QComboBox.setItemText(self, index, translate(source))
+
+
+class QDialog(_QDialog):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._i18n_title = ""
+        register_widget(self)
+
+    def setWindowTitle(self, title):
+        self._i18n_title = str(title)
+        super().setWindowTitle(translate(title))
+
+    def retranslate(self):
+        if self._i18n_title:
+            _QDialog.setWindowTitle(self, translate(self._i18n_title))
+
+
+class QProgressDialog(_QProgressDialog):
+    def __init__(self, labelText, *args, **kwargs):
+        super().__init__(translate(labelText), *args, **kwargs)
+        self._i18n_label = str(labelText)
+        self._i18n_title = ""
+        register_widget(self)
+
+    def retranslate(self):
+        _QProgressDialog.setLabelText(self, translate(self._i18n_label))
+        if self._i18n_title:
+            _QProgressDialog.setWindowTitle(self, translate(self._i18n_title))
+
+    def setLabelText(self, text):
+        self._i18n_label = str(text)
+        super().setLabelText(translate(text))
+
+    def setWindowTitle(self, title):
+        self._i18n_title = str(title)
+        super().setWindowTitle(translate(title))
+
+
+class QMessageBox(_QMessageBox):
+    @staticmethod
+    def critical(parent, title, text, *args, **kwargs):
+        return _QMessageBox.critical(parent, translate(title), translate(text), *args, **kwargs)
+
+    @staticmethod
+    def warning(parent, title, text, *args, **kwargs):
+        return _QMessageBox.warning(parent, translate(title), translate(text), *args, **kwargs)
+
+    @staticmethod
+    def information(parent, title, text, *args, **kwargs):
+        return _QMessageBox.information(parent, translate(title), translate(text), *args, **kwargs)
+
+    @staticmethod
+    def question(parent, title, text, *args, **kwargs):
+        return _QMessageBox.question(parent, translate(title), translate(text), *args, **kwargs)
 
 
 # ============================================================
@@ -241,7 +378,7 @@ class EmbeddedTerminal(QPlainTextEdit):
         self.setReadOnly(True)
         self.setMaximumBlockCount(max_blocks)
         self.setObjectName("EmbeddedTerminal")
-        self.setPlaceholderText("Process output will appear here...")
+        self.setPlaceholderText(translate("Process output will appear here..."))
         self.setStyleSheet(
             "QPlainTextEdit { background:#05080C; color:#B9D4DF; "
             "border:1px solid #20303D; font-family:monospace; font-size:11px; }"

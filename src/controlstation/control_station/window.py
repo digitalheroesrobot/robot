@@ -17,8 +17,10 @@ from .common import (
     QTabWidget,
     QMessageBox,
     QProgressDialog,
+    QComboBox,
     read_terminal_wrapper_pid,
 )
+from .i18n import current_language, set_language, translate
 from .pages.device import DevicePage
 from .pages.parameters import ParametersPage
 from .pages.robot_control import RobotControlPage
@@ -35,7 +37,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("OPENARMX ROBOT CONTROL STATION")
+        self.setWindowTitle(translate("OPENARMX ROBOT CONTROL STATION"))
         # Explicitly request all standard window controls from the desktop
         # window manager, including the maximize/restore button.
         self.setWindowFlags(
@@ -101,7 +103,29 @@ class MainWindow(QMainWindow):
             self.system_label, alignment=Qt.AlignmentFlag.AlignRight
         )
         layout.addLayout(system)
+
+        language_box = QVBoxLayout()
+        language_title = QLabel("LANGUAGE")
+        language_title.setObjectName("Dim")
+        language_title.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("中文（普通话）", "zh")
+        self.language_combo.addItem("English (US)", "en")
+        self.language_combo.setMinimumWidth(150)
+        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
+        self.language_combo.currentIndexChanged.connect(self.change_language)
+        language_box.addWidget(language_title)
+        language_box.addWidget(self.language_combo)
+        layout.addLayout(language_box)
         return panel
+
+    def change_language(self, index):
+        language = self.language_combo.itemData(index)
+        set_language(language)
+        self.setWindowTitle(translate("OPENARMX ROBOT CONTROL STATION"))
+        self.tabs.setTabText(0, "01  DEVICE CONNECTION")
+        self.tabs.setTabText(1, "02  ROBOT CONTROL")
+        self.tabs.setTabText(2, "03  PARAMETERS")
 
     def write_log(self, message):
         print(f"[CONTROL STATION] {message}", flush=True)

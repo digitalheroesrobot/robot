@@ -3,17 +3,12 @@
 from PySide6.QtCore import QThread, Signal, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDialog,
-    QHBoxLayout,
-    QLabel,
-    QProgressBar,
-    QPushButton,
     QSizePolicy,
-    QVBoxLayout,
 )
 
-from .common import cleanup_all_ros_rviz_processes
+from .common import cleanup_all_ros_rviz_processes, QLabel, QPushButton, QDialog, QProgressBar, QVBoxLayout, QHBoxLayout
 from .shutdown import stop_ros2_daemon, verify_ros_rviz_stopped, _process_snapshot
+from .i18n import translate
 
 
 class StartupCheckWorker(QThread):
@@ -141,7 +136,7 @@ class StartupGateDialog(QDialog):
         from pathlib import Path
 
         super().__init__(parent)
-        self.setWindowTitle("OPENARMX V10")
+        self.setWindowTitle(translate("OPENARMX V10"))
         self.setModal(True)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setFixedSize(1080, 790)
