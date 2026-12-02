@@ -447,6 +447,57 @@ ZH.update({
 "STATUS: BACK HOME":"状态：返回原点"
 });
 
+ZH.update({
+"MOTOR CALIBRATION":"电机标定","BACK HOME LEFT ARM":"左臂返回原点",
+"ROBOT CONTROL PAGE READY — four independent process terminals enabled (REAL ROBOT selected by default).":"机器人控制页面就绪 — 已启用四个独立进程终端（默认选择真实机器人）。",
+"PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.":"参数页面就绪。此处有意不提供仿真参数配置。",
+"Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.":"运行时回读确认的是 ROS 参数值，并非单独的电机固件增益反馈。",
+"Verified private process group registered:":"已验证并注册独立进程组：",
+"ERROR: could not verify a private process group after 2 seconds; ":"错误：2 秒后仍无法验证独立进程组；",
+"automatic group signalling is disabled for this launch.":"此启动任务已禁用自动进程组信号。",
+"Previous session is still shutting down; wait before restarting.":"上一个会话仍在关闭，请等待后再重新启动。",
+"Started ":"已启动：","inside the integrated terminal.":"（集成终端内）。",
+"Managed command finished:":"受管理的命令已结束：","Shutdown sequence complete.":"关闭流程已完成。",
+"Launcher exited but child processes remain; terminating the group.":"启动器已退出，但仍有子进程；正在终止该进程组。",
+"EXTERNAL TERMINAL PROCESS ERROR:":"外部终端进程错误：",
+"WARNING: process group ":"警告：进程组 "," remains after shutdown escalation.":"在升级关闭操作后仍然存在。",
+"Repeated STOP & HOLD signal sent.":"已再次发送 STOP & HOLD 信号。",
+"Selected Python program:":"已选择 Python 程序：",
+"Backup created:":"已创建备份：","Loaded backup into editor:":"已将备份载入编辑器：",
+"Read back all 28 arm KP/KD parameters from both hardware parameter nodes.":"已从两个硬件参数节点读取全部 28 个机械臂 KP/KD 参数。",
+"All 28 runtime KP/KD parameters were set and read back successfully.":"全部 28 个运行时 KP/KD 参数均已成功设置并回读。",
+"Runtime read error:":"运行时读取错误：","Apply error:":"应用错误：",
+"Hardware source:":"硬件源文件：","Pre-build source backup:":"编译前源文件备份：",
+"Gracefully stopped:":"已正常停止：","Colcon build started in the integrated terminal.":"已在集成终端中启动 Colcon 编译。",
+"Hardware build terminal exited with code ":"硬件编译终端已退出，退出代码：",
+"Real Robot launch requested. Waiting 25 seconds before ROS parameter readback.":"已请求启动真实机器人。将在 25 秒后读取 ROS 参数。",
+"Real Robot restart was cancelled or could not be started.":"真实机器人重启已取消或无法启动。",
+"Opened hardware source in the default editor:":"已在默认编辑器中打开硬件源文件：",
+"OPEN SOURCE ERROR:":"打开源文件错误：","BUILD ERROR:":"编译错误：",
+"CAN SETUP":"CAN 配置","MOTOR MANAGER":"电机管理器",
+"Motor calibration dashboard is already running.":"电机标定面板已在运行。",
+"Motor Manager is already running.":"电机管理器已在运行。",
+"Motor calibration dashboard launched as a managed child process (PID ":"电机标定面板已作为受管理的子进程启动（PID ",
+"Motor Manager launched as a managed child process (PID ":"电机管理器已作为受管理的子进程启动（PID ",
+"ERROR launching motor calibration dashboard:":"启动电机标定面板时发生错误：",
+"ERROR launching Motor Manager:":"启动电机管理器时发生错误：",
+"ERROR: motor_calibration.py was not found.":"错误：未找到 motor_calibration.py。",
+"ERROR: GUI_MultiRobot.py not found:":"错误：未找到 GUI_MultiRobot.py：",
+"USB inspection error:":"USB 检查错误：","CAN connection setup error:":"CAN 连接配置错误："
+});
+EN.update({
+"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection setup error:",
+"USB 연결 오류:":"USB connection error:","CAN 통신 오류:":"CAN communication error:",
+"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
+"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
+"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after reconnecting the USB adapters.",
+"PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
+"개만 감지되었습니다.":" detected.",
+"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed.",
+"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
+"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait."
+});
+
 def get_language():
     value = _SETTINGS.value("language", "zh", type=str)
     return value if value in ("zh", "en") else "zh"
