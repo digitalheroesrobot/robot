@@ -236,7 +236,64 @@ ZH.update({
 EN.update({
 "장치 상태 검사 중입니다. 잠시 후 다시 누르십시오.":"Device status is being checked. Please try again shortly.",
 "자동 CAN 연결 중...":"Automatically connecting CAN...","CAN 재연결을 실행합니다...":"Retrying CAN connection...",
-"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection execution error:"
+"USB 검사 오류:":"USB inspection error:","CAN 연결 실행 오류:":"CAN connection execution error:",
+"PEAK 어댑터 2개가 필요하지만":"2 PEAK adapters are required, but only",
+"개만 감지되었습니다.":" detected.",
+"USB 연결을 확인하면 자동으로 다시 연결합니다.":"Check the USB connection; automatic reconnection will be attempted.",
+"USB를 다시 연결하면 자동으로 복구합니다.":"The connection will recover automatically after the USB adapter is reconnected.",
+"RETRY CONNECTION을 누르십시오.":"Press RETRY CONNECTION.",
+"자동 재연결을 시도합니다.":"Automatic reconnection will be attempted.",
+"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"Checking USB devices. Please wait.",
+"관리자 인증이 취소되었거나 실패했습니다.":"Administrator authorization was cancelled or failed."
+});
+
+ZH.update({
+"USB 연결 오류:":"USB 连接错误：",
+"PEAK 어댑터 2개가 필요하지만":"需要 2 个 PEAK 适配器，但目前仅检测到",
+"개만 감지되었습니다.":"个。",
+"USB 연결을 확인하면 자동으로 다시 연결합니다.":"请检查 USB 连接，系统将自动重试连接。",
+"USB를 다시 연결하면 자동으로 복구합니다.":"重新连接 USB 后，系统将自动恢复。",
+"CAN 통신 오류:":"CAN 通信错误：",
+"관리자 인증이 취소되었거나 실패했습니다. RETRY CONNECTION을 누르십시오.":"管理员授权已取消或失败。请点击“重新连接”。",
+"자동 재연결을 시도합니다.":"系统将尝试自动重新连接。",
+"USB 장치 검사 중입니다. 잠시 기다려 주십시오.":"正在检查 USB 设备，请稍候。",
+"CAN CONNECTION / RECOVERY IN PROGRESS":"CAN 连接 / 恢复进行中",
+"RETURN LEFT ARM TO HOME":"使左臂返回原点",
+"This command will move the REAL LEFT ARM using backhome.py.":"此命令将通过 backhome.py 移动真实左臂。",
+"Make sure the robot workspace is clear and it is safe to move.":"请确认机器人工作区域畅通且移动安全。",
+"Continue?":"是否继续？",
+"Please select an existing .py file.":"请选择一个已存在的 .py 文件。",
+"The selected file must have a .py extension.":"所选文件必须使用 .py 扩展名。",
+"Cannot read selected player source:":"无法读取所选执行器源文件：",
+"Real execution of the original CSV Servo Player is blocked ":"原始 CSV 伺服执行器的真实执行已被阻止，",
+"because its source does not contain the expected controlled ":"因为其源文件未包含预期的受控",
+"trajectory-cancellation and SIGINT handling.":"轨迹取消和 SIGINT 处理逻辑。",
+"The selected Python program will be executed.":"即将执行所选 Python 程序。",
+"If this program commands the real robot, the robot may move.":"如果该程序控制真实机器人，机器人可能会移动。",
+"STOP & HOLD sends SIGINT to the managed process group.":"“停止并保持”会向受管理的进程组发送 SIGINT。",
+"A selected custom script must implement its own safe ":"所选自定义脚本必须自行实现安全的",
+"SIGINT / trajectory-cancellation handling; the Control ":"SIGINT / 轨迹取消处理；控制站",
+"Station cannot guarantee that an arbitrary script will ":"无法保证任意脚本都能安全地",
+"stop the robot safely.":"停止机器人。",
+"Confirm the robot workspace is clear. Continue?":"请确认机器人工作区域畅通。是否继续？",
+"This will start MoveIt 2 with the real robot CAN hardware interface.":"此操作将通过真实机器人 CAN 硬件接口启动 MoveIt 2。",
+"Make sure the robot area is clear and both CAN interfaces are correctly connected.":"请确认机器人区域畅通，且两个 CAN 接口均已正确连接。",
+"Do you want to continue?":"是否继续？",
+"The selected backup is loaded into the editor. Apply these values to the running ":"所选备份已载入编辑器。是否将这些数值应用到正在运行的",
+"REAL ROBOT now?":"真实机器人？",
+"This sends dynamic ROS parameters and requires MIT mode.":"此操作将发送动态 ROS 参数，并要求使用 MIT 模式。",
+"This confirms the ROS parameter values and callback update path; it is not a ":"此操作仅确认 ROS 参数值和回调更新路径，并非",
+"separate readback from the motor firmware. Confirm the hardware is operating in MIT mode.":"从电机固件单独回读。请确认硬件正在 MIT 模式下运行。",
+"This operation will:":"此操作将执行以下操作：",
+"Locate the current v10_simple_hardware.cpp source file.":"定位当前的 v10_simple_hardware.cpp 源文件。",
+"Create a timestamped backup of that source file.":"为该源文件创建带时间戳的备份。",
+"Gracefully stop Simulation, CSV Servo Player, Back Home, Left Servo, Real Robot, Motor Manager and Motor Calibration if running.":"如果仿真、CSV 执行器、返回原点、左臂伺服、真实机器人、电机管理器或电机标定正在运行，则正常停止这些进程。",
+"Build the existing openarmx_hardware source with colcon.":"使用 colcon 编译现有 openarmx_hardware 源码。",
+"IMPORTANT: The GUI will NOT edit or overwrite any KP/KD values in the C++ file.":"重要：图形界面不会编辑或覆盖 C++ 文件中的任何 KP/KD 数值。",
+"First use OPEN HARDWARE SOURCE, edit kp_values_ / kd_values_ manually, save the file, then build.":"请先使用“打开硬件源文件”手动编辑 kp_values_ / kd_values_，保存文件后再编译。",
+"The robot must be stationary. Keep the physical E-stop accessible.":"机器人必须保持静止，并确保可以随时触及实体急停按钮。",
+"Runtime readback verifies ROS parameter values, not motor-firmware feedback.":"运行时回读验证的是 ROS 参数值，而不是电机固件反馈。",
+"Use RESTART REAL ROBOT + VERIFY, then READ RUNTIME KP/KD.":"请使用“重启真实机器人并验证”，然后执行“读取运行时 KP/KD”。"
 });
 
 def get_language():
@@ -253,6 +310,10 @@ def translate(source):
     mapping = EN if _LANGUAGE == "en" else ZH
     if value in mapping:
         return mapping[value]
+    # Also translate known phrases embedded in dynamic status and dialog text.
+    for source, target in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+        if len(source) >= 8 and source in value:
+            value = value.replace(source, target)
     if _LANGUAGE == "zh":
         replacements = (
             ("USB OK —", "USB 正常 —"),
@@ -286,6 +347,11 @@ def translate(source):
             ("Exit code:", "退出代码："),
             ("Stop the CSV Servo Player before sending the arm home.", "发送机械臂返回原点命令前，请先停止 CSV 伺服执行器。"),
             ("ROBOT CONTROL page is not connected.", "机器人控制页面尚未连接。"),
+            ("USB 연결 오류:", "USB 连接错误："),
+            ("CAN 통신 오류:", "CAN 通信错误："),
+            ("관리자 인증이 취소되었거나 실패했습니다.", "管理员授权已取消或失败。"),
+            ("자동 재연결을 시도합니다.", "系统将尝试自动重新连接。"),
+            ("USB 장치 검사 중입니다. 잠시 기다려 주십시오.", "正在检查 USB 设备，请稍候。"),
         )
         for source, target in replacements:
             value = value.replace(source, target)
@@ -296,6 +362,12 @@ def translate(source):
             ("CAN 재연결을 실행합니다...", "Retrying CAN connection..."),
             ("USB 검사 오류:", "USB inspection error:"),
             ("CAN 연결 실행 오류:", "CAN connection execution error:"),
+            ("USB 연결 오류:", "USB connection error:"),
+            ("CAN 통신 오류:", "CAN communication error:"),
+            ("관리자 인증이 취소되었거나 실패했습니다.", "Administrator authorization was cancelled or failed."),
+            ("RETRY CONNECTION을 누르십시오.", "Press RETRY CONNECTION."),
+            ("자동 재연결을 시도합니다.", "Automatic reconnection will be attempted."),
+            ("USB 장치 검사 중입니다. 잠시 기다려 주십시오.", "Checking USB devices. Please wait."),
         )
         for source, target in replacements:
             value = value.replace(source, target)
