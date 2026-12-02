@@ -51,6 +51,10 @@ class PaintingWorkPage(QFrame):
 
         self.profile_path = None
         self.profile_name = None
+        self.profile_model = ""
+        self.profile_technology = ""
+        self.profile_nozzle = None
+        self.profile_standoff = None
         self.csv_path = None
         self.csv_waypoints = 0
         self.csv_groups = 0
@@ -227,20 +231,11 @@ class PaintingWorkPage(QFrame):
                 ))
             self.profile_path = path
             self.profile_name = str(active_name)
-            model = str(active.get("model", "")).strip()
-            technology = str(active.get("technology", "")).strip()
-            nozzle = active.get("nozzle_orifice_mm")
-            standoff = active.get("standoff_mm")
-            details = " · ".join(value for value in (model, technology) if value)
-            measurements = []
-            if nozzle is not None:
-                measurements.append(f"{translate('NOZZLE')}: {nozzle} mm")
-            if standoff is not None:
-                measurements.append(f"{translate('STANDOFF')}: {standoff} mm")
-            self.profile_status.setText(
-                f"{translate('ACTIVE PROFILE')}: {self.profile_name}\n"
-                f"{details}\n{' · '.join(measurements)}\n{path.name}"
-            )
+            self.profile_model = str(active.get("model", "")).strip()
+            self.profile_technology = str(active.get("technology", "")).strip()
+            self.profile_nozzle = active.get("nozzle_orifice_mm")
+            self.profile_standoff = active.get("standoff_mm")
+            self._update_profile_status()
             self._log(
                 f"{translate('PROFILE LOADED')}: {self.profile_name} ({path})"
             )
@@ -343,14 +338,47 @@ class PaintingWorkPage(QFrame):
         self.csv_path = path
         self.csv_waypoints = total
         self.csv_groups = group_count
-        self.csv_status.setText(
-            f"{path.name}\n{total} {translate('WAYPOINTS')} / "
-            f"{group_count} {translate('GROUPS')}"
-        )
+        self._update_csv_status()
         self._log(
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
+        self._refresh_controls()
+
+    def _update_profile_status(self):
+        if self.profile_path is None or self.profile_name is None:
+            self.profile_status.setText(translate("NO PROFILE LOADED"))
+            return
+
+        details = " · ".join(
+            value for value in (self.profile_model, self.profile_technology) if value
+        )
+        measurements = []
+        if self.profile_nozzle is not None:
+            measurements.append(
+                f"{translate('NOZZLE')}: {self.profile_nozzle} mm"
+            )
+        if self.profile_standoff is not None:
+            measurements.append(
+                f"{translate('STANDOFF')}: {self.profile_standoff} mm"
+            )
+        self.profile_status.setText(
+            f"{translate('ACTIVE PROFILE')}: {self.profile_name}\n"
+            f"{details}\n{' · '.join(measurements)}\n{self.profile_path.name}"
+        )
+
+    def _update_csv_status(self):
+        if self.csv_path is None:
+            self.csv_status.setText(translate("NO CSV LOADED"))
+            return
+        self.csv_status.setText(
+            f"{self.csv_path.name}\n{self.csv_waypoints} "
+            f"{translate('WAYPOINTS')} / {self.csv_groups} {translate('GROUPS')}"
+        )
+
+    def retranslate(self):
+        self._update_profile_status()
+        self._update_csv_status()
         self._refresh_controls()
 
     def toggle_simulation(self):

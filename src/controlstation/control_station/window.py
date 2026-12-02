@@ -130,6 +130,8 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(1, "02  ROBOT CONTROL")
         self.tabs.setTabText(2, "03  PARAMETERS")
         self.tabs.setTabText(3, "04  PAINTING WORK")
+        if hasattr(self, "painting_page"):
+            self.painting_page.retranslate()
 
     def write_log(self, message):
         print(f"[CONTROL STATION] {message}", flush=True)
