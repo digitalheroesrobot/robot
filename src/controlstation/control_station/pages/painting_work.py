@@ -67,6 +67,8 @@ class PaintingWorkPage(QFrame):
         self._registration_attempts = {}
         self._stopping = set()
         self._closing = False
+        self._mode_prompt_open = False
+        self._painting_cycle_completed = False
 
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -120,27 +122,38 @@ class PaintingWorkPage(QFrame):
         separator.setStyleSheet("color: #20303D;")
         panel.add_widget(separator)
 
-        self.sim_button = QPushButton("START SIMULATION")
-        self.sim_button.setMinimumHeight(54)
-        self.sim_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; background: #0B1820; "
-            f"border: 1px solid {COLORS['cyan']}; font-size: 15px; font-weight: bold;\n"
+        self.paint_button = QPushButton("START PAINTING")
+        self.paint_button.setMinimumHeight(58)
+        self.paint_button.setStyleSheet(
+            f"color: {COLORS['green']}; background: #102017; "
+            f"border: 1px solid {COLORS['green']}; font-size: 15px; font-weight: bold;"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
-        self.sim_button.clicked.connect(self.toggle_simulation)
-        panel.add_widget(self.sim_button)
+        self.paint_button.clicked.connect(self.toggle_painting)
+        panel.add_widget(self.paint_button)
 
-        self.real_button = QPushButton("START REAL ROBOT")
-        self.real_button.setMinimumHeight(54)
-        self.real_button.setStyleSheet(
+        self.stop_paint_button = QPushButton("STOP PAINTING")
+        self.stop_paint_button.setMinimumHeight(58)
+        self.stop_paint_button.setStyleSheet(
             f"color: {COLORS['orange']}; background: #21170E; "
             f"border: 1px solid {COLORS['orange']}; font-size: 15px; font-weight: bold;"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
-        self.real_button.clicked.connect(self.toggle_real_robot)
-        panel.add_widget(self.real_button)
+        self.stop_paint_button.clicked.connect(self.stop_painting)
+        panel.add_widget(self.stop_paint_button)
+
+        self.home_button = QPushButton("RETURN TO HOME")
+        self.home_button.setMinimumHeight(58)
+        self.home_button.setStyleSheet(
+            f"color: {COLORS['cyan']}; background: #0B1820; "
+            f"border: 1px solid {COLORS['cyan']}; font-size: 15px; font-weight: bold;"
+            "QPushButton:disabled { color: #77818B; background: #171D23; "
+            "border: 1px solid #39434D; }"
+        )
+        self.home_button.clicked.connect(self.return_to_home)
+        panel.add_widget(self.home_button)
 
         panel.layout.addStretch(1)
         self.environment_status = QLabel("STATUS: STANDBY")
@@ -233,29 +246,6 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.csv_summary)
 
         panel.layout.addStretch(1)
-
-        self.home_button = QPushButton("RETURN TO HOME")
-        self.home_button.setMinimumHeight(44)
-        self.home_button.setStyleSheet(
-            f"color: {COLORS['orange']}; background: #21170E; "
-            f"border: 1px solid {COLORS['orange']}; font-size: 15px; font-weight: bold;"
-            "QPushButton:disabled { color: #77818B; background: #171D23; "
-            "border: 1px solid #39434D; }"
-        )
-        self.home_button.clicked.connect(self.return_to_home)
-        panel.add_widget(self.home_button)
-
-        self.paint_button = QPushButton("START PAINTING")
-        self.paint_button.setMinimumHeight(62)
-        self.paint_button.setStyleSheet(
-            f"color: {COLORS['green']}; background: #102017; "
-            f"border: 1px solid {COLORS['green']}; font-size: 15px; font-weight: bold;"
-            "QPushButton:disabled { color: #77818B; background: #171D23; "
-            "border: 1px solid #39434D; }"
-        )
-        self.paint_button.clicked.connect(self.toggle_painting)
-        panel.add_widget(self.paint_button)
-
         root.addWidget(self._sidebar_scroll_area(panel))
 
     def copy_terminal_output(self):
@@ -495,16 +485,44 @@ class PaintingWorkPage(QFrame):
         self._update_csv_summary()
         self._refresh_controls()
 
-    def toggle_simulation(self):
-        if self._environment_mode == "simulation":
-            self._stop_environment()
-        elif self._environment_mode is None:
-            self._start_environment("simulation")
+    def on_page_activated(self):
+        """Ask for the operating mode when the Painting Work page is entered."""
+        if (
+            self._environment_mode is not None
+            or self._process_active("environment_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("environment_process")
+            )
+            or self._mode_prompt_open
+            or self._closing
+        ):
+            return
 
-    def toggle_real_robot(self):
-        if self._environment_mode == "real":
-            self._stop_environment()
-        elif self._environment_mode is None:
+        self._mode_prompt_open = True
+        try:
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("SELECT ROBOT MODE")
+            dialog.setText(
+                "Choose the operating mode for this painting session."
+            )
+            dialog.setInformativeText(
+                "The selected MoveIt environment and RViz will start automatically."
+            )
+            simulation = dialog.addButton(
+                "SIMULATION", QMessageBox.ButtonRole.AcceptRole
+            )
+            real_robot = dialog.addButton(
+                "REAL ROBOT", QMessageBox.ButtonRole.AcceptRole
+            )
+            dialog.addButton(QMessageBox.StandardButton.Cancel)
+            dialog.exec()
+            selected = dialog.clickedButton()
+        finally:
+            self._mode_prompt_open = False
+
+        if selected is simulation:
+            self._start_environment("simulation")
+        elif selected is real_robot:
             self._start_environment("real")
 
     def _start_environment(self, mode):
@@ -654,10 +672,17 @@ class PaintingWorkPage(QFrame):
             f"--csv {shlex.quote(str(self.csv_path))}"
         )
         self.painting_status.setText("STATUS: OPENING TERMINAL...")
+        self._painting_cycle_completed = False
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR, "PAINTING"
         )
         self._refresh_controls()
+
+    def stop_painting(self):
+        if self._process_active("painting_process") or terminal_process_group_exists(
+            self._process_groups.get("painting_process")
+        ):
+            self._request_stop("painting_process")
 
     def return_to_home(self):
         environment_active = (
@@ -903,6 +928,7 @@ class PaintingWorkPage(QFrame):
             ):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
+            self._painting_cycle_completed = True
             self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
             self._log("HOME MOTION PROCESS FINISHED")
@@ -947,8 +973,6 @@ class PaintingWorkPage(QFrame):
             or terminal_process_group_exists(self._process_groups.get("environment_process"))
             or "environment_process" in self._stopping
         )
-        sim_running = env_active and self._environment_mode == "simulation"
-        real_running = env_active and self._environment_mode == "real"
         env_stopping = "environment_process" in self._stopping
         home_active = (
             self._process_active("home_process")
@@ -960,64 +984,61 @@ class PaintingWorkPage(QFrame):
             or terminal_process_group_exists(self._process_groups.get("painting_process"))
             or "painting_process" in self._stopping
         )
+        paint_stopping = "painting_process" in self._stopping
 
-        self._apply_state_button_style(
-            self.sim_button, COLORS["cyan"], sim_running
-        )
-        self._apply_state_button_style(
-            self.real_button, COLORS["orange"], real_running
-        )
         self._apply_state_button_style(
             self.paint_button, COLORS["green"], paint_active
         )
-
-        self.sim_button.setText(
-            "STOP SIMULATION" if sim_running else "START SIMULATION"
+        self._apply_state_button_style(
+            self.stop_paint_button, COLORS["orange"], paint_stopping
         )
-        self.real_button.setText(
-            "STOP REAL ROBOT" if real_running else "START REAL ROBOT"
-        )
-        # Keep the running mode's STOP button available; disable the opposite mode.
-        self.sim_button.setEnabled(
-            not env_stopping and not paint_active
-            and (sim_running or not env_active)
-        )
-        self.real_button.setEnabled(
-            not env_stopping and not paint_active
-            and (real_running or not env_active)
+        self._apply_state_button_style(
+            self.home_button, COLORS["cyan"], home_active
         )
 
-        paint_stopping = "painting_process" in self._stopping
-        self.paint_button.setText(
-            "STOP PAINTING" if paint_active else "START PAINTING"
+        self.paint_button.setText("START PAINTING")
+        self.stop_paint_button.setText(
+            "STOPPING..." if paint_stopping else "STOP PAINTING"
         )
-        # Painting is available whenever either robot environment is active.
-        # CSV validation remains in toggle_painting(), which explains the
-        # missing-path requirement if the user presses START without a file.
         self.paint_button.setEnabled(
-            not paint_stopping and not home_active
-            and (paint_active or (env_active and not env_stopping))
+            env_active and not env_stopping and not paint_active
+            and not paint_stopping and not home_active
         )
-        self.home_button.setText("RETURNING HOME..." if home_active else "RETURN TO HOME")
+        self.stop_paint_button.setEnabled(
+            paint_active and not paint_stopping
+        )
+        self.home_button.setText(
+            "RETURNING HOME..." if home_active else "RETURN TO HOME"
+        )
         self.home_button.setEnabled(
-            env_active and not env_stopping and not paint_active and not home_active
+            env_active and not env_stopping and not paint_active
+            and not paint_stopping and not home_active
+            and self._painting_cycle_completed
         )
-        self.arm_selector.setEnabled(not paint_active and not home_active)
+        self.arm_selector.setEnabled(
+            not paint_active and not paint_stopping and not home_active
+        )
+        self.csv_button.setEnabled(
+            not paint_active and not paint_stopping and not home_active
+        )
         self._update_csv_summary()
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")
         elif env_active:
             self.environment_status.setText(
-                "SIMULATION" if sim_running else "REAL ROBOT"
+                "SIMULATION" if self._environment_mode == "simulation"
+                else "REAL ROBOT"
             )
         else:
-            self.environment_status.setText("STATUS: STANDBY")
+            self.environment_status.setText("MODE NOT SELECTED")
 
         if paint_stopping:
             self.painting_status.setText("STOPPING...")
         elif paint_active:
             self.painting_status.setText("PAINTING")
+        elif self._painting_cycle_completed:
+            self.painting_status.setText("PAINTING STOPPED — HOME AVAILABLE")
         else:
             self.painting_status.setText("PAINTING READY")
 

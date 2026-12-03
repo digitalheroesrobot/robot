@@ -75,8 +75,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
         self.tabs.addTab(self.parameters_page, "03  PARAMETERS")
         self.tabs.addTab(self.painting_page, "04  PAINTING WORK")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         main.addWidget(self.tabs, 1)
+
+    def _on_tab_changed(self, index):
+        if self.tabs.widget(index) is self.painting_page:
+            QTimer.singleShot(0, self.painting_page.on_page_activated)
 
     def create_header(self):
         panel = QFrame()
