@@ -48,45 +48,149 @@ class DeviceStatusWorker(QThread):
 class MotorStartupWorker(QThread):
     """Verify motor communication or execute the approved factory-zero sequence."""
 
+    HOME_DURATION_SECONDS = 5.0
+    HOME_COMMAND_HZ = 50
+    HOME_KP = 10.0
+    HOME_KD = 1.0
+
     def __init__(self, task):
         super().__init__()
         self.task = task
         self.success = False
         self.message = ""
 
+    def _move_fourteen_joints_smoothly_to_zero(self, arms):
+        """Send synchronized 5-second quintic MIT setpoints to joint IDs 1-7."""
+        import math
+        import time
+
+        duration = self.HOME_DURATION_SECONDS
+        frequency = self.HOME_COMMAND_HZ
+        steps = int(duration * frequency)
+        joints = []
+
+        # Read and validate every starting position before sending any motion.
+        for arm_name, arm in arms:
+            for motor_id in range(1, 8):
+                status = arm.get_status(motor_id, timeout=0.5)
+                if not status or "angle" not in status:
+                    raise RuntimeError(
+                        f"Cannot read {arm_name} arm motor {motor_id}; "
+                        "smooth homing was cancelled before motion."
+                    )
+
+                start_position = float(status["angle"])
+                if not math.isfinite(start_position):
+                    raise RuntimeError(
+                        f"Invalid position from {arm_name} arm motor {motor_id}."
+                    )
+
+                limits = arm.get_motor_limits(motor_id)
+                p_min = float(limits["P_MIN"])
+                p_max = float(limits["P_MAX"])
+                v_min = float(limits["V_MIN"])
+                v_max = float(limits["V_MAX"])
+                if not (p_min <= start_position <= p_max and p_min <= 0.0 <= p_max):
+                    raise RuntimeError(
+                        f"{arm_name} arm motor {motor_id} position is outside "
+                        "the configured position limits; homing was cancelled."
+                    )
+
+                # Quintic smoothstep's peak normalized derivative is 1.875.
+                peak_velocity = 1.875 * abs(start_position) / duration
+                if peak_velocity > min(abs(v_min), abs(v_max)):
+                    raise RuntimeError(
+                        f"{arm_name} arm motor {motor_id} needs up to "
+                        f"{peak_velocity:.3f} rad/s, exceeding its configured "
+                        "velocity limit; 5-second homing was cancelled."
+                    )
+
+                joints.append((arm_name, arm, motor_id, start_position))
+
+        # Every joint follows the same absolute time base. Commands are
+        # non-blocking MIT setpoints; each arm's own CAN bus is retained.
+        start_time = time.perf_counter()
+        for step in range(steps + 1):
+            elapsed = min(step / frequency, duration)
+            s = elapsed / duration
+            smooth = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
+            smooth_velocity = (
+                30.0 * s**2 - 60.0 * s**3 + 30.0 * s**4
+            ) / duration
+
+            for arm_name, arm, motor_id, start_position in joints:
+                target_position = start_position * (1.0 - smooth)
+                target_velocity = -start_position * smooth_velocity
+                result = arm.move_joint_mit(
+                    motor_id,
+                    position=target_position,
+                    velocity=target_velocity,
+                    torque=0.0,
+                    kp=self.HOME_KP,
+                    kd=self.HOME_KD,
+                    wait_response=False,
+                    verbose=False,
+                )
+                if result != 0:
+                    raise RuntimeError(
+                        f"MIT command failed on {arm_name} arm motor {motor_id} "
+                        f"at {elapsed:.2f} seconds (state={result})."
+                    )
+
+            if step < steps:
+                next_deadline = start_time + (step + 1) / frequency
+                remaining = next_deadline - time.perf_counter()
+                if remaining > 0:
+                    time.sleep(remaining)
+
+        return len(joints)
+
     def run(self):
         robot = None
-        left_arm = None
-        original_left_motor_ids = None
+        arms = []
+        original_motor_ids = []
         try:
             from openarmx_arm_driver import Robot
 
             robot = Robot(right_can_channel="can0", left_can_channel="can1")
+            right_arm = getattr(robot, "right_arm", None)
             left_arm = getattr(robot, "left_arm", None)
-            if left_arm is None or not hasattr(left_arm, "motor_ids"):
-                raise RuntimeError("Cannot verify the left-arm motor list; startup motion was blocked.")
+            if (
+                right_arm is None or left_arm is None
+                or not hasattr(right_arm, "motor_ids")
+                or not hasattr(left_arm, "motor_ids")
+            ):
+                raise RuntimeError(
+                    "Cannot verify both arm motor lists; startup motion was blocked."
+                )
 
-            original_left_motor_ids = list(left_arm.motor_ids)
-            left_arm.motor_ids = list(range(1, 8))
-            if list(left_arm.motor_ids) != list(range(1, 8)):
-                raise RuntimeError("Could not safely exclude absent left motor 8; startup motion was blocked.")
+            arms = [("right", right_arm), ("left", left_arm)]
+            original_motor_ids = [(arm, list(arm.motor_ids)) for _, arm in arms]
+
+            # The gripper is ID 8 on both arms. Restrict every Robot-level
+            # mode/enable/disable operation to the 14 arm joints only.
+            for _, arm in arms:
+                arm.motor_ids = list(range(1, 8))
+                if list(arm.motor_ids) != list(range(1, 8)):
+                    raise RuntimeError(
+                        "Could not safely restrict both arms to motor IDs 1-7."
+                    )
 
             if self.task == "check":
                 failures = []
-                for arm_name, arm, motor_ids in (
-                    ("right", robot.right_arm, range(1, 9)),
-                    ("left", robot.left_arm, range(1, 8)),
-                ):
-                    for motor_id in motor_ids:
+                for arm_name, arm in arms:
+                    for motor_id in range(1, 8):
                         try:
                             if not arm.get_status(motor_id):
                                 failures.append(f"{arm_name} motor {motor_id}")
                         except Exception as exc:
                             failures.append(f"{arm_name} motor {motor_id}: {exc}")
                 if failures:
-                    raise RuntimeError("Motor communication is not ready: " + ", ".join(failures))
+                    raise RuntimeError(
+                        "Motor communication is not ready: " + ", ".join(failures)
+                    )
                 self.success = True
-                self.message = "All configured motors responded (right 1-8, left 1-7)."
+                self.message = "All 14 arm joints responded (right 1-7, left 1-7; grippers excluded)."
                 return
 
             if self.task != "go_home":
@@ -113,13 +217,7 @@ class MotorStartupWorker(QThread):
                     f"Motor enable failed on {enable_failed} motor(s); homing motion was cancelled."
                 )
 
-            home_results = robot.move_all_to_zero(
-                kp=10.0, kd=1.0, verbose=True,
-                progress_callback=progress_callback
-            )
-            home_failed = home_results["summary"]["failed"]
-            if home_failed:
-                raise RuntimeError(f"Factory-zero motion failed on {home_failed} motor(s).")
+            moved_joints = self._move_fourteen_joints_smoothly_to_zero(arms)
 
             disable_results = robot.disable_all(
                 verbose=True, timeout=2.0,
@@ -128,13 +226,15 @@ class MotorStartupWorker(QThread):
             disable_failed = disable_results["summary"]["failed"]
             if disable_failed:
                 raise RuntimeError(
-                    f"Arms reached zero, but {disable_failed} motor(s) could not release holding torque."
+                    f"Arms reached zero, but {disable_failed} motor(s) "
+                    "could not release holding torque."
                 )
 
             self.success = True
             self.message = (
-                "Factory-zero motion completed and holding torque released "
-                "(left arm motor 8 excluded)."
+                f"Smooth {self.HOME_DURATION_SECONDS:.1f}-second zero motion "
+                f"completed on {moved_joints} joints; both grippers (ID 8) "
+                "were excluded and holding torque was released."
             )
         except Exception as exc:
             self.success = False
@@ -145,8 +245,8 @@ class MotorStartupWorker(QThread):
                     robot.shutdown()
                 except Exception:
                     pass
-            if left_arm is not None and original_left_motor_ids is not None:
-                left_arm.motor_ids = original_left_motor_ids
+            for arm, motor_ids in original_motor_ids:
+                arm.motor_ids = motor_ids
 
 
 class DevicePage(QWidget):
