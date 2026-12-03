@@ -442,7 +442,7 @@ class DevicePage(QWidget):
 
     def open_motor_manager(self):
         workspace = Path.home() / "openarmx_ws"
-        manager_dir = workspace / "src" / "openarmx_motor_manager"
+        manager_dir = workspace / "openarmx_motor_manager"
         script_path = manager_dir / "GUI_MultiRobot.py"
 
         if not script_path.is_file():
