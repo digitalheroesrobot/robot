@@ -326,13 +326,35 @@ class PaintingWorkPage(QFrame):
         self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         panel.add_widget(self.csv_summary)
 
-        self.painting_elapsed_label = QLabel("PAINTING TIME  /  --:--:--")
+        # Compact elapsed-time display: icon + full HH:MM:SS value.
+        painting_time_frame = QFrame()
+        painting_time_frame.setStyleSheet(
+            "QFrame { background:#0B1118; border:1px solid #1B2A35; "
+            "border-radius:5px; }"
+        )
+        painting_time_layout = QHBoxLayout(painting_time_frame)
+        painting_time_layout.setContentsMargins(7, 5, 7, 5)
+        painting_time_layout.setSpacing(6)
+
+        painting_clock_icon = QLabel("◷")
+        painting_clock_icon.setFixedWidth(20)
+        painting_clock_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        painting_clock_icon.setStyleSheet(
+            "color:#42C7F5; font-size:18px; border:none;"
+        )
+        painting_time_layout.addWidget(painting_clock_icon)
+
+        self.painting_elapsed_label = QLabel("--:--:--")
+        self.painting_elapsed_label.setMinimumWidth(88)
+        self.painting_elapsed_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.painting_elapsed_label.setStyleSheet(
             "color:#D8E2EA; font-size:14px; font-weight:600; "
-            "background:#0B1118; border:1px solid #1B2A35; border-radius:5px; "
-            "padding:7px 9px;"
+            "font-family:monospace; border:none;"
         )
-        panel.add_widget(self.painting_elapsed_label)
+        painting_time_layout.addWidget(self.painting_elapsed_label, 1)
+        panel.add_widget(painting_time_frame)
 
         telemetry_separator = QFrame()
         telemetry_separator.setFrameShape(QFrame.Shape.HLine)
@@ -544,11 +566,11 @@ class PaintingWorkPage(QFrame):
         start = self._painting_elapsed_start
         end = self._painting_elapsed_end
         if start is None:
-            self.painting_elapsed_label.setText("PAINTING TIME  /  --:--:--")
+            self.painting_elapsed_label.setText("--:--:--")
         else:
             elapsed = max(0.0, (end if end is not None else time.monotonic()) - start)
             self.painting_elapsed_label.setText(
-                f"PAINTING TIME  /  {self._format_painting_elapsed(elapsed)}"
+                self._format_painting_elapsed(elapsed)
             )
 
         with self._joint_telemetry_lock:
