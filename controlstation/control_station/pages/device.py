@@ -937,23 +937,18 @@ class DevicePage(QWidget):
         self.connect_button.setEnabled(False)
         self.connect_button.setText("RECONNECTING...")
 
-        script = r"""
-set -e
-echo "=== CONFIGURE CAN0 (RIGHT ARM) ==="
-ip link set can0 down
-ip link set can0 type can bitrate 1000000
-ip link set can0 up
-echo "=== CONFIGURE CAN1 (LEFT ARM) ==="
-ip link set can1 down
-ip link set can1 type can bitrate 1000000
-ip link set can1 up
-echo "CAN0 AND CAN1 COMMANDS COMPLETED"
-"""
         try:
-            pkexec = shutil.which("pkexec")
-            if not pkexec:
-                raise RuntimeError("pkexec is required for graphical administrator authorization.")
-            command = f"{shlex.quote(pkexec)} bash -lc {shlex.quote(script)}"
+            # A narrowly-scoped root helper is installed once by
+            # controlstation/scripts/install_can_helper.sh. It configures only
+            # can0/can1 at the fixed project bitrate. -n prevents GUI password
+            # dialogs; the operator authenticates only during one-time setup.
+            helper = "/usr/local/sbin/openarmx-configure-can"
+            sudo = shutil.which("sudo")
+            if not sudo:
+                raise RuntimeError("sudo was not found. Install the CAN helper first.")
+            command = (
+                f"{shlex.quote(sudo)} -n {shlex.quote(helper)}"
+            )
             self.can_process = start_embedded_command(
                 self, command, Path.home(), self.terminal_output, "CAN AUTO CONNECTION"
             )
@@ -980,12 +975,12 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
         )
         self.can_process = None
         if exit_code in (126, 127):
-            # Do not repeatedly open an administrator dialog after cancellation
-            # or when no PolicyKit authentication agent is available.
+            # Never retry a missing/uninstalled privileged helper automatically.
             self.auto_retry_blocked = True
             self._show_connection_error(
-                "Administrator authorization was cancelled or the authorization service is unavailable. "
-                "Check the authorization setup, then press RETRY CONNECTION."
+                "The password-free CAN helper is not installed. Run "
+                "'sudo bash ~/openarmx_ws/controlstation/scripts/install_can_helper.sh' "
+                "once, then press RETRY CONNECTION."
             )
         elif exit_code != 0:
             self.auto_retry_delay_ms = min(self.auto_retry_delay_ms * 2, 30000)
