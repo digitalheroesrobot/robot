@@ -166,9 +166,13 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_init(
   std::string node_name = "openarmx_" + arm_prefix_ + "hardware_params";
   std::string node_ns = node_namespace_.empty() ? "" : ("/" + node_namespace_);
   param_node_ = std::make_shared<rclcpp::Node>(node_name, node_ns);
+  //              1       2        3        4       5       6      7        8
+ 
+  kp_values_ = {1000.0, 1000.0,  1000.0,  1000.0,  200.0,  200.0, 100.0,  1000.0};
+  kd_values_ = {30.0,   30.0,    30.0,    30.0,    5.0,    5.0,   5.0,    30.0};
 
-  kp_values_ = {1000.0, 1000.0,  1000.0,  1000.0,  200.0,  200.0, 200.0,  1000.0};
-  kd_values_ = {30.0,  30.0,   30.0,   30.0,   5.0,   5.0,  5.0,   30.0};
+   // kp_values_ = {1000.0, 1000.0,  1000.0,  1000.0,  200.0,  200.0, 200.0,  1000.0};
+  // kd_values_ = {30.0,  30.0,   30.0,   30.0,   5.0,   5.0,  5.0,   30.0};
 
   // Declare ROS2 parameters for KP and KD
   for (size_t i = 0; i < kp_values_.size(); ++i) {
