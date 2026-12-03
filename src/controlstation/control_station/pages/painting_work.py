@@ -107,6 +107,13 @@ class PaintingWorkPage(QFrame):
             self._update_joint_telemetry_ui
         )
         self._joint_telemetry_timer.start()
+
+        # Keep the RViz control synchronized if RViz is closed directly (Ctrl+C).
+        self._rviz_status_timer = QTimer(self)
+        self._rviz_status_timer.setInterval(500)
+        self._rviz_status_timer.timeout.connect(self._refresh_controls)
+        self._rviz_status_timer.start()
+
         self._start_joint_telemetry()
 
         self._refresh_controls()
@@ -1002,14 +1009,81 @@ class PaintingWorkPage(QFrame):
                 continue
         return False
 
+    @staticmethod
+    def _rviz_process_ids():
+        """Return live RViz 2 PIDs, regardless of which terminal launched them."""
+        pids = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if (entry / "comm").read_text().strip() != "rviz2":
+                    continue
+                stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                if stat_fields[0] != "Z":
+                    pids.append(int(entry.name))
+            except (
+                FileNotFoundError, ProcessLookupError, PermissionError,
+                ValueError, IndexError,
+            ):
+                continue
+        return pids
+
     def _rviz_is_running(self):
-        return (
-            self._process_active("rviz_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("rviz_process")
-            )
-            or self._environment_rviz_is_running()
-        )
+        return bool(self._rviz_process_ids()) or self._process_active("rviz_process")
+
+    def _stop_rviz_processes(self):
+        """Send Ctrl+C-equivalent SIGINT only to RViz processes, never ROS groups."""
+        pids = set(self._rviz_process_ids())
+        process = self.rviz_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            pid = int(process.processId())
+            if pid > 1:
+                pids.add(pid)
+        if not pids:
+            return
+
+        for pid in sorted(pids):
+            try:
+                os.kill(pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+
+        def remaining_pids():
+            remaining = []
+            for pid in pids:
+                try:
+                    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                    if fields[0] != "Z":
+                        remaining.append(pid)
+                except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
+                    continue
+            return remaining
+
+        deadline = time.monotonic() + 3.0
+        remaining = remaining_pids()
+        while remaining and time.monotonic() < deadline:
+            time.sleep(0.05)
+            remaining = remaining_pids()
+
+        if remaining:
+            self._log(f"RViz did not exit after SIGINT; sending SIGTERM only to RViz PIDs: {remaining}")
+            for pid in remaining:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 1.0
+            while remaining and time.monotonic() < deadline:
+                time.sleep(0.05)
+                remaining = remaining_pids()
+
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self._log("Ctrl+C-equivalent stop sent only to RViz; MoveIt and other ROS nodes were not signaled.")
 
     def toggle_rviz(self):
         """Stop RViz completely, then expose Start; never restart in one click."""
@@ -1019,16 +1093,8 @@ class PaintingWorkPage(QFrame):
         if self._rviz_is_running():
             self.rviz_status_label.setText("RVIZ  /  STOPPING...")
             self.restart_rviz_button.setEnabled(False)
-            if (
-                self._process_active("rviz_process")
-                or terminal_process_group_exists(
-                    self._process_groups.get("rviz_process")
-                )
-            ):
-                self._request_stop("rviz_process")
-                return
             try:
-                self._stop_environment_rviz_process()
+                self._stop_rviz_processes()
             except Exception as exc:
                 self.rviz_status_label.setText("RVIZ  /  STOP FAILED")
                 self._log(f"RViz stop failed: {exc}")
@@ -1661,14 +1727,13 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setEnabled(
             not paint_active and not paint_stopping and not home_active
         )
-        rviz_active = env_active and not env_stopping
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
         self.restart_rviz_button.setText(
             "STOP RVIZ" if rviz_running or rviz_stopping else "START RVIZ"
         )
         self.restart_rviz_button.setEnabled(
-            rviz_active and not rviz_stopping
+            (rviz_running or env_active) and not rviz_stopping
         )
         if rviz_stopping:
             self.rviz_status_label.setText("RVIZ  /  STOPPING...")
@@ -1747,6 +1812,7 @@ class PaintingWorkPage(QFrame):
         self._closing = True
         self._pending_visualization_csv = None
         self._joint_telemetry_timer.stop()
+        self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
