@@ -85,13 +85,13 @@ class ActualTcpPathVisualizer(Node):
         )
 
     def _monitor_status_callback(self, message):
-        """Start a fresh trace when the painting executor accepts its first path."""
+        """Start a fresh trace when the painting executor begins recording."""
         try:
             event = json.loads(message.data).get("event")
         except (TypeError, ValueError, AttributeError):
             return
 
-        if event != "PAINTING_START":
+        if event != "RECORD_START":
             return
 
         self.path.clear()
@@ -100,7 +100,7 @@ class ActualTcpPathVisualizer(Node):
         self.last_processed_sequence = self.pending_sequence
         self._clear_previous_markers()
         self.get_logger().info(
-            "New painting cycle detected; previous actual TCP path cleared."
+            "New recording cycle detected; previous actual TCP path cleared."
         )
 
     def _joint_state_callback(self, message):
