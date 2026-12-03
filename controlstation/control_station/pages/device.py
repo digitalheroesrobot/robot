@@ -403,7 +403,7 @@ class DevicePage(QWidget):
 
     def open_motor_calibration(self):
         workspace = Path.home() / "openarmx_ws"
-        script_path = workspace / "src" / "controlstation" / "motor_calibration.py"
+        script_path = workspace / "controlstation" / "motor_calibration.py"
         if not script_path.is_file():
             QMessageBox.critical(
                 self,
