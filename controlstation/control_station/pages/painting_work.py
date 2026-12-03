@@ -1075,7 +1075,7 @@ class PaintingWorkPage(QFrame):
             return
 
         calibration_script = self.CONTROLSTATION_DIR / "motor_calibration.py"
-        if not calibration_script.is_file():
+        if not self.DEVELOPMENT_MODE and not calibration_script.is_file():
             QMessageBox.critical(
                 self, "MOTOR CALIBRATION PROGRAM NOT FOUND",
                 f"Cannot find the automatic ZERO POSITION program: {calibration_script}",
@@ -1151,6 +1151,18 @@ class PaintingWorkPage(QFrame):
         )
         if rviz_ready:
             self._auto_zero_wait_active = False
+            if self.DEVELOPMENT_MODE:
+                self._zero_calibration_completed = True
+                self._zero_calibration_failed = False
+                self.environment_status.setText(
+                    "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
+                )
+                self._hide_mode_initialization_overlay()
+                self._log(
+                    "Development mode: RViz is ready; CAN and motor zero calibration were skipped."
+                )
+                self._refresh_controls()
+                return
             self._start_auto_zero_calibration()
             return
         self._auto_zero_wait_attempts += 1
@@ -1178,6 +1190,9 @@ class PaintingWorkPage(QFrame):
         QTimer.singleShot(1000, self._wait_for_environment_before_auto_zero)
 
     def _start_auto_zero_calibration(self):
+        if self.DEVELOPMENT_MODE:
+            self._log("Development mode: automatic motor zero calibration is disabled.")
+            return
         if (
             self._closing
             or self._environment_mode is None
