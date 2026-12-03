@@ -212,9 +212,10 @@ def refine_waypoints(rows, fieldnames, args):
                 "tcp_rotation_deg": math.degrees(rotation),
             })
 
-    for row in refined:
+    for index, row in enumerate(refined):
         row.setdefault("source_row_end", row["source_row"])
         row.setdefault("interpolated", False)
+        row["optimizer_index"] = index
     return refined, inserted
 
 
@@ -660,7 +661,7 @@ class OpenArmXTrajectoryOptimizer(Node):
             f"group 구간 {len(groups)}개, IK 시도 상한 {self.args.samples}회/점"
         )
 
-        selected_by_row = {}
+        selected_by_index = {}
         group_reports = []
         for group_id, waypoints in groups:
             selected = self.optimize_group(
@@ -669,7 +670,7 @@ class OpenArmXTrajectoryOptimizer(Node):
             for waypoint, item in zip(waypoints, selected):
                 q_values = item["q"]
                 margin = self.minimum_margin(q_values, limits)
-                selected_by_row[waypoint["source_row"]] = {
+                selected_by_index[waypoint["optimizer_index"]] = {
                     "q": q_values,
                     "cost": item["cost"],
                     "margin_rad": margin,
@@ -699,7 +700,7 @@ class OpenArmXTrajectoryOptimizer(Node):
 
         output_rows = []
         for waypoint in rows:
-            result = selected_by_row[waypoint["source_row"]]
+            result = selected_by_index[waypoint["optimizer_index"]]
             out = dict(waypoint["raw"])
             for name in JOINT_NAMES:
                 out[name + "_rad"] = f"{result['q'][name]:.9f}"
