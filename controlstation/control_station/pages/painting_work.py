@@ -932,13 +932,18 @@ class PaintingWorkPage(QFrame):
         self._startup_calibration_resolved = True
         self._startup_calibration_success = bool(success)
         self._startup_calibration_message = str(message or "")
-        self._startup_overlay.hide()
         if success:
+            self._startup_overlay.hide()
             self.environment_status.setText("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE")
         else:
+            self._startup_message_label.setText(
+                "STARTUP CALIBRATION FAILED — Painting Work remains locked. "
+                "Open Device Connection to inspect CAN and retry."
+            )
             QMessageBox.critical(
                 self, "STARTUP CALIBRATION FAILED",
-                "Automatic CAN / motor zero calibration did not complete. Robot mode selection remains disabled.\\n\\n"
+                "Automatic CAN / motor zero calibration did not complete. "
+                "Painting Work remains locked until startup calibration succeeds.\\n\\n"
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
@@ -964,11 +969,15 @@ class PaintingWorkPage(QFrame):
         progress.setFixedHeight(8)
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
-        message = QLabel("Checking CAN0 / CAN1 and returning all 14 arm joints to zero...")
-        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        message.setWordWrap(True)
-        message.setStyleSheet("color:#AAB8C4; font-size:13px; border:none;")
-        layout.addWidget(message)
+        self._startup_message_label = QLabel(
+            "Checking CAN0 / CAN1 and returning all 14 arm joints to zero..."
+        )
+        self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._startup_message_label.setWordWrap(True)
+        self._startup_message_label.setStyleSheet(
+            "color:#AAB8C4; font-size:13px; border:none;"
+        )
+        layout.addWidget(self._startup_message_label)
         layout.addStretch(1)
         self._startup_overlay.setGeometry(self.rect())
         self._startup_overlay.show()
