@@ -71,6 +71,7 @@ class PaintingWorkPage(QFrame):
         self.rviz_process = None
         self._pending_visualization_csv = None
         self._pending_rviz_restart = False
+        self._rviz_launch_failed = False
         self._environment_mode = None
         self._process_groups = {}
         self._registration_attempts = {}
@@ -1070,19 +1071,42 @@ class PaintingWorkPage(QFrame):
             f"yaml.safe_dump({{'rviz2': {{'ros__parameters': params}}}}, "
             f"open({parameter_path!r}, 'w'), sort_keys=False)"
         )
+        rviz_executable = "/opt/ros/humble/lib/rviz2/rviz2"
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
+            "export LD_LIBRARY_PATH=\"$(printf '%s' \"${LD_LIBRARY_PATH:-}\" "
+            "| tr ':' '\\n' | grep -v '^/snap/' | paste -sd: -)\" && "
+            "unset LD_PRELOAD LD_AUDIT && "
             f"python3 -c {shlex.quote(python_code)} && "
-            f"exec ros2 run rviz2 rviz2 -d {shlex.quote(str(config_path))} "
+            f"exec {shlex.quote(rviz_executable)} -d {shlex.quote(str(config_path))} "
             f"--ros-args --params-file {shlex.quote(parameter_path)}"
         )
         self._pending_rviz_restart = False
+        self._rviz_launch_failed = False
         self._launch_managed_process(
             "rviz_process", command, self.MOVEIT_DIR, "RVIZ"
         )
-        self.rviz_status_label.setText("RVIZ  /  RESTARTED")
-        self._log("RViz relaunched independently; MoveIt and motor nodes were not restarted.")
+        self.rviz_status_label.setText("RVIZ  /  STARTING...")
+        self._log(
+            "RViz launch requested with Snap library paths removed; "
+            "MoveIt and motor nodes were not restarted."
+        )
+        QTimer.singleShot(1500, self._verify_standalone_rviz_start)
+        self._refresh_controls()
+
+    def _verify_standalone_rviz_start(self):
+        """Report success only if the independently launched RViz is still alive."""
+        if self._closing:
+            return
+        if self._process_active("rviz_process"):
+            self._rviz_launch_failed = False
+            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+            self._log("RViz process is alive after startup verification.")
+        else:
+            self._rviz_launch_failed = True
+            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self._log("RViz exited before startup verification completed.")
         self._refresh_controls()
 
     def _stop_environment(self):
@@ -1384,6 +1408,9 @@ class PaintingWorkPage(QFrame):
         self._log(
             f"{attribute}: process exited (code={exit_code}, status={exit_status})"
         )
+        if attribute == "rviz_process" and exit_code != 0:
+            self._rviz_launch_failed = True
+            self.rviz_status_label.setText("RVIZ  /  START FAILED")
         if self._closing:
             return
 
@@ -1568,6 +1595,8 @@ class PaintingWorkPage(QFrame):
         )
         if self._pending_rviz_restart:
             self.rviz_status_label.setText("RVIZ  /  RESTARTING...")
+        elif self._rviz_launch_failed:
+            self.rviz_status_label.setText("RVIZ  /  START FAILED")
         elif self._process_active("rviz_process"):
             self.rviz_status_label.setText("RVIZ  /  RUNNING")
         elif env_active:
