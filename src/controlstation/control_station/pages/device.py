@@ -178,6 +178,7 @@ class DevicePage(QWidget):
         self._startup_home_prompted = False
         self._home_in_progress = False
         self._last_motor_check_error = None
+        self._motor_calibration_guard = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -252,7 +253,24 @@ class DevicePage(QWidget):
             "font-size: 12px;"
         )
         self.connect_button.clicked.connect(self.retry_connection)
-        action_panel.add_widget(self.connect_button)
+
+        self.motor_zero_button = QPushButton("MOTOR ZERO CALIBRATION")
+        self.motor_zero_button.setMinimumHeight(48)
+        self.motor_zero_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 12px;"
+            "QPushButton:disabled { color: #77818B; border: 1px solid #39434D; }"
+        )
+        self.motor_zero_button.setToolTip(
+            "Move both arms to factory zero. Disabled during painting or simulation."
+        )
+        self.motor_zero_button.clicked.connect(self.manual_motor_zero)
+
+        connection_action_row = QHBoxLayout()
+        connection_action_row.setSpacing(10)
+        connection_action_row.addWidget(self.connect_button, 1)
+        connection_action_row.addWidget(self.motor_zero_button, 1)
+        action_panel.add_layout(connection_action_row)
 
         main.addWidget(action_panel)
 
@@ -295,7 +313,84 @@ class DevicePage(QWidget):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_status)
         self.refresh_timer.start(2000)
+        self.motor_guard_timer = QTimer(self)
+        self.motor_guard_timer.setInterval(250)
+        self.motor_guard_timer.timeout.connect(self._refresh_motor_zero_button)
+        self.motor_guard_timer.start()
         self.refresh_status()
+
+    def set_motor_calibration_guard(self, guard_callback):
+        """Provide the Painting Work page's live motion/simulation interlock."""
+        self._motor_calibration_guard = guard_callback
+        self._refresh_motor_zero_button()
+
+    def _motor_calibration_block_reason(self):
+        if self._motor_calibration_guard is None:
+            return None
+        try:
+            return self._motor_calibration_guard()
+        except Exception as exc:
+            return f"Cannot verify painting/simulation state: {exc}"
+
+    def _refresh_motor_zero_button(self):
+        if not hasattr(self, "motor_zero_button"):
+            return
+        blocked_reason = self._motor_calibration_block_reason()
+        worker_busy = (
+            self.motor_startup_worker is not None
+            and self.motor_startup_worker.isRunning()
+        )
+        enabled = (
+            self.can_ready and not worker_busy
+            and not self._home_in_progress and not blocked_reason
+        )
+        self.motor_zero_button.setEnabled(bool(enabled))
+        if blocked_reason:
+            self.motor_zero_button.setToolTip(
+                f"Unavailable while {blocked_reason.lower()}"
+            )
+        elif not self.can_ready:
+            self.motor_zero_button.setToolTip(
+                "Connect CAN0 and CAN1 before zero calibration."
+            )
+        elif worker_busy or self._home_in_progress:
+            self.motor_zero_button.setToolTip("Motor initialization is already running.")
+        else:
+            self.motor_zero_button.setToolTip(
+                "Move both arms to factory zero. Motor holding torque is released afterward."
+            )
+
+    def manual_motor_zero(self):
+        if not self.can_ready:
+            QMessageBox.warning(
+                self, "CAN CONNECTION REQUIRED",
+                "Connect both CAN channels before motor zero calibration."
+            )
+            return
+        blocked_reason = self._motor_calibration_block_reason()
+        if blocked_reason:
+            QMessageBox.warning(
+                self, "MOTOR ZERO CALIBRATION UNAVAILABLE",
+                f"Motor zero calibration is disabled because {blocked_reason}."
+            )
+            self._refresh_motor_zero_button()
+            return
+        if self.motor_startup_worker is not None and self.motor_startup_worker.isRunning():
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "MOTOR ZERO CALIBRATION",
+            "Move both arms to the factory zero position now?\n\n"
+            "Both arms will move. Keep people and objects clear. "
+            "After reaching zero, motor holding torque will be released; "
+            "the arms may fall under gravity. Securely support both arms "
+            "before proceeding.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_motor_home()
 
     def write_terminal(self, message):
         self.log_callback(str(message))
@@ -673,6 +768,7 @@ class DevicePage(QWidget):
         if (
             not self.can_ready or self._startup_home_prompted
             or self._motor_check_pending or self._home_in_progress
+            or self._motor_calibration_block_reason()
         ):
             return
         worker = MotorStartupWorker("check")
@@ -687,7 +783,17 @@ class DevicePage(QWidget):
     def _start_motor_home(self):
         if self._home_in_progress:
             return
+        blocked_reason = self._motor_calibration_block_reason()
+        if not self.can_ready or blocked_reason:
+            self._refresh_motor_zero_button()
+            QMessageBox.warning(
+                self, "MOTOR ZERO CALIBRATION UNAVAILABLE",
+                "Motor zero calibration cannot start now. "
+                + (blocked_reason or "Both CAN channels must be connected.")
+            )
+            return
         self._home_in_progress = True
+        self._refresh_motor_zero_button()
         worker = MotorStartupWorker("go_home")
         self.motor_startup_worker = worker
         worker.finished.connect(
@@ -716,7 +822,10 @@ class DevicePage(QWidget):
                 return
 
             self._last_motor_check_error = None
-            if not self.can_ready or self._startup_home_prompted:
+            if (
+                not self.can_ready or self._startup_home_prompted
+                or self._motor_calibration_block_reason()
+            ):
                 return
 
             self._startup_home_prompted = True
@@ -740,6 +849,7 @@ class DevicePage(QWidget):
             return
 
         self._home_in_progress = False
+        self._refresh_motor_zero_button()
         if worker.success:
             self.write_terminal(worker.message)
             QMessageBox.information(
@@ -891,6 +1001,7 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
         """Stop every child application/terminal launched from this page."""
         self.refresh_timer.stop()
         self.auto_retry_timer.stop()
+        self.motor_guard_timer.stop()
         if self.motor_startup_worker is not None and self.motor_startup_worker.isRunning():
             if not self.motor_startup_worker.wait(30000):
                 raise RuntimeError(
