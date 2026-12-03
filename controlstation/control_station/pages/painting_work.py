@@ -1100,11 +1100,13 @@ class PaintingWorkPage(QFrame):
             "unset GTK_PATH && "
             f"exec bash {shlex.quote(str(script_path))}"
         )
-        self._show_mode_initialization_overlay(
-            mode,
+        startup_message = (
+            "Starting the simulation and waiting for RViz. Hardware checks are disabled."
+            if self.DEVELOPMENT_MODE else
             "Starting the robot environment, waiting for RViz, then verifying "
             "the zero position of all 14 arm joints. Please wait..."
         )
+        self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
         self._zero_calibration_completed = False
         self._zero_calibration_failed = False
