@@ -183,6 +183,11 @@ class MainWindow(QMainWindow):
         if hasattr(self, "device_page"):
             device = self.device_page
             if (
+                device.motor_startup_worker is not None
+                and device.motor_startup_worker.isRunning()
+            ):
+                device_jobs.append("MOTOR INITIALIZATION")
+            if (
                 (device.can_process is not None and device.can_process.state() != QProcess.ProcessState.NotRunning)
                 or read_terminal_wrapper_pid(device.can_pid_file) is not None
             ):
