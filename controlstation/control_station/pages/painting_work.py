@@ -40,6 +40,8 @@ import json
 class PaintingWorkPage(QFrame):
     """Three-column workspace with isolated process groups for each job."""
 
+    DEVELOPMENT_MODE = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
+
     MOVEIT_DIR = (
         Path.home() / "openarmx_ws" / "openarmx_ros2"
         / "openarmx_bimanual_moveit_config"
@@ -83,8 +85,8 @@ class PaintingWorkPage(QFrame):
         self._registration_attempts = {}
         self._stopping = set()
         self._closing = False
-        self._startup_calibration_resolved = False
-        self._startup_calibration_success = False
+        self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
+        self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
         self._painting_cycle_completed = False
         self._joint_telemetry_lock = threading.Lock()
@@ -109,6 +111,12 @@ class PaintingWorkPage(QFrame):
         self._build_center_workspace(root)
         self._build_right_sidebar(root)
         self._create_startup_overlay()
+        if self.DEVELOPMENT_MODE:
+            self._startup_overlay.hide()
+            self.real_robot_button.setEnabled(False)
+            self.environment_status.setText(
+                "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY"
+            )
 
         self._joint_telemetry_timer = QTimer(self)
         self._joint_telemetry_timer.setInterval(150)
@@ -1027,6 +1035,12 @@ class PaintingWorkPage(QFrame):
         self._start_environment(mode)
 
     def _start_environment(self, mode):
+        if self.DEVELOPMENT_MODE and mode != "simulation":
+            QMessageBox.warning(
+                self, "DEVELOPMENT MODE",
+                "The development entry point is simulation-only. Use the standard entry point for real robot operation.",
+            )
+            return
         if not self._startup_calibration_resolved or not self._startup_calibration_success:
             return
         if self._process_active("environment_process") or "environment_process" in self._stopping:
@@ -2022,7 +2036,9 @@ class PaintingWorkPage(QFrame):
             can_select_mode or (mode_active == "simulation" and self._zero_calibration_completed and not mode_stopping)
         )
         self.real_robot_button.setEnabled(
-            can_select_mode or (mode_active == "real" and self._zero_calibration_completed and not mode_stopping)
+            (not self.DEVELOPMENT_MODE) and (
+                can_select_mode or (mode_active == "real" and self._zero_calibration_completed and not mode_stopping)
+            )
         )
 
         self.paint_button.setText(
