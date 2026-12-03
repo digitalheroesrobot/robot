@@ -253,26 +253,44 @@ class PaintingWorkPage(QFrame):
         self.view_tabs.addTab(camera_page, "CAMERA VIEW")
         center.addWidget(self.view_tabs, 1)
 
-        terminal_panel = HUDPanel("PROCESS OUTPUT")
+        terminal_panel = HUDPanel("PROCESS TERMINALS")
         terminal_actions = QHBoxLayout()
         terminal_actions.setSpacing(6)
 
         self.copy_terminal_button = QPushButton("COPY OUTPUT")
-        self.copy_terminal_button.setMinimumHeight(36)
+        self.copy_terminal_button.setMinimumHeight(32)
         self.copy_terminal_button.clicked.connect(self.copy_terminal_output)
         terminal_actions.addWidget(self.copy_terminal_button)
 
         self.clear_terminal_button = QPushButton("CLEAR")
-        self.clear_terminal_button.setMinimumHeight(36)
+        self.clear_terminal_button.setMinimumHeight(32)
         self.clear_terminal_button.clicked.connect(self.clear_terminal_output)
         terminal_actions.addWidget(self.clear_terminal_button)
         terminal_actions.addStretch(1)
 
         terminal_panel.add_layout(terminal_actions)
-        self.terminal = EmbeddedTerminal(self)
-        self.terminal.setMinimumHeight(90)
-        self.terminal.setMaximumHeight(130)
-        terminal_panel.add_widget(self.terminal)
+        self.terminal_tabs = QTabWidget()
+        self.terminal_tabs.setDocumentMode(True)
+        self.terminal_tabs.setStyleSheet(
+            "QTabWidget::pane { background:#05080C; border:1px solid #20303D; }"
+            "QTabBar::tab { background:#111820; color:#87929D; padding:6px 14px; "
+            "border:1px solid #263542; }"
+            "QTabBar::tab:selected { background:#172632; color:#E6F1F7; "
+            "border-bottom:2px solid #42C7F5; }"
+        )
+        self.environment_terminal = EmbeddedTerminal(self)
+        self.control_terminal = EmbeddedTerminal(self)
+        for terminal in (self.environment_terminal, self.control_terminal):
+            terminal.setMinimumHeight(90)
+            terminal.setMaximumHeight(130)
+        self.terminal_tabs.addTab(
+            self.environment_terminal, "SIMULATION / REAL ROBOT"
+        )
+        self.terminal_tabs.addTab(
+            self.control_terminal, "CONTROL SCRIPTS"
+        )
+        self.terminal = self.control_terminal
+        terminal_panel.add_widget(self.terminal_tabs)
         center.addWidget(terminal_panel, 0)
 
         root.addLayout(center, 1)
@@ -557,13 +575,21 @@ class PaintingWorkPage(QFrame):
                 f"({effort_limit:.2f} Nm)"
             )
 
+    def _selected_terminal(self):
+        return self.terminal_tabs.currentWidget()
+
     def copy_terminal_output(self):
-        QApplication.clipboard().setText(self.terminal.toPlainText())
+        terminal = self._selected_terminal()
+        if terminal is not None:
+            QApplication.clipboard().setText(terminal.toPlainText())
 
     def clear_terminal_output(self):
-        self.terminal._raw_lines.clear()
-        self.terminal._pending_text = ""
-        self.terminal.clear()
+        terminal = self._selected_terminal()
+        if terminal is None:
+            return
+        terminal._raw_lines.clear()
+        terminal._pending_text = ""
+        terminal.clear()
 
     def _log(self, message):
         self.terminal.append_output(str(message) + "\n")
@@ -1280,8 +1306,13 @@ class PaintingWorkPage(QFrame):
         self._process_groups.pop(attribute, None)
         self._registration_attempts.pop(attribute, None)
 
+        terminal = (
+            self.environment_terminal
+            if attribute == "environment_process"
+            else self.control_terminal
+        )
         process = start_embedded_command(
-            self, command, working_directory, self.terminal, title
+            self, command, working_directory, terminal, title
         )
         process.started.connect(
             lambda attr=attribute: self._record_process_group(attr, 0)
