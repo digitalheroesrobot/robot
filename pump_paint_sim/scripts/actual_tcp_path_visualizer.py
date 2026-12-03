@@ -2,6 +2,7 @@
 """Publish a low-priority, read-only TCP path from timestamped robot state."""
 
 from collections import deque
+import json
 import math
 import time
 
@@ -17,6 +18,7 @@ from rclpy.qos import (
 )
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -65,6 +67,12 @@ class ActualTcpPathVisualizer(Node):
             self._joint_state_callback,
             joint_state_qos,
         )
+        self.create_subscription(
+            String,
+            "/monitor_status",
+            self._monitor_status_callback,
+            10,
+        )
 
         # The joint-state callback only stores a timestamp. TF lookup and RViz
         # publishing run on this observer's own, rate-limited timer.
@@ -74,6 +82,25 @@ class ActualTcpPathVisualizer(Node):
         self._clear_previous_markers()
         self.get_logger().info(
             "Read-only TCP path observer ready; waiting for /joint_states and TF."
+        )
+
+    def _monitor_status_callback(self, message):
+        """Start a fresh trace when the painting executor accepts its first path."""
+        try:
+            event = json.loads(message.data).get("event")
+        except (TypeError, ValueError, AttributeError):
+            return
+
+        if event != "PAINTING_START":
+            return
+
+        self.path.clear()
+        self.path_dirty = False
+        self.pending_stamp = None
+        self.last_processed_sequence = self.pending_sequence
+        self._clear_previous_markers()
+        self.get_logger().info(
+            "New painting cycle detected; previous actual TCP path cleared."
         )
 
     def _joint_state_callback(self, message):
