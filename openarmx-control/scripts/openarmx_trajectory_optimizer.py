@@ -614,7 +614,7 @@ class OpenArmXTrajectoryOptimizer(Node):
             created.append(report_file)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(report, stream, ensure_ascii=False, indent=2)
-                stream.write("\\n")
+                stream.write("\n")
         except Exception:
             for path in created:
                 try:
