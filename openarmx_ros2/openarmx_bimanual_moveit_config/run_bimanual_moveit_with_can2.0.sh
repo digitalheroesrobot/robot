@@ -20,7 +20,7 @@ set -e  # Exit on any error
 
 # Get the script directory
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
-WORKSPACE_ROOT="$SCRIPT_DIR/../../.."
+WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 echo "Script directory: $SCRIPT_DIR"
 echo "Workspace root: $WORKSPACE_ROOT"
