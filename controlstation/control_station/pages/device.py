@@ -158,8 +158,9 @@ class DevicePage(QWidget):
     REQUIRED_USB_COUNT = 1
     CAN_BITRATE = 1000000
 
-    def __init__(self, log_callback=None):
+    def __init__(self, log_callback=None, development_mode=False):
         super().__init__()
+        self.development_mode = bool(development_mode)
         self.log_callback = log_callback or (lambda message: None)
         self.can_process = None
         self.can_pid_file = None
@@ -317,12 +318,16 @@ class DevicePage(QWidget):
         self.auto_retry_timer.timeout.connect(self._run_auto_retry)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_status)
-        self.refresh_timer.start(2000)
         self.motor_guard_timer = QTimer(self)
         self.motor_guard_timer.setInterval(250)
         self.motor_guard_timer.timeout.connect(self._refresh_motor_zero_button)
-        self.motor_guard_timer.start()
-        self.refresh_status()
+        if self.development_mode:
+            self.usb_status.setText("DISABLED — DEVELOPMENT MODE")
+            self.setEnabled(False)
+        else:
+            self.refresh_timer.start(2000)
+            self.motor_guard_timer.start()
+            self.refresh_status()
 
     def set_startup_calibration_callback(self, callback):
         """Notify the main window when automatic startup homing has finished."""
