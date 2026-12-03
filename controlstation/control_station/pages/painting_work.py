@@ -1521,13 +1521,20 @@ class PaintingWorkPage(QFrame):
         )
         try:
             velocity_scale = float(motion_settings.value(
-                "painting_motion/velocity_scale", 1.60
+                "painting_motion/velocity_scale", 1.00
             ))
+            # MoveIt scaling factors must be in (0, 1]. Older installations
+            # may still have 1.60 saved in QSettings; normalize that value.
+            if not 0.0 < velocity_scale <= 1.0:
+                velocity_scale = 1.0
+                motion_settings.setValue(
+                    "painting_motion/velocity_scale", velocity_scale
+                )
             acceleration_scale = float(motion_settings.value(
                 "painting_motion/acceleration_scale", 0.80
             ))
         except (TypeError, ValueError):
-            velocity_scale, acceleration_scale = 1.60, 0.80
+            velocity_scale, acceleration_scale = 1.00, 0.80
 
         command = (
             "source /opt/ros/humble/setup.bash && "
