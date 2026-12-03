@@ -345,13 +345,13 @@ class PaintingWorkPage(QFrame):
         painting_time_layout.addWidget(painting_clock_icon)
 
         self.painting_elapsed_label = QLabel("--:--:--")
-        self.painting_elapsed_label.setMinimumWidth(88)
+        self.painting_elapsed_label.setMinimumWidth(104)
         self.painting_elapsed_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
         )
         self.painting_elapsed_label.setStyleSheet(
-            "color:#D8E2EA; font-size:14px; font-weight:600; "
-            "font-family:monospace; border:none;"
+            "color:#D8E2EA; font-size:13px; font-weight:700; "
+            "font-family:monospace; border:none; padding:0px 2px;"
         )
         painting_time_layout.addWidget(self.painting_elapsed_label, 1)
         panel.add_widget(painting_time_frame)
