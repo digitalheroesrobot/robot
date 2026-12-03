@@ -111,8 +111,6 @@ class ActualTcpPathVisualizer(Node):
         if distance >= SAMPLE_DISTANCE_METERS:
             self.path.append(point)
             self._publish_path()
-        if changed:
-            self._publish_paths()
 
     def _publish_path(self):
         if len(self.path) < 2:
