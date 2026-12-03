@@ -29,7 +29,7 @@ import yaml
 from pathlib import Path
 from PySide6.QtWidgets import (QMainWindow, QTabWidget, QMessageBox, QDialog,
                                QInputDialog, QMenu, QWidget, QVBoxLayout, QLabel, QLineEdit)
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QIcon
 
 from ui.ui.ui_MainUI import Ui_MainWindow
@@ -70,6 +70,11 @@ class MainUI_MultiRobot(QMainWindow):
         # 机器人页面列表
         self.robot_pages = []
 
+        # 定时检查CAN接口状态，避免只检查一次而错过稍后建立的电机通讯
+        self._connection_watch_timer = QTimer(self)
+        self._connection_watch_timer.setInterval(1500)
+        self._connection_watch_timer.timeout.connect(self._poll_robot_connections)
+
         # 欢迎页面组件引用
         self.welcome_label = None
         self.welcome_tab_index = None
@@ -104,6 +109,9 @@ class MainUI_MultiRobot(QMainWindow):
 
         # 首次运行检测
         self.check_first_run()
+
+        # 持续监视CAN接口；CAN由外部命令启动或稍后恢复时也能触发检查
+        self._connection_watch_timer.start()
 
     def hide_original_widgets(self):
         """隐藏原UI文件中的控件"""
@@ -450,6 +458,27 @@ class MainUI_MultiRobot(QMainWindow):
                 self.tab_widget.removeTab(index)
 
     # ==================== CAN接口操作 ====================
+
+    def _poll_robot_connections(self):
+        """持续检查已配置机器人的CAN接口，直到实际电机通讯确认成功。"""
+        for robot_page in list(self.robot_pages):
+            if robot_page._startup_home_prompted:
+                continue
+
+            worker = robot_page.worker
+            if worker is not None and worker.isRunning():
+                continue
+
+            try:
+                right_status = CANDetector.check_can_status(robot_page.right_channel)
+                left_status = CANDetector.check_can_status(robot_page.left_channel)
+                if right_status.get("state") != "UP" or left_status.get("state") != "UP":
+                    continue
+
+                # CAN接口已UP后再检查实际电机回应；若暂时未回应，下一轮会重试。
+                robot_page.start_worker("check_connection")
+            except Exception as e:
+                robot_page.log(f"等待电机通讯确认时发生错误：{e}", "WARNING")
 
     def on_start_can(self):
         """启动CAN接口"""
@@ -941,6 +970,9 @@ class MainUI_MultiRobot(QMainWindow):
 
     def closeEvent(self, event):
         """关闭事件"""
+        if hasattr(self, "_connection_watch_timer"):
+            self._connection_watch_timer.stop()
+
         # 清理所有机器人页面
         for robot_page in self.robot_pages:
             robot_page.cleanup()
