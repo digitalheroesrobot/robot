@@ -1,7 +1,7 @@
 default_password: ff
 default_scripts:
-  moveit_can: /home/openarmx/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
-  moveit_sim: /home/openarmx/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_sim.sh
+  moveit_can: /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+  moveit_sim: /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_sim.sh
 first_run: false
 language: en_US
 last_can_channels:
