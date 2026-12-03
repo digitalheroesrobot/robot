@@ -45,6 +45,110 @@ class DeviceStatusWorker(QThread):
         self.finished_status.emit({"usb_count": usb_count, "usb_info": usb_info, "interfaces": interfaces})
 
 
+class MotorStartupWorker(QThread):
+    """Verify motor communication or execute the approved factory-zero sequence."""
+
+    def __init__(self, task):
+        super().__init__()
+        self.task = task
+        self.success = False
+        self.message = ""
+
+    def run(self):
+        robot = None
+        left_arm = None
+        original_left_motor_ids = None
+        try:
+            from openarmx_arm_driver import Robot
+
+            robot = Robot(right_can_channel="can0", left_can_channel="can1")
+            left_arm = getattr(robot, "left_arm", None)
+            if left_arm is None or not hasattr(left_arm, "motor_ids"):
+                raise RuntimeError("Cannot verify the left-arm motor list; startup motion was blocked.")
+
+            original_left_motor_ids = list(left_arm.motor_ids)
+            left_arm.motor_ids = list(range(1, 8))
+            if list(left_arm.motor_ids) != list(range(1, 8)):
+                raise RuntimeError("Could not safely exclude absent left motor 8; startup motion was blocked.")
+
+            if self.task == "check":
+                failures = []
+                for arm_name, arm, motor_ids in (
+                    ("right", robot.right_arm, range(1, 9)),
+                    ("left", robot.left_arm, range(1, 8)),
+                ):
+                    for motor_id in motor_ids:
+                        try:
+                            if not arm.get_status(motor_id):
+                                failures.append(f"{arm_name} motor {motor_id}")
+                        except Exception as exc:
+                            failures.append(f"{arm_name} motor {motor_id}: {exc}")
+                if failures:
+                    raise RuntimeError("Motor communication is not ready: " + ", ".join(failures))
+                self.success = True
+                self.message = "All configured motors responded (right 1-8, left 1-7)."
+                return
+
+            if self.task != "go_home":
+                raise RuntimeError(f"Unknown motor startup task: {self.task}")
+
+            def progress_callback(*_args, **_kwargs):
+                pass
+
+            mode_results = robot.set_mode_all(
+                "mit", verbose=True, progress_callback=progress_callback
+            )
+            mode_failed = mode_results["summary"]["failed"]
+            if mode_failed:
+                raise RuntimeError(
+                    f"MIT mode setup failed on {mode_failed} motor(s); no homing motion was sent."
+                )
+
+            enable_results = robot.enable_all(
+                verbose=True, progress_callback=progress_callback
+            )
+            enable_failed = enable_results["summary"]["failed"]
+            if enable_failed:
+                raise RuntimeError(
+                    f"Motor enable failed on {enable_failed} motor(s); homing motion was cancelled."
+                )
+
+            home_results = robot.move_all_to_zero(
+                kp=10.0, kd=1.0, verbose=True,
+                progress_callback=progress_callback
+            )
+            home_failed = home_results["summary"]["failed"]
+            if home_failed:
+                raise RuntimeError(f"Factory-zero motion failed on {home_failed} motor(s).")
+
+            disable_results = robot.disable_all(
+                verbose=True, timeout=2.0,
+                progress_callback=progress_callback
+            )
+            disable_failed = disable_results["summary"]["failed"]
+            if disable_failed:
+                raise RuntimeError(
+                    f"Arms reached zero, but {disable_failed} motor(s) could not release holding torque."
+                )
+
+            self.success = True
+            self.message = (
+                "Factory-zero motion completed and holding torque released "
+                "(left arm motor 8 excluded)."
+            )
+        except Exception as exc:
+            self.success = False
+            self.message = str(exc)
+        finally:
+            if robot is not None:
+                try:
+                    robot.shutdown()
+                except Exception:
+                    pass
+            if left_arm is not None and original_left_motor_ids is not None:
+                left_arm.motor_ids = original_left_motor_ids
+
+
 class DevicePage(QWidget):
     PEAK_USB_ID = "0c72:0012"
     REQUIRED_USB_COUNT = 1
@@ -69,6 +173,11 @@ class DevicePage(QWidget):
         self.motor_pid_file = None
         self.motor_manager_process = None
         self.motor_manager_pid_file = None
+        self.motor_startup_worker = None
+        self._motor_check_pending = False
+        self._startup_home_prompted = False
+        self._home_in_progress = False
+        self._last_motor_check_error = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -531,6 +640,7 @@ class DevicePage(QWidget):
             self.auto_retry_timer.stop()
             self.auto_retry_blocked = False
             self.auto_retry_delay_ms = 3000
+            self._start_motor_connection_check()
             return
 
         if not usb_present:
@@ -557,6 +667,89 @@ class DevicePage(QWidget):
         self._show_connection_error(message)
         if not self.auto_retry_blocked:
             self._schedule_auto_retry()
+
+    def _start_motor_connection_check(self):
+        """Wait for actual motor replies, then ask once before factory homing."""
+        if (
+            not self.can_ready or self._startup_home_prompted
+            or self._motor_check_pending or self._home_in_progress
+        ):
+            return
+        worker = MotorStartupWorker("check")
+        self.motor_startup_worker = worker
+        self._motor_check_pending = True
+        worker.finished.connect(
+            lambda w=worker: self._on_motor_startup_worker_finished(w)
+        )
+        self.write_terminal("CAN links are ready. Verifying actual motor communication...")
+        worker.start()
+
+    def _start_motor_home(self):
+        if self._home_in_progress:
+            return
+        self._home_in_progress = True
+        worker = MotorStartupWorker("go_home")
+        self.motor_startup_worker = worker
+        worker.finished.connect(
+            lambda w=worker: self._on_motor_startup_worker_finished(w)
+        )
+        self.write_terminal(
+            "Operator approved factory homing. Keep clear of both arms; holding torque "
+            "will be released after homing."
+        )
+        worker.start()
+
+    def _on_motor_startup_worker_finished(self, worker):
+        if self.motor_startup_worker is worker:
+            self.motor_startup_worker = None
+        worker.deleteLater()
+
+        if worker.task == "check":
+            self._motor_check_pending = False
+            if not worker.success:
+                if worker.message != self._last_motor_check_error:
+                    self.write_terminal(
+                        "Motor communication is not fully ready; checking again: "
+                        + worker.message
+                    )
+                    self._last_motor_check_error = worker.message
+                return
+
+            self._last_motor_check_error = None
+            if not self.can_ready or self._startup_home_prompted:
+                return
+
+            self._startup_home_prompted = True
+            answer = QMessageBox.question(
+                self,
+                "MOTOR COMMUNICATION CONFIRMED",
+                "Both arms' configured motors are responding.\n\n"
+                "Return both arms to the factory zero position now?\n\n"
+                "The arms will move. Keep people and objects clear. "
+                "After homing, motor holding torque will be released and an arm "
+                "may drop under gravity. Securely support the arms before proceeding.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self._start_motor_home()
+            else:
+                self.write_terminal(
+                    "Factory homing was declined. No motor motion was commanded."
+                )
+            return
+
+        self._home_in_progress = False
+        if worker.success:
+            self.write_terminal(worker.message)
+            QMessageBox.information(
+                self, "FACTORY HOMING COMPLETE", worker.message
+            )
+        else:
+            self.write_terminal("FACTORY HOMING FAILED: " + worker.message)
+            QMessageBox.critical(
+                self, "FACTORY HOMING FAILED", worker.message
+            )
 
     def _show_connection_error(self, message):
         if message != self.last_connection_error:
@@ -698,6 +891,11 @@ echo "CAN0 AND CAN1 COMMANDS COMPLETED"
         """Stop every child application/terminal launched from this page."""
         self.refresh_timer.stop()
         self.auto_retry_timer.stop()
+        if self.motor_startup_worker is not None and self.motor_startup_worker.isRunning():
+            if not self.motor_startup_worker.wait(30000):
+                raise RuntimeError(
+                    "Motor initialization is still active; refusing to close the Control Station."
+                )
         if self.status_worker is not None and self.status_worker.isRunning():
             # Each bounded system command can take up to three seconds; wait
             # for the worker before Qt destroys its owning page.
