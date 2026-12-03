@@ -45,7 +45,6 @@ class ActualTcpPathVisualizer(Node):
         self.last_processed_sequence = 0
         self.path = deque(maxlen=MAX_PATH_POINTS)
         self.path_dirty = False
-        self.last_sample_monotonic = 0.0
         self.last_publish_monotonic = 0.0
 
         marker_qos = QoSProfile(
@@ -82,7 +81,7 @@ class ActualTcpPathVisualizer(Node):
         self.pending_sequence += 1
         if stamp.sec == 0 and stamp.nanosec == 0:
             # Some drivers leave the stamp unset; use the latest TF in that case.
-            self.pending_stamp = Time()
+            self.pending_stamp = Time(clock_type=self.get_clock().clock_type)
         else:
             self.pending_stamp = Time.from_msg(
                 stamp, clock_type=self.get_clock().clock_type
@@ -105,31 +104,30 @@ class ActualTcpPathVisualizer(Node):
             self.pending_stamp is not None
             and self.pending_sequence != self.last_processed_sequence
         ):
-                try:
-                    transform = self.tf_buffer.lookup_transform(
-                        REFERENCE_FRAME,
-                        TCP_FRAME,
-                        self.pending_stamp,
-                        timeout=Duration(seconds=0.0),
-                    )
-                except (
-                    tf2_ros.LookupException,
-                    tf2_ros.ConnectivityException,
-                    tf2_ros.ExtrapolationException,
-                ):
-                    # Retry on the next observer tick; never wait or block.
-                    transform = None
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    REFERENCE_FRAME,
+                    TCP_FRAME,
+                    self.pending_stamp,
+                    timeout=Duration(seconds=0.0),
+                )
+            except (
+                tf2_ros.LookupException,
+                tf2_ros.ConnectivityException,
+                tf2_ros.ExtrapolationException,
+            ):
+                # Retry on the next observer tick; never wait or block.
+                transform = None
 
-                if transform is not None:
-                    translation = transform.transform.translation
-                    point = (
-                        float(translation.x),
-                        float(translation.y),
-                        float(translation.z),
-                    )
-                    self._append_if_moved(point)
-                    self.last_processed_sequence = self.pending_sequence
-                    self.last_sample_monotonic = now
+            if transform is not None:
+                translation = transform.transform.translation
+                point = (
+                    float(translation.x),
+                    float(translation.y),
+                    float(translation.z),
+                )
+                self._append_if_moved(point)
+                self.last_processed_sequence = self.pending_sequence
 
         if (
             self.path_dirty
