@@ -68,7 +68,9 @@ class PaintingWorkPage(QFrame):
         self.home_process = None
         self.painting_process = None
         self.visualization_process = None
+        self.rviz_process = None
         self._pending_visualization_csv = None
+        self._pending_rviz_restart = False
         self._environment_mode = None
         self._process_groups = {}
         self._registration_attempts = {}
@@ -208,6 +210,25 @@ class PaintingWorkPage(QFrame):
         view3d_page = QFrame()
         view3d_layout = QVBoxLayout(view3d_page)
         view3d_layout.setContentsMargins(8, 8, 8, 8)
+        rviz_toolbar = QHBoxLayout()
+        rviz_toolbar.setContentsMargins(0, 0, 0, 4)
+        self.rviz_status_label = QLabel("RVIZ  /  ENVIRONMENT CONTROLLED")
+        self.rviz_status_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(self.rviz_status_label)
+        rviz_toolbar.addStretch(1)
+
+        self.restart_rviz_button = QPushButton("RESTART RVIZ")
+        self.restart_rviz_button.setMinimumHeight(36)
+        self.restart_rviz_button.setStyleSheet(
+            f"color:{COLORS['cyan']}; background:#0B1820; "
+            f"border:1px solid {COLORS['cyan']}; font-weight:600; padding:4px 12px;"
+            "QPushButton:disabled { color:#77818B; background:#171D23; "
+            "border:1px solid #39434D; }"
+        )
+        self.restart_rviz_button.clicked.connect(self.restart_rviz)
+        rviz_toolbar.addWidget(self.restart_rviz_button)
+        view3d_layout.addLayout(rviz_toolbar)
+
         self.view3d_placeholder = QLabel(
             "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW."
         )
@@ -930,6 +951,140 @@ class PaintingWorkPage(QFrame):
         )
         self._refresh_controls()
 
+    def restart_rviz(self):
+        """Restart only the RViz GUI; leave MoveIt, controllers and motors untouched."""
+        environment_active = (
+            self._environment_mode is not None
+            or self._process_active("environment_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("environment_process")
+            )
+        )
+        if not environment_active or "environment_process" in self._stopping:
+            QMessageBox.warning(
+                self, "ROBOT ENVIRONMENT REQUIRED",
+                "Start the simulation or real robot environment before restarting RViz.",
+            )
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "RESTART RVIZ ONLY",
+            "Only the RViz window will be restarted. MoveIt, robot-state publisher, "
+            "controllers and motor communication will not be restarted. "
+            "No robot motion command will be sent. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._pending_rviz_restart = True
+        self.restart_rviz_button.setEnabled(False)
+        self.rviz_status_label.setText("RVIZ  /  RESTARTING...")
+        if (
+            self._process_active("rviz_process")
+            or terminal_process_group_exists(self._process_groups.get("rviz_process"))
+        ):
+            self._request_stop("rviz_process")
+            return
+
+        try:
+            self._stop_environment_rviz_process()
+            self._start_standalone_rviz()
+        except Exception as exc:
+            self._pending_rviz_restart = False
+            self.rviz_status_label.setText("RVIZ  /  RESTART FAILED")
+            self._log(f"RViz restart failed: {exc}")
+            QMessageBox.critical(self, "RVIZ RESTART FAILED", str(exc))
+            self._refresh_controls()
+
+    def _stop_environment_rviz_process(self):
+        """Stop rviz2 only inside the private process group launched for MoveIt."""
+        pgid = self._process_groups.get("environment_process")
+        if pgid is None or int(pgid) <= 1:
+            raise RuntimeError(
+                "The MoveIt environment process group is not verified; "
+                "refusing to stop an unverified RViz process."
+            )
+
+        rviz_pids = []
+        proc_root = Path("/proc")
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if (entry / "comm").read_text().strip() != "rviz2":
+                    continue
+                stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                process_state = stat_fields[0]
+                process_group = int(stat_fields[2])
+                if process_group == int(pgid) and process_state != "Z":
+                    rviz_pids.append(int(entry.name))
+            except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
+                continue
+
+        for pid in rviz_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+
+        deadline = time.monotonic() + 3.0
+        remaining = list(rviz_pids)
+        while remaining and time.monotonic() < deadline:
+            remaining = []
+            for pid in rviz_pids:
+                try:
+                    stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                    if stat_fields[0] != "Z":
+                        remaining.append(pid)
+                except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
+                    continue
+            if remaining:
+                time.sleep(0.05)
+
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        self._log(
+            f"Stopped {len(rviz_pids)} RViz process(es) in MoveIt process group {pgid}; "
+            "MoveIt and robot nodes remain running."
+        )
+
+    def _start_standalone_rviz(self):
+        """Launch RViz independently with the same MoveIt parameters and config."""
+        config_path = self.MOVEIT_DIR / "config" / "moveit.rviz"
+        if not config_path.is_file():
+            raise FileNotFoundError(f"RViz configuration not found: {config_path}")
+
+        parameter_path = "/tmp/openarmx_rviz_restart_params.yaml"
+        python_code = (
+            "import yaml; "
+            "from moveit_configs_utils import MoveItConfigsBuilder; "
+            "params = MoveItConfigsBuilder('openarmx_bimanual', "
+            "package_name='openarmx_bimanual_moveit_config').to_moveit_configs().to_dict(); "
+            f"yaml.safe_dump({{'rviz2': {{'ros__parameters': params}}}}, "
+            f"open({parameter_path!r}, 'w'), sort_keys=False)"
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"python3 -c {shlex.quote(python_code)} && "
+            f"exec ros2 run rviz2 rviz2 -d {shlex.quote(str(config_path))} "
+            f"--ros-args --params-file {shlex.quote(parameter_path)}"
+        )
+        self._pending_rviz_restart = False
+        self._launch_managed_process(
+            "rviz_process", command, self.MOVEIT_DIR, "RVIZ"
+        )
+        self.rviz_status_label.setText("RVIZ  /  RESTARTED")
+        self._log("RViz relaunched independently; MoveIt and motor nodes were not restarted.")
+        self._refresh_controls()
+
     def _stop_environment(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
@@ -1301,8 +1456,23 @@ class PaintingWorkPage(QFrame):
                 QTimer.singleShot(
                     0, lambda path=pending_csv: self._start_csv_visualization(path)
                 )
+        if attribute == "rviz_process" and self._pending_rviz_restart and not self._closing:
+            QTimer.singleShot(0, self._restart_rviz_after_managed_stop)
 
         self._refresh_controls()
+
+    def _restart_rviz_after_managed_stop(self):
+        if self._closing or not self._pending_rviz_restart:
+            return
+        try:
+            self._stop_environment_rviz_process()
+            self._start_standalone_rviz()
+        except Exception as exc:
+            self._pending_rviz_restart = False
+            self.rviz_status_label.setText("RVIZ  /  RESTART FAILED")
+            self._log(f"RViz restart failed: {exc}")
+            QMessageBox.critical(self, "RVIZ RESTART FAILED", str(exc))
+            self._refresh_controls()
 
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
@@ -1391,6 +1561,19 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setEnabled(
             not paint_active and not paint_stopping and not home_active
         )
+        rviz_active = env_active and not env_stopping
+        self.restart_rviz_button.setEnabled(
+            rviz_active and not self._pending_rviz_restart
+            and "rviz_process" not in self._stopping
+        )
+        if self._pending_rviz_restart:
+            self.rviz_status_label.setText("RVIZ  /  RESTARTING...")
+        elif self._process_active("rviz_process"):
+            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+        elif env_active:
+            self.rviz_status_label.setText("RVIZ  /  ENVIRONMENT CONTROLLED")
+        else:
+            self.rviz_status_label.setText("RVIZ  /  OFFLINE")
         self._update_csv_summary()
 
         if env_stopping:
@@ -1445,6 +1628,12 @@ class PaintingWorkPage(QFrame):
             or "visualization_process" in self._stopping
         ):
             active.append("PAINT PATH / PRODUCT VISUALIZATION")
+        if (
+            self._process_active("rviz_process")
+            or terminal_process_group_exists(self._process_groups.get("rviz_process"))
+            or "rviz_process" in self._stopping
+        ):
+            active.append("RVIZ")
         return active
 
     def shutdown_all(self):
@@ -1456,7 +1645,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "environment_process"):
+        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "rviz_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
