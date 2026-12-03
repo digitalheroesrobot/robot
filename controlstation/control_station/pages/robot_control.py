@@ -41,7 +41,7 @@ from ..common import (
 
 class RobotControlPage(PlaceholderPage):
 
-    MOVEIT_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx_ros2" / "openarmx_bimanual_moveit_config"
+    MOVEIT_DIR = Path.home() / "openarmx_ws" / "openarmx_ros2" / "openarmx_bimanual_moveit_config"
 
     def __init__(self):
         super().__init__(
@@ -59,7 +59,7 @@ class RobotControlPage(PlaceholderPage):
         # The selected Python program is independent of the CSV preview table.
         # Keep the historical player as the default for backward compatibility.
         self.selected_python_path = (
-            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+            Path.home() / "openarmx_ws" / "openarmx-painting-robot"
             / "scene" / "scripts" / "openarmx_csv_servo_player.py"
         )
         self._process_groups = {}
@@ -964,8 +964,8 @@ class RobotControlPage(PlaceholderPage):
             return
 
         script_path = (
-            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
-            / "scene" / "scripts" / "backhome.py"
+            Path.home() / "openarmx_ws" / "openarmx-control"
+            / "scripts" / "backhome.py"
         )
         if not script_path.is_file():
             QMessageBox.critical(
@@ -1022,7 +1022,7 @@ class RobotControlPage(PlaceholderPage):
         start_dir = (
             self.selected_python_path.parent
             if self.selected_python_path
-            else Path.home() / "openarmx_ws" / "src"
+            else Path.home() / "openarmx_ws"
         )
         filename, _ = QFileDialog.getOpenFileName(
             self,
