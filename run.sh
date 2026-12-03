@@ -4,7 +4,7 @@ cd ~/openarmx_ws || exit 1
 
 sudo bash ~/openarmx_ws/controlstation/scripts/install_can_helper.sh
 if [ $? -ne 0 ]; then
-    echo "CAN 관리자 설정에 실패했습니다."
+    echo "Failed to configure the CAN manager."
     exit 1
 fi
 
