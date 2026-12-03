@@ -109,7 +109,7 @@ class RobotWorker(QThread):
         try:
             # 调用 enable_all 并传入 progress_callback
             results = self.robot.enable_all(
-                verbose=True,
+                verbose=False,
                 timeout=2.0,
                 progress_callback=progress_callback
             )
@@ -173,7 +173,7 @@ class RobotWorker(QThread):
             if self.robot:
                 # 调用 disable_all 并传入 progress_callback
                 results = self.robot.disable_all(
-                    verbose=True,
+                    verbose=False,
                     timeout=2.0,
                     progress_callback=progress_callback
                 )
@@ -254,7 +254,7 @@ class RobotWorker(QThread):
             # 设置为MIT模式。任何电机模式设置失败，都必须停止回零流程。
             self.log_signal.emit("设置MIT模式...", "INFO")
             mode_results = self.robot.set_mode_all(
-                'mit', verbose=True, progress_callback=progress_callback
+                'mit', verbose=False, progress_callback=progress_callback
             )
             mode_failed = mode_results['summary']['failed']
             if mode_failed:
@@ -266,7 +266,7 @@ class RobotWorker(QThread):
             # 启用所有已配置电机。使能阶段有失败也不得继续运动。
             self.log_signal.emit("启用电机...", "INFO")
             enable_results = self.robot.enable_all(
-                verbose=True, progress_callback=progress_callback
+                verbose=False, progress_callback=progress_callback
             )
             enable_failed = enable_results['summary']['failed']
             if enable_failed:
@@ -279,7 +279,7 @@ class RobotWorker(QThread):
             self.log_signal.emit("移动到零位...", "INFO")
             results = self.robot.move_all_to_zero(
                 kp=10.0, kd=1.0,
-                verbose=True,
+                verbose=False,
                 progress_callback=progress_callback
             )
 
@@ -288,7 +288,7 @@ class RobotWorker(QThread):
                 # 左臂motor_ids此时仍限制为1-7，因此不会触及不存在的8号电机。
                 self.log_signal.emit("回零成功，正在释放电机保持力...", "INFO")
                 disable_results = self.robot.disable_all(
-                    verbose=True,
+                    verbose=False,
                     timeout=2.0,
                     progress_callback=progress_callback
                 )
@@ -357,7 +357,7 @@ class RobotWorker(QThread):
         try:
             # 调用SDK设置零点
             results = self.robot.set_zero_all(
-                verbose=True,
+                verbose=False,
                 timeout=2.0,
                 progress_callback=progress_callback
             )
@@ -484,7 +484,7 @@ class RobotWorker(QThread):
                 arm = self.robot.right_arm if arm_name == "right" else self.robot.left_arm
 
                 # 失能电机
-                state = arm.disable(motor_id, timeout=1.0, verbose=True)
+                state = arm.disable(motor_id, timeout=1.0, verbose=False)
 
                 if state == 0:
                     self.log_signal.emit(
@@ -526,7 +526,7 @@ class RobotWorker(QThread):
 
             # 步骤1: 切换为MIT模式
             self.log_signal.emit(f"步骤1: 设置 {arm_cn} 电机 {motor_id} 为MIT模式...", "INFO")
-            state = arm.set_mode('mit', motor_id, timeout=1.0, verbose=True)
+            state = arm.set_mode('mit', motor_id, timeout=1.0, verbose=False)
             if state != 0:
                 self.log_signal.emit(
                     f"✗ {arm_cn} 电机 {motor_id}: MIT模式设置失败 (state={state})",
@@ -543,7 +543,7 @@ class RobotWorker(QThread):
 
             # 步骤2: 使能电机
             self.log_signal.emit(f"步骤2: 使能 {arm_cn} 电机 {motor_id}...", "INFO")
-            state = arm.enable(motor_id, timeout=1.0, verbose=True)
+            state = arm.enable(motor_id, timeout=1.0, verbose=False)
             if state != 0:
                 self.log_signal.emit(
                     f"✗ {arm_cn} 电机 {motor_id}: 使能失败 (state={state})",
@@ -570,7 +570,7 @@ class RobotWorker(QThread):
                 kd=params.get('kd', 1.0),
                 wait_response=False,
                 timeout=1.0,
-                verbose=True
+                verbose=False
             )
 
             if state == 0:
