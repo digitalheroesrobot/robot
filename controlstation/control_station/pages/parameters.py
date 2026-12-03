@@ -478,12 +478,9 @@ class ParametersPage(QWidget):
             QMessageBox.critical(self, "Restore Failed", str(exc))
 
     def _ros_env(self):
-        # Preserve the normal environment without forcing a ROS domain or
-        # localhost-only mode. Remove stale inherited overrides as well.
-        env = os.environ.copy()
-        env.pop("ROS_DOMAIN_ID", None)
-        env.pop("ROS_LOCALHOST_ONLY", None)
-        return env
+        # The CLI must join the same ROS graph as the running robot processes.
+        # In particular, preserve ROS_DOMAIN_ID and ROS_LOCALHOST_ONLY.
+        return os.environ.copy()
 
     def _run_ros(self, args, timeout=8):
         result = subprocess.run(
@@ -500,25 +497,64 @@ class ParametersPage(QWidget):
             raise RuntimeError((result.stderr or result.stdout or "ROS command failed").strip())
         return result.stdout.strip()
 
+    def _discover_runtime_nodes(self):
+        output = self._run_ros(["ros2", "node", "list"], timeout=15)
+        nodes = sorted({line.strip() for line in output.splitlines() if line.strip()})
+        discovered = {}
+        for arm in ("left", "right"):
+            candidates = [
+                node for node in nodes
+                if "hardware_params" in node.lower()
+                and "openarmx" in node.lower()
+                and arm in node.lower()
+            ]
+            if len(candidates) == 1:
+                discovered[arm] = candidates[0]
+            elif len(candidates) > 1:
+                raise RuntimeError(
+                    f"{arm.upper()} hardware parameter node is ambiguous: "
+                    + ", ".join(candidates)
+                )
+            else:
+                raise RuntimeError(
+                    f"{arm.upper()} hardware parameter node not found. "
+                    f"ROS nodes currently visible: {', '.join(nodes) if nodes else '(none)'}"
+                )
+        return discovered
+
     def load_runtime(self):
         try:
+            # Discover fully-qualified names first so ROS namespaces are supported.
+            runtime_nodes = self._discover_runtime_nodes()
             loaded = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
             for arm in ("left", "right"):
+                node_name = runtime_nodes[arm]
                 for kind in ("kp", "kd"):
                     for joint in range(1, 8):
                         name = f"{kind}_joint{joint}"
                         output = self._run_ros([
-                            "ros2", "param", "get", self.NODE_NAMES[arm], name
-                        ])
-                        value_text = output.split(":")[-1].strip()
+                            "ros2", "param", "get", node_name, name
+                        ], timeout=10)
+                        value_text = output.rsplit(":", 1)[-1].strip()
                         loaded[arm][kind].append(float(value_text))
             self._set_values(loaded)
-            self.status.setText("STATUS: RUNTIME KP/KD READBACK SUCCESSFUL — ROS PARAMETER STORE")
-            self._log("Read back all 28 arm KP/KD parameters from both hardware parameter nodes.")
+            self.status.setText(
+                "STATUS: RUNTIME KP/KD VERIFIED FROM ROS — "
+                f"LEFT: {runtime_nodes['left']} | RIGHT: {runtime_nodes['right']}"
+            )
+            self._log(
+                "Runtime KP/KD readback successful (14 joints per arm table, "
+                "28 values total). Nodes: "
+                f"LEFT={runtime_nodes['left']}, RIGHT={runtime_nodes['right']}"
+            )
         except Exception as exc:
-            self.status.setText("STATUS: RUNTIME READ FAILED — CHECK REAL ROBOT / ROS DOMAIN")
-            self._log(f"Runtime read error: {exc}")
-            QMessageBox.warning(self, "Runtime Read Failed", str(exc))
+            self.status.setText("STATUS: RUNTIME KP/KD READ FAILED — SEE DIAGNOSTIC")
+            self._log(f"Runtime KP/KD read error: {exc}")
+            QMessageBox.warning(
+                self, "Runtime KP/KD Read Failed",
+                f"{exc}\n\nStart the REAL ROBOT process and verify that it uses "
+                "the same ROS_DOMAIN_ID as this Control Station."
+            )
 
     def apply_runtime(self):
         values = self._values()
