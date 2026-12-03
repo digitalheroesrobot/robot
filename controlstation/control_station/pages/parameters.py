@@ -302,6 +302,10 @@ class ParametersPage(QWidget):
                 kp.setSingleStep(10.0 if joint < 4 else 1.0)
                 kp.setKeyboardTracking(False)
                 kp.setMinimumWidth(132)
+                kp.setReadOnly(True)
+                kp.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+                kp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                kp.setStyleSheet("QDoubleSpinBox { padding: 7px 10px; color: #DCE8EF; background: #101820; border: 1px solid #304452; border-radius: 5px; }")
                 kp.setValue(self.DEFAULTS[arm]["kp"][joint])
                 kd = QDoubleSpinBox()
                 kd.setDecimals(3)
@@ -309,6 +313,10 @@ class ParametersPage(QWidget):
                 kd.setSingleStep(1.0 if joint < 4 else 0.1)
                 kd.setKeyboardTracking(False)
                 kd.setMinimumWidth(132)
+                kd.setReadOnly(True)
+                kd.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+                kd.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                kd.setStyleSheet("QDoubleSpinBox { padding: 7px 10px; color: #DCE8EF; background: #101820; border: 1px solid #304452; border-radius: 5px; }")
                 kd.setValue(self.DEFAULTS[arm]["kd"][joint])
                 header.addWidget(name, row, 0)
                 header.addWidget(kp, row, 1)
@@ -319,43 +327,9 @@ class ParametersPage(QWidget):
             tables.addWidget(panel, 1)
         outer.addLayout(tables)
 
-        backup_panel = HUDPanel("CONFIGURATION VERSION CONTROL")
-        backup_row = QHBoxLayout()
-        self.backup_combo = QComboBox()
-        self.backup_combo.setMinimumWidth(280)
-        self.backup_combo.setMinimumContentsLength(28)
-        backup_row.addWidget(QLabel("BACKUP VERSION"))
-        backup_row.addWidget(self.backup_combo, 1)
-        self.refresh_backups_button = QPushButton("REFRESH")
-        self.refresh_backups_button.clicked.connect(self.refresh_backups)
-        backup_row.addWidget(self.refresh_backups_button)
-        backup_panel.add_layout(backup_row)
-
-        backup_actions = QHBoxLayout()
-        self.save_backup_button = QPushButton("SAVE CONFIG + BACKUP")
-        self.save_backup_button.clicked.connect(self.save_config_backup)
-        self.restore_button = QPushButton("RESTORE SELECTED")
-        self.restore_button.clicked.connect(self.restore_selected_backup)
-        backup_actions.addWidget(self.save_backup_button, 1)
-        backup_actions.addWidget(self.restore_button, 1)
-        backup_panel.add_layout(backup_actions)
-        outer.addWidget(backup_panel)
-
         actions = QHBoxLayout()
         self.load_runtime_button = QPushButton("READ RUNTIME KP/KD")
         self.load_runtime_button.clicked.connect(self.load_runtime)
-        self.apply_runtime_button = QPushButton("APPLY TO RUNNING HARDWARE")
-        self.apply_runtime_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
-        )
-        self.apply_runtime_button.clicked.connect(self.apply_runtime)
-
-        self.open_source_button = QPushButton("OPEN HARDWARE SOURCE")
-        self.open_source_button.setStyleSheet(
-            f"color: {COLORS['yellow']}; border: 1px solid {COLORS['yellow']};"
-        )
-        self.open_source_button.clicked.connect(self.open_hardware_source)
-
         self.build_button = QPushButton("BUILD HARDWARE")
         self.build_button.setStyleSheet(
             f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
@@ -368,8 +342,6 @@ class ParametersPage(QWidget):
         self.restart_verify_button.clicked.connect(self.restart_real_robot_and_verify)
         self.restart_verify_button.setEnabled(False)
         actions.addWidget(self.load_runtime_button, 1)
-        actions.addWidget(self.apply_runtime_button, 1)
-        actions.addWidget(self.open_source_button, 1)
         actions.addWidget(self.build_button, 1)
         actions.addWidget(self.restart_verify_button, 1)
         outer.addLayout(actions)
@@ -386,8 +358,8 @@ class ParametersPage(QWidget):
         outer.addWidget(build_terminal_panel, 1)
 
         self.refresh_backups()
-        self._log("PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.")
-        self._log("Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
+        self._log("PARAMETERS PAGE READY. KP/KD adjustment controls are disabled; values are display-only.")
+        self._log("KP/KD values are display-only. Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
 
     def _save_zero_tolerance(self, value):
         self.calibration_settings.setValue(
