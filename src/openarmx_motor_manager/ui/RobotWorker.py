@@ -251,19 +251,31 @@ class RobotWorker(QThread):
                 "WARNING"
             )
 
-            # 设置为MIT模式
+            # 设置为MIT模式。任何电机模式设置失败，都必须停止回零流程。
             self.log_signal.emit("设置MIT模式...", "INFO")
-            self.robot.set_mode_all(
+            mode_results = self.robot.set_mode_all(
                 'mit', verbose=True, progress_callback=progress_callback
             )
+            mode_failed = mode_results['summary']['failed']
+            if mode_failed:
+                raise RuntimeError(
+                    f"MIT模式设置失败：{mode_failed}个电机未确认进入MIT模式；"
+                    "为安全起见，已取消后续使能和回零动作。"
+                )
 
-            # 启用所有已配置电机
+            # 启用所有已配置电机。使能阶段有失败也不得继续运动。
             self.log_signal.emit("启用电机...", "INFO")
-            self.robot.enable_all(
+            enable_results = self.robot.enable_all(
                 verbose=True, progress_callback=progress_callback
             )
+            enable_failed = enable_results['summary']['failed']
+            if enable_failed:
+                raise RuntimeError(
+                    f"电机使能失败：{enable_failed}个电机未确认使能；"
+                    "为安全起见，已取消后续回零动作。"
+                )
 
-            # 回到零位
+            # 只有模式设置和使能全部成功，才允许回零。
             self.log_signal.emit("移动到零位...", "INFO")
             results = self.robot.move_all_to_zero(
                 kp=10.0, kd=1.0,
