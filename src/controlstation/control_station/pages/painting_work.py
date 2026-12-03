@@ -1098,15 +1098,34 @@ class PaintingWorkPage(QFrame):
             f"open({parameter_path!r}, 'w'), sort_keys=False)"
         )
         rviz_executable = "/opt/ros/humble/lib/rviz2/rviz2"
+        # Sanitize LD_LIBRARY_PATH using resolved paths, not string prefixes:
+        # Snap paths can be introduced through symlinks and still win the
+        # dynamic-loader search, causing a GLIBC_PRIVATE libpthread mismatch.
+        rviz_exec_code = (
+            "import os, sys; "
+            "paths = os.environ.get('LD_LIBRARY_PATH', '').split(':'); "
+            "safe = []; removed = []; "
+            "for path in paths: "
+            "resolved = os.path.realpath(path) if path else ''; "
+            "if not path: continue; "
+            "if resolved == '/snap' or resolved.startswith('/snap/'): "
+            "removed.append(path); continue; "
+            "safe.append(path); "
+            "if safe: os.environ['LD_LIBRARY_PATH'] = ':'.join(safe); "
+            "else: os.environ.pop('LD_LIBRARY_PATH', None); "
+            "os.environ.pop('LD_PRELOAD', None); "
+            "os.environ.pop('LD_AUDIT', None); "
+            "print('[RVIZ] Removed Snap library entries:', removed, flush=True); "
+            "os.execv(sys.argv[1], [sys.argv[1], '-d', sys.argv[2], "
+            "'--ros-args', '--params-file', sys.argv[3]])"
+        )
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
-            "export LD_LIBRARY_PATH=\"$(printf '%s' \"${LD_LIBRARY_PATH:-}\" "
-            "| tr ':' '\\n' | grep -v '^/snap/' | paste -sd: -)\" && "
             "unset LD_PRELOAD LD_AUDIT && "
-            f"python3 -c {shlex.quote(python_code)} && "
-            f"exec {shlex.quote(rviz_executable)} -d {shlex.quote(str(config_path))} "
-            f"--ros-args --params-file {shlex.quote(parameter_path)}"
+            f"python3 -c {shlex.quote(rviz_exec_code)} "
+            f"{shlex.quote(rviz_executable)} "
+            f"{shlex.quote(str(config_path))} {shlex.quote(parameter_path)}"
         )
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
