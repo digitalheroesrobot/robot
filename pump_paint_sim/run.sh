@@ -31,8 +31,25 @@ for required in "$MESH_PATH" "$COLLISION_MESH_PATH" "$VISUALIZER"; do
   fi
 done
 
+ACTUAL_TRACKER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer.py"
+if [[ ! -f "$ACTUAL_TRACKER" ]]; then
+  echo "Actual TCP path tracker not found: $ACTUAL_TRACKER" >&2
+  exit 1
+fi
+
 cd "$SCRIPT_DIR"
-exec python3 "$VISUALIZER" \
+python3 "$ACTUAL_TRACKER" &
+ACTUAL_TRACKER_PID=$!
+
+cleanup_actual_tracker() {
+  kill "$ACTUAL_TRACKER_PID" 2>/dev/null || true
+  wait "$ACTUAL_TRACKER_PID" 2>/dev/null || true
+}
+trap cleanup_actual_tracker EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+python3 "$VISUALIZER" \
   --mesh "$MESH_PATH" \
   --collision-mesh "$COLLISION_MESH_PATH" \
   --csv "$CSV_PATH" "$@"
