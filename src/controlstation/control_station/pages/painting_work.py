@@ -363,12 +363,45 @@ class PaintingWorkPage(QFrame):
 
     def open_csv(self):
         start_dir = self.csv_path.parent if self.csv_path else self.PAINT_DIR
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "LOAD CSV PATH",
-            str(start_dir),
-            "CSV files (*.csv);;All files (*)",
-        )
+        # Use a non-native dialog so the file grid can be enlarged reliably.
+        # Large icon tiles make CSV selection easier on shop-floor touchscreens.
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QListView
+
+        dialog = QFileDialog(self, "LOAD CSV PATH", str(start_dir))
+        dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        dialog.setNameFilters([
+            "CSV files (*.csv)",
+            "All files (*)",
+        ])
+        dialog.selectNameFilter("CSV files (*.csv)")
+        dialog.setViewMode(QFileDialog.ViewMode.List)
+
+        for file_view in dialog.findChildren(QListView):
+            file_view.setViewMode(QListView.ViewMode.IconMode)
+            file_view.setIconSize(QSize(88, 88))
+            file_view.setGridSize(QSize(150, 126))
+            file_view.setSpacing(12)
+            file_view.setResizeMode(QListView.ResizeMode.Adjust)
+            file_view.setMovement(QListView.Movement.Static)
+
+        screen = self.screen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            dialog.resize(
+                max(720, int(area.width() * 0.82)),
+                max(540, int(area.height() * 0.82)),
+            )
+        else:
+            dialog.resize(1000, 700)
+
+        filename = ""
+        if dialog.exec() == QFileDialog.DialogCode.Accepted:
+            selected_files = dialog.selectedFiles()
+            if selected_files:
+                filename = selected_files[0]
         if not filename:
             return
 
