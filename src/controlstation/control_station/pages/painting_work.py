@@ -175,7 +175,7 @@ class PaintingWorkPage(QFrame):
         self.stop_paint_button.clicked.connect(self.stop_painting)
         panel.add_widget(self.stop_paint_button)
 
-        self.home_button = QPushButton("RETURN TO HOME\n返回原点")
+        self.home_button = QPushButton(f"⌂ {translate('RETURN TO HOME')}")
         self.home_button.setMinimumHeight(64)
         self.home_button.setStyleSheet(
             f"color: {COLORS['cyan']}; background: #0B1820; "
@@ -874,6 +874,12 @@ class PaintingWorkPage(QFrame):
         )
 
     def retranslate(self):
+        self.terminal_tabs.setTabText(
+            0, translate("SIMULATION / REAL ROBOT")
+        )
+        self.terminal_tabs.setTabText(
+            1, translate("CONTROL SCRIPTS")
+        )
         self._update_csv_status()
         self._update_csv_summary()
         self._refresh_controls()
@@ -1610,9 +1616,12 @@ class PaintingWorkPage(QFrame):
             self.home_button, COLORS["cyan"], home_active
         )
 
-        self.paint_button.setText("START PAINTING")
+        self.paint_button.setText(
+            f"▶ {translate('START PAINTING')}"
+        )
         self.stop_paint_button.setText(
-            "STOPPING..." if paint_stopping else "STOP PAINTING"
+            f"🛑 {translate('STOPPING...')}" if paint_stopping
+            else f"🛑 {translate('STOP PAINTING')}"
         )
         self.paint_button.setEnabled(
             env_active and not env_stopping and not paint_active
@@ -1622,8 +1631,8 @@ class PaintingWorkPage(QFrame):
             paint_active and not paint_stopping
         )
         self.home_button.setText(
-            "RETURNING HOME...\n正在返回原点..." if home_active
-            else "RETURN TO HOME\n返回原点"
+            f"⌂ {translate('RETURNING HOME...')}" if home_active
+            else f"⌂ {translate('RETURN TO HOME')}"
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
