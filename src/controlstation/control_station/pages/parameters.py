@@ -186,6 +186,49 @@ class ParametersPage(QWidget):
         product_pose_panel.add_widget(product_pose_note)
         outer.addWidget(product_pose_panel)
 
+        motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
+        self.painting_scale_widgets = {}
+        motion_scale_defaults = {
+            "velocity": (1.60, 0.01, 3.00, 0.05),
+            "acceleration": (0.80, 0.01, 3.00, 0.05),
+        }
+        motion_scale_row = QHBoxLayout()
+        for key, label in (
+            ("velocity", "VELOCITY SCALE"),
+            ("acceleration", "ACCELERATION SCALE"),
+        ):
+            default, minimum, maximum, step = motion_scale_defaults[key]
+            spin = QDoubleSpinBox()
+            spin.setDecimals(2)
+            spin.setRange(minimum, maximum)
+            spin.setSingleStep(step)
+            spin.setKeyboardTracking(False)
+            try:
+                saved = float(self.calibration_settings.value(
+                    f"painting_motion/{key}_scale", default
+                ))
+            except (TypeError, ValueError):
+                saved = default
+            spin.setValue(saved)
+            spin.valueChanged.connect(
+                lambda value, setting_key=key:
+                    self._save_painting_motion_scale(setting_key, value)
+            )
+            self.painting_scale_widgets[key] = spin
+            motion_scale_row.addWidget(QLabel(label))
+            motion_scale_row.addWidget(spin, 1)
+        motion_scale_panel.add_layout(motion_scale_row)
+        motion_scale_note = QLabel(
+            "Applied to the next painting run. Values are passed unchanged to the painting program."
+        )
+        motion_scale_note.setObjectName("Dim")
+        motion_scale_note.setWordWrap(True)
+        motion_scale_panel.add_widget(motion_scale_note)
+        self.painting_scale_status = QLabel("SAVED AUTOMATICALLY")
+        self.painting_scale_status.setObjectName("Dim")
+        motion_scale_panel.add_widget(self.painting_scale_status)
+        outer.addWidget(motion_scale_panel)
+
         tables = QHBoxLayout()
         tables.setSpacing(12)
         for arm, title in (("left", "LEFT ARM"), ("right", "RIGHT ARM")):
@@ -304,6 +347,13 @@ class ParametersPage(QWidget):
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Pump product pose saved: {key}={value:.3f}")
+
+    def _save_painting_motion_scale(self, key, value):
+        self.calibration_settings.setValue(
+            f"painting_motion/{key}_scale", float(value)
+        )
+        self.painting_scale_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Painting {key} scale saved: {value:.2f}")
 
     def _log(self, message):
         self.build_terminal_output.append_output(f"[PARAMETERS] {message}\n")

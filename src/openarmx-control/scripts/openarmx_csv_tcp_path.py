@@ -39,7 +39,7 @@ class OpenArmXCSVCircle(Node):
     observe progress and failure causes in real time.
     """
 
-    def __init__(self, csv_file=None):
+    def __init__(self, csv_file=None, velocity_scale=1.60, acceleration_scale=0.80):
         super().__init__('openarmx_csv_group_painting')
 
         self.base_frame = 'world'
@@ -62,8 +62,8 @@ class OpenArmXCSVCircle(Node):
         self.csv_file = os.path.expanduser(csv_file or default_csv)
 
         self.max_csv_jump = 0.50
-        self.velocity_scale = 1.60
-        self.acceleration_scale = 0.80
+        self.velocity_scale = float(velocity_scale)
+        self.acceleration_scale = float(acceleration_scale)
         self.planning_time = 20.0
         self.planning_attempts = 10
 
@@ -108,6 +108,7 @@ class OpenArmXCSVCircle(Node):
         self._current_group_id = ''
         self._current_group_waypoints = []
         self._current_group_start_wp = 0
+        self._painting_started = False
 
         self.get_logger().info(
             f'Initialized. CSV target link: {self.tcp_link}'
@@ -709,6 +710,13 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error(f'{label}: execution rejected.')
             return False
 
+        if label.startswith("Cartesian TCP group") and not self._painting_started:
+            self._painting_started = True
+            self._emit_status(
+                "PAINTING_START",
+                "First painting trajectory execution accepted by MoveIt."
+            )
+
         result_future = goal_handle.get_result_async()
         try:
             rclpy.spin_until_future_complete(
@@ -1059,6 +1067,14 @@ def main(args=None):
         default=None,
         help='CSV trajectory file (defaults to the bundled 84.csv).',
     )
+    parser.add_argument(
+        '--velocity-scale', type=float, default=1.60,
+        help='MoveIt Cartesian velocity scaling value (default: 1.60).',
+    )
+    parser.add_argument(
+        '--acceleration-scale', type=float, default=0.80,
+        help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
+    )
     options, ros_args = parser.parse_known_args(args)
 
     rclpy.init(
@@ -1068,7 +1084,11 @@ def main(args=None):
     node = None
 
     try:
-        node = OpenArmXCSVCircle(csv_file=options.csv_file)
+        node = OpenArmXCSVCircle(
+            csv_file=options.csv_file,
+            velocity_scale=options.velocity_scale,
+            acceleration_scale=options.acceleration_scale,
+        )
         success = node.run()
         if success:
             node.get_logger().info('Program finished successfully.')

@@ -34,6 +34,7 @@ from ..common import (
 )
 from ..i18n import translate
 from PySide6.QtCore import QSettings
+import json
 
 
 class PaintingWorkPage(QFrame):
@@ -86,6 +87,8 @@ class PaintingWorkPage(QFrame):
         }
         self.joint_torque_labels = {}
         self.joint_torque_bars = {}
+        self._painting_elapsed_start = None
+        self._painting_elapsed_end = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -270,6 +273,14 @@ class PaintingWorkPage(QFrame):
         self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         panel.add_widget(self.csv_summary)
 
+        self.painting_elapsed_label = QLabel("PAINTING TIME  /  --:--:--")
+        self.painting_elapsed_label.setStyleSheet(
+            "color:#D8E2EA; font-size:14px; font-weight:600; "
+            "background:#0B1118; border:1px solid #1B2A35; border-radius:5px; "
+            "padding:7px 9px;"
+        )
+        panel.add_widget(self.painting_elapsed_label)
+
         telemetry_separator = QFrame()
         telemetry_separator.setFrameShape(QFrame.Shape.HLine)
         telemetry_separator.setStyleSheet("color: #20303D;")
@@ -351,6 +362,7 @@ class PaintingWorkPage(QFrame):
             import xml.etree.ElementTree as ET
             import rclpy
             from sensor_msgs.msg import JointState
+            from std_msgs.msg import String
             from rcl_interfaces.srv import GetParameters
             from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
@@ -363,6 +375,20 @@ class PaintingWorkPage(QFrame):
                 f"openarmx_left_joint{index}"
                 for index in range(1, 8)
             }
+
+            def monitor_status_callback(message):
+                try:
+                    event = json.loads(message.data).get("event", "")
+                except (TypeError, ValueError, AttributeError):
+                    return
+                now = time.monotonic()
+                if event == "PAINTING_START":
+                    if self._painting_elapsed_start is None:
+                        self._painting_elapsed_start = now
+                        self._painting_elapsed_end = None
+                elif event in ("PROGRAM_END", "ROBOT_STOP"):
+                    if self._painting_elapsed_start is not None:
+                        self._painting_elapsed_end = now
 
             def joint_state_callback(message):
                 efforts = {}
@@ -382,6 +408,9 @@ class PaintingWorkPage(QFrame):
             )
             node.create_subscription(
                 JointState, "/joint_states", joint_state_callback, joint_qos
+            )
+            node.create_subscription(
+                String, "/monitor_status", monitor_status_callback, joint_qos
             )
             parameter_client = node.create_client(
                 GetParameters, "/robot_state_publisher/get_parameters"
@@ -445,7 +474,24 @@ class PaintingWorkPage(QFrame):
                 except Exception:
                     pass
 
+    @staticmethod
+    def _format_painting_elapsed(seconds):
+        total = max(0, int(seconds))
+        hours, remainder = divmod(total, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
     def _update_joint_telemetry_ui(self):
+        start = self._painting_elapsed_start
+        end = self._painting_elapsed_end
+        if start is None:
+            self.painting_elapsed_label.setText("PAINTING TIME  /  --:--:--")
+        else:
+            elapsed = max(0.0, (end if end is not None else time.monotonic()) - start)
+            self.painting_elapsed_label.setText(
+                f"PAINTING TIME  /  {self._format_painting_elapsed(elapsed)}"
+            )
+
         with self._joint_telemetry_lock:
             snapshot = {
                 "efforts": dict(self._joint_telemetry_data["efforts"]),
@@ -956,15 +1002,32 @@ class PaintingWorkPage(QFrame):
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
 
+        motion_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        try:
+            velocity_scale = float(motion_settings.value(
+                "painting_motion/velocity_scale", 1.60
+            ))
+            acceleration_scale = float(motion_settings.value(
+                "painting_motion/acceleration_scale", 0.80
+            ))
+        except (TypeError, ValueError):
+            velocity_scale, acceleration_scale = 1.60, 0.80
+
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
             f"exec python3 {shlex.quote(script_name)} "
-            f"--csv {shlex.quote(str(self.csv_path))}"
+            f"--csv {shlex.quote(str(self.csv_path))} "
+            f"--velocity-scale {velocity_scale:.2f} "
+            f"--acceleration-scale {acceleration_scale:.2f}"
         )
         self.painting_status.setText("STATUS: OPENING TERMINAL...")
+        self._painting_elapsed_start = None
+        self._painting_elapsed_end = None
         self._painting_cycle_completed = False
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR, "PAINTING"
