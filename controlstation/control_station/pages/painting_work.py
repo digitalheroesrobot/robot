@@ -1502,6 +1502,47 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        # Always use the persisted value exactly as stored. Never silently
+        # replace an invalid value; block painting and ask the user to correct it.
+        motion_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        raw_velocity_scale = motion_settings.value(
+            "painting_motion/velocity_scale", 1.00
+        )
+        try:
+            velocity_scale = float(raw_velocity_scale)
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, "INVALID VELOCITY SCALE",
+                f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. "
+                "Open PARAMETERS → PAINTING MOTION SCALE and save a value "
+                "greater than 0 and no more than 1.00. Painting was not started.",
+            )
+            return
+        if not 0.0 < velocity_scale <= 1.0:
+            QMessageBox.warning(
+                self, "INVALID VELOCITY SCALE",
+                f"The saved velocity scale is {velocity_scale:.3f}. "
+                "MoveIt2 requires a value greater than 0 and no more than 1.00. "
+                "The saved value was not changed. Open PARAMETERS → "
+                "PAINTING MOTION SCALE, choose a valid value, and save it. "
+                "Painting was not started.",
+            )
+            return
+
+        try:
+            acceleration_scale = float(motion_settings.value(
+                "painting_motion/acceleration_scale", 0.80
+            ))
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, "INVALID ACCELERATION SCALE",
+                "The saved acceleration scale is not numeric. "
+                "Correct it in PARAMETERS before starting painting.",
+            )
+            return
+
         monitor_command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -1515,26 +1556,6 @@ class PaintingWorkPage(QFrame):
             self._launch_managed_process(
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
-
-        motion_settings = QSettings(
-            "DigitalHeroesRobot", "OpenArmXControlStation"
-        )
-        try:
-            velocity_scale = float(motion_settings.value(
-                "painting_motion/velocity_scale", 1.00
-            ))
-            # MoveIt scaling factors must be in (0, 1]. Older installations
-            # may still have 1.60 saved in QSettings; normalize that value.
-            if not 0.0 < velocity_scale <= 1.0:
-                velocity_scale = 1.0
-                motion_settings.setValue(
-                    "painting_motion/velocity_scale", velocity_scale
-                )
-            acceleration_scale = float(motion_settings.value(
-                "painting_motion/acceleration_scale", 0.80
-            ))
-        except (TypeError, ValueError):
-            velocity_scale, acceleration_scale = 1.00, 0.80
 
         command = (
             "source /opt/ros/humble/setup.bash && "
