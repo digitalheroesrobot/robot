@@ -1189,13 +1189,20 @@ AUTO_ZERO_TOLERANCE = 0.03
 
 
 def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
-    """Wait for live controllers/feedback, move all 14 arm joints to zero,
-    and verify the measured positions before reporting success.
+    """Calibrate and verify LEFT ARM joints 1-7 only.
+
+    Wait for fresh left-arm feedback and its action server, retry transient
+    action failures, and require measured positions to settle near zero.
     """
     if not math.isfinite(duration) or duration < 1.0:
         raise ValueError("Movement duration must be at least 1 second.")
     if not math.isfinite(timeout) or timeout < 10.0:
         raise ValueError("Startup timeout must be at least 10 seconds.")
+
+    joints = LEFT_JOINTS
+    targets = {name: 0.0 for name in joints}
+    max_attempts = 3
+    settle_timeout = max(10.0, duration + 8.0)
 
     rclpy.init()
     ros = None
@@ -1203,93 +1210,137 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
     spin_thread = None
     try:
         ros = OpenArmNode()
-        executor = MultiThreadedExecutor(num_threads=4)
+        executor = MultiThreadedExecutor(num_threads=3)
         executor.add_node(ros.node)
         spin_thread = threading.Thread(
             target=executor.spin,
-            name="openarmx-auto-zero-executor",
+            name="openarmx-left-zero-executor",
             daemon=True,
         )
         spin_thread.start()
 
         print(
-            "[AUTO ZERO] Waiting for fresh feedback from all 14 arm joints "
-            "and both trajectory action servers...",
+            "[AUTO ZERO] LEFT ARM ONLY: waiting for fresh feedback on "
+            "joints 1-7 and the left trajectory action server...",
             flush=True,
         )
+
         startup_deadline = time.monotonic() + timeout
         while time.monotonic() < startup_deadline:
             actual, _, _, _, _, last_feedback = ros.snapshot()
             feedback_ready = (
                 last_feedback is not None
                 and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
-                and all(name in actual for name in ALL_JOINTS)
+                and all(
+                    name in actual and math.isfinite(actual[name])
+                    for name in joints
+                )
             )
-            controllers_ready = (
-                ros.left_arm_client.server_is_ready()
-                and ros.right_arm_client.server_is_ready()
-            )
-            if feedback_ready and controllers_ready:
+            if feedback_ready and ros.left_arm_client.server_is_ready():
                 break
             time.sleep(0.1)
         else:
             raise RuntimeError(
-                "Robot environment did not become ready: all 14 joint "
-                "feedback values and both arm action servers are required."
+                "LEFT ARM is not ready: fresh feedback for all 7 left joints "
+                "and /left_joint_trajectory_controller action server are required."
             )
 
-        print(
-            "[AUTO ZERO] Environment ready. Sending the same 14-joint "
-            f"ZERO POSITION command ({duration:.1f} seconds)...",
-            flush=True,
-        )
-        ros.zero_position(duration)
-
-        motion_deadline = time.monotonic() + max(45.0, duration + 30.0)
-        while time.monotonic() < motion_deadline:
+        for attempt in range(1, max_attempts + 1):
             actual, _, _, _, _, last_feedback = ros.snapshot()
-            with ros.lock:
-                busy = dict(ros.arm_busy)
-                valid = dict(ros.arm_target_valid)
-
-            if not busy["left"] and not busy["right"]:
-                if not valid["left"] or not valid["right"]:
-                    raise RuntimeError(
-                        "One or both arm trajectory goals failed or were rejected."
-                    )
-
-                feedback_fresh = (
-                    last_feedback is not None
-                    and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
-                    and all(name in actual for name in ALL_JOINTS)
+            if (
+                last_feedback is None
+                or time.monotonic() - last_feedback > MAX_FEEDBACK_AGE
+                or not all(name in actual for name in joints)
+                or not ros.left_arm_client.server_is_ready()
+            ):
+                raise RuntimeError(
+                    "LEFT ARM feedback or trajectory action server was lost; "
+                    "stopping calibration without sending another command."
                 )
-                if feedback_fresh and all(
-                    abs(actual[name]) <= AUTO_ZERO_TOLERANCE
-                    for name in ALL_JOINTS
-                ):
-                    print(
-                        "[AUTO ZERO] SUCCESS: all 14 measured arm joint "
-                        f"positions are within ±{AUTO_ZERO_TOLERANCE:.3f} rad "
-                        "of zero.",
-                        flush=True,
+
+            print(
+                f"[AUTO ZERO] LEFT ARM attempt {attempt}/{max_attempts}: "
+                f"commanding 7 joints to 0 rad over {duration:.1f} seconds.",
+                flush=True,
+            )
+            ros.send_arm("left", joints, targets, duration)
+
+            motion_deadline = time.monotonic() + settle_timeout
+            action_finished = False
+            action_succeeded = False
+
+            while time.monotonic() < motion_deadline:
+                actual, _, _, _, _, last_feedback = ros.snapshot()
+                with ros.lock:
+                    busy = ros.arm_busy["left"]
+                    goal_valid = ros.arm_target_valid["left"]
+
+                if not busy:
+                    action_finished = True
+                    action_succeeded = goal_valid
+                    break
+                time.sleep(0.1)
+
+            if not action_finished:
+                last_failure = "left trajectory action timed out"
+            elif not action_succeeded:
+                last_failure = "left trajectory goal was rejected or failed"
+            else:
+                # Controller success alone is insufficient. Wait until fresh
+                # measured joint states settle inside the configured tolerance.
+                verify_deadline = time.monotonic() + 5.0
+                while time.monotonic() < verify_deadline:
+                    actual, _, _, _, _, last_feedback = ros.snapshot()
+                    feedback_fresh = (
+                        last_feedback is not None
+                        and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
+                        and all(name in actual for name in joints)
                     )
-                    return 0
-            time.sleep(0.1)
+                    if feedback_fresh and all(
+                        abs(actual[name]) <= AUTO_ZERO_TOLERANCE
+                        for name in joints
+                    ):
+                        print(
+                            "[AUTO ZERO] SUCCESS: LEFT ARM joints 1-7 "
+                            f"verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
+                            "RIGHT ARM was not commanded or checked.",
+                            flush=True,
+                        )
+                        return 0
+                    time.sleep(0.1)
+
+                last_failure = "left measured joint positions did not settle within tolerance"
+
+            print(
+                f"[AUTO ZERO] Attempt {attempt} did not pass: {last_failure}",
+                flush=True,
+            )
+
+            if attempt < max_attempts:
+                # Do not retry while a previous action is still active.
+                with ros.lock:
+                    still_busy = ros.arm_busy["left"]
+                if still_busy:
+                    raise RuntimeError(
+                        "Previous LEFT ARM action is still active; "
+                        "refusing to issue an overlapping retry."
+                    )
+                time.sleep(1.0)
 
         actual, _, _, _, _, last_feedback = ros.snapshot()
         details = []
         if last_feedback is None or time.monotonic() - last_feedback > MAX_FEEDBACK_AGE:
-            details.append("joint feedback became stale")
+            details.append("left joint feedback is stale")
         else:
             details.extend(
                 f"{name}={actual.get(name, float('nan')):.4f} rad"
-                for name in ALL_JOINTS
+                for name in joints
                 if name not in actual
                 or abs(actual[name]) > AUTO_ZERO_TOLERANCE
             )
         raise RuntimeError(
-            "ZERO POSITION did not reach the verification tolerance. "
-            + (", ".join(details) if details else "Motion timed out.")
+            f"LEFT ARM zero calibration failed after {max_attempts} attempts. "
+            + (", ".join(details) if details else last_failure)
         )
     finally:
         if executor is not None:
