@@ -379,6 +379,7 @@ class PaintingWorkPage(QFrame):
             import rclpy
             from sensor_msgs.msg import JointState
             from rcl_interfaces.srv import GetParameters
+            from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
             if not rclpy.ok():
                 rclpy.init(args=None)
@@ -408,7 +409,14 @@ class PaintingWorkPage(QFrame):
                         self._joint_telemetry_data["last_update"] = time.monotonic()
                         self._joint_telemetry_data["status"] = "LIVE"
 
-            node.create_subscription(JointState, "/joint_states", joint_state_callback, 10)
+            joint_qos = QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=10,
+                reliability=ReliabilityPolicy.BEST_EFFORT,
+            )
+            node.create_subscription(
+                JointState, "/joint_states", joint_state_callback, joint_qos
+            )
             parameter_client = node.create_client(
                 GetParameters, "/robot_state_publisher/get_parameters"
             )
@@ -497,6 +505,8 @@ class PaintingWorkPage(QFrame):
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
             self.telemetry_status.setText("JOINT FEEDBACK: LIVE")
+        elif last_update is not None:
+            self.telemetry_status.setText("JOINT FEEDBACK: STALE")
         else:
             self.telemetry_status.setText("JOINT FEEDBACK: " + snapshot["status"])
 
