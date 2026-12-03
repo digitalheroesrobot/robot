@@ -236,8 +236,9 @@ class ParametersPage(QWidget):
 
         motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
         self.painting_scale_widgets = {}
+        self.painting_scale_invalid_values = {}
         motion_scale_defaults = {
-            "velocity": (1.60, 0.01, 3.00, 0.05),
+            "velocity": (1.00, 0.01, 1.00, 0.05),
             "acceleration": (0.80, 0.01, 3.00, 0.05),
         }
         motion_scale_row = QHBoxLayout()
@@ -252,13 +253,26 @@ class ParametersPage(QWidget):
             spin.setSingleStep(step)
             spin.setKeyboardTracking(False)
             spin.setMinimumWidth(132)
+            raw_saved = self.calibration_settings.value(
+                f"painting_motion/{key}_scale", default
+            )
             try:
-                saved = float(self.calibration_settings.value(
-                    f"painting_motion/{key}_scale", default
-                ))
+                saved = float(raw_saved)
             except (TypeError, ValueError):
-                saved = default
-            spin.setValue(saved)
+                saved = None
+
+            saved_is_valid = (
+                saved is not None
+                and minimum <= saved <= maximum
+            )
+            if saved_is_valid:
+                spin.setValue(saved)
+            else:
+                # Keep the invalid stored value untouched. The displayed
+                # minimum is only an editable replacement, not a saved value.
+                spin.setValue(minimum)
+                self.painting_scale_invalid_values[key] = str(raw_saved)
+
             spin.valueChanged.connect(
                 lambda value, setting_key=key:
                     self._save_painting_motion_scale(setting_key, value)
@@ -268,13 +282,22 @@ class ParametersPage(QWidget):
             motion_scale_row.addWidget(spin, 1)
         motion_scale_panel.add_layout(motion_scale_row)
         motion_scale_note = QLabel(
-            "Applied to the next painting run. Values are passed unchanged to the painting program."
+            "Applied to the next painting run. Velocity must be greater than 0 and no more than 1.00."
         )
         motion_scale_note.setObjectName("Dim")
         motion_scale_note.setWordWrap(True)
         motion_scale_panel.add_widget(motion_scale_note)
         self.painting_scale_status = QLabel("SAVED AUTOMATICALLY")
         self.painting_scale_status.setObjectName("Dim")
+        if "velocity" in self.painting_scale_invalid_values:
+            invalid_value = self.painting_scale_invalid_values["velocity"]
+            self.painting_scale_status.setText(
+                f"WARNING: SAVED VELOCITY VALUE {invalid_value} IS INVALID. "
+                "Choose and save a value from 0.01 to 1.00."
+            )
+            self.painting_scale_status.setStyleSheet(
+                f"color: {COLORS['yellow']}; font-weight: bold;"
+            )
         motion_scale_panel.add_widget(self.painting_scale_status)
         outer.addWidget(motion_scale_panel)
 
@@ -385,7 +408,20 @@ class ParametersPage(QWidget):
         self.calibration_settings.setValue(
             f"painting_motion/{key}_scale", float(value)
         )
-        self.painting_scale_status.setText("SAVED AUTOMATICALLY")
+        self.painting_scale_invalid_values.pop(key, None)
+        if self.painting_scale_invalid_values:
+            self.painting_scale_status.setText(
+                "WARNING: " + ", ".join(
+                    f"{name.upper()} SAVED VALUE {raw} IS INVALID"
+                    for name, raw in self.painting_scale_invalid_values.items()
+                )
+            )
+            self.painting_scale_status.setStyleSheet(
+                f"color: {COLORS['yellow']}; font-weight: bold;"
+            )
+        else:
+            self.painting_scale_status.setText("SAVED AUTOMATICALLY")
+            self.painting_scale_status.setStyleSheet("")
         self._log(f"Painting {key} scale saved: {value:.2f}")
 
     def _log(self, message):
