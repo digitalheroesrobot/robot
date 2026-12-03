@@ -1,7 +1,19 @@
+#!/usr/bin/env bash
+set -e
+
+CSV_PATH="${1:?Usage: bash run.sh /absolute/path/to/trajectory.csv}"
+
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
+
 cd ~/openarmx_ws/src/pump_paint_sim
-python3 scripts/paint_collision_visualizer.py \
+
+if [[ ! -f "$CSV_PATH" ]]; then
+  echo "CSV file not found: $CSV_PATH" >&2
+  exit 1
+fi
+
+exec python3 scripts/paint_collision_visualizer.py \
   --mesh ~/openarmx_ws/src/pump_paint_sim/meshes/pump_A.STL \
-  --collision-mesh ~/openarmx_ws/src/pump_paint_sim/meshes/pump_A_collision.STL\
-  --csv ~/openarmx_ws/src/openarmx-control/scripts/84.csv
+  --collision-mesh ~/openarmx_ws/src/pump_paint_sim/meshes/pump_A_collision.STL \
+  --csv "$CSV_PATH"

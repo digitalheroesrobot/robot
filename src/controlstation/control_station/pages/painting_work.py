@@ -41,6 +41,7 @@ class PaintingWorkPage(QFrame):
         / "openarmx_bimanual_moveit_config"
     )
     CONTROL_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control"
+    PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "src" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
     PAINT_SCRIPTS = {
@@ -62,6 +63,8 @@ class PaintingWorkPage(QFrame):
         self.monitor_process = None
         self.home_process = None
         self.painting_process = None
+        self.visualization_process = None
+        self._pending_visualization_csv = None
         self._environment_mode = None
         self._process_groups = {}
         self._registration_attempts = {}
@@ -446,7 +449,45 @@ class PaintingWorkPage(QFrame):
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
+        self._start_csv_visualization(path)
         self._refresh_controls()
+
+    def _start_csv_visualization(self, csv_path):
+        """Show the selected product and painting path in RViz."""
+        csv_path = Path(csv_path).resolve()
+        if self._closing:
+            return
+        if (
+            self._process_active("visualization_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("visualization_process")
+            )
+            or "visualization_process" in self._stopping
+        ):
+            self._pending_visualization_csv = csv_path
+            self._request_stop("visualization_process")
+            return
+
+        run_script = self.PUMP_SIM_DIR / "run.sh"
+        if not run_script.is_file():
+            QMessageBox.critical(
+                self, "VISUALIZATION SCRIPT NOT FOUND",
+                f"Cannot find visualization script: {run_script}",
+            )
+            return
+
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
+            f"exec bash {shlex.quote(str(run_script))} "
+            f"{shlex.quote(str(csv_path))}"
+        )
+        self._log(f"Starting RViz trajectory/product visualization: {csv_path}")
+        self._launch_managed_process(
+            "visualization_process", command, self.PUMP_SIM_DIR,
+            "PAINT PATH VISUALIZATION",
+        )
 
     def _update_csv_status(self):
         if self.csv_path is None:
@@ -932,6 +973,13 @@ class PaintingWorkPage(QFrame):
             self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
             self._log("HOME MOTION PROCESS FINISHED")
+        if attribute == "visualization_process" and self._pending_visualization_csv is not None:
+            pending_csv = self._pending_visualization_csv
+            self._pending_visualization_csv = None
+            if not self._closing:
+                QTimer.singleShot(
+                    0, lambda path=pending_csv: self._start_csv_visualization(path)
+                )
 
         self._refresh_controls()
 
@@ -1069,12 +1117,19 @@ class PaintingWorkPage(QFrame):
             or "home_process" in self._stopping
         ):
             active.append("RETURN TO HOME")
+        if (
+            self._process_active("visualization_process")
+            or terminal_process_group_exists(self._process_groups.get("visualization_process"))
+            or "visualization_process" in self._stopping
+        ):
+            active.append("PAINT PATH / PRODUCT VISUALIZATION")
         return active
 
     def shutdown_all(self):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
-        for attribute in ("painting_process", "monitor_process", "home_process", "environment_process"):
+        self._pending_visualization_csv = None
+        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
