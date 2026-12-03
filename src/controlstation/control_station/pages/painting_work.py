@@ -366,9 +366,36 @@ class PaintingWorkPage(QFrame):
         # Use a non-native dialog so the file grid can be enlarged reliably.
         # Large icon tiles make CSV selection easier on shop-floor touchscreens.
         from PySide6.QtCore import QSize
-        from PySide6.QtWidgets import QListView
+        from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+        from PySide6.QtWidgets import QFileIconProvider, QListView
+
+        class CsvIconProvider(QFileIconProvider):
+            """Provide a clear, consistently large icon for CSV files."""
+
+            def icon(self, info):
+                if info.isFile() and info.suffix().lower() == "csv":
+                    pixmap = QPixmap(96, 96)
+                    pixmap.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(pixmap)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(QPen(QColor("#39c9e6"), 3))
+                    painter.setBrush(QColor("#142a35"))
+                    painter.drawRoundedRect(15, 8, 66, 80, 7, 7)
+                    painter.setPen(QPen(QColor("#39c9e6"), 2))
+                    painter.drawLine(61, 9, 61, 27)
+                    painter.drawLine(61, 27, 80, 27)
+                    painter.setPen(QColor("#ffffff"))
+                    font = painter.font()
+                    font.setBold(True)
+                    font.setPixelSize(20)
+                    painter.setFont(font)
+                    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "CSV")
+                    painter.end()
+                    return QIcon(pixmap)
+                return super().icon(info)
 
         dialog = QFileDialog(self, "LOAD CSV PATH", str(start_dir))
+        dialog.setIconProvider(CsvIconProvider(dialog))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
@@ -379,11 +406,14 @@ class PaintingWorkPage(QFrame):
         dialog.selectNameFilter("CSV files (*.csv)")
         dialog.setViewMode(QFileDialog.ViewMode.List)
 
-        for file_view in dialog.findChildren(QListView):
+        # QFileDialog contains more than one QListView. Only change the actual
+        # file grid; changing every QListView also breaks the Places sidebar.
+        file_view = dialog.findChild(QListView, "listView")
+        if file_view is not None:
             file_view.setViewMode(QListView.ViewMode.IconMode)
-            file_view.setIconSize(QSize(88, 88))
-            file_view.setGridSize(QSize(150, 126))
-            file_view.setSpacing(12)
+            file_view.setIconSize(QSize(96, 96))
+            file_view.setGridSize(QSize(156, 142))
+            file_view.setSpacing(10)
             file_view.setResizeMode(QListView.ResizeMode.Adjust)
             file_view.setMovement(QListView.Movement.Static)
 
