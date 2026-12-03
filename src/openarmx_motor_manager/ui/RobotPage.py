@@ -30,7 +30,7 @@ import yaml
 from pathlib import Path
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
                                QPushButton, QPlainTextEdit, QLabel, QTableView, QGridLayout, QHeaderView, QMessageBox)
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QTextCursor, QColor, QStandardItemModel
 from datetime import datetime
 
@@ -382,7 +382,8 @@ class RobotPage(QWidget):
                 QMessageBox.StandardButton.No
             )
             if reply == QMessageBox.StandardButton.Yes:
-                self.start_worker('go_home')
+                # QThread尚未完全退出时，不能立即启动第二个Worker；延后到事件循环下一轮。
+                QTimer.singleShot(0, lambda: self.start_worker('go_home'))
             else:
                 self.log("用户选择暂不执行初始位置复归，电机状态保持不变。", "INFO")
 
