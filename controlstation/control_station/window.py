@@ -316,19 +316,19 @@ class MainWindow(QMainWindow):
                     f"Shutdown pass {attempt}/{max_shutdown_attempts} "
                     "did not finish; retrying automatically."
                 )
-                progress.setLabelText("\\n".join(history + last_failure))
+                progress.setLabelText("\n".join(history + last_failure))
                 QApplication.processEvents()
                 time.sleep(min(0.5 * attempt, 2.0))
 
             if not shutdown_complete:
-                detail = "\\n".join(last_failure) or "Some ROS 2/RViz processes remain."
+                detail = "\n".join(last_failure) or "Some ROS 2/RViz processes remain."
                 progress.close()
                 QMessageBox.critical(
                     self,
                     "SHUTDOWN INCOMPLETE",
                     f"Automatic shutdown retry ({max_shutdown_attempts} attempts) "
                     "could not stop every ROS 2/RViz process. "
-                    "The Control Station will remain open.\\n\\n" + detail,
+                    "The Control Station will remain open.\n\n" + detail,
                 )
                 event.ignore()
                 return
