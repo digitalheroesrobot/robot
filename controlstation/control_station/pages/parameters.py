@@ -267,6 +267,14 @@ class ParametersPage(QWidget):
         outer.addWidget(motion_scale_panel)
 
         actions = QHBoxLayout()
+
+        self.save_parameters_button = QPushButton("SAVE CURRENT PARAMETERS")
+        self.save_parameters_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+        )
+        self.save_parameters_button.clicked.connect(self.save_current_parameters)
+        actions.addWidget(self.save_parameters_button, 1)
+
         self.build_button = QPushButton("BUILD HARDWARE")
         self.build_button.setStyleSheet(
             f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
@@ -287,6 +295,56 @@ class ParametersPage(QWidget):
         outer.addWidget(build_terminal_panel, 1)
 
         self._log("PARAMETERS PAGE READY. KP/KD monitoring and automatic ROS polling are disabled.")
+
+    def save_current_parameters(self):
+        """Persist every editable value currently shown on the Parameters page."""
+        try:
+            self.calibration_settings.setValue(
+                "zero_calibration/tolerance_degrees",
+                float(self.zero_tolerance_spin.value()),
+            )
+            self.calibration_settings.setValue(
+                "zero_calibration/duration_seconds",
+                float(self.zero_duration_spin.value()),
+            )
+
+            for key, widget in self.product_pose_widgets.items():
+                self.calibration_settings.setValue(
+                    f"pump_paint_sim/product_pose/{key}",
+                    float(widget.value()),
+                )
+
+            for key, widget in self.painting_scale_widgets.items():
+                self.calibration_settings.setValue(
+                    f"painting_motion/{key}_scale",
+                    float(widget.value()),
+                )
+
+            self.calibration_settings.sync()
+            if self.calibration_settings.status() != QSettings.Status.NoError:
+                raise OSError("QSettings could not write the parameter settings.")
+
+            self.zero_tolerance_status.setText("SAVED")
+            self.zero_duration_status.setText("SAVED")
+            self.product_pose_status.setText("SAVED")
+            self.painting_scale_status.setText("SAVED")
+            self.painting_scale_status.setStyleSheet("")
+            self.painting_scale_invalid_values.clear()
+            self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
+            self._log(
+                "All current Parameters values saved: zero calibration, "
+                "product pose, and painting motion scales."
+            )
+            QMessageBox.information(
+                self,
+                "PARAMETERS SAVED",
+                "All values currently displayed in the Parameters page "
+                "have been saved successfully.",
+            )
+        except Exception as exc:
+            self.status.setText("STATUS: PARAMETER SAVE FAILED")
+            self._log(f"SAVE PARAMETERS ERROR: {exc}")
+            QMessageBox.critical(self, "Save Parameters Failed", str(exc))
 
     def _save_zero_tolerance(self, value):
         self.calibration_settings.setValue(
