@@ -1,6 +1,6 @@
-
 #!/usr/bin/env python3
 import argparse
+import math
 import sys
 import time
 
@@ -18,6 +18,18 @@ from sensor_msgs.msg import JointState
 
 
 class BackHome(Node):
+
+    JOINT_STATE_TIMEOUT = 10.0
+    JOINT_STATE_MAX_AGE = 1.0
+    ACTION_SERVER_TIMEOUT = 20.0
+    GOAL_RESPONSE_TIMEOUT = 15.0
+    EXECUTION_RESULT_TIMEOUT = 60.0
+    MAX_PLANNING_ATTEMPTS = 3
+    RETRYABLE_MOVEIT_ERRORS = {
+        -1,   # PLANNING_FAILED
+        -6,   # TIMED_OUT
+        -10,  # START_STATE_IN_COLLISION
+    }
 
     def __init__(self, arm, duration):
         super().__init__("backhome")
@@ -38,6 +50,7 @@ class BackHome(Node):
         ]
 
         self.current_state = None
+        self.current_state_received_at = None
         self.joint_sub = self.create_subscription(
             JointState,
             "/joint_states",
@@ -47,50 +60,38 @@ class BackHome(Node):
 
     def joint_state_callback(self, msg):
         self.current_state = msg
+        self.current_state_received_at = time.monotonic()
 
-    def wait_for_joint_state(self, timeout=5.0):
-        start = time.time()
+    def wait_for_joint_state(self, timeout=None):
+        timeout = (
+            self.JOINT_STATE_TIMEOUT if timeout is None else timeout
+        )
+        deadline = time.monotonic() + timeout
 
-        while rclpy.ok():
+        while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.1)
 
-            if self.current_state is not None:
-                available = set(self.current_state.name)
-                if all(j in available for j in self.joint_names):
-                    return True
+            msg = self.current_state
+            received_at = self.current_state_received_at
+            if msg is None or received_at is None:
+                continue
+            if time.monotonic() - received_at > self.JOINT_STATE_MAX_AGE:
+                continue
 
-            if time.time() - start > timeout:
-                return False
+            positions = dict(zip(msg.name, msg.position))
+            if not all(name in positions for name in self.joint_names):
+                continue
+            if not all(
+                math.isfinite(float(positions[name]))
+                for name in self.joint_names
+            ):
+                continue
+
+            return True
 
         return False
 
-    def move_home(self):
-        self.get_logger().info(
-            f"Selected arm: {self.arm}"
-        )
-
-        self.get_logger().info(
-            f"Requested duration: {self.duration:.2f} sec"
-        )
-
-        if not self.wait_for_joint_state():
-            self.get_logger().error(
-                "Could not obtain all seven joint states."
-            )
-            return False
-
-        self.get_logger().info(
-            "Waiting for MoveIt action server..."
-        )
-
-        if not self.action_client.wait_for_server(
-            timeout_sec=10.0
-        ):
-            self.get_logger().error(
-                "MoveIt /move_action server unavailable."
-            )
-            return False
-
+    def _build_goal(self):
         goal = MoveGroup.Goal()
         request = MotionPlanRequest()
 
@@ -100,8 +101,10 @@ class BackHome(Node):
         request.max_velocity_scaling_factor = 0.1
         request.max_acceleration_scaling_factor = 0.1
 
-        constraints = Constraints()
+        # Ask MoveIt to use the latest monitored robot state at planning time.
+        request.start_state.is_diff = True
 
+        constraints = Constraints()
         for joint_name in self.joint_names:
             joint_goal = JointConstraint()
             joint_goal.joint_name = joint_name
@@ -109,62 +112,144 @@ class BackHome(Node):
             joint_goal.tolerance_above = 0.01
             joint_goal.tolerance_below = 0.01
             joint_goal.weight = 1.0
-
-            constraints.joint_constraints.append(
-                joint_goal
-            )
+            constraints.joint_constraints.append(joint_goal)
 
         request.goal_constraints.append(constraints)
-
         goal.request = request
+        return goal
+
+    def _wait_for_future(self, future, timeout):
+        rclpy.spin_until_future_complete(
+            self, future, timeout_sec=timeout
+        )
+        return future.done()
+
+    def move_home(self):
+        self.get_logger().info(
+            f"Selected arm: {self.arm}"
+        )
+        self.get_logger().info(
+            f"Requested duration: {self.duration:.2f} sec"
+        )
 
         self.get_logger().info(
-            f"Planning {self.group_name} -> home..."
+            "Waiting for fresh feedback from all seven arm joints..."
         )
-
-        send_future = self.action_client.send_goal_async(goal)
-
-        rclpy.spin_until_future_complete(
-            self, send_future
-        )
-
-        goal_handle = send_future.result()
-
-        if goal_handle is None or not goal_handle.accepted:
+        if not self.wait_for_joint_state():
             self.get_logger().error(
-                "MoveIt rejected the goal."
+                "Home motion cancelled: fresh feedback for all seven "
+                "joints was not received within the timeout."
             )
             return False
 
         self.get_logger().info(
-            "Goal accepted. Waiting for execution result..."
+            "Waiting for MoveIt /move_action server..."
         )
-
-        result_future = goal_handle.get_result_async()
-
-        rclpy.spin_until_future_complete(
-            self, result_future
-        )
-
-        result = result_future.result()
-
-        if result is None:
+        if not self.action_client.wait_for_server(
+            timeout_sec=self.ACTION_SERVER_TIMEOUT
+        ):
             self.get_logger().error(
-                "No result received from MoveIt."
+                "Home motion cancelled: MoveIt /move_action server "
+                "was not available within the timeout."
             )
             return False
 
-        error_code = result.result.error_code.val
+        for attempt in range(1, self.MAX_PLANNING_ATTEMPTS + 1):
+            # Refresh the measured state before every planning attempt.
+            if not self.wait_for_joint_state():
+                self.get_logger().error(
+                    "Home motion cancelled: fresh joint feedback was lost "
+                    "before planning."
+                )
+                return False
 
-        if error_code == 1:
+            goal = self._build_goal()
             self.get_logger().info(
-                "Home motion completed successfully."
+                f"Planning {self.group_name} -> home "
+                f"(attempt {attempt}/{self.MAX_PLANNING_ATTEMPTS})..."
             )
-            return True
 
-        self.get_logger().error(
-            f"MoveIt failed. Error code: {error_code}"
-        )
+            send_future = self.action_client.send_goal_async(goal)
+            if not self._wait_for_future(
+                send_future, self.GOAL_RESPONSE_TIMEOUT
+            ):
+                self.get_logger().error(
+                    "Timed out waiting for MoveIt to accept or reject "
+                    "the home goal. No further goal will be sent."
+                )
+                return False
+
+            try:
+                goal_handle = send_future.result()
+            except Exception as exc:
+                self.get_logger().error(
+                    f"MoveIt goal response failed: {exc}"
+                )
+                return False
+
+            if goal_handle is None or not goal_handle.accepted:
+                self.get_logger().error(
+                    "MoveIt rejected the home goal."
+                )
+                return False
+
+            self.get_logger().info(
+                "Home goal accepted. Waiting for execution result..."
+            )
+            result_future = goal_handle.get_result_async()
+
+            if not self._wait_for_future(
+                result_future, self.EXECUTION_RESULT_TIMEOUT
+            ):
+                self.get_logger().error(
+                    "Timed out waiting for the home motion result. "
+                    "Requesting cancellation; check the robot state "
+                    "before issuing another motion command."
+                )
+                cancel_future = goal_handle.cancel_goal_async()
+                self._wait_for_future(cancel_future, 3.0)
+                return False
+
+            try:
+                wrapped_result = result_future.result()
+                result = wrapped_result.result if wrapped_result else None
+            except Exception as exc:
+                self.get_logger().error(
+                    f"Could not read MoveIt execution result: {exc}"
+                )
+                return False
+
+            if result is None:
+                self.get_logger().error(
+                    "MoveIt returned an empty execution result."
+                )
+                return False
+
+            error_code = result.error_code.val
+            if error_code == 1:
+                self.get_logger().info(
+                    "Home motion completed successfully."
+                )
+                return True
+
+            self.get_logger().error(
+                f"MoveIt failed with error code: {error_code}"
+            )
+
+            if (
+                error_code not in self.RETRYABLE_MOVEIT_ERRORS
+                or attempt >= self.MAX_PLANNING_ATTEMPTS
+            ):
+                return False
+
+            self.get_logger().warning(
+                "A transient planning error occurred. Refreshing joint "
+                "feedback and retrying once the robot state is current."
+            )
+            deadline = time.monotonic() + 0.5
+            while rclpy.ok() and time.monotonic() < deadline:
+                rclpy.spin_once(self, timeout_sec=0.1)
+
         return False
 
 
@@ -191,7 +276,6 @@ def main():
         parser.error("--duration must be greater than zero")
 
     rclpy.init()
-
     node = BackHome(
         arm=args.arm,
         duration=args.duration
@@ -200,7 +284,6 @@ def main():
     try:
         success = node.move_home()
         return 0 if success else 1
-
     finally:
         node.destroy_node()
         rclpy.shutdown()
