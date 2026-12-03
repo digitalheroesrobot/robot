@@ -1,6 +1,6 @@
 """Device discovery and CAN interface configuration page."""
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, QSettings
 
 from ..common import (
     json,
@@ -53,9 +53,10 @@ class MotorStartupWorker(QThread):
     HOME_KP = 10.0
     HOME_KD = 1.0
 
-    def __init__(self, task):
+    def __init__(self, task, duration_seconds=5.0):
         super().__init__()
         self.task = task
+        self.duration_seconds = float(duration_seconds)
         self.success = False
         self.message = ""
 
@@ -146,6 +147,40 @@ class MotorStartupWorker(QThread):
         return len(joints)
 
     def run(self):
+        # The verified homing sequence is isolated in a standalone script.
+        # This worker retains only the motor-communication check.
+        if self.task == "go_home":
+            try:
+                script = Path(__file__).resolve().parents[2] / "motor_zero_calibration.py"
+                result = subprocess.run(
+                    [
+                        sys.executable, str(script),
+                        "--duration", str(self.duration_seconds),
+                    ],
+                    cwd=str(Path.home() / "openarmx_ws"),
+                    capture_output=True,
+                    text=True,
+                    timeout=max(60, int(self.duration_seconds) + 30),
+                    check=False,
+                )
+                output = "\n".join(
+                    part.strip() for part in (result.stdout, result.stderr) if part.strip()
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        output[-6000:] if output else
+                        f"Standalone homing script exited with code {result.returncode}."
+                    )
+                self.success = True
+                self.message = (
+                    output[-6000:] if output else
+                    f"Smooth {self.duration_seconds:.1f}-second zero correction completed."
+                )
+            except Exception as exc:
+                self.success = False
+                self.message = str(exc)
+            return
+
         robot = None
         arms = []
         original_motor_ids = []
@@ -898,7 +933,16 @@ class DevicePage(QWidget):
             return
         self._home_in_progress = True
         self._refresh_motor_zero_button()
-        worker = MotorStartupWorker("go_home")
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        try:
+            duration_seconds = float(
+                settings.value("zero_calibration/duration_seconds", 5.0)
+            )
+        except (TypeError, ValueError):
+            duration_seconds = 5.0
+        if not 1.0 <= duration_seconds <= 30.0:
+            duration_seconds = 5.0
+        worker = MotorStartupWorker("go_home", duration_seconds=duration_seconds)
         self.motor_startup_worker = worker
         worker.finished.connect(
             lambda w=worker: self._on_motor_startup_worker_finished(w)
