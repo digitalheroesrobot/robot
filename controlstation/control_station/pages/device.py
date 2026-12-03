@@ -425,7 +425,7 @@ class DevicePage(QWidget):
                 f"exec python3 {shlex.quote(str(script_path))}"
             )
             self.motor_process = start_embedded_command(
-                self, command, workspace / "src" / "controlstation",
+                self, command, workspace / "controlstation",
                 self.terminal_output, "MOTOR CALIBRATION"
             )
             self.motor_process.start("setsid", ["bash", "-lc", command])
