@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish measured TCP paths from live robot-state TF transforms."""
+"""Publish a low-priority, read-only TCP path from timestamped robot state."""
 
 from collections import deque
 import math
@@ -10,7 +10,11 @@ import tf2_ros
 from geometry_msgs.msg import Point
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import (
+    DurabilityPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from visualization_msgs.msg import Marker, MarkerArray
@@ -22,48 +26,67 @@ PATH_NAMESPACE = "actual_tcp_path_left"
 PATH_TOPIC = "/actual_tcp_path"
 SAMPLE_DISTANCE_METERS = 0.0005
 MAX_PATH_POINTS = 20000
-PUBLISH_PERIOD_SECONDS = 0.05
+SAMPLE_PERIOD_SECONDS = 0.05
+PUBLISH_PERIOD_SECONDS = 0.2
 
 
 class ActualTcpPathVisualizer(Node):
+    """Read-only observer; never publishes robot commands or calls control services."""
+
     def __init__(self):
         super().__init__("actual_tcp_path_visualizer")
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(
             self.tf_buffer, self, spin_thread=False
         )
-        self.joint_state_seen = False
-        self.last_joint_state_monotonic = 0.0
+
+        self.pending_stamp = None
+        self.last_processed_stamp = None
         self.path = deque(maxlen=MAX_PATH_POINTS)
-        qos = QoSProfile(
+        self.path_dirty = False
+        self.last_sample_monotonic = 0.0
+        self.last_publish_monotonic = 0.0
+
+        marker_qos = QoSProfile(
             depth=1,
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
+        joint_state_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
         self.marker_publisher = self.create_publisher(
-            MarkerArray, PATH_TOPIC, qos
+            MarkerArray, PATH_TOPIC, marker_qos
         )
         self.create_subscription(
             JointState,
             "/joint_states",
             self._joint_state_callback,
-            qos_profile_sensor_data,
+            joint_state_qos,
         )
+
+        # The joint-state callback only stores a timestamp. TF lookup and RViz
+        # publishing run on this observer's own, rate-limited timer.
         self.timer = self.create_timer(
-            PUBLISH_PERIOD_SECONDS, self._update_paths
+            SAMPLE_PERIOD_SECONDS, self._process_latest_state
         )
         self._clear_previous_markers()
         self.get_logger().info(
-            "Actual TCP path tracker ready; waiting for /joint_states and TF."
+            "Read-only TCP path observer ready; waiting for /joint_states and TF."
         )
 
-    def _joint_state_callback(self, _message):
-        self.joint_state_seen = True
-        self.last_joint_state_monotonic = time.monotonic()
+    def _joint_state_callback(self, message):
+        stamp = message.header.stamp
+        if stamp.sec == 0 and stamp.nanosec == 0:
+            self.pending_stamp = None
+            return
+        self.pending_stamp = Time.from_msg(
+            stamp, clock_type=self.get_clock().clock_type
+        )
 
     def _clear_previous_markers(self):
         array = MarkerArray()
-        # Clear the left path and remove any legacy right-arm marker.
         for namespace in (PATH_NAMESPACE, "actual_tcp_path_right"):
             marker = Marker()
             marker.header.frame_id = REFERENCE_FRAME
@@ -73,33 +96,56 @@ class ActualTcpPathVisualizer(Node):
             array.markers.append(marker)
         self.marker_publisher.publish(array)
 
-    def _update_paths(self):
-        if not self.joint_state_seen:
-            return
-        if time.monotonic() - self.last_joint_state_monotonic > 1.0:
-            return
-
-        try:
-            transform = self.tf_buffer.lookup_transform(
-                REFERENCE_FRAME,
-                TCP_FRAME,
-                Time(),
-                timeout=Duration(seconds=0.0),
+    def _process_latest_state(self):
+        now = time.monotonic()
+        if self.pending_stamp is not None:
+            stamp_key = (
+                self.pending_stamp.nanoseconds
             )
-        except (tf2_ros.LookupException,
-                tf2_ros.ConnectivityException,
-                tf2_ros.ExtrapolationException):
-            return
+            previous_key = (
+                self.last_processed_stamp.nanoseconds
+                if self.last_processed_stamp is not None else None
+            )
+            if stamp_key != previous_key:
+                try:
+                    transform = self.tf_buffer.lookup_transform(
+                        REFERENCE_FRAME,
+                        TCP_FRAME,
+                        self.pending_stamp,
+                        timeout=Duration(seconds=0.0),
+                    )
+                except (
+                    tf2_ros.LookupException,
+                    tf2_ros.ConnectivityException,
+                    tf2_ros.ExtrapolationException,
+                ):
+                    # Retry on the next observer tick; never wait or block.
+                    transform = None
 
-        translation = transform.transform.translation
-        point = (
-            float(translation.x),
-            float(translation.y),
-            float(translation.z),
-        )
+                if transform is not None:
+                    translation = transform.transform.translation
+                    point = (
+                        float(translation.x),
+                        float(translation.y),
+                        float(translation.z),
+                    )
+                    self._append_if_moved(point)
+                    self.last_processed_stamp = self.pending_stamp
+                    self.last_sample_monotonic = now
+
+        if (
+            self.path_dirty
+            and len(self.path) >= 2
+            and now - self.last_publish_monotonic >= PUBLISH_PERIOD_SECONDS
+        ):
+            self._publish_path()
+            self.last_publish_monotonic = now
+            self.path_dirty = False
+
+    def _append_if_moved(self, point):
         if not self.path:
             self.path.append(point)
-            self._publish_path()
+            self.path_dirty = True
             return
 
         previous = self.path[-1]
@@ -110,12 +156,9 @@ class ActualTcpPathVisualizer(Node):
         )
         if distance >= SAMPLE_DISTANCE_METERS:
             self.path.append(point)
-            self._publish_path()
+            self.path_dirty = True
 
     def _publish_path(self):
-        if len(self.path) < 2:
-            return
-
         marker = Marker()
         marker.header.frame_id = REFERENCE_FRAME
         marker.header.stamp = self.get_clock().now().to_msg()
