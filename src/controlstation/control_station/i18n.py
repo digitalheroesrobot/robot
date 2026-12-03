@@ -821,6 +821,11 @@ def translate(source):
 ZH.update({
     "RETURN TO HOME": "返回原点",
     "RETURNING HOME...": "正在返回原点...",
+    "⌂ RETURN TO HOME": "⌂ 返回原点",
+    "⌂ RETURNING HOME...": "⌂ 正在返回原点...",
+    "▶ START PAINTING": "▶ 开始喷涂",
+    "🛑 STOP PAINTING": "🛑 停止喷涂",
+    "🛑 STOPPING...": "🛑 正在停止...",
     "SIMULATION / REAL ROBOT": "仿真 / 真实机器人",
     "CONTROL SCRIPTS": "控制脚本",
     "PROCESS TERMINALS": "进程终端",
@@ -828,6 +833,11 @@ ZH.update({
 EN.update({
     "RETURN TO HOME": "RETURN TO HOME",
     "RETURNING HOME...": "RETURNING HOME...",
+    "⌂ RETURN TO HOME": "⌂ RETURN TO HOME",
+    "⌂ RETURNING HOME...": "⌂ RETURNING HOME...",
+    "▶ START PAINTING": "▶ START PAINTING",
+    "🛑 STOP PAINTING": "🛑 STOP PAINTING",
+    "🛑 STOPPING...": "🛑 STOPPING...",
     "SIMULATION / REAL ROBOT": "SIMULATION / REAL ROBOT",
     "CONTROL SCRIPTS": "CONTROL SCRIPTS",
     "PROCESS TERMINALS": "PROCESS TERMINALS",
