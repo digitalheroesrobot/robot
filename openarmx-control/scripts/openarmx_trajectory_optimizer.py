@@ -122,6 +122,102 @@ def contiguous_groups(rows):
     return groups
 
 
+def quaternion_slerp(q0, q1, fraction):
+    dot = sum(a * b for a, b in zip(q0, q1))
+    if dot < 0.0:
+        q1 = tuple(-value for value in q1)
+        dot = -dot
+    dot = min(1.0, max(-1.0, dot))
+
+    if dot > 0.9995:
+        blended = tuple(
+            a + fraction * (b - a) for a, b in zip(q0, q1)
+        )
+        return normalize_quaternion(blended, "interpolated quaternion")
+
+    angle = math.acos(dot)
+    sin_angle = math.sin(angle)
+    weight0 = math.sin((1.0 - fraction) * angle) / sin_angle
+    weight1 = math.sin(fraction * angle) / sin_angle
+    return tuple(
+        weight0 * a + weight1 * b for a, b in zip(q0, q1)
+    )
+
+
+def refine_waypoints(rows, fieldnames, args):
+    max_translation = args.max_tcp_step_mm / 1000.0
+    max_rotation = math.radians(args.max_tcp_rotation_step_deg)
+    refined = []
+    inserted = []
+
+    for index, start in enumerate(rows):
+        refined.append(start)
+        if index + 1 >= len(rows):
+            continue
+
+        end = rows[index + 1]
+        if start["group_id"] != end["group_id"]:
+            continue
+
+        p0 = start["pose"]["position"]
+        p1 = end["pose"]["position"]
+        distance = math.sqrt(sum((b - a) ** 2 for a, b in zip(p0, p1)))
+
+        q0 = start["pose"]["orientation"]
+        q1 = end["pose"]["orientation"]
+        dot = abs(sum(a * b for a, b in zip(q0, q1)))
+        rotation = 2.0 * math.acos(min(1.0, max(0.0, dot)))
+
+        subdivisions = max(
+            1,
+            int(math.ceil(distance / max_translation)),
+            int(math.ceil(rotation / max_rotation)),
+        )
+        if subdivisions == 1:
+            continue
+
+        t0 = finite_float(start["raw"]["t"], "interpolation start t")
+        t1 = finite_float(end["raw"]["t"], "interpolation end t")
+        for part in range(1, subdivisions):
+            fraction = part / subdivisions
+            position = tuple(
+                a + fraction * (b - a) for a, b in zip(p0, p1)
+            )
+            orientation = quaternion_slerp(q0, q1, fraction)
+            raw = {name: "" for name in fieldnames}
+            raw["t"] = f"{t0 + fraction * (t1 - t0):.9f}"
+            raw["x"], raw["y"], raw["z"] = (
+                f"{value:.9f}" for value in position
+            )
+            raw["qx"], raw["qy"], raw["qz"], raw["qw"] = (
+                f"{value:.9f}" for value in orientation
+            )
+            raw["group_id"] = start["group_id"]
+            refined.append({
+                "source_row": start["source_row"],
+                "source_row_end": end["source_row"],
+                "interpolated": True,
+                "raw": raw,
+                "group_id": start["group_id"],
+                "pose": {
+                    "position": position,
+                    "orientation": orientation,
+                },
+            })
+            inserted.append({
+                "from_csv_row": start["source_row"],
+                "to_csv_row": end["source_row"],
+                "fraction": fraction,
+                "tcp_distance_mm": distance * 1000.0,
+                "tcp_rotation_deg": math.degrees(rotation),
+            })
+
+    for row in refined:
+        row.setdefault("source_row_end", row["source_row"])
+        row.setdefault("interpolated", False)
+    return refined, inserted
+
+
 class OpenArmXTrajectoryOptimizer(Node):
     def __init__(self, args):
         super().__init__("openarmx_trajectory_optimizer")
@@ -536,7 +632,10 @@ class OpenArmXTrajectoryOptimizer(Node):
         return selected
 
     def run_optimizer(self, input_file, output_file, report_file):
-        fieldnames, rows = parse_csv(input_file)
+        fieldnames, original_rows = parse_csv(input_file)
+        rows, inserted_waypoints = refine_waypoints(
+            original_rows, fieldnames, self.args
+        )
         groups = contiguous_groups(rows)
         limits = self.load_runtime_model()
         self.wait_for_inputs()
@@ -556,8 +655,9 @@ class OpenArmXTrajectoryOptimizer(Node):
             "IK 계산과 CSV 저장만 수행합니다."
         )
         self.get_logger().info(
-            f"입력 {len(rows)}점, 연속 group 구간 {len(groups)}개, "
-            f"IK 시도 상한 {self.args.samples}회/점"
+            f"원본 {len(original_rows)}점 → 보간 후 {len(rows)}점 "
+            f"(중간점 {len(inserted_waypoints)}개), "
+            f"group 구간 {len(groups)}개, IK 시도 상한 {self.args.samples}회/점"
         )
 
         selected_by_row = {}
@@ -592,6 +692,9 @@ class OpenArmXTrajectoryOptimizer(Node):
         output_fields.extend([
             "optimizer_cost",
             "minimum_joint_margin_deg",
+            "optimizer_source_csv_row",
+            "optimizer_source_csv_row_end",
+            "optimizer_interpolated",
         ])
 
         output_rows = []
@@ -604,6 +707,13 @@ class OpenArmXTrajectoryOptimizer(Node):
             out["minimum_joint_margin_deg"] = (
                 f"{result['margin_rad'] * 180.0 / math.pi:.6f}"
             )
+            out["optimizer_source_csv_row"] = str(waypoint["source_row"])
+            out["optimizer_source_csv_row_end"] = str(
+                waypoint["source_row_end"]
+            )
+            out["optimizer_interpolated"] = (
+                "true" if waypoint["interpolated"] else "false"
+            )
             output_rows.append(out)
 
         report = {
@@ -614,7 +724,17 @@ class OpenArmXTrajectoryOptimizer(Node):
             "group_name": GROUP_NAME,
             "tcp_link": TCP_LINK,
             "reference_frame": self.args.frame,
-            "waypoint_count": len(rows),
+            "original_waypoint_count": len(original_rows),
+            "optimized_waypoint_count_after_interpolation": len(rows),
+            "inserted_intermediate_waypoint_count": len(inserted_waypoints),
+            "interpolated_segments": inserted_waypoints,
+            "tcp_interpolation": {
+                "maximum_translation_step_mm": self.args.max_tcp_step_mm,
+                "maximum_orientation_step_deg": self.args.max_tcp_rotation_step_deg,
+                "position_method": "linear",
+                "orientation_method": "quaternion_slerp",
+                "group_boundaries_interpolated": False,
+            },
             "group_segments": group_reports,
             "joint_limits_from_runtime_moveit_urdf_rad": {
                 name: {"lower": limits[name][0], "upper": limits[name][1]}
@@ -632,7 +752,10 @@ class OpenArmXTrajectoryOptimizer(Node):
             },
             "important_limits": [
                 "CSV t 값은 순서 정보로만 보존했으며 속도나 시간으로 해석하지 않았습니다.",
-                "인접 CSV 궤도점 사이에서 각 관절의 변화량은 설정된 최대 각도 이하로 제한했습니다.",
+                "TCP 중간점은 같은 group_id 안에서 위치 선형 보간 및 quaternion SLERP로 생성했습니다.",
+                "보간점의 t 값은 순서 보존용 보간값이며 시간이나 속도로 해석하지 않았습니다.",
+                "인접 최적화 점 사이에서 각 관절의 변화량은 설정된 최대 각도 이하로 제한했습니다.",
+                "보간은 TCP 경로를 세분화할 뿐, 물리적 속도/가속도/jerk 제한을 보증하지 않습니다.",
                 "이 버전은 joint path 선택만 수행하며 시간/속도/가속도/jerk 매개화는 하지 않습니다.",
                 "KDL 플러그인의 실제 내부 timeout은 MoveIt 설정값의 영향을 받습니다. "
                 "IK 요청 timeout이 플러그인 설정을 강제로 늘리지는 않습니다.",
@@ -697,7 +820,11 @@ def main():
     parser.add_argument("--limit-margin-deg", type=float, default=1.0,
                         help="관절 한계에서 확보할 최소 여유 각도")
     parser.add_argument("--max-joint-step-deg", type=float, default=25.0,
-                        help="인접 CSV 궤도점 사이 각 관절의 최대 변화량")
+                        help="인접 최적화 궤도점 사이 각 관절의 최대 변화량")
+    parser.add_argument("--max-tcp-step-mm", type=float, default=20.0,
+                        help="자동 중간점 삽입을 위한 최대 TCP 위치 간격(mm)")
+    parser.add_argument("--max-tcp-rotation-step-deg", type=float, default=5.0,
+                        help="자동 중간점 삽입을 위한 최대 TCP 자세 변화량(도)")
     parser.add_argument("--elbow-joint", default=ELBOW_JOINT,
                         choices=JOINT_NAMES, help="팔꿈치 자세 연속성 가중 관절")
     parser.add_argument("--elbow-weight", type=float, default=1.5,
@@ -714,10 +841,12 @@ def main():
         or args.limit_margin_deg < 0
         or args.elbow_weight < 0
         or not 0 < args.max_joint_step_deg <= 180
+        or args.max_tcp_step_mm <= 0
+        or not 0 < args.max_tcp_rotation_step_deg <= 180
     ):
         parser.error(
             "timeout은 양수, limit margin/elbow weight는 음수일 수 없고 "
-            "max joint step은 0도 초과 180도 이하여야 합니다."
+            "max joint step 및 TCP 보간 간격은 양수여야 합니다."
         )
 
     input_file = os.path.abspath(os.path.expanduser(args.csv))
