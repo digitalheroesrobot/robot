@@ -102,9 +102,11 @@ class ParametersPage(QWidget):
         outer.addWidget(heading)
 
         note = QLabel(
-            "KP / KD FOR ARM JOINTS J1–J7 ONLY. Values are used by the V10 hardware "
-            "write() path in MIT mode. CSP mode does not use these arm gains. "
-            "Gripper J8 is intentionally excluded."
+            "LEFT ARM J1–J7 ONLY. Live values are read from the running hardware ROS "
+            "parameters. In MIT mode, v10_simple_hardware.cpp copies these same values "
+            "into every CAN motion command. CSP mode does not use these gains. "
+            "The motor firmware does not provide a separate KP/KD readback here. "
+            "Gripper J8 is excluded."
         )
         note.setObjectName("Dim")
         note.setWordWrap(True)
@@ -365,10 +367,18 @@ class ParametersPage(QWidget):
         actions.addWidget(self.restart_verify_button, 1)
         outer.addLayout(actions)
 
-        self.status = QLabel("STATUS: LOCAL DEFAULT VALUES LOADED — NOT YET VERIFIED ON HARDWARE")
+        self.status = QLabel("STATUS: WAITING FOR LEFT HARDWARE ROS NODE — LIVE KP/KD NOT YET READ")
         self.status.setObjectName("Dim")
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
+
+        # Keep the display synchronized with the running hardware parameters.
+        # These are the exact software values copied into MIT CAN command fields.
+        self.runtime_refresh_timer = QTimer(self)
+        self.runtime_refresh_timer.setInterval(3000)
+        self.runtime_refresh_timer.timeout.connect(self._poll_runtime_display)
+        QTimer.singleShot(1200, self._poll_runtime_display)
+        self.runtime_refresh_timer.start()
 
         build_terminal_panel = HUDPanel("INTEGRATED BUILD TERMINAL")
         self.build_terminal_output = EmbeddedTerminal(self)
@@ -550,6 +560,33 @@ class ParametersPage(QWidget):
                 f"ROS nodes currently visible: {', '.join(nodes) if nodes else '(none)'}"
             )
         return discovered
+
+    def _poll_runtime_display(self):
+        """Silently refresh the live left-arm KP/KD display from ROS."""
+        try:
+            runtime_nodes = self._discover_runtime_nodes()
+            node_name = runtime_nodes["left"]
+            loaded = {"left": {"kp": [], "kd": []}}
+            for kind in ("kp", "kd"):
+                for joint in range(1, 8):
+                    output = self._run_ros(
+                        ["ros2", "param", "get", node_name, f"{kind}_joint{joint}"],
+                        timeout=5,
+                    )
+                    loaded["left"][kind].append(float(output.rsplit(":", 1)[-1].strip()))
+            self._set_values(loaded)
+            message = (
+                "LIVE: LEFT J1–J7 KP/KD FROM RUNNING HARDWARE NODE — "
+                "MIT CAN COMMAND SOURCE VALUES — " + node_name
+            )
+            if self.status.text() != message:
+                self.status.setText(message)
+                self._log("Live KP/KD display synchronized from the running LEFT hardware node.")
+        except Exception as exc:
+            message = "WAITING: LEFT HARDWARE ROS NODE NOT VISIBLE — KP/KD DISPLAY IS NOT LIVE"
+            if self.status.text() != message:
+                self.status.setText(message)
+                self._log(f"Live KP/KD refresh unavailable: {exc}")
 
     def load_runtime(self):
         try:
