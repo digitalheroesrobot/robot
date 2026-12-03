@@ -17,6 +17,7 @@ from ..common import (
     QMessageBox,
     QProcess,
     QPushButton,
+    QScrollArea,
     Qt,
     QTimer,
     QTabWidget,
@@ -78,9 +79,23 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
 
+    @staticmethod
+    def _sidebar_scroll_area(panel):
+        """Keep sidebar controls reachable on short or low-resolution screens."""
+        panel.setMinimumWidth(176)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scroll.setWidget(panel)
+        scroll.setMinimumWidth(190)
+        scroll.setMaximumWidth(250)
+        return scroll
+
     def _build_left_sidebar(self, root):
         panel = HUDPanel("WORKFLOW CONTROL")
-        panel.setFixedWidth(238)
 
         panel.add_widget(QLabel("ARM MODE"))
         self.arm_selector = QComboBox()
@@ -109,7 +124,7 @@ class PaintingWorkPage(QFrame):
         self.sim_button.setMinimumHeight(54)
         self.sim_button.setStyleSheet(
             f"color: {COLORS['cyan']}; background: #0B1820; "
-            f"border: 1px solid {COLORS['cyan']}; font-size: 12px; font-weight: bold;\n"
+            f"border: 1px solid {COLORS['cyan']}; font-size: 15px; font-weight: bold;\n"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
@@ -120,7 +135,7 @@ class PaintingWorkPage(QFrame):
         self.real_button.setMinimumHeight(54)
         self.real_button.setStyleSheet(
             f"color: {COLORS['orange']}; background: #21170E; "
-            f"border: 1px solid {COLORS['orange']}; font-size: 12px; font-weight: bold;"
+            f"border: 1px solid {COLORS['orange']}; font-size: 15px; font-weight: bold;"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
@@ -133,7 +148,7 @@ class PaintingWorkPage(QFrame):
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
 
-        root.addWidget(panel)
+        root.addWidget(self._sidebar_scroll_area(panel))
 
     def _build_center_workspace(self, root):
         center = QVBoxLayout()
@@ -180,20 +195,20 @@ class PaintingWorkPage(QFrame):
         terminal_actions.setSpacing(6)
 
         self.copy_terminal_button = QPushButton("COPY OUTPUT")
-        self.copy_terminal_button.setFixedHeight(28)
+        self.copy_terminal_button.setMinimumHeight(36)
         self.copy_terminal_button.clicked.connect(self.copy_terminal_output)
         terminal_actions.addWidget(self.copy_terminal_button)
 
         self.clear_terminal_button = QPushButton("CLEAR")
-        self.clear_terminal_button.setFixedHeight(28)
+        self.clear_terminal_button.setMinimumHeight(36)
         self.clear_terminal_button.clicked.connect(self.clear_terminal_output)
         terminal_actions.addWidget(self.clear_terminal_button)
         terminal_actions.addStretch(1)
 
         terminal_panel.add_layout(terminal_actions)
         self.terminal = EmbeddedTerminal(self)
-        self.terminal.setMinimumHeight(105)
-        self.terminal.setMaximumHeight(145)
+        self.terminal.setMinimumHeight(90)
+        self.terminal.setMaximumHeight(130)
         terminal_panel.add_widget(self.terminal)
         center.addWidget(terminal_panel, 0)
 
@@ -201,7 +216,6 @@ class PaintingWorkPage(QFrame):
 
     def _build_right_sidebar(self, root):
         panel = HUDPanel("PAINT CONTROL")
-        panel.setFixedWidth(238)
 
         self.painting_status = QLabel("PAINTING READY")
         self.painting_status.setObjectName("Dim")
@@ -224,7 +238,7 @@ class PaintingWorkPage(QFrame):
         self.home_button.setMinimumHeight(44)
         self.home_button.setStyleSheet(
             f"color: {COLORS['orange']}; background: #21170E; "
-            f"border: 1px solid {COLORS['orange']}; font-size: 12px; font-weight: bold;"
+            f"border: 1px solid {COLORS['orange']}; font-size: 15px; font-weight: bold;"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
@@ -235,14 +249,14 @@ class PaintingWorkPage(QFrame):
         self.paint_button.setMinimumHeight(62)
         self.paint_button.setStyleSheet(
             f"color: {COLORS['green']}; background: #102017; "
-            f"border: 1px solid {COLORS['green']}; font-size: 13px; font-weight: bold;"
+            f"border: 1px solid {COLORS['green']}; font-size: 15px; font-weight: bold;"
             "QPushButton:disabled { color: #77818B; background: #171D23; "
             "border: 1px solid #39434D; }"
         )
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
 
-        root.addWidget(panel)
+        root.addWidget(self._sidebar_scroll_area(panel))
 
     def copy_terminal_output(self):
         QApplication.clipboard().setText(self.terminal.toPlainText())
@@ -850,7 +864,7 @@ class PaintingWorkPage(QFrame):
             "QPushButton {"
             f" color: {foreground}; background: {background};"
             f" border: {border_width}px solid {border};"
-            " border-radius: 4px; font-size: 12px; font-weight: bold;"
+            " border-radius: 4px; font-size: 15px; font-weight: bold;"
             " padding: 5px;"
             "}"
             "QPushButton:hover:enabled {"

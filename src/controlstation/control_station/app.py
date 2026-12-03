@@ -22,5 +22,5 @@ def main() -> int:
         return 0
 
     window = MainWindow()
-    window.show()
+    window.showMaximized()
     return app.exec()
