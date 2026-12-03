@@ -817,6 +817,16 @@ def translate(source):
     return value
 
 
+
+ZH.update({
+    "STOP RVIZ": "关闭 RViz",
+    "START RVIZ": "启动 RViz",
+})
+EN.update({
+    "STOP RVIZ": "STOP RVIZ",
+    "START RVIZ": "START RVIZ",
+})
+
 # Painting Work controls and terminal tabs.
 ZH.update({
     "RETURN TO HOME": "返回原点",
