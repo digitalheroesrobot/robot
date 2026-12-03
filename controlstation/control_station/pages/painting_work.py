@@ -41,12 +41,12 @@ class PaintingWorkPage(QFrame):
     """Three-column workspace with isolated process groups for each job."""
 
     MOVEIT_DIR = (
-        Path.home() / "openarmx_ws" / "openarmx_ros2"
+        Path.home() / "openarmx_ws" / "src" / "openarmx_ros2"
         / "openarmx_bimanual_moveit_config"
     )
-    CONTROL_DIR = Path.home() / "openarmx_ws" / "openarmx-control"
-    CONTROLSTATION_DIR = Path.home() / "openarmx_ws" / "controlstation"
-    PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "pump_paint_sim"
+    CONTROL_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control"
+    CONTROLSTATION_DIR = Path.home() / "openarmx_ws" / "src" / "controlstation"
+    PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "src" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
     PAINT_SCRIPTS = {
