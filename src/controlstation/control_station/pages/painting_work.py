@@ -218,7 +218,7 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(self.rviz_status_label)
         rviz_toolbar.addStretch(1)
 
-        self.restart_rviz_button = QPushButton("RESTART RVIZ")
+        self.restart_rviz_button = QPushButton("STOP RVIZ")
         self.restart_rviz_button.setMinimumHeight(36)
         self.restart_rviz_button.setStyleSheet(
             f"color:{COLORS['cyan']}; background:#0B1820; "
@@ -226,7 +226,7 @@ class PaintingWorkPage(QFrame):
             "QPushButton:disabled { color:#77818B; background:#171D23; "
             "border:1px solid #39434D; }"
         )
-        self.restart_rviz_button.clicked.connect(self.restart_rviz)
+        self.restart_rviz_button.clicked.connect(self.toggle_rviz)
         rviz_toolbar.addWidget(self.restart_rviz_button)
         view3d_layout.addLayout(rviz_toolbar)
 
@@ -984,8 +984,58 @@ class PaintingWorkPage(QFrame):
         )
         self._refresh_controls()
 
-    def restart_rviz(self):
-        """Restart only the RViz GUI; leave MoveIt, controllers and motors untouched."""
+    def _environment_rviz_is_running(self):
+        """Check for RViz started inside the private MoveIt process group."""
+        pgid = self._process_groups.get("environment_process")
+        if pgid is None or int(pgid) <= 1:
+            return False
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                if (entry / "comm").read_text().strip() != "rviz2":
+                    continue
+                stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                if int(stat_fields[2]) == int(pgid) and stat_fields[0] != "Z":
+                    return True
+            except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
+                continue
+        return False
+
+    def _rviz_is_running(self):
+        return (
+            self._process_active("rviz_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("rviz_process")
+            )
+            or self._environment_rviz_is_running()
+        )
+
+    def toggle_rviz(self):
+        """Stop RViz completely, then expose Start; never restart in one click."""
+        if self._closing:
+            return
+
+        if self._rviz_is_running():
+            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
+            self.restart_rviz_button.setEnabled(False)
+            if (
+                self._process_active("rviz_process")
+                or terminal_process_group_exists(
+                    self._process_groups.get("rviz_process")
+                )
+            ):
+                self._request_stop("rviz_process")
+                return
+            try:
+                self._stop_environment_rviz_process()
+            except Exception as exc:
+                self.rviz_status_label.setText("RVIZ  /  STOP FAILED")
+                self._log(f"RViz stop failed: {exc}")
+                QMessageBox.critical(self, "RVIZ STOP FAILED", str(exc))
+            self._refresh_controls()
+            return
+
         environment_active = (
             self._environment_mode is not None
             or self._process_active("environment_process")
@@ -996,40 +1046,19 @@ class PaintingWorkPage(QFrame):
         if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
                 self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment before restarting RViz.",
+                "Start the simulation or real robot environment before starting RViz.",
             )
             return
 
-        answer = QMessageBox.warning(
-            self,
-            "RESTART RVIZ ONLY",
-            "Only the RViz window will be restarted. MoveIt, robot-state publisher, "
-            "controllers and motor communication will not be restarted. "
-            "No robot motion command will be sent. Continue?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-
-        self._pending_rviz_restart = True
         self.restart_rviz_button.setEnabled(False)
-        self.rviz_status_label.setText("RVIZ  /  RESTARTING...")
-        if (
-            self._process_active("rviz_process")
-            or terminal_process_group_exists(self._process_groups.get("rviz_process"))
-        ):
-            self._request_stop("rviz_process")
-            return
-
+        self.rviz_status_label.setText("RVIZ  /  STARTING...")
         try:
-            self._stop_environment_rviz_process()
             self._start_standalone_rviz()
         except Exception as exc:
-            self._pending_rviz_restart = False
-            self.rviz_status_label.setText("RVIZ  /  RESTART FAILED")
-            self._log(f"RViz restart failed: {exc}")
-            QMessageBox.critical(self, "RVIZ RESTART FAILED", str(exc))
+            self._rviz_launch_failed = True
+            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self._log(f"RViz start failed: {exc}")
+            QMessageBox.critical(self, "RVIZ START FAILED", str(exc))
             self._refresh_controls()
 
     def _stop_environment_rviz_process(self):
@@ -1537,23 +1566,10 @@ class PaintingWorkPage(QFrame):
                 QTimer.singleShot(
                     0, lambda path=pending_csv: self._start_csv_visualization(path)
                 )
-        if attribute == "rviz_process" and self._pending_rviz_restart and not self._closing:
-            QTimer.singleShot(0, self._restart_rviz_after_managed_stop)
+        if attribute == "rviz_process":
+            self.rviz_status_label.setText("RVIZ  /  STOPPED")
 
         self._refresh_controls()
-
-    def _restart_rviz_after_managed_stop(self):
-        if self._closing or not self._pending_rviz_restart:
-            return
-        try:
-            self._stop_environment_rviz_process()
-            self._start_standalone_rviz()
-        except Exception as exc:
-            self._pending_rviz_restart = False
-            self.rviz_status_label.setText("RVIZ  /  RESTART FAILED")
-            self._log(f"RViz restart failed: {exc}")
-            QMessageBox.critical(self, "RVIZ RESTART FAILED", str(exc))
-            self._refresh_controls()
 
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
@@ -1646,18 +1662,22 @@ class PaintingWorkPage(QFrame):
             not paint_active and not paint_stopping and not home_active
         )
         rviz_active = env_active and not env_stopping
-        self.restart_rviz_button.setEnabled(
-            rviz_active and not self._pending_rviz_restart
-            and "rviz_process" not in self._stopping
+        rviz_running = self._rviz_is_running()
+        rviz_stopping = "rviz_process" in self._stopping
+        self.restart_rviz_button.setText(
+            "STOP RVIZ" if rviz_running or rviz_stopping else "START RVIZ"
         )
-        if self._pending_rviz_restart:
-            self.rviz_status_label.setText("RVIZ  /  RESTARTING...")
+        self.restart_rviz_button.setEnabled(
+            rviz_active and not rviz_stopping
+        )
+        if rviz_stopping:
+            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
         elif self._rviz_launch_failed:
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
-        elif self._process_active("rviz_process"):
+        elif rviz_running:
             self.rviz_status_label.setText("RVIZ  /  RUNNING")
         elif env_active:
-            self.rviz_status_label.setText("RVIZ  /  ENVIRONMENT CONTROLLED")
+            self.rviz_status_label.setText("RVIZ  /  STOPPED")
         else:
             self.rviz_status_label.setText("RVIZ  /  OFFLINE")
         self._update_csv_summary()
