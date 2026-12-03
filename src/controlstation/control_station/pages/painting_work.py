@@ -189,6 +189,10 @@ class PaintingWorkPage(QFrame):
         )
 
         view3d_page = QFrame()
+        # Give the 3D viewport its own native X11 window. Without this,
+        # Qt may resolve a child container's winId() to the main window.
+        view3d_page.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        view3d_page.winId()
         view3d_layout = QVBoxLayout(view3d_page)
         view3d_layout.setContentsMargins(0, 0, 0, 0)
         self.view3d_layout = view3d_layout
@@ -646,20 +650,54 @@ class PaintingWorkPage(QFrame):
                     foreign_window = QWindow.fromWinId(native_id)
                     if foreign_window is None:
                         continue
+
                     container = QWidget.createWindowContainer(
                         foreign_window, self.view3d_placeholder.parentWidget()
                     )
                     container.setObjectName("EmbeddedRvizWindow")
+                    container.setAttribute(
+                        Qt.WidgetAttribute.WA_NativeWindow, True
+                    )
                     container.setMinimumSize(200, 160)
                     self.view3d_layout.addWidget(container)
+                    container.show()
+                    container_id = int(container.winId())
+
+                    # createWindowContainer must make the actual RViz client
+                    # a child of this dedicated native viewport container.
+                    # Do not manually reparent the foreign X11 window: doing
+                    # so can invalidate its XID while RViz recreates it.
+                    verify = subprocess.run(
+                        ["xwininfo", "-id", hex(container_id), "-tree"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                        check=False,
+                    )
+                    child_ids = {
+                        token.lower()
+                        for token in verify.stdout.replace("(", " ").replace(")", " ").split()
+                        if token.lower().startswith("0x")
+                    }
+                    if verify.returncode != 0 or hex(native_id).lower() not in child_ids:
+                        self.view3d_layout.removeWidget(container)
+                        container.hide()
+                        container.deleteLater()
+                        self._log(
+                            "RViz embedding failed: its X11 window is not a child "
+                            "of the dedicated 3D viewport. The separate window "
+                            "was left untouched."
+                        )
+                        continue
+
                     self._rviz_window = foreign_window
                     self._rviz_container = container
                     self.view3d_placeholder.hide()
                     self.view_tabs.setCurrentIndex(0)
                     self._rviz_attach_timer.stop()
                     self._log(
-                        f"Embedded RViz window 0x{native_id:x} "
-                        f"from process {pid} into the 3D viewport."
+                        f"RViz X11 child relationship verified: "
+                        f"window {hex(native_id)} inside viewport {hex(container_id)}."
                     )
                     return
             except (OSError, subprocess.SubprocessError) as exc:
