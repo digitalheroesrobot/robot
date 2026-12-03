@@ -357,7 +357,6 @@ class ParametersPage(QWidget):
         build_terminal_panel.add_widget(self.build_terminal_output)
         outer.addWidget(build_terminal_panel, 1)
 
-        self.refresh_backups()
         self._log("PARAMETERS PAGE READY. KP/KD adjustment controls are disabled; values are display-only.")
         self._log("KP/KD values are display-only. Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
 
@@ -433,7 +432,10 @@ class ParametersPage(QWidget):
         return path
 
     def refresh_backups(self):
-        current = self.backup_combo.currentData() if hasattr(self, "backup_combo") else None
+        # KP/KD backup controls were removed; keep this legacy helper harmless.
+        if not hasattr(self, "backup_combo"):
+            return
+        current = self.backup_combo.currentData()
         self.backup_combo.clear()
         files = sorted(self.PARAM_DIR.glob("kp_kd_*.json"), reverse=True)
         for path in files:
