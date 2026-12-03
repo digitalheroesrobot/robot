@@ -71,6 +71,9 @@ class MainWindow(QMainWindow):
             device_page=self.device_page,
         )
         self.painting_page = PaintingWorkPage()
+        self.device_page.set_motor_calibration_guard(
+            self.painting_page.motor_calibration_block_reason
+        )
         self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
         self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
         self.tabs.addTab(self.parameters_page, "03  PARAMETERS")
