@@ -139,51 +139,7 @@ class MotorStartupWorker(QThread):
                 )
                 return
 
-            if self.task != "go_home":
-                raise RuntimeError(f"Unknown motor startup task: {self.task}")
-
-            def progress_callback(*_args, **_kwargs):
-                pass
-
-            mode_results = robot.set_mode_all(
-                "mit", verbose=True, progress_callback=progress_callback
-            )
-            mode_failed = mode_results["summary"]["failed"]
-            if mode_failed:
-                raise RuntimeError(
-                    f"MIT mode setup failed on {mode_failed} motor(s); "
-                    "no homing motion was sent."
-                )
-
-            enable_results = robot.enable_all(
-                verbose=True, progress_callback=progress_callback
-            )
-            enable_failed = enable_results["summary"]["failed"]
-            if enable_failed:
-                raise RuntimeError(
-                    f"Motor enable failed on {enable_failed} motor(s); "
-                    "homing motion was cancelled."
-                )
-
-            moved_joints = self._move_fourteen_joints_smoothly_to_zero(arms)
-
-            disable_results = robot.disable_all(
-                verbose=True, timeout=2.0,
-                progress_callback=progress_callback
-            )
-            disable_failed = disable_results["summary"]["failed"]
-            if disable_failed:
-                raise RuntimeError(
-                    f"Arms reached zero, but {disable_failed} motor(s) "
-                    "could not release holding torque."
-                )
-
-            self.success = True
-            self.message = (
-                f"Smooth {self.HOME_DURATION_SECONDS:.1f}-second zero motion "
-                f"completed on {moved_joints} joints; both grippers (ID 8) "
-                "were excluded and holding torque was released."
-            )
+            raise RuntimeError(f"Unknown motor startup task: {self.task}")
         except Exception as exc:
             self.success = False
             self.message = str(exc)
