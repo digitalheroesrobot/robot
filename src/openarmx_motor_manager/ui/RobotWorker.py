@@ -206,9 +206,9 @@ class RobotWorker(QThread):
             self.finished_signal.emit(False, str(e))
 
     def _go_home(self):
-        """电机回零"""
+        """Move all available motors to zero, excluding the absent left gripper."""
         self.log_signal.emit("电机回零中...", "INFO")
-        self.failed_motors = []  # 清空失败记录
+        self.failed_motors = []
 
         def progress_callback(arm_name, motor_id, success, error_msg, exec_time):
             """实时进度回调"""
@@ -225,17 +225,43 @@ class RobotWorker(QThread):
                     "ERROR"
                 )
                 self.failed_motors.append(f"{arm_cn} 电机{motor_id}")
-                # 发送错误信号
                 self.error_signal.emit(arm_cn, f"电机 {motor_id} 操作失败", error_msg)
 
+        left_arm = getattr(self.robot, "left_arm", None)
+        if left_arm is None or not hasattr(left_arm, "motor_ids"):
+            message = "安全中止：无法确认左臂电机列表，未执行任何 Go Home 命令。"
+            self.log_signal.emit(message, "ERROR")
+            self.finished_signal.emit(False, message)
+            return
+
+        original_left_motor_ids = list(left_arm.motor_ids)
+        safe_left_motor_ids = list(range(1, 8))
+
         try:
+            # The physical left gripper motor ID 8 is absent. Restrict every
+            # Go Home stage (mode, enable, and zero motion) to left IDs 1-7.
+            left_arm.motor_ids = safe_left_motor_ids
+            if list(left_arm.motor_ids) != safe_left_motor_ids:
+                raise RuntimeError(
+                    "左臂电机列表安全设置失败；已中止 Go Home，未发送运动命令。"
+                )
+
+            self.log_signal.emit(
+                "安全限制已生效：左臂 Go Home 仅处理电机 1-7，明确排除电机 8；右臂配置保持不变。",
+                "WARNING"
+            )
+
             # 设置为MIT模式
             self.log_signal.emit("设置MIT模式...", "INFO")
-            self.robot.set_mode_all('mit', verbose=True, progress_callback=progress_callback)
+            self.robot.set_mode_all(
+                'mit', verbose=True, progress_callback=progress_callback
+            )
 
-            # 启用所有电机
-            self.log_signal.emit("启用所有电机...", "INFO")
-            self.robot.enable_all(verbose=True, progress_callback=progress_callback)
+            # 启用所有已配置电机
+            self.log_signal.emit("启用电机...", "INFO")
+            self.robot.enable_all(
+                verbose=True, progress_callback=progress_callback
+            )
 
             # 回到零位
             self.log_signal.emit("移动到零位...", "INFO")
@@ -245,10 +271,9 @@ class RobotWorker(QThread):
                 progress_callback=progress_callback
             )
 
-            # 检查结果
             if results['summary']['failed'] == 0:
                 self.log_signal.emit("回零完毕！", "SUCCESS")
-                self.finished_signal.emit(True, "回零完成")
+                self.finished_signal.emit(True, "回零完成（左臂仅电机1-7，已排除8号）")
             else:
                 failed_count = results['summary']['failed']
                 self.log_signal.emit(
@@ -263,6 +288,14 @@ class RobotWorker(QThread):
         except Exception as e:
             self.log_signal.emit(f"回零失败: {str(e)}", "ERROR")
             self.finished_signal.emit(False, str(e))
+        finally:
+            # Restore the Robot object's original configuration after this
+            # operation; the exclusion is scoped to Go Home only.
+            left_arm.motor_ids = original_left_motor_ids
+            self.log_signal.emit(
+                "Go Home完成：已恢复左臂原始电机列表（本次操作未包含8号电机）。",
+                "INFO"
+            )
 
     def _set_zero(self):
         """设置零点"""
