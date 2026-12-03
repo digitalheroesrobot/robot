@@ -28,7 +28,7 @@ PATH_NAMESPACE = "actual_tcp_path_left"
 PATH_TOPIC = "/actual_tcp_path"
 SAMPLE_DISTANCE_METERS = 0.0005
 MAX_PATH_POINTS = 20000
-SAMPLE_PERIOD_SECONDS = 0.05
+SAMPLE_PERIOD_SECONDS = 0.025  # 40 Hz, matching the robot control cycle
 PUBLISH_PERIOD_SECONDS = 0.2
 SPEED_TOPIC = "/actual_tcp_speed"
 TWIST_TOPIC = "/actual_tcp_twist"
@@ -81,8 +81,9 @@ class ActualTcpPathVisualizer(Node):
             10,
         )
 
-        # The joint-state callback only stores a timestamp. TF lookup and RViz
-        # publishing run on this observer's own, rate-limited timer.
+        # The joint-state callback only stores a timestamp. TCP speed/path sampling
+        # runs on this observer's own 40 Hz timer; RViz path publishing remains
+        # independently rate-limited to 5 Hz.
         self.timer = self.create_timer(
             SAMPLE_PERIOD_SECONDS, self._process_latest_state
         )
