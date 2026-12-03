@@ -183,6 +183,7 @@ class DevicePage(QWidget):
         self._home_in_progress = False
         self._last_motor_check_error = None
         self._motor_calibration_guard = None
+        self.startup_calibration_callback = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -322,6 +323,10 @@ class DevicePage(QWidget):
         self.motor_guard_timer.timeout.connect(self._refresh_motor_zero_button)
         self.motor_guard_timer.start()
         self.refresh_status()
+
+    def set_startup_calibration_callback(self, callback):
+        """Notify the main window when automatic startup homing has finished."""
+        self.startup_calibration_callback = callback
 
     def set_motor_calibration_guard(self, guard_callback):
         """Provide the Painting Work page's live motion/simulation interlock."""
@@ -841,40 +846,24 @@ class DevicePage(QWidget):
             ):
                 return
 
+            # Startup homing is automatic; do not interrupt launch with a prompt.
             self._startup_home_prompted = True
-            answer = QMessageBox.question(
-                self,
-                "MOTOR COMMUNICATION CONFIRMED",
-                "Both arms' configured motors are responding.\n\n"
-                "Return both arms to the factory zero position now?\n\n"
-                "The arms will move. Keep people and objects clear. "
-                "After homing, motor holding torque will be released and an arm "
-                "may drop under gravity. Securely support the arms before proceeding.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer == QMessageBox.StandardButton.Yes:
-                self._start_motor_home()
-            else:
-                self.write_terminal(
-                    "Factory homing was declined. No motor motion was commanded."
-                )
+            self._start_motor_home()
             return
 
         self._home_in_progress = False
         self._refresh_motor_zero_button()
         if worker.success:
-            # Keep successful startup output concise; detailed per-motor
-            # acknowledgements are unnecessary once homing has completed.
             self.write_terminal(
                 "Factory homing completed successfully "
                 "(14 arm joints; both ID 8 grippers excluded)."
             )
         else:
             self.write_terminal("FACTORY HOMING FAILED: " + worker.message)
-            QMessageBox.critical(
-                self, "FACTORY HOMING FAILED", worker.message
-            )
+            self._show_connection_error("FACTORY HOMING FAILED: " + worker.message)
+
+        if self.startup_calibration_callback is not None:
+            self.startup_calibration_callback(bool(worker.success), worker.message)
 
     def _show_connection_error(self, message):
         if message != self.last_connection_error:
