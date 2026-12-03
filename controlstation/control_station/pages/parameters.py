@@ -42,27 +42,23 @@ class ParametersPage(QWidget):
     WORKSPACE = Path.home() / "openarmx_ws"
     PARAM_DIR = Path.home() / ".config" / "openarmx_control_station" / "kp_kd"
 
+    # Defaults must match v10_simple_hardware.cpp, arm joints J1-J7 only.
     DEFAULTS = {
         "left": {
-            "kp": [1000.0, 1000.0, 400.0, 400.0, 100.0, 100.0, 100.0],
-            "kd": [30.0, 30.0, 15.0, 15.0, 2.5, 2.5, 2.5],
-        },
-        "right": {
-            "kp": [1000.0, 1000.0, 400.0, 400.0, 100.0, 100.0, 100.0],
-            "kd": [30.0, 30.0, 15.0, 15.0, 2.5, 2.5, 2.5],
+            "kp": [1000.0, 1000.0, 1000.0, 1000.0, 200.0, 200.0, 100.0],
+            "kd": [30.0, 30.0, 30.0, 30.0, 5.0, 5.0, 5.0],
         },
     }
 
     NODE_NAMES = {
         "left": "/openarmx_left_hardware_params",
-        "right": "/openarmx_right_hardware_params",
     }
 
     def __init__(self, robot_control_page=None, device_page=None):
         super().__init__()
         self.robot_control_page = robot_control_page
         self.device_page = device_page
-        self.widgets = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
+        self.widgets = {"left": {"kp": [], "kd": []}}
         self.build_process = None
         self.build_pid_file = None
         self.build_exit_file = None
@@ -115,7 +111,7 @@ class ParametersPage(QWidget):
         outer.addWidget(note)
 
         mode_note = QLabel(
-            "DEFAULTS FROM v10_simple_hardware.cpp  |  LEFT + RIGHT ARM  |  REAL ROBOT ONLY"
+            "DEFAULTS FROM v10_simple_hardware.cpp  |  LEFT ARM J1–J7 ONLY  |  REAL ROBOT"
         )
         mode_note.setStyleSheet(f"color: {COLORS['yellow']}; font-weight: bold;")
         outer.addWidget(mode_note)
@@ -303,8 +299,8 @@ class ParametersPage(QWidget):
 
         tables = QHBoxLayout()
         tables.setSpacing(14)
-        for arm, title in (("left", "LEFT ARM"), ("right", "RIGHT ARM")):
-            panel = HUDPanel(f"{title}  /  KP · KD")
+        for arm, title in (("left", "LEFT ARM"),):
+            panel = HUDPanel(f"{title} J1–J7  /  KP · KD")
             header = QGridLayout()
             header.setHorizontalSpacing(12)
             header.setVerticalSpacing(9)
@@ -429,25 +425,23 @@ class ParametersPage(QWidget):
         print(f"[PARAMETERS] {message}", flush=True)
 
     def _values(self):
-        result = {}
-        for arm in ("left", "right"):
-            result[arm] = {
-                "kp": [w.value() for w in self.widgets[arm]["kp"]],
-                "kd": [w.value() for w in self.widgets[arm]["kd"]],
+        return {
+            "left": {
+                "kp": [w.value() for w in self.widgets["left"]["kp"]],
+                "kd": [w.value() for w in self.widgets["left"]["kd"]],
             }
-        return result
+        }
 
     def _set_values(self, values):
-        for arm in ("left", "right"):
-            for kind in ("kp", "kd"):
-                items = values[arm][kind]
-                if len(items) != 7:
-                    raise ValueError(f"{arm} {kind.upper()} must contain exactly 7 values.")
-                for widget, value in zip(self.widgets[arm][kind], items):
-                    number = float(value)
-                    if not (number > 0.0 and number < float("inf")):
-                        raise ValueError(f"Invalid {arm} {kind.upper()} value: {value}")
-                    widget.setValue(number)
+        for kind in ("kp", "kd"):
+            items = values["left"][kind]
+            if len(items) != 7:
+                raise ValueError(f"LEFT {kind.upper()} must contain exactly 7 values.")
+            for widget, value in zip(self.widgets["left"][kind], items):
+                number = float(value)
+                if not (number > 0.0 and number < float("inf")):
+                    raise ValueError(f"Invalid LEFT {kind.upper()} value: {value}")
+                widget.setValue(number)
 
     def _backup_path(self, timestamp):
         return self.PARAM_DIR / f"kp_kd_{timestamp}.json"
@@ -537,51 +531,48 @@ class ParametersPage(QWidget):
         output = self._run_ros(["ros2", "node", "list"], timeout=15)
         nodes = sorted({line.strip() for line in output.splitlines() if line.strip()})
         discovered = {}
-        for arm in ("left", "right"):
-            candidates = [
-                node for node in nodes
-                if "hardware_params" in node.lower()
-                and "openarmx" in node.lower()
-                and arm in node.lower()
-            ]
-            if len(candidates) == 1:
-                discovered[arm] = candidates[0]
-            elif len(candidates) > 1:
-                raise RuntimeError(
-                    f"{arm.upper()} hardware parameter node is ambiguous: "
-                    + ", ".join(candidates)
-                )
-            else:
-                raise RuntimeError(
-                    f"{arm.upper()} hardware parameter node not found. "
-                    f"ROS nodes currently visible: {', '.join(nodes) if nodes else '(none)'}"
-                )
+        arm = "left"
+        candidates = [
+            node for node in nodes
+            if "hardware_params" in node.lower()
+            and "openarmx" in node.lower()
+            and "left" in node.lower()
+        ]
+        if len(candidates) == 1:
+            discovered[arm] = candidates[0]
+        elif len(candidates) > 1:
+            raise RuntimeError(
+                "LEFT hardware parameter node is ambiguous: " + ", ".join(candidates)
+            )
+        else:
+            raise RuntimeError(
+                "LEFT hardware parameter node not found. "
+                f"ROS nodes currently visible: {', '.join(nodes) if nodes else '(none)'}"
+            )
         return discovered
 
     def load_runtime(self):
         try:
             # Discover fully-qualified names first so ROS namespaces are supported.
             runtime_nodes = self._discover_runtime_nodes()
-            loaded = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
-            for arm in ("left", "right"):
-                node_name = runtime_nodes[arm]
-                for kind in ("kp", "kd"):
-                    for joint in range(1, 8):
-                        name = f"{kind}_joint{joint}"
-                        output = self._run_ros([
-                            "ros2", "param", "get", node_name, name
-                        ], timeout=10)
-                        value_text = output.rsplit(":", 1)[-1].strip()
-                        loaded[arm][kind].append(float(value_text))
+            loaded = {"left": {"kp": [], "kd": []}}
+            node_name = runtime_nodes["left"]
+            for kind in ("kp", "kd"):
+                for joint in range(1, 8):
+                    name = f"{kind}_joint{joint}"
+                    output = self._run_ros([
+                        "ros2", "param", "get", node_name, name
+                    ], timeout=10)
+                    value_text = output.rsplit(":", 1)[-1].strip()
+                    loaded["left"][kind].append(float(value_text))
             self._set_values(loaded)
             self.status.setText(
-                "STATUS: RUNTIME KP/KD VERIFIED FROM ROS — "
-                f"LEFT: {runtime_nodes['left']} | RIGHT: {runtime_nodes['right']}"
+                "STATUS: LEFT ARM J1–J7 RUNTIME KP/KD READ FROM ROS — "
+                f"{node_name}"
             )
             self._log(
-                "Runtime KP/KD readback successful (14 joints per arm table, "
-                "28 values total). Nodes: "
-                f"LEFT={runtime_nodes['left']}, RIGHT={runtime_nodes['right']}"
+                "Left arm runtime KP/KD readback successful: 14 values "
+                "(KP J1-J7 and KD J1-J7). Node: " + node_name
             )
         except Exception as exc:
             self.status.setText("STATUS: RUNTIME KP/KD READ FAILED — SEE DIAGNOSTIC")
@@ -595,33 +586,32 @@ class ParametersPage(QWidget):
     def apply_runtime(self):
         values = self._values()
         try:
-            for arm in ("left", "right"):
-                for kind in ("kp", "kd"):
-                    for joint, value in enumerate(values[arm][kind], start=1):
-                        self._run_ros([
-                            "ros2", "param", "set", self.NODE_NAMES[arm],
-                            f"{kind}_joint{joint}", f"{value:.6f}"
-                        ])
-            # Verify parameter-store readback after all updates.
-            for arm in ("left", "right"):
-                for kind in ("kp", "kd"):
-                    for joint, expected in enumerate(values[arm][kind], start=1):
-                        actual = float(self._run_ros([
-                            "ros2", "param", "get", self.NODE_NAMES[arm],
-                            f"{kind}_joint{joint}"
-                        ]).split(":")[-1].strip())
-                        if abs(actual - expected) > 1e-5:
-                            raise RuntimeError(
-                                f"Readback mismatch: {arm} {kind.upper()} J{joint}: "
-                                f"expected {expected}, got {actual}"
-                            )
+            arm = "left"
+            for kind in ("kp", "kd"):
+                for joint, value in enumerate(values[arm][kind], start=1):
+                    self._run_ros([
+                        "ros2", "param", "set", self.NODE_NAMES[arm],
+                        f"{kind}_joint{joint}", f"{value:.6f}"
+                    ])
+            # Verify only the seven left-arm joints after applying.
+            for kind in ("kp", "kd"):
+                for joint, expected in enumerate(values[arm][kind], start=1):
+                    actual = float(self._run_ros([
+                        "ros2", "param", "get", self.NODE_NAMES[arm],
+                        f"{kind}_joint{joint}"
+                    ]).split(":")[-1].strip())
+                    if abs(actual - expected) > 1e-5:
+                        raise RuntimeError(
+                            f"Readback mismatch: LEFT {kind.upper()} J{joint}: "
+                            f"expected {expected}, got {actual}"
+                        )
             self.status.setText(
-                "STATUS: APPLIED + VERIFIED — 28 ROS PARAMETERS READ BACK (MIT MODE REQUIRED)"
+                "STATUS: LEFT ARM APPLIED + VERIFIED — 14 ROS PARAMETERS READ BACK (MIT MODE REQUIRED)"
             )
-            self._log("All 28 runtime KP/KD parameters were set and read back successfully.")
+            self._log("Left arm KP/KD: all 14 runtime ROS parameters were set and read back successfully.")
             QMessageBox.information(
                 self, "KP/KD UPDATED",
-                "All 28 KP/KD ROS parameters were applied and verified by ROS parameter readback.\n\n"
+                "All 14 left-arm KP/KD ROS parameters were applied and verified by ROS parameter readback.\n\n"
                 "This confirms the ROS parameter values and callback update path; it is not a "
                 "separate readback from the motor firmware. Confirm the hardware is operating in MIT mode."
             )
