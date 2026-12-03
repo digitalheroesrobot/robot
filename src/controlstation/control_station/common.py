@@ -371,7 +371,7 @@ QMainWindow, QWidget {{
     background-color: {COLORS['bg']};
     color: {COLORS['text']};
     font-family: "DejaVu Sans";
-    font-size: 10px;
+    font-size: 12px;
 }}
 
 QFrame#Panel {{
@@ -394,13 +394,13 @@ QLabel#Brand {{
 
 QLabel#BrandSub {{
     color: {COLORS['text']};
-    font-size: 11px;
+    font-size: 12px;
     font-weight: bold;
 }}
 
 QLabel#Section {{
     color: {COLORS['cyan']};
-    font-size: 11px;
+    font-size: 12px;
     font-weight: bold;
 }}
 
@@ -420,6 +420,7 @@ QPushButton {{
     border: 1px solid {COLORS['border']};
     border-radius: 4px;
     padding: 9px;
+    font-size: 10px;
     font-weight: bold;
 }}
 
@@ -461,7 +462,7 @@ QPlainTextEdit {{
     border-radius: 4px;
     padding: 7px;
     font-family: "DejaVu Sans Mono";
-    font-size: 9px;
+    font-size: 10px;
 }}
 """
 
