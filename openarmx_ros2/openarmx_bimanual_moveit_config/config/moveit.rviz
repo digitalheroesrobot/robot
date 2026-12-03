@@ -429,7 +429,6 @@ Visualization Manager:
       Name: Actual TCP Path
       Namespaces:
         actual_tcp_path_left: true
-        actual_tcp_path_right: true
       Topic:
         Depth: 5
         Durability Policy: Transient Local
