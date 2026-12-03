@@ -84,6 +84,9 @@ class PaintingWorkPage(QFrame):
         self._stopping = set()
         self._closing = False
         self._mode_prompt_open = False
+        self._startup_calibration_resolved = False
+        self._startup_calibration_success = False
+        self._startup_calibration_message = ""
         self._painting_cycle_completed = False
         self._joint_telemetry_lock = threading.Lock()
         self._joint_telemetry_stop_event = threading.Event()
@@ -919,8 +922,36 @@ class PaintingWorkPage(QFrame):
         self._update_csv_summary()
         self._refresh_controls()
 
+    def on_startup_calibration_finished(self, success, message=""):
+        """Show the startup result, then continue to the existing robot-mode choice."""
+        if self._closing or self._startup_calibration_resolved:
+            return
+        self._startup_calibration_resolved = True
+        self._startup_calibration_success = bool(success)
+        self._startup_calibration_message = str(message or "")
+
+        if success:
+            QMessageBox.information(
+                self,
+                "MOTOR ZERO CALIBRATION COMPLETED",
+                "CAN communication is verified and both arms have returned "
+                "to the factory zero position.\n\n"
+                "Press OK to select SIMULATION or REAL ROBOT.",
+            )
+            self.on_page_activated()
+        else:
+            QMessageBox.critical(
+                self,
+                "STARTUP CALIBRATION FAILED",
+                "Automatic motor zero calibration did not complete. "
+                "Robot mode selection is blocked until the issue is corrected.\n\n"
+                + self._startup_calibration_message,
+            )
+
     def on_page_activated(self):
-        """Ask for the operating mode when the Painting Work page is entered."""
+        """Ask for the operating mode after startup motor calibration succeeds."""
+        if not self._startup_calibration_resolved or not self._startup_calibration_success:
+            return
         if (
             self._environment_mode is not None
             or self._process_active("environment_process")
