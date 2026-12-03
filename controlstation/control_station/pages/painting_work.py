@@ -172,6 +172,23 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
+        paint_info_panel = HUDPanel("PAINT CONTROL")
+        self.painting_status = QLabel("PAINTING READY")
+        self.painting_status.setObjectName("Dim")
+        self.painting_status.setWordWrap(True)
+        paint_info_panel.add_widget(self.painting_status)
+
+        summary_separator = QFrame()
+        summary_separator.setFrameShape(QFrame.Shape.HLine)
+        summary_separator.setStyleSheet("color: #20303D;")
+        paint_info_panel.add_widget(summary_separator)
+
+        self.csv_summary = QLabel("TRAJECTORY INFORMATION")
+        self.csv_summary.setWordWrap(True)
+        self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        paint_info_panel.add_widget(self.csv_summary)
+        panel.add_widget(paint_info_panel)
+
         mode_separator = QFrame()
         mode_separator.setFrameShape(QFrame.Shape.HLine)
         mode_separator.setStyleSheet("color: #20303D;")
@@ -303,22 +320,7 @@ class PaintingWorkPage(QFrame):
         root.addLayout(center, 1)
 
     def _build_right_sidebar(self, root):
-        panel = HUDPanel("PAINT CONTROL")
-
-        self.painting_status = QLabel("PAINTING READY")
-        self.painting_status.setObjectName("Dim")
-        self.painting_status.setWordWrap(True)
-        panel.add_widget(self.painting_status)
-
-        summary_separator = QFrame()
-        summary_separator.setFrameShape(QFrame.Shape.HLine)
-        summary_separator.setStyleSheet("color: #20303D;")
-        panel.add_widget(summary_separator)
-
-        self.csv_summary = QLabel("TRAJECTORY INFORMATION")
-        self.csv_summary.setWordWrap(True)
-        self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        panel.add_widget(self.csv_summary)
+        panel = HUDPanel("JOINT MONITOR")
 
         # Compact elapsed-time display: icon + full HH:MM:SS value.
         painting_time_frame = QFrame()
