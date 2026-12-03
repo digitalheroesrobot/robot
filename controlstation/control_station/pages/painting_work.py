@@ -96,6 +96,8 @@ class PaintingWorkPage(QFrame):
             "efforts": {},
             "effort_limits": {},
             "last_update": None,
+            "tcp_speed_mm_s": None,
+            "tcp_speed_update": None,
             "status": "STARTING",
         }
         self.joint_torque_labels = {}
@@ -188,6 +190,21 @@ class PaintingWorkPage(QFrame):
         self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         paint_info_panel.add_widget(self.csv_summary)
         panel.add_widget(paint_info_panel)
+
+        speed_panel = HUDPanel("LEFT TCP SPEED")
+        speed_panel.add_widget(QLabel("LIVE LINEAR SPEED"))
+        self.tcp_speed_label = QLabel("--.- mm/s")
+        self.tcp_speed_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tcp_speed_label.setStyleSheet(
+            "color:#42C7F5; font-size:25px; font-weight:700; "
+            "font-family:monospace; padding:8px 2px;"
+        )
+        speed_panel.add_widget(self.tcp_speed_label)
+        self.tcp_speed_status = QLabel("WAITING FOR TCP TELEMETRY")
+        self.tcp_speed_status.setObjectName("Dim")
+        self.tcp_speed_status.setWordWrap(True)
+        speed_panel.add_widget(self.tcp_speed_status)
+        panel.add_widget(speed_panel)
 
         mode_separator = QFrame()
         mode_separator.setFrameShape(QFrame.Shape.HLine)
@@ -453,7 +470,7 @@ class PaintingWorkPage(QFrame):
             import xml.etree.ElementTree as ET
             import rclpy
             from sensor_msgs.msg import JointState
-            from std_msgs.msg import String
+            from std_msgs.msg import Float32, String
             from rcl_interfaces.srv import GetParameters
             from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
@@ -499,6 +516,17 @@ class PaintingWorkPage(QFrame):
             )
             node.create_subscription(
                 JointState, "/joint_states", joint_state_callback, joint_qos
+            )
+
+            def tcp_speed_callback(message):
+                value = float(message.data)
+                if math.isfinite(value) and value >= 0.0:
+                    with self._joint_telemetry_lock:
+                        self._joint_telemetry_data["tcp_speed_mm_s"] = value
+                        self._joint_telemetry_data["tcp_speed_update"] = time.monotonic()
+
+            node.create_subscription(
+                Float32, "/actual_tcp_speed", tcp_speed_callback, 1
             )
             monitor_status_qos = QoSProfile(
                 history=HistoryPolicy.KEEP_LAST,
@@ -595,7 +623,18 @@ class PaintingWorkPage(QFrame):
                 "effort_limits": dict(self._joint_telemetry_data["effort_limits"]),
                 "last_update": self._joint_telemetry_data["last_update"],
                 "status": self._joint_telemetry_data["status"],
+                "tcp_speed_mm_s": self._joint_telemetry_data["tcp_speed_mm_s"],
+                "tcp_speed_update": self._joint_telemetry_data["tcp_speed_update"],
             }
+
+        speed_update = snapshot["tcp_speed_update"]
+        if speed_update is not None and time.monotonic() - speed_update < 1.0:
+            speed_value = snapshot["tcp_speed_mm_s"]
+            self.tcp_speed_label.setText(f"{speed_value:.1f} mm/s")
+            self.tcp_speed_status.setText("LIVE  /  READ-ONLY TELEMETRY")
+        else:
+            self.tcp_speed_label.setText("--.- mm/s")
+            self.tcp_speed_status.setText("TCP SPEED: WAITING / STALE")
 
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
