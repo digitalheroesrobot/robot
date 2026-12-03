@@ -74,11 +74,15 @@ class MainWindow(QMainWindow):
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
         )
-        self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
-        self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
-        self.tabs.addTab(self.parameters_page, "03  PARAMETERS")
-        self.tabs.addTab(self.painting_page, "04  PAINTING WORK")
+        self.tabs.addTab(self.painting_page, "01  PAINTING WORK")
+        self.tabs.addTab(self.device_page, "02  DEVICE CONNECTION")
+        self.tabs.addTab(self.robot_control_page, "03  ROBOT CONTROL")
+        self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.device_page.set_startup_calibration_callback(
+            self.painting_page.on_startup_calibration_finished
+        )
+        self.tabs.setCurrentWidget(self.painting_page)
 
         main.addWidget(self.tabs, 1)
 
@@ -135,10 +139,10 @@ class MainWindow(QMainWindow):
         language = self.language_combo.itemData(index)
         set_language(language)
         self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
-        self.tabs.setTabText(0, "01  DEVICE CONNECTION")
-        self.tabs.setTabText(1, "02  ROBOT CONTROL")
-        self.tabs.setTabText(2, "03  PARAMETERS")
-        self.tabs.setTabText(3, "04  PAINTING WORK")
+        self.tabs.setTabText(0, "01  PAINTING WORK")
+        self.tabs.setTabText(1, "02  DEVICE CONNECTION")
+        self.tabs.setTabText(2, "03  ROBOT CONTROL")
+        self.tabs.setTabText(3, "04  PARAMETERS")
         if hasattr(self, "painting_page"):
             self.painting_page.retranslate()
 
