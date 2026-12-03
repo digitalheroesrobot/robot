@@ -104,6 +104,8 @@ class ActualTcpPathVisualizer(Node):
         self.path.clear()
         self.path_dirty = False
         self.pending_stamp = None
+        self.previous_speed_point = None
+        self.previous_speed_time = None
         self.last_processed_sequence = self.pending_sequence
         self._clear_previous_markers()
         self.get_logger().info(
