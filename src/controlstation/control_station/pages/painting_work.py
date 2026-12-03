@@ -16,8 +16,10 @@ from ..common import (
     QLabel,
     QMessageBox,
     QProcess,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    threading,
     Qt,
     QTimer,
     QTabWidget,
@@ -31,6 +33,7 @@ from ..common import (
     time,
 )
 from ..i18n import translate
+from PySide6.QtCore import QSettings
 
 
 class PaintingWorkPage(QFrame):
@@ -72,6 +75,22 @@ class PaintingWorkPage(QFrame):
         self._closing = False
         self._mode_prompt_open = False
         self._painting_cycle_completed = False
+        self._joint_telemetry_lock = threading.Lock()
+        self._joint_telemetry_stop_event = threading.Event()
+        self._joint_telemetry_thread = None
+        self._joint_telemetry_data = {
+            "positions": {},
+            "efforts": {},
+            "limits": {},
+            "effort_limits": {},
+            "last_update": None,
+            "status": "STARTING",
+        }
+        self.joint_position_labels = {}
+        self.joint_limit_labels = {}
+        self.joint_limit_bars = {}
+        self.joint_torque_labels = {}
+        self.joint_torque_bars = {}
 
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -80,6 +99,14 @@ class PaintingWorkPage(QFrame):
         self._build_left_sidebar(root)
         self._build_center_workspace(root)
         self._build_right_sidebar(root)
+
+        self._joint_telemetry_timer = QTimer(self)
+        self._joint_telemetry_timer.setInterval(150)
+        self._joint_telemetry_timer.timeout.connect(
+            self._update_joint_telemetry_ui
+        )
+        self._joint_telemetry_timer.start()
+        self._start_joint_telemetry()
 
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
@@ -147,8 +174,8 @@ class PaintingWorkPage(QFrame):
         self.stop_paint_button.clicked.connect(self.stop_painting)
         panel.add_widget(self.stop_paint_button)
 
-        self.home_button = QPushButton("RETURN TO HOME")
-        self.home_button.setMinimumHeight(58)
+        self.home_button = QPushButton("RETURN TO HOME\n返回原点")
+        self.home_button.setMinimumHeight(64)
         self.home_button.setStyleSheet(
             f"color: {COLORS['cyan']}; background: #0B1820; "
             f"border: 1px solid {COLORS['cyan']}; font-size: 15px; font-weight: bold;"
@@ -248,8 +275,277 @@ class PaintingWorkPage(QFrame):
         self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         panel.add_widget(self.csv_summary)
 
+        telemetry_separator = QFrame()
+        telemetry_separator.setFrameShape(QFrame.Shape.HLine)
+        telemetry_separator.setStyleSheet("color: #20303D;")
+        panel.add_widget(telemetry_separator)
+
+        self.telemetry_status = QLabel("JOINT FEEDBACK: WAITING FOR ROS 2")
+        self.telemetry_status.setObjectName("Dim")
+        self.telemetry_status.setWordWrap(True)
+        panel.add_widget(self.telemetry_status)
+
+        for arm in ("left", "right"):
+            arm_panel = HUDPanel(f"{arm.upper()} ARM  /  LIVE JOINTS")
+            for joint_index in range(1, 8):
+                joint_name = f"openarmx_{arm}_joint{joint_index}"
+                joint_frame = QFrame()
+                joint_frame.setStyleSheet(
+                    "QFrame { background:#0B1118; border:1px solid #20303D; "
+                    "border-radius:4px; }"
+                )
+                joint_layout = QVBoxLayout(joint_frame)
+                joint_layout.setContentsMargins(6, 4, 6, 4)
+                joint_layout.setSpacing(2)
+
+                heading = QHBoxLayout()
+                name_label = QLabel(f"J{joint_index}")
+                name_label.setStyleSheet(
+                    f"color:{COLORS['cyan']}; font-weight:bold; border:none;"
+                )
+                position_label = QLabel("-- rad")
+                position_label.setAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
+                position_label.setStyleSheet("border:none;")
+                heading.addWidget(name_label)
+                heading.addStretch(1)
+                heading.addWidget(position_label)
+                joint_layout.addLayout(heading)
+
+                limit_row = QHBoxLayout()
+                limit_label = QLabel("LIMIT --")
+                limit_label.setMinimumWidth(62)
+                limit_label.setStyleSheet("border:none;")
+                limit_bar = QProgressBar()
+                limit_bar.setRange(0, 100)
+                limit_bar.setValue(0)
+                limit_bar.setTextVisible(False)
+                limit_bar.setFixedHeight(9)
+                limit_bar.setStyleSheet(
+                    "QProgressBar { background:#17212B; border:0; border-radius:4px; }"
+                    "QProgressBar::chunk { background:#42C7F5; border-radius:4px; }"
+                )
+                limit_row.addWidget(limit_label)
+                limit_row.addWidget(limit_bar, 1)
+                joint_layout.addLayout(limit_row)
+
+                torque_row = QHBoxLayout()
+                torque_label = QLabel("TORQUE --")
+                torque_label.setMinimumWidth(112)
+                torque_label.setStyleSheet("border:none;")
+                torque_bar = QProgressBar()
+                torque_bar.setRange(0, 100)
+                torque_bar.setValue(0)
+                torque_bar.setTextVisible(False)
+                torque_bar.setFixedHeight(9)
+                torque_bar.setStyleSheet(
+                    "QProgressBar { background:#17212B; border:0; border-radius:4px; }"
+                    "QProgressBar::chunk { background:#F0A34A; border-radius:4px; }"
+                )
+                torque_row.addWidget(torque_label)
+                torque_row.addWidget(torque_bar, 1)
+                joint_layout.addLayout(torque_row)
+
+                arm_panel.add_widget(joint_frame)
+                self.joint_position_labels[joint_name] = position_label
+                self.joint_limit_labels[joint_name] = limit_label
+                self.joint_limit_bars[joint_name] = limit_bar
+                self.joint_torque_labels[joint_name] = torque_label
+                self.joint_torque_bars[joint_name] = torque_bar
+
+            panel.add_widget(arm_panel)
+
         panel.layout.addStretch(1)
         root.addWidget(self._sidebar_scroll_area(panel))
+
+    def _start_joint_telemetry(self):
+        if self._joint_telemetry_thread is not None:
+            return
+        self._joint_telemetry_stop_event.clear()
+        self._joint_telemetry_thread = threading.Thread(
+            target=self._joint_telemetry_loop,
+            name="control-station-joint-telemetry",
+            daemon=True,
+        )
+        self._joint_telemetry_thread.start()
+
+    def _joint_telemetry_loop(self):
+        """Read both arms from /joint_states and limits from robot_description."""
+        node = None
+        owns_ros_context = False
+        try:
+            import xml.etree.ElementTree as ET
+            import rclpy
+            from sensor_msgs.msg import JointState
+            from rcl_interfaces.srv import GetParameters
+
+            if not rclpy.ok():
+                rclpy.init(args=None)
+                owns_ros_context = True
+
+            node = rclpy.create_node("control_station_joint_telemetry")
+            joint_names = {
+                f"openarmx_{arm}_joint{index}"
+                for arm in ("left", "right")
+                for index in range(1, 8)
+            }
+
+            def joint_state_callback(message):
+                positions = {}
+                efforts = {}
+                for index, name in enumerate(message.name):
+                    if name not in joint_names:
+                        continue
+                    if index < len(message.position):
+                        positions[name] = float(message.position[index])
+                    if index < len(message.effort):
+                        efforts[name] = float(message.effort[index])
+                if positions or efforts:
+                    with self._joint_telemetry_lock:
+                        self._joint_telemetry_data["positions"].update(positions)
+                        self._joint_telemetry_data["efforts"].update(efforts)
+                        self._joint_telemetry_data["last_update"] = time.monotonic()
+                        self._joint_telemetry_data["status"] = "LIVE"
+
+            node.create_subscription(JointState, "/joint_states", joint_state_callback, 10)
+            parameter_client = node.create_client(
+                GetParameters, "/robot_state_publisher/get_parameters"
+            )
+            limits_loaded = False
+            next_limit_attempt = 0.0
+            with self._joint_telemetry_lock:
+                self._joint_telemetry_data["status"] = "WAITING FOR JOINT STATES"
+
+            while not self._joint_telemetry_stop_event.is_set() and rclpy.ok():
+                rclpy.spin_once(node, timeout_sec=0.10)
+                if limits_loaded or time.monotonic() < next_limit_attempt:
+                    continue
+                next_limit_attempt = time.monotonic() + 5.0
+                if not parameter_client.wait_for_service(timeout_sec=0.2):
+                    with self._joint_telemetry_lock:
+                        self._joint_telemetry_data["status"] = "WAITING FOR ROBOT DESCRIPTION"
+                    continue
+
+                request = GetParameters.Request()
+                request.names = ["robot_description"]
+                future = parameter_client.call_async(request)
+                rclpy.spin_until_future_complete(node, future, timeout_sec=1.5)
+                if not future.done() or not future.result() or not future.result().values:
+                    continue
+
+                description = future.result().values[0].string_value
+                try:
+                    root = ET.fromstring(description)
+                    limits = {}
+                    effort_limits = {}
+                    for joint in root.findall("joint"):
+                        name = joint.get("name")
+                        if name not in joint_names:
+                            continue
+                        limit = joint.find("limit")
+                        if limit is None:
+                            limits[name] = ("N/A", "N/A")
+                            effort_limits[name] = 10.0
+                            continue
+                        lower, upper = limit.get("lower"), limit.get("upper")
+                        limits[name] = (
+                            (float(lower), float(upper))
+                            if lower is not None and upper is not None
+                            else ("CONT", "CONT")
+                        )
+                        effort = limit.get("effort")
+                        effort_limits[name] = float(effort) if effort else 10.0
+                    if limits:
+                        with self._joint_telemetry_lock:
+                            self._joint_telemetry_data["limits"] = limits
+                            self._joint_telemetry_data["effort_limits"] = effort_limits
+                            self._joint_telemetry_data["status"] = "LIMITS LOADED"
+                        limits_loaded = True
+                except (ET.ParseError, TypeError, ValueError):
+                    with self._joint_telemetry_lock:
+                        self._joint_telemetry_data["status"] = "URDF LIMIT PARSE ERROR"
+
+        except Exception as exc:
+            with self._joint_telemetry_lock:
+                self._joint_telemetry_data["status"] = f"ROS TELEMETRY ERROR: {exc}"
+        finally:
+            if node is not None:
+                try:
+                    node.destroy_node()
+                except Exception:
+                    pass
+            if owns_ros_context:
+                try:
+                    import rclpy
+                    if rclpy.ok():
+                        rclpy.shutdown()
+                except Exception:
+                    pass
+
+    def _update_joint_telemetry_ui(self):
+        with self._joint_telemetry_lock:
+            snapshot = {
+                "positions": dict(self._joint_telemetry_data["positions"]),
+                "efforts": dict(self._joint_telemetry_data["efforts"]),
+                "limits": dict(self._joint_telemetry_data["limits"]),
+                "effort_limits": dict(self._joint_telemetry_data["effort_limits"]),
+                "last_update": self._joint_telemetry_data["last_update"],
+                "status": self._joint_telemetry_data["status"],
+            }
+
+        last_update = snapshot["last_update"]
+        if last_update is not None and time.monotonic() - last_update < 1.5:
+            self.telemetry_status.setText("JOINT FEEDBACK: LIVE")
+        else:
+            self.telemetry_status.setText("JOINT FEEDBACK: " + snapshot["status"])
+
+        for name, position_label in self.joint_position_labels.items():
+            position = snapshot["positions"].get(name)
+            position_label.setText(
+                "-- rad" if position is None
+                else f"{position:+.3f} rad  ({math.degrees(position):+.1f}°)"
+            )
+
+            limits = snapshot["limits"].get(name)
+            if (
+                position is not None and limits is not None
+                and isinstance(limits[0], (int, float))
+                and isinstance(limits[1], (int, float))
+                and limits[1] > limits[0]
+            ):
+                lower, upper = limits
+                midpoint = (lower + upper) / 2.0
+                half_range = (upper - lower) / 2.0
+                usage = min(100.0, max(
+                    0.0, abs(position - midpoint) / half_range * 100.0
+                ))
+                self.joint_limit_labels[name].setText(f"LIMIT {usage:.0f}%")
+                self.joint_limit_bars[name].setValue(round(usage))
+                self.joint_limit_bars[name].setToolTip(
+                    f"URDF range: {lower:+.3f} to {upper:+.3f} rad"
+                )
+            elif limits and limits[0] == "CONT":
+                self.joint_limit_labels[name].setText("LIMIT CONT.")
+                self.joint_limit_bars[name].setValue(0)
+            elif limits:
+                self.joint_limit_labels[name].setText("LIMIT N/A")
+                self.joint_limit_bars[name].setValue(0)
+            else:
+                self.joint_limit_labels[name].setText("LIMIT --")
+                self.joint_limit_bars[name].setValue(0)
+
+            effort = snapshot["efforts"].get(name)
+            effort_limit = snapshot["effort_limits"].get(name, 10.0)
+            if effort is None:
+                self.joint_torque_labels[name].setText("TORQUE --")
+                self.joint_torque_bars[name].setValue(0)
+            else:
+                load = min(100.0, abs(effort) / max(float(effort_limit), 1e-6) * 100.0)
+                self.joint_torque_labels[name].setText(
+                    f"{effort:+.2f} Nm  {load:.0f}%"
+                )
+                self.joint_torque_bars[name].setValue(round(load))
 
     def copy_terminal_output(self):
         QApplication.clipboard().setText(self.terminal.toPlainText())
@@ -476,12 +772,32 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        pose_defaults = {
+            "x": 0.12, "y": 0.725, "z": 0.44,
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+        }
+        pose_values = {
+            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+            for key, default in pose_defaults.items()
+        }
+        pose_arguments = (
+            "--product-position "
+            + " ".join(shlex.quote(f"{pose_values[key]:.6f}") for key in ("x", "y", "z"))
+            + " --product-rpy "
+            + " ".join(
+                shlex.quote(f"{pose_values[key]:.6f}")
+                for key in ("roll", "pitch", "yaw")
+            )
+        )
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
-            f"{shlex.quote(str(csv_path))}"
+            f"{shlex.quote(str(csv_path))} {pose_arguments}"
         )
         self._log(f"Starting RViz trajectory/product visualization: {csv_path}")
         self._launch_managed_process(
@@ -1056,7 +1372,8 @@ class PaintingWorkPage(QFrame):
             paint_active and not paint_stopping
         )
         self.home_button.setText(
-            "RETURNING HOME..." if home_active else "RETURN TO HOME"
+            "RETURNING HOME...\n正在返回原点..." if home_active
+            else "RETURN TO HOME\n返回原点"
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
@@ -1129,6 +1446,11 @@ class PaintingWorkPage(QFrame):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
         self._pending_visualization_csv = None
+        self._joint_telemetry_timer.stop()
+        self._joint_telemetry_stop_event.set()
+        if self._joint_telemetry_thread is not None:
+            self._joint_telemetry_thread.join(timeout=3.0)
+            self._joint_telemetry_thread = None
         for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)

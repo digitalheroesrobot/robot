@@ -252,7 +252,9 @@ class PaintVisualizer(Node):
         self,
         visual_mesh_path,
         collision_mesh_path,
-        csv_path
+        csv_path,
+        product_position=PRODUCT_POSITION,
+        product_rpy=PRODUCT_RPY,
     ):
 
         super().__init__(
@@ -274,6 +276,10 @@ class PaintVisualizer(Node):
         self.csv_path = Path(
             csv_path
         ).resolve()
+        self.product_position = tuple(float(value) for value in product_position)
+        self.product_quaternion = normalize_quaternion(
+            quaternion_from_rpy(*product_rpy)
+        )
 
         for path in (
             self.mesh_path,
@@ -483,14 +489,14 @@ class PaintVisualizer(Node):
 
         pose = Pose()
 
-        pose.position.x = PRODUCT_POSITION[0]
-        pose.position.y = PRODUCT_POSITION[1]
-        pose.position.z = PRODUCT_POSITION[2]
+        pose.position.x = self.product_position[0]
+        pose.position.y = self.product_position[1]
+        pose.position.z = self.product_position[2]
 
-        pose.orientation.x = Q_BODY_PRODUCT[0]
-        pose.orientation.y = Q_BODY_PRODUCT[1]
-        pose.orientation.z = Q_BODY_PRODUCT[2]
-        pose.orientation.w = Q_BODY_PRODUCT[3]
+        pose.orientation.x = self.product_quaternion[0]
+        pose.orientation.y = self.product_quaternion[1]
+        pose.orientation.z = self.product_quaternion[2]
+        pose.orientation.w = self.product_quaternion[3]
 
         obj.mesh_poses.append(pose)
 
@@ -851,6 +857,22 @@ def main():
         required=True,
         help="TCP path CSV"
     )
+    parser.add_argument(
+        "--product-position",
+        nargs=3,
+        type=float,
+        default=PRODUCT_POSITION,
+        metavar=("X", "Y", "Z"),
+        help="Product position in the robot base frame, meters",
+    )
+    parser.add_argument(
+        "--product-rpy",
+        nargs=3,
+        type=float,
+        default=PRODUCT_RPY,
+        metavar=("ROLL", "PITCH", "YAW"),
+        help="Product orientation in degrees",
+    )
 
     args = parser.parse_args()
 
@@ -863,7 +885,9 @@ def main():
         node = PaintVisualizer(
             args.mesh,
             args.collision_mesh,
-            args.csv
+            args.csv,
+            args.product_position,
+            args.product_rpy,
         )
 
         rclpy.spin(node)
