@@ -98,6 +98,13 @@ class PaintingWorkPage(QFrame):
             "last_update": None,
             "tcp_speed_mm_s": None,
             "tcp_speed_update": None,
+            "painting_speed_active": False,
+            "painting_speed_integral": 0.0,
+            "painting_speed_duration": 0.0,
+            "painting_speed_previous": None,
+            "painting_speed_previous_time": None,
+            "painting_average_speed_mm_s": None,
+            "painting_average_ready": False,
             "status": "STARTING",
         }
         self.joint_torque_labels = {}
@@ -202,6 +209,8 @@ class PaintingWorkPage(QFrame):
         speed_panel.add_widget(self.tcp_speed_label)
         self.tcp_speed_status = QLabel("WAITING FOR TCP TELEMETRY")
         self.tcp_speed_status.setObjectName("Dim")
+        self._tcp_speed_blink_visible = True
+        self._tcp_speed_last_blink = 0.0
         self.tcp_speed_status.setWordWrap(True)
         speed_panel.add_widget(self.tcp_speed_status)
         panel.add_widget(speed_panel)
@@ -494,9 +503,39 @@ class PaintingWorkPage(QFrame):
                     if self._painting_elapsed_start is None:
                         self._painting_elapsed_start = now
                         self._painting_elapsed_end = None
+                    with self._joint_telemetry_lock:
+                        self._joint_telemetry_data.update({
+                            "painting_speed_active": True,
+                            "painting_speed_integral": 0.0,
+                            "painting_speed_duration": 0.0,
+                            "painting_speed_previous": None,
+                            "painting_speed_previous_time": None,
+                            "painting_average_speed_mm_s": None,
+                            "painting_average_ready": False,
+                        })
                 elif event in ("PROGRAM_END", "ROBOT_STOP"):
                     if self._painting_elapsed_start is not None:
                         self._painting_elapsed_end = now
+                    with self._joint_telemetry_lock:
+                        data = self._joint_telemetry_data
+                        previous = data["painting_speed_previous"]
+                        previous_time = data["painting_speed_previous_time"]
+                        if (
+                            data["painting_speed_active"]
+                            and previous is not None
+                            and previous_time is not None
+                            and 0.0 < now - previous_time <= 1.0
+                        ):
+                            dt = now - previous_time
+                            data["painting_speed_integral"] += previous * dt
+                            data["painting_speed_duration"] += dt
+                        duration = data["painting_speed_duration"]
+                        data["painting_average_speed_mm_s"] = (
+                            data["painting_speed_integral"] / duration
+                            if duration > 0.0 else None
+                        )
+                        data["painting_speed_active"] = False
+                        data["painting_average_ready"] = True
 
             def joint_state_callback(message):
                 efforts = {}
@@ -521,9 +560,23 @@ class PaintingWorkPage(QFrame):
             def tcp_speed_callback(message):
                 value = float(message.data)
                 if math.isfinite(value) and value >= 0.0:
+                    now = time.monotonic()
                     with self._joint_telemetry_lock:
-                        self._joint_telemetry_data["tcp_speed_mm_s"] = value
-                        self._joint_telemetry_data["tcp_speed_update"] = time.monotonic()
+                        data = self._joint_telemetry_data
+                        data["tcp_speed_mm_s"] = value
+                        data["tcp_speed_update"] = now
+                        if data["painting_speed_active"]:
+                            previous = data["painting_speed_previous"]
+                            previous_time = data["painting_speed_previous_time"]
+                            if previous is not None and previous_time is not None:
+                                dt = now - previous_time
+                                if 0.0 < dt <= 1.0:
+                                    data["painting_speed_integral"] += (
+                                        (previous + value) * 0.5 * dt
+                                    )
+                                    data["painting_speed_duration"] += dt
+                            data["painting_speed_previous"] = value
+                            data["painting_speed_previous_time"] = now
 
             node.create_subscription(
                 Float32, "/actual_tcp_speed", tcp_speed_callback, 1
@@ -625,16 +678,44 @@ class PaintingWorkPage(QFrame):
                 "status": self._joint_telemetry_data["status"],
                 "tcp_speed_mm_s": self._joint_telemetry_data["tcp_speed_mm_s"],
                 "tcp_speed_update": self._joint_telemetry_data["tcp_speed_update"],
+                "painting_speed_active": self._joint_telemetry_data["painting_speed_active"],
+                "painting_average_speed_mm_s": self._joint_telemetry_data["painting_average_speed_mm_s"],
+                "painting_average_ready": self._joint_telemetry_data["painting_average_ready"],
             }
 
         speed_update = snapshot["tcp_speed_update"]
-        if speed_update is not None and time.monotonic() - speed_update < 1.0:
+        if snapshot["painting_average_ready"]:
+            average = snapshot["painting_average_speed_mm_s"]
+            if average is None:
+                self.tcp_speed_label.setText("--.- mm/s")
+                self.tcp_speed_status.setText("AVERAGE SPEED  /  NO VALID SAMPLES")
+            else:
+                self.tcp_speed_label.setText(f"{average:.1f} mm/s")
+                self.tcp_speed_status.setText("PAINTING COMPLETE  /  AVERAGE SPEED")
+            now = time.monotonic()
+            if now - self._tcp_speed_last_blink >= 0.5:
+                self._tcp_speed_blink_visible = not self._tcp_speed_blink_visible
+                self._tcp_speed_last_blink = now
+            color = "#42C7F5" if self._tcp_speed_blink_visible else "#153B4A"
+            self.tcp_speed_label.setStyleSheet(
+                f"color:{color}; font-size:25px; font-weight:700; "
+                "font-family:monospace; padding:8px 2px;"
+            )
+        elif speed_update is not None and time.monotonic() - speed_update < 1.0:
             speed_value = snapshot["tcp_speed_mm_s"]
             self.tcp_speed_label.setText(f"{speed_value:.1f} mm/s")
             self.tcp_speed_status.setText("LIVE  /  READ-ONLY TELEMETRY")
+            self.tcp_speed_label.setStyleSheet(
+                "color:#42C7F5; font-size:25px; font-weight:700; "
+                "font-family:monospace; padding:8px 2px;"
+            )
         else:
             self.tcp_speed_label.setText("--.- mm/s")
             self.tcp_speed_status.setText("TCP SPEED: WAITING / STALE")
+            self.tcp_speed_label.setStyleSheet(
+                "color:#42C7F5; font-size:25px; font-weight:700; "
+                "font-family:monospace; padding:8px 2px;"
+            )
 
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
@@ -1666,6 +1747,16 @@ class PaintingWorkPage(QFrame):
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
         self._painting_cycle_completed = False
+        with self._joint_telemetry_lock:
+            self._joint_telemetry_data.update({
+                "painting_speed_active": False,
+                "painting_speed_integral": 0.0,
+                "painting_speed_duration": 0.0,
+                "painting_speed_previous": None,
+                "painting_speed_previous_time": None,
+                "painting_average_speed_mm_s": None,
+                "painting_average_ready": False,
+            })
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR, "PAINTING"
         )
