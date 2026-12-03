@@ -1,6 +1,6 @@
 """Robot parameter inspection and hardware build page."""
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 
 from ..common import (
     json,
@@ -24,6 +24,7 @@ from ..common import (
     QMessageBox,
     QDoubleSpinBox,
     QComboBox,
+    QScrollArea,
     COLORS,
     HUDPanel,
     EmbeddedTerminal,
@@ -81,9 +82,24 @@ class ParametersPage(QWidget):
         if not 0.1 <= zero_tolerance <= 5.0:
             zero_tolerance = 2.0
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        page_layout = QVBoxLayout(self)
+        page_layout.setContentsMargins(8, 8, 8, 8)
+        page_layout.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setObjectName("ParametersScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        content = QWidget()
+        content.setObjectName("ParametersContent")
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(14, 12, 18, 16)
+        outer.setSpacing(12)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll)
 
         heading = QLabel("REAL ROBOT  /  MIT CONTROL GAINS")
         heading.setObjectName("Section")
@@ -114,6 +130,7 @@ class ParametersPage(QWidget):
         self.zero_tolerance_spin.setSingleStep(0.10)
         self.zero_tolerance_spin.setSuffix(" °")
         self.zero_tolerance_spin.setKeyboardTracking(False)
+        self.zero_tolerance_spin.setMinimumWidth(116)
         self.zero_tolerance_spin.setValue(zero_tolerance)
         self.zero_tolerance_spin.valueChanged.connect(
             self._save_zero_tolerance
@@ -134,6 +151,7 @@ class ParametersPage(QWidget):
         self.zero_duration_spin.setSingleStep(0.5)
         self.zero_duration_spin.setSuffix(" s")
         self.zero_duration_spin.setKeyboardTracking(False)
+        self.zero_duration_spin.setMinimumWidth(116)
         try:
             zero_duration = float(
                 self.calibration_settings.value(
@@ -186,6 +204,7 @@ class ParametersPage(QWidget):
                 spin.setSingleStep(step)
                 spin.setSuffix(suffix)
                 spin.setKeyboardTracking(False)
+                spin.setMinimumWidth(118)
                 try:
                     saved = float(self.calibration_settings.value(
                         f"pump_paint_sim/product_pose/{key}", default
@@ -232,6 +251,7 @@ class ParametersPage(QWidget):
             spin.setRange(minimum, maximum)
             spin.setSingleStep(step)
             spin.setKeyboardTracking(False)
+            spin.setMinimumWidth(132)
             try:
                 saved = float(self.calibration_settings.value(
                     f"painting_motion/{key}_scale", default
@@ -259,12 +279,15 @@ class ParametersPage(QWidget):
         outer.addWidget(motion_scale_panel)
 
         tables = QHBoxLayout()
-        tables.setSpacing(12)
+        tables.setSpacing(14)
         for arm, title in (("left", "LEFT ARM"), ("right", "RIGHT ARM")):
             panel = HUDPanel(f"{title}  /  KP · KD")
             header = QGridLayout()
-            header.setHorizontalSpacing(8)
-            header.setVerticalSpacing(6)
+            header.setHorizontalSpacing(12)
+            header.setVerticalSpacing(9)
+            header.setColumnMinimumWidth(0, 48)
+            header.setColumnStretch(1, 1)
+            header.setColumnStretch(2, 1)
             for col, label in enumerate(("JOINT", "KP", "KD")):
                 item = QLabel(label)
                 item.setStyleSheet(f"color: {COLORS['cyan']}; font-weight: bold;")
@@ -278,12 +301,14 @@ class ParametersPage(QWidget):
                 kp.setRange(0.001, 100000.0)
                 kp.setSingleStep(10.0 if joint < 4 else 1.0)
                 kp.setKeyboardTracking(False)
+                kp.setMinimumWidth(132)
                 kp.setValue(self.DEFAULTS[arm]["kp"][joint])
                 kd = QDoubleSpinBox()
                 kd.setDecimals(3)
                 kd.setRange(0.001, 10000.0)
                 kd.setSingleStep(1.0 if joint < 4 else 0.1)
                 kd.setKeyboardTracking(False)
+                kd.setMinimumWidth(132)
                 kd.setValue(self.DEFAULTS[arm]["kd"][joint])
                 header.addWidget(name, row, 0)
                 header.addWidget(kp, row, 1)
@@ -297,7 +322,8 @@ class ParametersPage(QWidget):
         backup_panel = HUDPanel("CONFIGURATION VERSION CONTROL")
         backup_row = QHBoxLayout()
         self.backup_combo = QComboBox()
-        self.backup_combo.setMinimumWidth(260)
+        self.backup_combo.setMinimumWidth(280)
+        self.backup_combo.setMinimumContentsLength(28)
         backup_row.addWidget(QLabel("BACKUP VERSION"))
         backup_row.addWidget(self.backup_combo, 1)
         self.refresh_backups_button = QPushButton("REFRESH")
@@ -355,7 +381,7 @@ class ParametersPage(QWidget):
 
         build_terminal_panel = HUDPanel("INTEGRATED BUILD TERMINAL")
         self.build_terminal_output = EmbeddedTerminal(self)
-        self.build_terminal_output.setMinimumHeight(150)
+        self.build_terminal_output.setMinimumHeight(190)
         build_terminal_panel.add_widget(self.build_terminal_output)
         outer.addWidget(build_terminal_panel, 1)
 
