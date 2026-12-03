@@ -22,8 +22,6 @@ from ..common import (
     QTimer,
     QTabWidget,
     QVBoxLayout,
-    QWidget,
-    subprocess,
     shlex,
     signal,
     start_embedded_command,
@@ -32,8 +30,6 @@ from ..common import (
     terminal_process_group_exists,
     time,
 )
-from PySide6.QtGui import QWindow
-
 from ..i18n import translate
 
 
@@ -73,13 +69,6 @@ class PaintingWorkPage(QFrame):
         self._closing = False
         self._mode_prompt_open = False
         self._painting_cycle_completed = False
-        self._rviz_window = None
-        self._rviz_container = None
-        self._rviz_attach_started = 0.0
-        self._rviz_attach_attempts = 0
-        self._rviz_attach_timer = QTimer(self)
-        self._rviz_attach_timer.setInterval(400)
-        self._rviz_attach_timer.timeout.connect(self._try_embed_rviz_window)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -189,13 +178,8 @@ class PaintingWorkPage(QFrame):
         )
 
         view3d_page = QFrame()
-        # Give the 3D viewport its own native X11 window. Without this,
-        # Qt may resolve a child container's winId() to the main window.
-        view3d_page.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        view3d_page.winId()
         view3d_layout = QVBoxLayout(view3d_page)
-        view3d_layout.setContentsMargins(0, 0, 0, 0)
-        self.view3d_layout = view3d_layout
+        view3d_layout.setContentsMargins(8, 8, 8, 8)
         self.view3d_placeholder = QLabel(
             "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW."
         )
@@ -599,130 +583,7 @@ class PaintingWorkPage(QFrame):
             self.MOVEIT_DIR,
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
-        self._begin_rviz_embedding()
         self._refresh_controls()
-
-    def _begin_rviz_embedding(self):
-        """Wait briefly for this environment's RViz window, then embed it."""
-        self._detach_rviz_window()
-        self._rviz_attach_started = time.monotonic()
-        self._rviz_attach_attempts = 0
-        self.view3d_placeholder.setText("STARTING RVIZ 3D VIEW...")
-        self.view3d_placeholder.show()
-        self._rviz_attach_timer.start()
-
-    def _try_embed_rviz_window(self):
-        if self._rviz_container is not None:
-            self._rviz_attach_timer.stop()
-            return
-        if not self._process_active("environment_process"):
-            if time.monotonic() - self._rviz_attach_started > 5.0:
-                self._rviz_attach_timer.stop()
-                self.view3d_placeholder.setText(
-                    "RVIZ WINDOW NOT FOUND. CHECK THE ENVIRONMENT OUTPUT."
-                )
-            return
-
-        self._rviz_attach_attempts += 1
-        process_group = self._process_groups.get("environment_process")
-        if process_group is not None:
-            try:
-                result = subprocess.run(
-                    ["wmctrl", "-lp"],
-                    capture_output=True,
-                    text=True,
-                    timeout=1.0,
-                    check=False,
-                )
-                for line in result.stdout.splitlines():
-                    fields = line.split(None, 4)
-                    if len(fields) < 3:
-                        continue
-                    window_id, _desktop, pid_text = fields[:3]
-                    try:
-                        pid = int(pid_text)
-                        if pid <= 1 or os.getpgid(pid) != int(process_group):
-                            continue
-                        native_id = int(window_id, 16)
-                    except (ValueError, ProcessLookupError, PermissionError, OSError):
-                        continue
-
-                    foreign_window = QWindow.fromWinId(native_id)
-                    if foreign_window is None:
-                        continue
-
-                    container = QWidget.createWindowContainer(
-                        foreign_window, self.view3d_placeholder.parentWidget()
-                    )
-                    container.setObjectName("EmbeddedRvizWindow")
-                    container.setAttribute(
-                        Qt.WidgetAttribute.WA_NativeWindow, True
-                    )
-                    container.setMinimumSize(200, 160)
-                    self.view3d_layout.addWidget(container)
-                    container.show()
-                    container_id = int(container.winId())
-
-                    # createWindowContainer must make the actual RViz client
-                    # a child of this dedicated native viewport container.
-                    # Do not manually reparent the foreign X11 window: doing
-                    # so can invalidate its XID while RViz recreates it.
-                    verify = subprocess.run(
-                        ["xwininfo", "-id", hex(container_id), "-tree"],
-                        capture_output=True,
-                        text=True,
-                        timeout=2.0,
-                        check=False,
-                    )
-                    child_ids = {
-                        token.lower()
-                        for token in verify.stdout.replace("(", " ").replace(")", " ").split()
-                        if token.lower().startswith("0x")
-                    }
-                    if verify.returncode != 0 or hex(native_id).lower() not in child_ids:
-                        self.view3d_layout.removeWidget(container)
-                        container.hide()
-                        container.deleteLater()
-                        self._log(
-                            "RViz embedding failed: its X11 window is not a child "
-                            "of the dedicated 3D viewport. The separate window "
-                            "was left untouched."
-                        )
-                        continue
-
-                    self._rviz_window = foreign_window
-                    self._rviz_container = container
-                    self.view3d_placeholder.hide()
-                    self.view_tabs.setCurrentIndex(0)
-                    self._rviz_attach_timer.stop()
-                    self._log(
-                        f"RViz X11 child relationship verified: "
-                        f"window {hex(native_id)} inside viewport {hex(container_id)}."
-                    )
-                    return
-            except (OSError, subprocess.SubprocessError) as exc:
-                if self._rviz_attach_attempts == 1:
-                    self._log(f"RViz window search failed: {exc}")
-
-        if time.monotonic() - self._rviz_attach_started >= 90.0:
-            self._rviz_attach_timer.stop()
-            self.view3d_placeholder.setText(
-                "RVIZ IS RUNNING BUT ITS WINDOW COULD NOT BE EMBEDDED."
-            )
-            self._log(
-                "RViz window embedding timed out; the ROS environment was left running."
-            )
-
-    def _detach_rviz_window(self):
-        self._rviz_attach_timer.stop()
-        if self._rviz_container is not None:
-            self.view3d_layout.removeWidget(self._rviz_container)
-            self._rviz_container.hide()
-            self._rviz_container.deleteLater()
-        self._rviz_container = None
-        self._rviz_window = None
-        if hasattr(self, "view3d_placeholder"):
-            self.view3d_placeholder.show()
 
     def _stop_environment(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -1061,7 +922,6 @@ class PaintingWorkPage(QFrame):
             setattr(self, attribute, None)
 
         if attribute == "environment_process":
-            self._detach_rviz_window()
             self._environment_mode = None
             if self._process_active("painting_process") or terminal_process_group_exists(
                 self._process_groups.get("painting_process")

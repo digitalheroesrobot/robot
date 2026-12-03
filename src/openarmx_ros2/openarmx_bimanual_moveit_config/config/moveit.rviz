@@ -488,8 +488,8 @@ Window Geometry:
   Height: 2002
   Help:
     collapsed: false
-  Hide Left Dock: true
-  Hide Right Dock: true
+  Hide Left Dock: false
+  Hide Right Dock: false
   MotionPlanning:
     collapsed: false
   MotionPlanning - Trajectory Slider:
