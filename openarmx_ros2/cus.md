@@ -1,4 +1,4 @@
-cd ~/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config
+cd ~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config
 
 python3 - <<'PY'
 from pathlib import Path
@@ -159,12 +159,12 @@ source ~/openarmx_ws/install/setup.bash
 ===============================================================
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
-source ~/openarmx_ws/src/openarmx_tools/install/setup.bash
-cd ~/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config
+source ~/openarmx_ws/openarmx_tools/install/setup.bash
+cd ~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config
 unset GTK_PATH
 bash run_bimanual_moveit_sim.sh
 
-bash /home/ubuntu/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+bash /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
 
 # bash run_bimanual_moveit_with_can2.0.sh
 
@@ -212,21 +212,21 @@ python3 -m pip install --user openarmx-arm-driver==1.3.3 pinocchio
 conda deactivate
 ```bash
 # real robot, one key run script
-bash /home/ubuntu/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+bash /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
 
 
 # Simulation mode
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
-cd ~/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config
+cd ~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config
 unset GTK_PATH
 bash run_bimanual_moveit_sim.sh
 
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
-cd ~/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config
+cd ~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config
 unset GTK_PATH
-bash /home/ubuntu/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+bash /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
 ```
 
 
@@ -234,7 +234,7 @@ bash /home/ubuntu/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/
 # GET Position
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
-source ~/openarmx_ws/src/openarmx_tools/install/setup.bash
+source ~/openarmx_ws/openarmx_tools/install/setup.bash
 
 ros2 run tf2_ros tf2_echo world openarmx_right_hand
 ros2 run tf2_ros tf2_echo world openarmx_body_link0
@@ -376,8 +376,8 @@ ros2 topic echo --once /display_planned_path \
 
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
-source ~/openarmx_ws/src/openarmx_tools/install/setup.bash
-cd ~/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config
+source ~/openarmx_ws/openarmx_tools/install/setup.bash
+cd ~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config
 unset GTK_PATH
 bash run_bimanual_moveit_sim.sh
 
@@ -388,7 +388,7 @@ source ~/openarmx_ws/install/setup.bash
 
 ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false
 
-bash /home/ubuntu/openarmx_ws/src/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
+bash /home/ubuntu/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config/run_bimanual_moveit_with_can2.0.sh
 
 
 source /opt/ros/humble/setup.bash
