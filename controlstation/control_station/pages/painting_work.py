@@ -83,7 +83,6 @@ class PaintingWorkPage(QFrame):
         self._registration_attempts = {}
         self._stopping = set()
         self._closing = False
-        self._mode_prompt_open = False
         self._startup_calibration_resolved = False
         self._startup_calibration_success = False
         self._startup_calibration_message = ""
@@ -109,6 +108,7 @@ class PaintingWorkPage(QFrame):
         self._build_left_sidebar(root)
         self._build_center_workspace(root)
         self._build_right_sidebar(root)
+        self._create_startup_overlay()
 
         self._joint_telemetry_timer = QTimer(self)
         self._joint_telemetry_timer.setInterval(150)
@@ -164,43 +164,26 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
-        separator = QFrame()
-        separator.setFrameShape(QFrame.Shape.HLine)
-        separator.setStyleSheet("color: #20303D;")
-        panel.add_widget(separator)
+        mode_separator = QFrame()
+        mode_separator.setFrameShape(QFrame.Shape.HLine)
+        mode_separator.setStyleSheet("color: #20303D;")
+        panel.add_widget(mode_separator)
 
-        self.paint_button = QPushButton("START PAINTING")
-        self.paint_button.setMinimumHeight(58)
-        self.paint_button.setStyleSheet(
-            f"color: {COLORS['green']}; background: #102017; "
-            f"border: 1px solid {COLORS['green']}; font-size: 15px; font-weight: bold;"
-            "QPushButton:disabled { color: #77818B; background: #171D23; "
-            "border: 1px solid #39434D; }"
-        )
-        self.paint_button.clicked.connect(self.toggle_painting)
-        panel.add_widget(self.paint_button)
+        panel.add_widget(QLabel("ROBOT MODE"))
+        self.simulation_button = QPushButton("SIMULATION")
+        self.simulation_button.setMinimumHeight(48)
+        self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
+        panel.add_widget(self.simulation_button)
 
-        self.stop_paint_button = QPushButton("STOP PAINTING")
-        self.stop_paint_button.setMinimumHeight(58)
-        self.stop_paint_button.setStyleSheet(
-            f"color: {COLORS['orange']}; background: #21170E; "
-            f"border: 1px solid {COLORS['orange']}; font-size: 15px; font-weight: bold;"
-            "QPushButton:disabled { color: #77818B; background: #171D23; "
-            "border: 1px solid #39434D; }"
-        )
-        self.stop_paint_button.clicked.connect(self.stop_painting)
-        panel.add_widget(self.stop_paint_button)
+        self.real_robot_button = QPushButton("REAL ROBOT")
+        self.real_robot_button.setMinimumHeight(48)
+        self.real_robot_button.clicked.connect(lambda: self._toggle_environment("real"))
+        panel.add_widget(self.real_robot_button)
 
-        self.home_button = QPushButton("⌂ RETURN TO HOME")
-        self.home_button.setMinimumHeight(64)
-        self.home_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; background: #0B1820; "
-            f"border: 1px solid {COLORS['cyan']}; font-size: 15px; font-weight: bold;"
-            "QPushButton:disabled { color: #77818B; background: #171D23; "
-            "border: 1px solid #39434D; }"
-        )
-        self.home_button.clicked.connect(self.return_to_home)
-        panel.add_widget(self.home_button)
+        self.environment_status = QLabel("STATUS: WAITING FOR STARTUP CALIBRATION")
+        self.environment_status.setObjectName("Dim")
+        self.environment_status.setWordWrap(True)
+        panel.add_widget(self.environment_status)
 
         panel.layout.addStretch(1)
         self.environment_status = QLabel("STATUS: STANDBY")
@@ -417,6 +400,26 @@ class PaintingWorkPage(QFrame):
             self.joint_torque_bars[joint_name] = torque_bar
 
         panel.add_widget(arm_panel)
+
+        action_separator = QFrame()
+        action_separator.setFrameShape(QFrame.Shape.HLine)
+        action_separator.setStyleSheet("color: #20303D;")
+        panel.add_widget(action_separator)
+
+        self.paint_button = QPushButton("START PAINTING")
+        self.paint_button.setMinimumHeight(52)
+        self.paint_button.clicked.connect(self.toggle_painting)
+        panel.add_widget(self.paint_button)
+
+        self.stop_paint_button = QPushButton("STOP PAINTING")
+        self.stop_paint_button.setMinimumHeight(52)
+        self.stop_paint_button.clicked.connect(self.stop_painting)
+        panel.add_widget(self.stop_paint_button)
+
+        self.home_button = QPushButton("⌂ RETURN TO HOME")
+        self.home_button.setMinimumHeight(56)
+        self.home_button.clicked.connect(self.return_to_home)
+        panel.add_widget(self.home_button)
 
         panel.layout.addStretch(1)
         root.addWidget(self._sidebar_scroll_area(panel))
@@ -923,72 +926,80 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def on_startup_calibration_finished(self, success, message=""):
-        """Show the startup result, then continue to the existing robot-mode choice."""
+        """Release the startup input lock after CAN and factory-zero calibration."""
         if self._closing or self._startup_calibration_resolved:
             return
         self._startup_calibration_resolved = True
         self._startup_calibration_success = bool(success)
         self._startup_calibration_message = str(message or "")
-
+        self._startup_overlay.hide()
         if success:
-            QMessageBox.information(
-                self,
-                "MOTOR ZERO CALIBRATION COMPLETED",
-                "CAN communication is verified and both arms have returned "
-                "to the factory zero position.\n\n"
-                "Press OK to select SIMULATION or REAL ROBOT.",
-            )
-            self.on_page_activated()
+            self.environment_status.setText("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE")
         else:
             QMessageBox.critical(
-                self,
-                "STARTUP CALIBRATION FAILED",
-                "Automatic motor zero calibration did not complete. "
-                "Robot mode selection is blocked until the issue is corrected.\n\n"
+                self, "STARTUP CALIBRATION FAILED",
+                "Automatic CAN / motor zero calibration did not complete. Robot mode selection remains disabled.\\n\\n"
                 + self._startup_calibration_message,
             )
+        self._refresh_controls()
 
     def on_page_activated(self):
-        """Ask for the operating mode after startup motor calibration succeeds."""
-        if not self._startup_calibration_resolved or not self._startup_calibration_success:
-            return
-        if (
-            self._environment_mode is not None
-            or self._process_active("environment_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("environment_process")
-            )
-            or self._mode_prompt_open
-            or self._closing
-        ):
-            return
+        """Operating modes are selected directly from the left sidebar."""
+        self._refresh_controls()
 
-        self._mode_prompt_open = True
-        try:
-            dialog = QMessageBox(self)
-            dialog.setWindowTitle("SELECT ROBOT MODE")
-            dialog.setText(
-                "Choose the operating mode for this painting session."
-            )
-            dialog.setInformativeText(
-                "The selected MoveIt environment and RViz will start automatically."
-            )
-            simulation = dialog.addButton(
-                "SIMULATION", QMessageBox.ButtonRole.AcceptRole
-            )
-            real_robot = dialog.addButton(
-                "REAL ROBOT", QMessageBox.ButtonRole.AcceptRole
-            )
-            dialog.addButton(QMessageBox.StandardButton.Cancel)
-            dialog.exec()
-            selected = dialog.clickedButton()
-        finally:
-            self._mode_prompt_open = False
+    def _create_startup_overlay(self):
+        self._startup_overlay = QFrame(self)
+        self._startup_overlay.setStyleSheet("QFrame { background: rgba(4, 9, 14, 238); border: none; }")
+        self._startup_overlay.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        layout = QVBoxLayout(self._startup_overlay)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addStretch(1)
+        title = QLabel("INITIALIZING CAN COMMUNICATION")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("color:#E6F1F7; font-size:20px; font-weight:700; border:none;")
+        layout.addWidget(title)
+        progress = QProgressBar()
+        progress.setRange(0, 0)
+        progress.setTextVisible(False)
+        progress.setFixedHeight(8)
+        progress.setMaximumWidth(420)
+        layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
+        message = QLabel("Checking CAN0 / CAN1 and returning all 14 arm joints to zero...")
+        message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        message.setWordWrap(True)
+        message.setStyleSheet("color:#AAB8C4; font-size:13px; border:none;")
+        layout.addWidget(message)
+        layout.addStretch(1)
+        self._startup_overlay.setGeometry(self.rect())
+        self._startup_overlay.show()
+        self._startup_overlay.raise_()
 
-        if selected is simulation:
-            self._start_environment("simulation")
-        elif selected is real_robot:
-            self._start_environment("real")
+    def resizeEvent(self, event):
+        if hasattr(self, "_startup_overlay") and self._startup_overlay.isVisible():
+            self._startup_overlay.setGeometry(self.rect())
+            self._startup_overlay.raise_()
+        super().resizeEvent(event)
+
+    def _toggle_environment(self, mode):
+        if self._environment_mode == mode:
+            if not self._zero_calibration_completed:
+                return
+            if (
+                self._process_active("painting_process")
+                or terminal_process_group_exists(self._process_groups.get("painting_process"))
+                or self._process_active("home_process")
+                or terminal_process_group_exists(self._process_groups.get("home_process"))
+            ):
+                QMessageBox.warning(
+                    self, "ROBOT MOTION IN PROGRESS",
+                    "Stop painting and wait for home motion to finish before stopping the environment.",
+                )
+                return
+            self._stop_environment()
+            return
+        if self._environment_mode is not None:
+            return
+        self._start_environment(mode)
 
     def _start_environment(self, mode):
         if self._process_active("environment_process") or "environment_process" in self._stopping:
@@ -1906,6 +1917,29 @@ class PaintingWorkPage(QFrame):
         )
         self._apply_state_button_style(
             self.home_button, COLORS["cyan"], home_active
+        )
+
+        mode_active = self._environment_mode
+        mode_stopping = "environment_process" in self._stopping
+        self.simulation_button.setText(
+            "STOP SIMULATION" if mode_active == "simulation"
+            else ("SIMULATION STARTING..." if mode_active == "simulation" else "SIMULATION")
+        )
+        self.real_robot_button.setText(
+            "STOP REAL ROBOT" if mode_active == "real"
+            else ("REAL ROBOT STARTING..." if mode_active == "real" else "REAL ROBOT")
+        )
+        self._apply_state_button_style(self.simulation_button, COLORS["cyan"], mode_active == "simulation")
+        self._apply_state_button_style(self.real_robot_button, COLORS["orange"], mode_active == "real")
+        can_select_mode = (
+            self._startup_calibration_resolved and self._startup_calibration_success
+            and mode_active is None and not mode_stopping and not self._closing
+        )
+        self.simulation_button.setEnabled(
+            can_select_mode or (mode_active == "simulation" and self._zero_calibration_completed and not mode_stopping)
+        )
+        self.real_robot_button.setEnabled(
+            can_select_mode or (mode_active == "real" and self._zero_calibration_completed and not mode_stopping)
         )
 
         self.paint_button.setText(
