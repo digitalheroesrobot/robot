@@ -27,7 +27,6 @@ class BackHome(Node):
     MAX_PLANNING_ATTEMPTS = 3
     RETRYABLE_MOVEIT_ERRORS = {
         -1,   # PLANNING_FAILED
-        -6,   # TIMED_OUT
         -10,  # START_STATE_IN_COLLISION
     }
 
