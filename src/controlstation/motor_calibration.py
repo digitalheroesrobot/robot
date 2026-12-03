@@ -1,6 +1,7 @@
 
 #!/usr/bin/env python3
 
+import argparse
 import math
 import queue
 import threading
@@ -268,6 +269,17 @@ class OpenArmNode:
         # If a goal request is in progress, send the latest goal after it responds
         self._dispatch_pending_arm_goal(side)
 
+
+    def zero_position(self, duration=DEFAULT_DURATION):
+        """Command all 14 arm joints to zero using the dashboard trajectory path."""
+        self.send_arm(
+            "left", LEFT_JOINTS,
+            {name: 0.0 for name in LEFT_JOINTS}, duration
+        )
+        self.send_arm(
+            "right", RIGHT_JOINTS,
+            {name: 0.0 for name in RIGHT_JOINTS}, duration
+        )
 
     def _dispatch_pending_arm_goal(self, side):
 
@@ -738,9 +750,9 @@ class Dashboard:
             main,
             text=(
                 "SAFETY: Check the robot workspace before moving. "
-                "The zero button commands all arm joints to 0 rad and "
-                "both grippers to 0 rad (closed). Keep the physical "
-                "emergency stop accessible. URDF limits do not guarantee "
+                "The zero button commands all 14 arm joints to 0 rad; "
+                "grippers are not moved. Keep the physical emergency stop "
+                "accessible. URDF limits do not guarantee "
                 "collision-free motion."
             ),
             foreground="#9b3500",
@@ -1096,18 +1108,16 @@ class Dashboard:
 
         if not messagebox.askyesno(
             "Confirm ZERO POSITION",
-            "Move all 14 arm joints to 0 radians and both grippers "
-            "to 0 radians (closed)?\n\n"
+            "Move all 14 arm joints to 0 radians?\n\n"
+            "The grippers are not moved by this operation. "
             "Check the robot workspace before continuing."
         ):
             return
 
-        targets = {name: 0.0 for name in ALL_JOINTS}
-
         for name in ALL_JOINTS:
             self.target_vars[name].set("0.00000")
 
-        self.send_targets(targets, actual, duration)
+        self.ros.zero_position(duration)
 
 
     def hands_up(self):
@@ -1175,33 +1185,166 @@ class Dashboard:
 
 # ---------------- MAIN ----------------
 
-def main():
+AUTO_ZERO_TOLERANCE = 0.03
+
+
+def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
+    """Wait for live controllers/feedback, move all 14 arm joints to zero,
+    and verify the measured positions before reporting success.
+    """
+    if not math.isfinite(duration) or duration < 1.0:
+        raise ValueError("Movement duration must be at least 1 second.")
+    if not math.isfinite(timeout) or timeout < 10.0:
+        raise ValueError("Startup timeout must be at least 10 seconds.")
+
     rclpy.init()
+    ros = None
+    executor = None
+    spin_thread = None
+    try:
+        ros = OpenArmNode()
+        executor = MultiThreadedExecutor(num_threads=4)
+        executor.add_node(ros.node)
+        spin_thread = threading.Thread(
+            target=executor.spin,
+            name="openarmx-auto-zero-executor",
+            daemon=True,
+        )
+        spin_thread.start()
 
+        print(
+            "[AUTO ZERO] Waiting for fresh feedback from all 14 arm joints "
+            "and both trajectory action servers...",
+            flush=True,
+        )
+        startup_deadline = time.monotonic() + timeout
+        while time.monotonic() < startup_deadline:
+            actual, _, _, _, _, last_feedback = ros.snapshot()
+            feedback_ready = (
+                last_feedback is not None
+                and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
+                and all(name in actual for name in ALL_JOINTS)
+            )
+            controllers_ready = (
+                ros.left_arm_client.server_is_ready()
+                and ros.right_arm_client.server_is_ready()
+            )
+            if feedback_ready and controllers_ready:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(
+                "Robot environment did not become ready: all 14 joint "
+                "feedback values and both arm action servers are required."
+            )
+
+        print(
+            "[AUTO ZERO] Environment ready. Sending the same 14-joint "
+            f"ZERO POSITION command ({duration:.1f} seconds)...",
+            flush=True,
+        )
+        ros.zero_position(duration)
+
+        motion_deadline = time.monotonic() + max(45.0, duration + 30.0)
+        while time.monotonic() < motion_deadline:
+            actual, _, _, _, _, last_feedback = ros.snapshot()
+            with ros.lock:
+                busy = dict(ros.arm_busy)
+                valid = dict(ros.arm_target_valid)
+
+            if not busy["left"] and not busy["right"]:
+                if not valid["left"] or not valid["right"]:
+                    raise RuntimeError(
+                        "One or both arm trajectory goals failed or were rejected."
+                    )
+
+                feedback_fresh = (
+                    last_feedback is not None
+                    and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
+                    and all(name in actual for name in ALL_JOINTS)
+                )
+                if feedback_fresh and all(
+                    abs(actual[name]) <= AUTO_ZERO_TOLERANCE
+                    for name in ALL_JOINTS
+                ):
+                    print(
+                        "[AUTO ZERO] SUCCESS: all 14 measured arm joint "
+                        f"positions are within ±{AUTO_ZERO_TOLERANCE:.3f} rad "
+                        "of zero.",
+                        flush=True,
+                    )
+                    return 0
+            time.sleep(0.1)
+
+        actual, _, _, _, _, last_feedback = ros.snapshot()
+        details = []
+        if last_feedback is None or time.monotonic() - last_feedback > MAX_FEEDBACK_AGE:
+            details.append("joint feedback became stale")
+        else:
+            details.extend(
+                f"{name}={actual.get(name, float('nan')):.4f} rad"
+                for name in ALL_JOINTS
+                if name not in actual
+                or abs(actual[name]) > AUTO_ZERO_TOLERANCE
+            )
+        raise RuntimeError(
+            "ZERO POSITION did not reach the verification tolerance. "
+            + (", ".join(details) if details else "Motion timed out.")
+        )
+    finally:
+        if executor is not None:
+            executor.shutdown(timeout_sec=2.0)
+        if ros is not None:
+            ros.node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+        if spin_thread is not None:
+            spin_thread.join(timeout=2.0)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="OpenArmX 14-joint motor calibration dashboard"
+    )
+    parser.add_argument(
+        "--auto-zero", action="store_true",
+        help="wait for live controllers and automatically run ZERO POSITION",
+    )
+    parser.add_argument(
+        "--duration", type=float, default=DEFAULT_DURATION,
+        help="ZERO POSITION trajectory duration in seconds (default: 5)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=180.0,
+        help="maximum wait for environment readiness in seconds (default: 180)",
+    )
+    args = parser.parse_args()
+
+    if args.auto_zero:
+        try:
+            return run_auto_zero(args.duration, args.timeout)
+        except Exception as exc:
+            print(f"[AUTO ZERO] FAILED: {exc}", flush=True)
+            return 1
+
+    rclpy.init()
     ros = OpenArmNode()
-
     executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(ros.node)
-
-    spin_thread = threading.Thread(
-        target=executor.spin,
-        daemon=True
-    )
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
     spin_thread.start()
-
     root = tk.Tk()
     Dashboard(root, ros)
-
     try:
         root.mainloop()
     finally:
         executor.shutdown()
         ros.node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
         spin_thread.join(timeout=1.0)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
-
-# motor test program pid gain correct
+    raise SystemExit(main())

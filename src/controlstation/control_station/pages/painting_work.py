@@ -45,6 +45,7 @@ class PaintingWorkPage(QFrame):
         / "openarmx_bimanual_moveit_config"
     )
     CONTROL_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx-control"
+    CONTROLSTATION_DIR = Path.home() / "openarmx_ws" / "src" / "controlstation"
     PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "src" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
@@ -64,6 +65,11 @@ class PaintingWorkPage(QFrame):
         self.csv_estimated_seconds = 0.0
 
         self.environment_process = None
+        self.zero_calibration_process = None
+        self._zero_calibration_completed = False
+        self._zero_calibration_failed = False
+        self._auto_zero_wait_active = False
+        self._auto_zero_wait_attempts = 0
         self.monitor_process = None
         self.home_process = None
         self.painting_process = None
@@ -963,6 +969,14 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        calibration_script = self.CONTROLSTATION_DIR / "motor_calibration.py"
+        if not calibration_script.is_file():
+            QMessageBox.critical(
+                self, "MOTOR CALIBRATION PROGRAM NOT FOUND",
+                f"Cannot find the automatic ZERO POSITION program: {calibration_script}",
+            )
+            return
+
         if mode == "real":
             answer = QMessageBox.warning(
                 self,
@@ -982,12 +996,101 @@ class PaintingWorkPage(QFrame):
             f"exec bash {shlex.quote(str(script_path))}"
         )
         self._environment_mode = mode
-        self.environment_status.setText("STATUS: OPENING TERMINAL...")
+        self._zero_calibration_completed = False
+        self._zero_calibration_failed = False
+        self._auto_zero_wait_active = True
+        self._auto_zero_wait_attempts = 0
+        self.environment_status.setText(
+            "STATUS: STARTING ENVIRONMENT — WAITING FOR RVIZ..."
+        )
         self._launch_managed_process(
             "environment_process",
             command,
             self.MOVEIT_DIR,
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
+        )
+        QTimer.singleShot(500, self._wait_for_environment_before_auto_zero)
+        self._refresh_controls()
+
+    def _wait_for_environment_before_auto_zero(self):
+        if (
+            self._closing
+            or not self._auto_zero_wait_active
+            or self._environment_mode is None
+            or "environment_process" in self._stopping
+        ):
+            return
+        environment_alive = (
+            self._process_active("environment_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("environment_process")
+            )
+        )
+        if not environment_alive:
+            self._auto_zero_wait_active = False
+            self._zero_calibration_failed = True
+            self.environment_status.setText(
+                "STATUS: ENVIRONMENT FAILED — ZERO NOT RUN"
+            )
+            self._refresh_controls()
+            return
+        rviz_ready = (
+            self._environment_rviz_is_running()
+            or self._process_active("rviz_process")
+        )
+        if rviz_ready:
+            self._auto_zero_wait_active = False
+            self._start_auto_zero_calibration()
+            return
+        self._auto_zero_wait_attempts += 1
+        if self._auto_zero_wait_attempts >= 180:
+            self._auto_zero_wait_active = False
+            self._zero_calibration_failed = True
+            self.environment_status.setText(
+                "STATUS: RVIZ START TIMEOUT — ZERO NOT RUN"
+            )
+            self._log(
+                "Automatic zero calibration was not started because RViz "
+                "did not become ready within 180 seconds."
+            )
+            QMessageBox.critical(
+                self, "ROBOT ENVIRONMENT NOT READY",
+                "RViz did not start within 180 seconds. Automatic ZERO POSITION "
+                "was not executed; painting remains disabled.",
+            )
+            self._refresh_controls()
+            return
+        self.environment_status.setText(
+            "STATUS: WAITING FOR RVIZ BEFORE ZERO CALIBRATION..."
+        )
+        QTimer.singleShot(1000, self._wait_for_environment_before_auto_zero)
+
+    def _start_auto_zero_calibration(self):
+        if (
+            self._closing
+            or self._environment_mode is None
+            or self._zero_calibration_completed
+            or self._process_active("zero_calibration_process")
+        ):
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.CONTROLSTATION_DIR))} && "
+            "exec python3 motor_calibration.py --auto-zero "
+            "--duration 5 --timeout 180"
+        )
+        self._zero_calibration_failed = False
+        self.environment_status.setText(
+            "STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION..."
+        )
+        self._log(
+            "RViz is running. Starting motor_calibration.py --auto-zero; "
+            "waiting for all 14 arm joint states and both arm controllers."
+        )
+        self._launch_managed_process(
+            "zero_calibration_process", command,
+            self.CONTROLSTATION_DIR, "AUTOMATIC ZERO POSITION"
         )
         self._refresh_controls()
 
@@ -1292,6 +1395,13 @@ class PaintingWorkPage(QFrame):
                 "Start the simulation or real robot environment first.",
             )
             return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, "ZERO CALIBRATION REQUIRED",
+                "Wait until automatic ZERO POSITION has completed and all "
+                "14 arm joint positions have been verified.",
+            )
+            return
         arm_mode = self.arm_selector.currentData()
         script_name = self.PAINT_SCRIPTS.get(arm_mode)
         script_path = self.PAINT_DIR / script_name if script_name else None
@@ -1378,6 +1488,13 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, "ROBOT ENVIRONMENT REQUIRED",
                 "Start the simulation or real robot environment before returning home.",
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, "ZERO CALIBRATION REQUIRED",
+                "Wait until automatic ZERO POSITION has completed and all "
+                "14 arm joint positions have been verified.",
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -1560,6 +1677,37 @@ class PaintingWorkPage(QFrame):
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
+        if attribute == "zero_calibration_process":
+            self._auto_zero_wait_active = False
+            intentional_stop = (
+                self._closing or attribute in self._stopping
+                or self._environment_mode is None
+                or "environment_process" in self._stopping
+            )
+            if (
+                exit_code == 0
+                and exit_status == QProcess.ExitStatus.NormalExit
+                and not intentional_stop
+            ):
+                self._zero_calibration_completed = True
+                self._zero_calibration_failed = False
+                self._log(
+                    "AUTOMATIC ZERO POSITION VERIFIED: all 14 arm joint "
+                    "feedback values are within ±0.03 rad."
+                )
+            elif not intentional_stop:
+                self._zero_calibration_completed = False
+                self._zero_calibration_failed = True
+                self._log(
+                    f"Automatic ZERO POSITION failed (exit_code={exit_code}, "
+                    f"exit_status={exit_status}); painting remains disabled."
+                )
+                QMessageBox.critical(
+                    self, "ZERO POSITION CALIBRATION FAILED",
+                    "Automatic calibration did not complete and verify all 14 "
+                    "arm joints. Painting is disabled. Check the process terminal "
+                    "and robot environment before retrying.",
+                )
         if self._closing:
             return
 
@@ -1616,6 +1764,15 @@ class PaintingWorkPage(QFrame):
 
         if attribute == "environment_process":
             self._environment_mode = None
+            self._auto_zero_wait_active = False
+            self._zero_calibration_completed = False
+            if (
+                self._process_active("zero_calibration_process")
+                or terminal_process_group_exists(
+                    self._process_groups.get("zero_calibration_process")
+                )
+            ):
+                self._request_stop("zero_calibration_process")
             if self._process_active("painting_process") or terminal_process_group_exists(
                 self._process_groups.get("painting_process")
             ):
@@ -1705,9 +1862,17 @@ class PaintingWorkPage(QFrame):
             "🛑 STOPPING..." if paint_stopping
             else "🛑 STOP PAINTING"
         )
+        calibration_active = (
+            self._process_active("zero_calibration_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("zero_calibration_process")
+            )
+            or "zero_calibration_process" in self._stopping
+        )
         self.paint_button.setEnabled(
-            env_active and not env_stopping and not paint_active
-            and not paint_stopping and not home_active
+            env_active and self._zero_calibration_completed
+            and not calibration_active and not env_stopping
+            and not paint_active and not paint_stopping and not home_active
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
@@ -1719,6 +1884,7 @@ class PaintingWorkPage(QFrame):
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
             and not paint_stopping and not home_active
+            and self._zero_calibration_completed
             and self._painting_cycle_completed
         )
         self.arm_selector.setEnabled(
@@ -1749,10 +1915,22 @@ class PaintingWorkPage(QFrame):
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")
+        elif calibration_active:
+            self.environment_status.setText(
+                "ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0..."
+            )
+        elif self._zero_calibration_failed:
+            self.environment_status.setText(
+                "ZERO CALIBRATION FAILED — PAINTING DISABLED"
+            )
+        elif env_active and not self._zero_calibration_completed:
+            self.environment_status.setText(
+                "WAITING FOR ENVIRONMENT / ZERO CALIBRATION"
+            )
         elif env_active:
             self.environment_status.setText(
-                "SIMULATION" if self._environment_mode == "simulation"
-                else "REAL ROBOT"
+                ("SIMULATION" if self._environment_mode == "simulation"
+                 else "REAL ROBOT") + " — ZERO VERIFIED"
             )
         else:
             self.environment_status.setText("MODE NOT SELECTED")
@@ -1761,6 +1939,8 @@ class PaintingWorkPage(QFrame):
             self.painting_status.setText("STOPPING...")
         elif paint_active:
             self.painting_status.setText("PAINTING")
+        elif env_active and not self._zero_calibration_completed:
+            self.painting_status.setText("ZERO CALIBRATION REQUIRED")
         elif self._painting_cycle_completed:
             self.painting_status.setText("PAINTING STOPPED — HOME AVAILABLE")
         else:
@@ -1810,6 +1990,14 @@ class PaintingWorkPage(QFrame):
         ):
             active.append("PAINTING WORK ENVIRONMENT")
         if (
+            self._process_active("zero_calibration_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("zero_calibration_process")
+            )
+            or "zero_calibration_process" in self._stopping
+        ):
+            active.append("AUTOMATIC ZERO POSITION CALIBRATION")
+        if (
             self._process_active("painting_process")
             or terminal_process_group_exists(self._process_groups.get("painting_process"))
             or "painting_process" in self._stopping
@@ -1851,7 +2039,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "rviz_process", "environment_process"):
+        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
