@@ -8,7 +8,7 @@ import time
 
 import rclpy
 import tf2_ros
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, TwistStamped
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import (
@@ -18,7 +18,7 @@ from rclpy.qos import (
 )
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -30,6 +30,8 @@ SAMPLE_DISTANCE_METERS = 0.0005
 MAX_PATH_POINTS = 20000
 SAMPLE_PERIOD_SECONDS = 0.05
 PUBLISH_PERIOD_SECONDS = 0.2
+SPEED_TOPIC = "/actual_tcp_speed"
+TWIST_TOPIC = "/actual_tcp_twist"
 
 
 class ActualTcpPathVisualizer(Node):
@@ -48,6 +50,8 @@ class ActualTcpPathVisualizer(Node):
         self.path = deque(maxlen=MAX_PATH_POINTS)
         self.path_dirty = False
         self.last_publish_monotonic = 0.0
+        self.previous_speed_point = None
+        self.previous_speed_time = None
 
         marker_qos = QoSProfile(
             depth=1,
@@ -61,6 +65,9 @@ class ActualTcpPathVisualizer(Node):
         self.marker_publisher = self.create_publisher(
             MarkerArray, PATH_TOPIC, marker_qos
         )
+        # Telemetry-only outputs; this node never publishes motion commands.
+        self.speed_publisher = self.create_publisher(Float32, SPEED_TOPIC, 1)
+        self.twist_publisher = self.create_publisher(TwistStamped, TWIST_TOPIC, 1)
         self.create_subscription(
             JointState,
             "/joint_states",
@@ -153,6 +160,7 @@ class ActualTcpPathVisualizer(Node):
                     float(translation.y),
                     float(translation.z),
                 )
+                self._publish_tcp_speed(point)
                 self._append_if_moved(point)
                 self.last_processed_sequence = self.pending_sequence
 
@@ -164,6 +172,33 @@ class ActualTcpPathVisualizer(Node):
             self._publish_path()
             self.last_publish_monotonic = now
             self.path_dirty = False
+
+    def _publish_tcp_speed(self, point):
+        """Publish measured TCP translational velocity; observer-only telemetry."""
+        now = time.monotonic()
+        linear = (0.0, 0.0, 0.0)
+        speed = 0.0
+        if self.previous_speed_point is not None and self.previous_speed_time is not None:
+            dt = now - self.previous_speed_time
+            if dt > 1e-4:
+                linear = tuple(
+                    (point[index] - self.previous_speed_point[index]) / dt
+                    for index in range(3)
+                )
+                speed = math.sqrt(sum(component * component for component in linear))
+
+        self.previous_speed_point = point
+        self.previous_speed_time = now
+        twist = TwistStamped()
+        twist.header.stamp = self.get_clock().now().to_msg()
+        twist.header.frame_id = REFERENCE_FRAME
+        twist.twist.linear.x = linear[0]
+        twist.twist.linear.y = linear[1]
+        twist.twist.linear.z = linear[2]
+        self.twist_publisher.publish(twist)
+        speed_message = Float32()
+        speed_message.data = speed * 1000.0
+        self.speed_publisher.publish(speed_message)
 
     def _append_if_moved(self, point):
         if not self.path:
