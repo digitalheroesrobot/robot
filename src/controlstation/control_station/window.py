@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         brand = QVBoxLayout()
         title = QLabel("Painting Robot Control System")
         title.setObjectName("Brand")
+        title.setWordWrap(True)
         subtitle = QLabel("ROBOT CONTROL STATION")
         subtitle.setObjectName("BrandSub")
         brand.addWidget(title)
@@ -125,7 +126,7 @@ class MainWindow(QMainWindow):
     def change_language(self, index):
         language = self.language_combo.itemData(index)
         set_language(language)
-        self.setWindowTitle(translate("OPENARMX ROBOT CONTROL STATION"))
+        self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
         self.tabs.setTabText(0, "01  DEVICE CONNECTION")
         self.tabs.setTabText(1, "02  ROBOT CONTROL")
         self.tabs.setTabText(2, "03  PARAMETERS")
