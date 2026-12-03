@@ -421,7 +421,7 @@ class DevicePage(QWidget):
             command = (
                 "source /opt/ros/humble/setup.bash && "
                 f"source {shlex.quote(str(workspace / 'install' / 'setup.bash'))} && "
-                f"cd {shlex.quote(str(workspace / 'src' / 'controlstation'))} && "
+                f"cd {shlex.quote(str(workspace / 'controlstation'))} && "
                 f"exec python3 {shlex.quote(str(script_path))}"
             )
             self.motor_process = start_embedded_command(
