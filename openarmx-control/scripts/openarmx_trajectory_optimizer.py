@@ -416,6 +416,15 @@ class OpenArmXTrajectoryOptimizer(Node):
             cost += weight * delta * delta
         return 100.0 * cost
 
+    @staticmethod
+    def maximum_joint_step(previous, current):
+        changes = {
+            name: abs(current[name] - previous[name])
+            for name in JOINT_NAMES
+        }
+        joint_name = max(changes, key=changes.get)
+        return changes[joint_name], joint_name
+
     def optimize_group(self, group_id, waypoints, limits, start_state):
         beam = []
         layers = []
@@ -431,6 +440,10 @@ class OpenArmXTrajectoryOptimizer(Node):
                 parents, limits, self.args.samples, rng
             )
             candidates = []
+            step_rejections = 0
+            best_rejected_step = None
+            max_step_rad = math.radians(self.args.max_joint_step_deg)
+
             for seed in seeds:
                 q_values = self.request_ik(waypoint, seed, limits)
                 if q_values is None:
@@ -450,12 +463,33 @@ class OpenArmXTrajectoryOptimizer(Node):
                         + self.local_limit_cost(q_values, limits)
                     )
                 else:
-                    parent_index, parent_cost = min(
-                        (
-                            index,
-                            item["cost"] + self.transition_cost(item["q"], q_values, limits),
+                    feasible_parents = []
+                    for index, item in enumerate(beam):
+                        step_rad, step_joint = self.maximum_joint_step(
+                            item["q"], q_values
                         )
-                        for index, item in enumerate(beam)
+                        if step_rad <= max_step_rad:
+                            feasible_parents.append((
+                                index,
+                                item["cost"] + self.transition_cost(
+                                    item["q"], q_values, limits
+                                ),
+                            ))
+                        else:
+                            step_rejections += 1
+                            if (
+                                best_rejected_step is None
+                                or step_rad < best_rejected_step[0]
+                            ):
+                                best_rejected_step = (
+                                    step_rad, step_joint
+                                )
+
+                    if not feasible_parents:
+                        continue
+
+                    parent_index, parent_cost = min(
+                        feasible_parents, key=lambda item: item[1]
                     )
                     cost = parent_cost + self.local_limit_cost(q_values, limits)
 
@@ -466,10 +500,22 @@ class OpenArmXTrajectoryOptimizer(Node):
                 })
 
             if not candidates:
+                if step_rejections and best_rejected_step is not None:
+                    best_deg = math.degrees(best_rejected_step[0])
+                    joint_name = best_rejected_step[1]
+                    reason = (
+                        f"인접 CSV 점 사이의 최대 관절 변화 제한 "
+                        f"{self.args.max_joint_step_deg:.1f}°를 만족하는 연결이 없습니다. "
+                        f"가장 가까운 후보도 {joint_name}에서 {best_deg:.2f}°가 필요합니다. "
+                        "해당 구간의 TCP 점 간격/자세를 별도로 검토해야 합니다."
+                    )
+                else:
+                    reason = (
+                        "충돌 및 관절 여유 한계를 만족하는 IK 해를 찾지 못했습니다."
+                    )
                 raise OptimizerError(
                     f"group_id={group_id}, CSV {waypoint['source_row']}행: "
-                    "충돌 및 관절 여유 한계를 만족하는 IK 해를 찾지 못했습니다. "
-                    "출력 파일은 생성하지 않습니다."
+                    f"{reason} 출력 파일은 생성하지 않습니다."
                 )
 
             candidates.sort(key=lambda item: item["cost"])
@@ -579,12 +625,14 @@ class OpenArmXTrajectoryOptimizer(Node):
                 "beam_width": self.args.beam_width,
                 "ik_request_timeout_sec": self.args.ik_timeout,
                 "limit_margin_deg": self.args.limit_margin_deg,
+                "max_joint_step_deg_between_waypoints": self.args.max_joint_step_deg,
                 "elbow_joint_smoothness_weight": self.args.elbow_weight,
                 "elbow_joint": self.args.elbow_joint,
                 "collision_check_requested": True,
             },
             "important_limits": [
                 "CSV t 값은 순서 정보로만 보존했으며 속도나 시간으로 해석하지 않았습니다.",
+                "인접 CSV 궤도점 사이에서 각 관절의 변화량은 설정된 최대 각도 이하로 제한했습니다.",
                 "이 버전은 joint path 선택만 수행하며 시간/속도/가속도/jerk 매개화는 하지 않습니다.",
                 "KDL 플러그인의 실제 내부 timeout은 MoveIt 설정값의 영향을 받습니다. "
                 "IK 요청 timeout이 플러그인 설정을 강제로 늘리지는 않습니다.",
@@ -648,6 +696,8 @@ def main():
                         help="IK 요청 timeout 초 (KDL 내부 설정을 덮어쓰지 않음)")
     parser.add_argument("--limit-margin-deg", type=float, default=1.0,
                         help="관절 한계에서 확보할 최소 여유 각도")
+    parser.add_argument("--max-joint-step-deg", type=float, default=25.0,
+                        help="인접 CSV 궤도점 사이 각 관절의 최대 변화량")
     parser.add_argument("--elbow-joint", default=ELBOW_JOINT,
                         choices=JOINT_NAMES, help="팔꿈치 자세 연속성 가중 관절")
     parser.add_argument("--elbow-weight", type=float, default=1.5,
@@ -659,8 +709,16 @@ def main():
 
     if args.samples < 1 or args.beam_width < 1:
         parser.error("--samples와 --beam-width는 1 이상이어야 합니다.")
-    if args.ik_timeout <= 0 or args.limit_margin_deg < 0 or args.elbow_weight < 0:
-        parser.error("timeout은 양수, limit margin과 elbow weight는 음수일 수 없습니다.")
+    if (
+        args.ik_timeout <= 0
+        or args.limit_margin_deg < 0
+        or args.elbow_weight < 0
+        or not 0 < args.max_joint_step_deg <= 180
+    ):
+        parser.error(
+            "timeout은 양수, limit margin/elbow weight는 음수일 수 없고 "
+            "max joint step은 0도 초과 180도 이하여야 합니다."
+        )
 
     input_file = os.path.abspath(os.path.expanduser(args.csv))
     stem, _ = os.path.splitext(input_file)
