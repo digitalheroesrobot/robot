@@ -41,7 +41,8 @@ class ActualTcpPathVisualizer(Node):
         )
 
         self.pending_stamp = None
-        self.last_processed_stamp = None
+        self.pending_sequence = 0
+        self.last_processed_sequence = 0
         self.path = deque(maxlen=MAX_PATH_POINTS)
         self.path_dirty = False
         self.last_sample_monotonic = 0.0
@@ -78,12 +79,14 @@ class ActualTcpPathVisualizer(Node):
 
     def _joint_state_callback(self, message):
         stamp = message.header.stamp
+        self.pending_sequence += 1
         if stamp.sec == 0 and stamp.nanosec == 0:
-            self.pending_stamp = None
-            return
-        self.pending_stamp = Time.from_msg(
-            stamp, clock_type=self.get_clock().clock_type
-        )
+            # Some drivers leave the stamp unset; use the latest TF in that case.
+            self.pending_stamp = Time()
+        else:
+            self.pending_stamp = Time.from_msg(
+                stamp, clock_type=self.get_clock().clock_type
+            )
 
     def _clear_previous_markers(self):
         array = MarkerArray()
@@ -98,15 +101,10 @@ class ActualTcpPathVisualizer(Node):
 
     def _process_latest_state(self):
         now = time.monotonic()
-        if self.pending_stamp is not None:
-            stamp_key = (
-                self.pending_stamp.nanoseconds
-            )
-            previous_key = (
-                self.last_processed_stamp.nanoseconds
-                if self.last_processed_stamp is not None else None
-            )
-            if stamp_key != previous_key:
+        if (
+            self.pending_stamp is not None
+            and self.pending_sequence != self.last_processed_sequence
+        ):
                 try:
                     transform = self.tf_buffer.lookup_transform(
                         REFERENCE_FRAME,
@@ -130,7 +128,7 @@ class ActualTcpPathVisualizer(Node):
                         float(translation.z),
                     )
                     self._append_if_moved(point)
-                    self.last_processed_stamp = self.pending_stamp
+                    self.last_processed_sequence = self.pending_sequence
                     self.last_sample_monotonic = now
 
         if (
