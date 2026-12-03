@@ -124,6 +124,35 @@ class ParametersPage(QWidget):
         zero_row.addWidget(self.zero_tolerance_spin)
         zero_row.addWidget(self.zero_tolerance_status)
         zero_panel.add_layout(zero_row)
+
+        duration_row = QHBoxLayout()
+        duration_label = QLabel("ZERO CORRECTION DURATION")
+        duration_label.setObjectName("Dim")
+        self.zero_duration_spin = QDoubleSpinBox()
+        self.zero_duration_spin.setDecimals(1)
+        self.zero_duration_spin.setRange(1.0, 30.0)
+        self.zero_duration_spin.setSingleStep(0.5)
+        self.zero_duration_spin.setSuffix(" s")
+        self.zero_duration_spin.setKeyboardTracking(False)
+        try:
+            zero_duration = float(
+                self.calibration_settings.value(
+                    "zero_calibration/duration_seconds", 5.0
+                )
+            )
+        except (TypeError, ValueError):
+            zero_duration = 5.0
+        if not 1.0 <= zero_duration <= 30.0:
+            zero_duration = 5.0
+        self.zero_duration_spin.setValue(zero_duration)
+        self.zero_duration_spin.valueChanged.connect(self._save_zero_duration)
+        self.zero_duration_status = QLabel("SAVED AUTOMATICALLY")
+        self.zero_duration_status.setObjectName("Dim")
+        duration_row.addWidget(duration_label, 1)
+        duration_row.addWidget(self.zero_duration_spin)
+        duration_row.addWidget(self.zero_duration_status)
+        zero_panel.add_layout(duration_row)
+
         zero_note = QLabel(
             "Applied to each of the 15 arm motors. Communication, fault, "
             "and motion checks remain mandatory."
@@ -340,6 +369,13 @@ class ParametersPage(QWidget):
         )
         self.zero_tolerance_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Zero-position tolerance saved: ±{value:.2f} degrees.")
+
+    def _save_zero_duration(self, value):
+        self.calibration_settings.setValue(
+            "zero_calibration/duration_seconds", float(value)
+        )
+        self.zero_duration_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Zero-correction duration saved: {value:.1f} seconds.")
 
     def _save_product_pose(self, key, value):
         self.calibration_settings.setValue(
