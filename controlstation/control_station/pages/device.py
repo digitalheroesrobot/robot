@@ -403,7 +403,7 @@ class DevicePage(QWidget):
 
     def open_motor_calibration(self):
         workspace = Path.home() / "openarmx_ws"
-        script_path = workspace / "src" / "controlstation" / "motor_calibration.py"
+        script_path = workspace / "controlstation" / "motor_calibration.py"
         if not script_path.is_file():
             QMessageBox.critical(
                 self,
@@ -425,7 +425,7 @@ class DevicePage(QWidget):
                 f"exec python3 {shlex.quote(str(script_path))}"
             )
             self.motor_process = start_embedded_command(
-                self, command, workspace / "src" / "controlstation",
+                self, command, workspace / "controlstation",
                 self.terminal_output, "MOTOR CALIBRATION"
             )
             self.motor_process.start("setsid", ["bash", "-lc", command])
@@ -442,7 +442,7 @@ class DevicePage(QWidget):
 
     def open_motor_manager(self):
         workspace = Path.home() / "openarmx_ws"
-        manager_dir = workspace / "src" / "openarmx_motor_manager"
+        manager_dir = workspace / "openarmx_motor_manager"
         script_path = manager_dir / "GUI_MultiRobot.py"
 
         if not script_path.is_file():
