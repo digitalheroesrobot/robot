@@ -409,8 +409,14 @@ class PaintingWorkPage(QFrame):
             node.create_subscription(
                 JointState, "/joint_states", joint_state_callback, joint_qos
             )
+            monitor_status_qos = QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=10,
+                reliability=ReliabilityPolicy.RELIABLE,
+            )
             node.create_subscription(
-                String, "/monitor_status", monitor_status_callback, joint_qos
+                String, "/monitor_status",
+                monitor_status_callback, monitor_status_qos
             )
             parameter_client = node.create_client(
                 GetParameters, "/robot_state_publisher/get_parameters"
