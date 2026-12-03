@@ -64,7 +64,7 @@ timeout 10s candump -L can1
 ip -details -statistics link show can0 can1
 
 
-cd ~/openarmx_ws/src/openarmx_motor_manager
+cd ~/openarmx_ws/openarmx_motor_manager
 
 env -u PYTHONPATH \
 ~/miniconda3/envs/motor/bin/python GUI_MultiRobot.py
