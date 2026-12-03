@@ -1002,6 +1002,8 @@ class PaintingWorkPage(QFrame):
         self._start_environment(mode)
 
     def _start_environment(self, mode):
+        if not self._startup_calibration_resolved or not self._startup_calibration_success:
+            return
         if self._process_active("environment_process") or "environment_process" in self._stopping:
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -1922,12 +1924,12 @@ class PaintingWorkPage(QFrame):
         mode_active = self._environment_mode
         mode_stopping = "environment_process" in self._stopping
         self.simulation_button.setText(
-            "STOP SIMULATION" if mode_active == "simulation"
-            else ("SIMULATION STARTING..." if mode_active == "simulation" else "SIMULATION")
+            "SIMULATION STARTING..." if mode_active == "simulation" and not self._zero_calibration_completed
+            else ("STOP SIMULATION" if mode_active == "simulation" else "SIMULATION")
         )
         self.real_robot_button.setText(
-            "STOP REAL ROBOT" if mode_active == "real"
-            else ("REAL ROBOT STARTING..." if mode_active == "real" else "REAL ROBOT")
+            "REAL ROBOT STARTING..." if mode_active == "real" and not self._zero_calibration_completed
+            else ("STOP REAL ROBOT" if mode_active == "real" else "REAL ROBOT")
         )
         self._apply_state_button_style(self.simulation_button, COLORS["cyan"], mode_active == "simulation")
         self._apply_state_button_style(self.real_robot_button, COLORS["orange"], mode_active == "real")
