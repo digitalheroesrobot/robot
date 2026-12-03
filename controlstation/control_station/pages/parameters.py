@@ -113,7 +113,7 @@ class ParametersPage(QWidget):
         outer.addWidget(note)
 
         mode_note = QLabel(
-            "DEFAULTS FROM v10_simple_hardware.cpp  |  LEFT ARM J1–J7 ONLY  |  REAL ROBOT"
+            "LIVE ROS HARDWARE READBACK  |  LEFT ARM J1–J7 ONLY  |  MIT CAN COMMAND SOURCE"
         )
         mode_note.setStyleSheet(f"color: {COLORS['yellow']}; font-weight: bold;")
         outer.addWidget(mode_note)
@@ -319,7 +319,7 @@ class ParametersPage(QWidget):
                 name.setObjectName("Dim")
                 kp = QDoubleSpinBox()
                 kp.setDecimals(3)
-                kp.setRange(0.001, 100000.0)
+                kp.setRange(0.0, 100000.0)
                 kp.setSingleStep(10.0 if joint < 4 else 1.0)
                 kp.setKeyboardTracking(False)
                 kp.setMinimumWidth(132)
@@ -327,10 +327,10 @@ class ParametersPage(QWidget):
                 kp.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
                 kp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 kp.setStyleSheet("QDoubleSpinBox { padding: 7px 10px; color: #DCE8EF; background: #101820; border: 1px solid #304452; border-radius: 5px; }")
-                kp.setValue(self.DEFAULTS[arm]["kp"][joint])
+                kp.setValue(0.0)  # Zero means no live hardware readback yet.
                 kd = QDoubleSpinBox()
                 kd.setDecimals(3)
-                kd.setRange(0.001, 10000.0)
+                kd.setRange(0.0, 10000.0)
                 kd.setSingleStep(1.0 if joint < 4 else 0.1)
                 kd.setKeyboardTracking(False)
                 kd.setMinimumWidth(132)
@@ -338,7 +338,7 @@ class ParametersPage(QWidget):
                 kd.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
                 kd.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 kd.setStyleSheet("QDoubleSpinBox { padding: 7px 10px; color: #DCE8EF; background: #101820; border: 1px solid #304452; border-radius: 5px; }")
-                kd.setValue(self.DEFAULTS[arm]["kd"][joint])
+                kd.setValue(0.0)  # Zero means no live hardware readback yet.
                 header.addWidget(name, row, 0)
                 header.addWidget(kp, row, 1)
                 header.addWidget(kd, row, 2)
@@ -386,7 +386,7 @@ class ParametersPage(QWidget):
         build_terminal_panel.add_widget(self.build_terminal_output)
         outer.addWidget(build_terminal_panel, 1)
 
-        self._log("PARAMETERS PAGE READY. KP/KD adjustment controls are disabled; values are display-only.")
+        self._log("PARAMETERS PAGE READY. KP/KD fields remain zero until live hardware ROS values are read.")
         self._log("KP/KD values are display-only. Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
 
     def _save_zero_tolerance(self, value):
