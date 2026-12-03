@@ -63,6 +63,11 @@ class OpenArmXCSVCircle(Node):
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
+        if not 0.0 < self.velocity_scale <= 1.0:
+            raise ValueError(
+                f"velocity_scale must be greater than 0 and no more than 1.0; "
+                f"received {self.velocity_scale}."
+            )
         self.acceleration_scale = float(acceleration_scale)
         self.planning_time = 20.0
         self.planning_attempts = 10
@@ -1076,6 +1081,10 @@ def main(args=None):
         help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
     )
     options, ros_args = parser.parse_known_args(args)
+    if not 0.0 < options.velocity_scale <= 1.0:
+        parser.error(
+            "--velocity-scale must be greater than 0 and no more than 1.0"
+        )
 
     rclpy.init(
         args=ros_args,
