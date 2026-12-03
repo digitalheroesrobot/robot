@@ -416,6 +416,13 @@ class MainUI_MultiRobot(QMainWindow):
 
         robot_page.log(self.tr("log_robot_added").format(robot_name=robot_name), "SUCCESS")
 
+        # 若添加机器人时CAN接口已经启动，也要先确认真实电机通讯再提示回零。
+        try:
+            if verify_can_interface(right_channel) and verify_can_interface(left_channel):
+                robot_page.start_worker('check_connection')
+        except Exception as e:
+            robot_page.log(f"CAN状态检查失败，暂不提示初始位置复归：{e}", "WARNING")
+
     def on_close_robot_tab(self, index: int):
         """关闭机器人标签页"""
         # 不允许关闭欢迎页面（索引0）
@@ -517,6 +524,13 @@ class MainUI_MultiRobot(QMainWindow):
                         interfaces=', '.join(real_interfaces)
                     )
                 )
+
+                # CAN接口全部启动后，逐个确认已配置机器人的电机是否真正有回应。
+                # 只有电机通讯检查全部通过，RobotPage才会弹出回零确认框。
+                for robot_page in list(self.robot_pages):
+                    if (robot_page.right_channel in real_interfaces
+                            and robot_page.left_channel in real_interfaces):
+                        robot_page.start_worker('check_connection')
             elif success_count > 0:
                 self.log_to_current_page(f"部分CAN接口启用成功 ({success_count}/{len(real_interfaces)})", "WARNING")
                 QMessageBox.warning(

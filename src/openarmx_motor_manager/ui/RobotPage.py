@@ -67,6 +67,7 @@ class RobotPage(QWidget):
         self.robot_index = robot_index
         self.use_default_name = use_default_name
         self.worker = None  # RobotWorker实例
+        self._startup_home_prompted = False  # 本次程序运行期间只提示一次
 
         # 创建表格模型
         self.motor_status_model = QStandardItemModel()
@@ -364,6 +365,26 @@ class RobotPage(QWidget):
             self.log(message, "SUCCESS")
         else:
             self.log(message, "ERROR")
+
+        # 只有确认左右两臂实际电机均有回应后，才弹出初始位置确认框。
+        if self.worker is not None and self.worker.task == 'check_connection':
+            if not success or self._startup_home_prompted:
+                return
+
+            self._startup_home_prompted = True
+            reply = QMessageBox.question(
+                self,
+                "CAN通讯已连接",
+                "已确认左右机械臂电机通讯正常。\n\n"
+                "是否现在将机械臂恢复到工厂初始位置？\n"
+                "完成后程序会自动释放电机保持力。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.start_worker('go_home')
+            else:
+                self.log("用户选择暂不执行初始位置复归，电机状态保持不变。", "INFO")
 
     def on_motor_error(self, arm_name: str, operation: str, error_details: str):
         """电机错误回调 - 弹窗告警
