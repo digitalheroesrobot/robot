@@ -74,8 +74,8 @@ class OpenArmXCSVCircle(Node):
 
         self.approach_position_tolerance = 0.005
         self.approach_orientation_tolerance = 0.02
-        self.verify_position_tolerance = 0.02
-        self.verify_orientation_tolerance = math.radians(5.0)
+        self.verify_position_tolerance = 0.005
+        self.verify_orientation_tolerance = math.radians(3.0)
 
         self.max_step = 0.0025
         self.jump_threshold = 0.0
