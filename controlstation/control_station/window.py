@@ -1,5 +1,7 @@
 """Main application window and page composition."""
 
+import os
+
 from .common import (
     shutil,
     subprocess,
@@ -38,6 +40,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
+        self.development_mode = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
         # Explicitly request all standard window controls from the desktop
         # window manager, including the maximize/restore button.
@@ -64,7 +67,10 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
 
-        self.device_page = DevicePage(log_callback=self.write_log)
+        self.device_page = DevicePage(
+            log_callback=self.write_log,
+            development_mode=self.development_mode,
+        )
         self.robot_control_page = RobotControlPage()
         self.parameters_page = ParametersPage(
             robot_control_page=self.robot_control_page,
@@ -75,9 +81,21 @@ class MainWindow(QMainWindow):
             self.painting_page.motor_calibration_block_reason
         )
         self.tabs.addTab(self.painting_page, "01  PAINTING WORK")
-        self.tabs.addTab(self.device_page, "02  DEVICE CONNECTION")
-        self.tabs.addTab(self.robot_control_page, "03  ROBOT CONTROL")
+        self.tabs.addTab(
+            self.device_page,
+            "02  DEVICE CONNECTION (DISABLED)" if self.development_mode else "02  DEVICE CONNECTION",
+        )
+        self.tabs.addTab(
+            self.robot_control_page,
+            "03  ROBOT CONTROL (DISABLED)" if self.development_mode else "03  ROBOT CONTROL",
+        )
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
+        if self.development_mode:
+            self.tabs.setTabEnabled(1, False)
+            self.tabs.setTabEnabled(2, False)
+            self.write_log(
+                "DEVELOPMENT MODE ACTIVE: CAN setup, motor calibration, and real-robot controls are disabled."
+            )
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.device_page.set_startup_calibration_callback(
             self.painting_page.on_startup_calibration_finished
