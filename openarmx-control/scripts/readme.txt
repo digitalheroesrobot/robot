@@ -110,7 +110,7 @@ python3 openarmx_csv_servo_player.py
 source /opt/ros/humble/setup.bash
 source ~/openarmx_ws/install/setup.bash
 
-cd ~/openarmx_ws/src/openarmx-painting-robot/scene/scripts
+cd ~/openarmx_ws/openarmx-painting-robot/scene/scripts
 
 python3 openarmx_csv_servo_player.py --execute
 
