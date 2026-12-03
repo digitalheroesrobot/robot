@@ -1258,6 +1258,9 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                     "stopping calibration without sending another command."
                 )
 
+            with ros.lock:
+                ros.arm_target_valid["left"] = False
+
             print(
                 f"[AUTO ZERO] LEFT ARM attempt {attempt}/{max_attempts}: "
                 f"commanding 7 joints to 0 rad over {duration:.1f} seconds.",
