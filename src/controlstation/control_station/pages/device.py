@@ -48,7 +48,7 @@ class DeviceStatusWorker(QThread):
 class MotorStartupWorker(QThread):
     """Verify motor communication or execute the approved factory-zero sequence."""
 
-    HOME_DURATION_SECONDS = 5.0
+    HOME_DURATION_SECONDS = 30.0
     HOME_COMMAND_HZ = 50
     HOME_KP = 10.0
     HOME_KD = 1.0
@@ -60,7 +60,7 @@ class MotorStartupWorker(QThread):
         self.message = ""
 
     def _move_fourteen_joints_smoothly_to_zero(self, arms):
-        """Send synchronized 5-second quintic MIT setpoints to joint IDs 1-7."""
+        """Send synchronized 30-second quintic MIT setpoints to joint IDs 1-7."""
         import math
         import time
 
@@ -102,7 +102,7 @@ class MotorStartupWorker(QThread):
                     raise RuntimeError(
                         f"{arm_name} arm motor {motor_id} needs up to "
                         f"{peak_velocity:.3f} rad/s, exceeding its configured "
-                        "velocity limit; 5-second homing was cancelled."
+                        "velocity limit; 30-second homing was cancelled."
                     )
 
                 joints.append((arm_name, arm, motor_id, start_position))
