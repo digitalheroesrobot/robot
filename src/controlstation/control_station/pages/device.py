@@ -60,14 +60,24 @@ class MotorStartupWorker(QThread):
         self.message = ""
 
     def _move_fourteen_joints_smoothly_to_zero(self, arms):
-        """Send synchronized 30-second quintic MIT setpoints to joint IDs 1-7."""
+        """Execute homing while recording commands, timing, and motor feedback."""
+        import csv
         import math
         import time
+        from datetime import datetime
 
         duration = self.HOME_DURATION_SECONDS
         frequency = self.HOME_COMMAND_HZ
         steps = int(duration * frequency)
         joints = []
+
+        # Save diagnostics in the workspace log directory.
+        log_dir = Path.home() / "openarmx_ws" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        csv_path = log_dir / f"motor_zero_{stamp}.csv"
+        png_path = log_dir / f"motor_zero_{stamp}.png"
+        self.diagnostics_path = str(csv_path)
 
         # Read and validate every starting position before sending any motion.
         for arm_name, arm in arms:
@@ -96,7 +106,6 @@ class MotorStartupWorker(QThread):
                         "the configured position limits; homing was cancelled."
                     )
 
-                # Quintic smoothstep's peak normalized derivative is 1.875.
                 peak_velocity = 1.875 * abs(start_position) / duration
                 if peak_velocity > min(abs(v_min), abs(v_max)):
                     raise RuntimeError(
@@ -105,45 +114,189 @@ class MotorStartupWorker(QThread):
                         "velocity limit; 30-second homing was cancelled."
                     )
 
-                joints.append((arm_name, arm, motor_id, start_position))
+                joints.append({
+                    "arm_name": arm_name,
+                    "arm": arm,
+                    "motor_id": motor_id,
+                    "start_position": start_position,
+                })
 
-        # Every joint follows the same absolute time base. Commands are
-        # non-blocking MIT setpoints; each arm's own CAN bus is retained.
+        fields = [
+            "wall_time", "step", "scheduled_elapsed_s", "actual_elapsed_s",
+            "arm", "motor_id", "start_position_rad", "target_position_rad",
+            "target_velocity_rad_s", "command_send_interval_ms",
+            "feedback_elapsed_s", "feedback_angle_rad",
+            "feedback_velocity_rad_s", "feedback_error",
+        ]
+        rows = []
+        last_send_by_joint = {}
         start_time = time.perf_counter()
-        for step in range(steps + 1):
-            elapsed = min(step / frequency, duration)
-            s = elapsed / duration
-            smooth = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
-            smooth_velocity = (
-                30.0 * s**2 - 60.0 * s**3 + 30.0 * s**4
-            ) / duration
+        previous_send_time = None
+        actual_elapsed_values = []
 
-            for arm_name, arm, motor_id, start_position in joints:
-                target_position = start_position * (1.0 - smooth)
-                target_velocity = -start_position * smooth_velocity
-                result = arm.move_joint_mit(
-                    motor_id,
-                    position=target_position,
-                    velocity=target_velocity,
-                    torque=0.0,
-                    kp=self.HOME_KP,
-                    kd=self.HOME_KD,
-                    wait_response=False,
-                    verbose=False,
-                )
-                if result != 0:
-                    raise RuntimeError(
-                        f"MIT command failed on {arm_name} arm motor {motor_id} "
-                        f"at {elapsed:.2f} seconds (state={result})."
+        try:
+            for step in range(steps + 1):
+                scheduled_elapsed = min(step / frequency, duration)
+                s = scheduled_elapsed / duration
+                smooth = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
+                smooth_velocity = (
+                    30.0 * s**2 - 60.0 * s**3 + 30.0 * s**4
+                ) / duration
+
+                row_indexes = {}
+                for joint in joints:
+                    arm_name = joint["arm_name"]
+                    arm = joint["arm"]
+                    motor_id = joint["motor_id"]
+                    start_position = joint["start_position"]
+                    target_position = start_position * (1.0 - smooth)
+                    target_velocity = -start_position * smooth_velocity
+
+                    send_time = time.perf_counter()
+                    actual_elapsed = send_time - start_time
+                    actual_elapsed_values.append(actual_elapsed)
+                    joint_key = (arm_name, motor_id)
+                    prior_send = last_send_by_joint.get(joint_key)
+                    send_interval_ms = (
+                        (send_time - prior_send) * 1000.0
+                        if prior_send is not None else None
                     )
+                    last_send_by_joint[joint_key] = send_time
 
-            if step < steps:
-                next_deadline = start_time + (step + 1) / frequency
-                remaining = next_deadline - time.perf_counter()
-                if remaining > 0:
-                    time.sleep(remaining)
+                    result = arm.move_joint_mit(
+                        motor_id,
+                        position=target_position,
+                        velocity=target_velocity,
+                        torque=0.0,
+                        kp=self.HOME_KP,
+                        kd=self.HOME_KD,
+                        wait_response=False,
+                        verbose=False,
+                    )
+                    if result != 0:
+                        raise RuntimeError(
+                            f"MIT command failed on {arm_name} arm motor {motor_id} "
+                            f"at {actual_elapsed:.2f} seconds (state={result})."
+                        )
 
-        return len(joints)
+                    row = {
+                        "wall_time": datetime.now().isoformat(timespec="milliseconds"),
+                        "step": step,
+                        "scheduled_elapsed_s": f"{scheduled_elapsed:.6f}",
+                        "actual_elapsed_s": f"{actual_elapsed:.6f}",
+                        "arm": arm_name,
+                        "motor_id": motor_id,
+                        "start_position_rad": f"{start_position:.8f}",
+                        "target_position_rad": f"{target_position:.8f}",
+                        "target_velocity_rad_s": f"{target_velocity:.8f}",
+                        "command_send_interval_ms": (
+                            f"{send_interval_ms:.3f}"
+                            if send_interval_ms is not None else ""
+                        ),
+                        "feedback_elapsed_s": "",
+                        "feedback_angle_rad": "",
+                        "feedback_velocity_rad_s": "",
+                        "feedback_error": "",
+                    }
+                    row_indexes[joint_key] = len(rows)
+                    rows.append(row)
+
+                # Poll one joint per control cycle, rotating across all 14 joints.
+                # This limits feedback traffic while still sampling every joint
+                # repeatedly. The measured command intervals expose any polling delay.
+                sample_index = step % len(joints)
+                sampled_joint = joints[sample_index]
+                sampled_key = (
+                    sampled_joint["arm_name"], sampled_joint["motor_id"]
+                )
+                try:
+                    feedback = sampled_joint["arm"].get_status(
+                        sampled_joint["motor_id"], timeout=0.005
+                    )
+                    feedback_row = rows[row_indexes[sampled_key]]
+                    feedback_row["feedback_elapsed_s"] = (
+                        f"{time.perf_counter() - start_time:.6f}"
+                    )
+                    if feedback and "angle" in feedback:
+                        feedback_row["feedback_angle_rad"] = (
+                            f"{float(feedback['angle']):.8f}"
+                        )
+                        if "velocity" in feedback:
+                            feedback_row["feedback_velocity_rad_s"] = (
+                                f"{float(feedback['velocity']):.8f}"
+                            )
+                    else:
+                        feedback_row["feedback_error"] = "No status response"
+                except Exception as exc:
+                    rows[row_indexes[sampled_key]]["feedback_error"] = str(exc)
+
+                if step < steps:
+                    next_deadline = start_time + (step + 1) / frequency
+                    remaining = next_deadline - time.perf_counter()
+                    if remaining > 0:
+                        time.sleep(remaining)
+        finally:
+            # Preserve the CSV even if a command or feedback operation fails.
+            with csv_path.open("w", newline="", encoding="utf-8") as csv_file:
+                writer = csv.DictWriter(csv_file, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+
+            # A missing matplotlib installation must never interrupt homing.
+            try:
+                import matplotlib
+                matplotlib.use("Agg")
+                import matplotlib.pyplot as plt
+
+                fig, axes = plt.subplots(15, 1, figsize=(14, 30), sharex=True)
+                for index, joint in enumerate(joints):
+                    ax = axes[index]
+                    selected = [
+                        row for row in rows
+                        if row["arm"] == joint["arm_name"]
+                        and int(row["motor_id"]) == joint["motor_id"]
+                    ]
+                    target_t = [float(row["actual_elapsed_s"]) for row in selected]
+                    target_q = [float(row["target_position_rad"]) for row in selected]
+                    feedback = [
+                        row for row in selected if row["feedback_angle_rad"] != ""
+                    ]
+                    feedback_t = [float(row["feedback_elapsed_s"]) for row in feedback]
+                    feedback_q = [float(row["feedback_angle_rad"]) for row in feedback]
+                    label = f"{joint['arm_name'].upper()} ID {joint['motor_id']}"
+                    ax.plot(target_t, target_q, label="Target")
+                    if feedback:
+                        ax.plot(feedback_t, feedback_q, ".", markersize=2, label="Actual")
+                    ax.set_ylabel(f"{label}\nrad")
+                    ax.grid(True, alpha=0.3)
+                    if index == 0:
+                        ax.legend(loc="upper right")
+                timing_ax = axes[14]
+                send_intervals = [
+                    (float(row["actual_elapsed_s"]), float(row["command_send_interval_ms"]))
+                    for row in rows if row["command_send_interval_ms"] != ""
+                ]
+                if send_intervals:
+                    timing_ax.plot(
+                        [item[0] for item in send_intervals],
+                        [item[1] for item in send_intervals],
+                        linewidth=0.7,
+                    )
+                timing_ax.axhline(1000.0 / frequency, linestyle="--", label="20 ms target")
+                timing_ax.set_ylabel("Send interval\nms")
+                timing_ax.set_xlabel("Elapsed time (s)")
+                timing_ax.grid(True, alpha=0.3)
+                timing_ax.legend(loc="upper right")
+                fig.suptitle("Motor Zero: Target vs Feedback and CAN Command Timing")
+                fig.tight_layout()
+                fig.savefig(png_path, dpi=130)
+                plt.close(fig)
+                self.diagnostics_plot_path = str(png_path)
+            except Exception as exc:
+                self.diagnostics_plot_path = ""
+                self.diagnostics_plot_error = str(exc)
+
+        return len(joints), str(csv_path), getattr(self, "diagnostics_plot_path", "")
 
     def run(self):
         robot = None
@@ -217,7 +370,7 @@ class MotorStartupWorker(QThread):
                     f"Motor enable failed on {enable_failed} motor(s); homing motion was cancelled."
                 )
 
-            moved_joints = self._move_fourteen_joints_smoothly_to_zero(arms)
+            moved_joints, diagnostics_csv, diagnostics_png = self._move_fourteen_joints_smoothly_to_zero(arms)
 
             disable_results = robot.disable_all(
                 verbose=True, timeout=2.0,
@@ -234,11 +387,16 @@ class MotorStartupWorker(QThread):
             self.message = (
                 f"Smooth {self.HOME_DURATION_SECONDS:.1f}-second zero motion "
                 f"completed on {moved_joints} joints; both grippers (ID 8) "
-                "were excluded and holding torque was released."
+                "were excluded and holding torque was released. "
+                f"CSV: {diagnostics_csv}. "
+                + (f"Graph: {diagnostics_png}." if diagnostics_png else "Graph unavailable; CSV was saved.")
             )
         except Exception as exc:
             self.success = False
             self.message = str(exc)
+            diagnostics_path = getattr(self, "diagnostics_path", "")
+            if diagnostics_path:
+                self.message += f"\\nDiagnostic CSV (partial run): {diagnostics_path}"
         finally:
             if robot is not None:
                 try:
