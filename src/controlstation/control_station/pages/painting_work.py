@@ -79,16 +79,11 @@ class PaintingWorkPage(QFrame):
         self._joint_telemetry_stop_event = threading.Event()
         self._joint_telemetry_thread = None
         self._joint_telemetry_data = {
-            "positions": {},
             "efforts": {},
-            "limits": {},
             "effort_limits": {},
             "last_update": None,
             "status": "STARTING",
         }
-        self.joint_position_labels = {}
-        self.joint_limit_labels = {}
-        self.joint_limit_bars = {}
         self.joint_torque_labels = {}
         self.joint_torque_bars = {}
 
@@ -285,76 +280,54 @@ class PaintingWorkPage(QFrame):
         self.telemetry_status.setWordWrap(True)
         panel.add_widget(self.telemetry_status)
 
-        for arm in ("left",):
-            arm_panel = HUDPanel(f"{arm.upper()} ARM  /  LIVE JOINTS")
-            for joint_index in range(1, 8):
-                joint_name = f"openarmx_{arm}_joint{joint_index}"
-                joint_frame = QFrame()
-                joint_frame.setStyleSheet(
-                    "QFrame { background:#0B1118; border:1px solid #20303D; "
-                    "border-radius:4px; }"
-                )
-                joint_layout = QVBoxLayout(joint_frame)
-                joint_layout.setContentsMargins(6, 4, 6, 4)
-                joint_layout.setSpacing(2)
+        arm_panel = HUDPanel("LEFT ARM  /  TORQUE LOAD")
+        for joint_index in range(1, 8):
+            joint_name = f"openarmx_left_joint{joint_index}"
+            joint_frame = QFrame()
+            joint_frame.setStyleSheet(
+                "QFrame { background:#0B1118; border:1px solid #1B2A35; "
+                "border-radius:5px; }"
+            )
+            joint_layout = QVBoxLayout(joint_frame)
+            joint_layout.setContentsMargins(8, 5, 8, 5)
+            joint_layout.setSpacing(4)
 
-                heading = QHBoxLayout()
-                name_label = QLabel(f"J{joint_index}")
-                name_label.setStyleSheet(
-                    f"color:{COLORS['cyan']}; font-weight:bold; border:none;"
-                )
-                position_label = QLabel("-- rad")
-                position_label.setAlignment(
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-                )
-                position_label.setStyleSheet("border:none;")
-                heading.addWidget(name_label)
-                heading.addStretch(1)
-                heading.addWidget(position_label)
-                joint_layout.addLayout(heading)
+            torque_row = QHBoxLayout()
+            torque_row.setContentsMargins(0, 0, 0, 0)
+            torque_row.setSpacing(8)
 
-                limit_row = QHBoxLayout()
-                limit_label = QLabel("LIMIT --")
-                limit_label.setMinimumWidth(62)
-                limit_label.setStyleSheet("border:none;")
-                limit_bar = QProgressBar()
-                limit_bar.setRange(0, 100)
-                limit_bar.setValue(0)
-                limit_bar.setTextVisible(False)
-                limit_bar.setFixedHeight(9)
-                limit_bar.setStyleSheet(
-                    "QProgressBar { background:#17212B; border:0; border-radius:4px; }"
-                    "QProgressBar::chunk { background:#42C7F5; border-radius:4px; }"
-                )
-                limit_row.addWidget(limit_label)
-                limit_row.addWidget(limit_bar, 1)
-                joint_layout.addLayout(limit_row)
+            name_label = QLabel(f"J{joint_index}")
+            name_label.setStyleSheet(
+                f"color:{COLORS['cyan']}; font-weight:600; border:none;"
+            )
+            torque_label = QLabel("-- Nm")
+            torque_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            torque_label.setStyleSheet(
+                "color:#D8E2EA; font-size:13px; border:none;"
+            )
+            torque_row.addWidget(name_label)
+            torque_row.addStretch(1)
+            torque_row.addWidget(torque_label)
+            joint_layout.addLayout(torque_row)
 
-                torque_row = QHBoxLayout()
-                torque_label = QLabel("TORQUE --")
-                torque_label.setMinimumWidth(112)
-                torque_label.setStyleSheet("border:none;")
-                torque_bar = QProgressBar()
-                torque_bar.setRange(0, 100)
-                torque_bar.setValue(0)
-                torque_bar.setTextVisible(False)
-                torque_bar.setFixedHeight(9)
-                torque_bar.setStyleSheet(
-                    "QProgressBar { background:#17212B; border:0; border-radius:4px; }"
-                    "QProgressBar::chunk { background:#F0A34A; border-radius:4px; }"
-                )
-                torque_row.addWidget(torque_label)
-                torque_row.addWidget(torque_bar, 1)
-                joint_layout.addLayout(torque_row)
+            torque_bar = QProgressBar()
+            torque_bar.setRange(0, 100)
+            torque_bar.setValue(0)
+            torque_bar.setTextVisible(False)
+            torque_bar.setFixedHeight(5)
+            torque_bar.setStyleSheet(
+                "QProgressBar { background:#1A2630; border:0; border-radius:2px; }"
+                "QProgressBar::chunk { background:#35BFE8; border-radius:2px; }"
+            )
+            joint_layout.addWidget(torque_bar)
 
-                arm_panel.add_widget(joint_frame)
-                self.joint_position_labels[joint_name] = position_label
-                self.joint_limit_labels[joint_name] = limit_label
-                self.joint_limit_bars[joint_name] = limit_bar
-                self.joint_torque_labels[joint_name] = torque_label
-                self.joint_torque_bars[joint_name] = torque_bar
+            arm_panel.add_widget(joint_frame)
+            self.joint_torque_labels[joint_name] = torque_label
+            self.joint_torque_bars[joint_name] = torque_bar
 
-            panel.add_widget(arm_panel)
+        panel.add_widget(arm_panel)
 
         panel.layout.addStretch(1)
         root.addWidget(self._sidebar_scroll_area(panel))
@@ -387,24 +360,17 @@ class PaintingWorkPage(QFrame):
 
             node = rclpy.create_node("control_station_joint_telemetry")
             joint_names = {
-                f"openarmx_{arm}_joint{index}"
-                for arm in ("left", "right")
+                f"openarmx_left_joint{index}"
                 for index in range(1, 8)
             }
 
             def joint_state_callback(message):
-                positions = {}
                 efforts = {}
                 for index, name in enumerate(message.name):
-                    if name not in joint_names:
-                        continue
-                    if index < len(message.position):
-                        positions[name] = float(message.position[index])
-                    if index < len(message.effort):
+                    if name in joint_names and index < len(message.effort):
                         efforts[name] = float(message.effort[index])
-                if positions or efforts:
+                if efforts:
                     with self._joint_telemetry_lock:
-                        self._joint_telemetry_data["positions"].update(positions)
                         self._joint_telemetry_data["efforts"].update(efforts)
                         self._joint_telemetry_data["last_update"] = time.monotonic()
                         self._joint_telemetry_data["status"] = "LIVE"
@@ -445,30 +411,18 @@ class PaintingWorkPage(QFrame):
                 description = future.result().values[0].string_value
                 try:
                     root = ET.fromstring(description)
-                    limits = {}
                     effort_limits = {}
                     for joint in root.findall("joint"):
                         name = joint.get("name")
                         if name not in joint_names:
                             continue
                         limit = joint.find("limit")
-                        if limit is None:
-                            limits[name] = ("N/A", "N/A")
-                            effort_limits[name] = 10.0
-                            continue
-                        lower, upper = limit.get("lower"), limit.get("upper")
-                        limits[name] = (
-                            (float(lower), float(upper))
-                            if lower is not None and upper is not None
-                            else ("CONT", "CONT")
-                        )
-                        effort = limit.get("effort")
+                        effort = limit.get("effort") if limit is not None else None
                         effort_limits[name] = float(effort) if effort else 10.0
-                    if limits:
+                    if effort_limits:
                         with self._joint_telemetry_lock:
-                            self._joint_telemetry_data["limits"] = limits
                             self._joint_telemetry_data["effort_limits"] = effort_limits
-                            self._joint_telemetry_data["status"] = "LIMITS LOADED"
+                            self._joint_telemetry_data["status"] = "TORQUE LIMITS LOADED"
                         limits_loaded = True
                 except (ET.ParseError, TypeError, ValueError):
                     with self._joint_telemetry_lock:
@@ -494,9 +448,7 @@ class PaintingWorkPage(QFrame):
     def _update_joint_telemetry_ui(self):
         with self._joint_telemetry_lock:
             snapshot = {
-                "positions": dict(self._joint_telemetry_data["positions"]),
                 "efforts": dict(self._joint_telemetry_data["efforts"]),
-                "limits": dict(self._joint_telemetry_data["limits"]),
                 "effort_limits": dict(self._joint_telemetry_data["effort_limits"]),
                 "last_update": self._joint_telemetry_data["last_update"],
                 "status": self._joint_telemetry_data["status"],
@@ -504,58 +456,32 @@ class PaintingWorkPage(QFrame):
 
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
-            self.telemetry_status.setText("JOINT FEEDBACK: LIVE")
+            self.telemetry_status.setText("MOTOR LOAD  /  LIVE")
         elif last_update is not None:
-            self.telemetry_status.setText("JOINT FEEDBACK: STALE")
+            self.telemetry_status.setText("MOTOR LOAD  /  STALE")
         else:
-            self.telemetry_status.setText("JOINT FEEDBACK: " + snapshot["status"])
+            self.telemetry_status.setText("MOTOR LOAD  /  " + snapshot["status"])
 
-        for name, position_label in self.joint_position_labels.items():
-            position = snapshot["positions"].get(name)
-            position_label.setText(
-                "-- rad" if position is None
-                else f"{position:+.3f} rad  ({math.degrees(position):+.1f}°)"
-            )
-
-            limits = snapshot["limits"].get(name)
-            if (
-                position is not None and limits is not None
-                and isinstance(limits[0], (int, float))
-                and isinstance(limits[1], (int, float))
-                and limits[1] > limits[0]
-            ):
-                lower, upper = limits
-                midpoint = (lower + upper) / 2.0
-                half_range = (upper - lower) / 2.0
-                usage = min(100.0, max(
-                    0.0, abs(position - midpoint) / half_range * 100.0
-                ))
-                self.joint_limit_labels[name].setText(f"LIMIT {usage:.0f}%")
-                self.joint_limit_bars[name].setValue(round(usage))
-                self.joint_limit_bars[name].setToolTip(
-                    f"URDF range: {lower:+.3f} to {upper:+.3f} rad"
-                )
-            elif limits and limits[0] == "CONT":
-                self.joint_limit_labels[name].setText("LIMIT CONT.")
-                self.joint_limit_bars[name].setValue(0)
-            elif limits:
-                self.joint_limit_labels[name].setText("LIMIT N/A")
-                self.joint_limit_bars[name].setValue(0)
-            else:
-                self.joint_limit_labels[name].setText("LIMIT --")
-                self.joint_limit_bars[name].setValue(0)
-
+        for name, torque_label in self.joint_torque_labels.items():
             effort = snapshot["efforts"].get(name)
             effort_limit = snapshot["effort_limits"].get(name, 10.0)
+            bar = self.joint_torque_bars[name]
             if effort is None:
-                self.joint_torque_labels[name].setText("TORQUE --")
-                self.joint_torque_bars[name].setValue(0)
-            else:
-                load = min(100.0, abs(effort) / max(float(effort_limit), 1e-6) * 100.0)
-                self.joint_torque_labels[name].setText(
-                    f"{effort:+.2f} Nm  {load:.0f}%"
-                )
-                self.joint_torque_bars[name].setValue(round(load))
+                torque_label.setText("-- Nm")
+                bar.setValue(0)
+                bar.setToolTip("Waiting for motor torque feedback")
+                continue
+
+            load = min(
+                100.0,
+                abs(effort) / max(float(effort_limit), 1e-6) * 100.0
+            )
+            torque_label.setText(f"{effort:+.2f} Nm")
+            bar.setValue(round(load))
+            bar.setToolTip(
+                f"Motor load: {load:.1f}% of URDF effort limit "
+                f"({effort_limit:.2f} Nm)"
+            )
 
     def copy_terminal_output(self):
         QApplication.clipboard().setText(self.terminal.toPlainText())
