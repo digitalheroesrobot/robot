@@ -124,9 +124,9 @@ class ActualTcpPathVisualizer(Node):
         marker.type = Marker.LINE_STRIP
         marker.action = Marker.ADD
         marker.scale.x = 0.004
-        marker.color.r = 0.10
-        marker.color.g = 1.00
-        marker.color.b = 0.25
+        marker.color.r = 0.05
+        marker.color.g = 0.35
+        marker.color.b = 1.00
         marker.color.a = 1.0
 
         for x, y, z in self.path:
