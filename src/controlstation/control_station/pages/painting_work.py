@@ -1766,6 +1766,40 @@ class PaintingWorkPage(QFrame):
         else:
             self.painting_status.setText("PAINTING READY")
 
+    def motor_calibration_block_reason(self):
+        """Return why factory-zero motion must be blocked, or None when safe."""
+        painting_active = (
+            self._process_active("painting_process")
+            or terminal_process_group_exists(self._process_groups.get("painting_process"))
+            or "painting_process" in self._stopping
+        )
+        if painting_active:
+            return "painting is running or stopping"
+
+        simulation_active = (
+            self._environment_mode == "simulation"
+            and (
+                self._process_active("environment_process")
+                or terminal_process_group_exists(
+                    self._process_groups.get("environment_process")
+                )
+                or "environment_process" in self._stopping
+                or self._environment_mode is not None
+            )
+        )
+        if simulation_active:
+            return "the simulation environment is running"
+
+        home_active = (
+            self._process_active("home_process")
+            or terminal_process_group_exists(self._process_groups.get("home_process"))
+            or "home_process" in self._stopping
+        )
+        if home_active:
+            return "another home motion is running"
+
+        return None
+
     def active_process_names(self):
         active = []
         if (
