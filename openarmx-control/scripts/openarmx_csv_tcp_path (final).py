@@ -55,7 +55,7 @@ class OpenArmXCSVCircle(Node):
         ]
 
         default_csv = os.path.expanduser(
-            '~/openarmx_ws/src/openarmx-control/scripts/84.csv'
+            '~/openarmx_ws/openarmx-control/scripts/84.csv'
         )
         self.csv_file = default_csv
 
