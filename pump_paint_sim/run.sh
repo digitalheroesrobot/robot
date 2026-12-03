@@ -38,7 +38,7 @@ if [[ ! -f "$ACTUAL_TRACKER" ]]; then
 fi
 
 cd "$SCRIPT_DIR"
-python3 "$ACTUAL_TRACKER" &
+nice -n 10 python3 "$ACTUAL_TRACKER" &
 ACTUAL_TRACKER_PID=$!
 
 cleanup_actual_tracker() {
