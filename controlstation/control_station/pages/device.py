@@ -864,9 +864,11 @@ class DevicePage(QWidget):
         self._home_in_progress = False
         self._refresh_motor_zero_button()
         if worker.success:
-            self.write_terminal(worker.message)
-            QMessageBox.information(
-                self, "FACTORY HOMING COMPLETE", worker.message
+            # Keep successful startup output concise; detailed per-motor
+            # acknowledgements are unnecessary once homing has completed.
+            self.write_terminal(
+                "Factory homing completed successfully "
+                "(14 arm joints; both ID 8 grippers excluded)."
             )
         else:
             self.write_terminal("FACTORY HOMING FAILED: " + worker.message)
