@@ -38,7 +38,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(translate("OPENARMX ROBOT CONTROL STATION"))
+        self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
         # Explicitly request all standard window controls from the desktop
         # window manager, including the maximize/restore button.
         self.setWindowFlags(
@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(15, 10, 15, 10)
 
         brand = QVBoxLayout()
-        title = QLabel("OPENARMX")
+        title = QLabel("Painting Robot Control System")
         title.setObjectName("Brand")
         subtitle = QLabel("ROBOT CONTROL STATION")
         subtitle.setObjectName("BrandSub")

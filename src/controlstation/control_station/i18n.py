@@ -9,7 +9,7 @@ _WIDGETS = []
 _SETTINGS = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
 
 ZH = {
-"OPENARMX ROBOT CONTROL STATION":"OPENARMX 机器人控制站",
+"PAINTING ROBOT CONTROL SYSTEM":"喷涂机器人控制系统",
 "ROBOT CONTROL STATION":"机器人控制站","SYSTEM STANDBY":"系统待机","LANGUAGE":"语言",
 "01  DEVICE CONNECTION":"01  设备连接","02  ROBOT CONTROL":"02  机器人控制","03  PARAMETERS":"03  参数设置",
 "DEVICE CONNECTION":"设备连接","DUAL PEAK PCAN-USB FD  /  CLASSIC CAN 1 Mbps  /  CAN0 RIGHT · CAN1 LEFT":"双 PEAK PCAN-USB FD  /  标准 CAN 1 Mbps  /  CAN0 右臂 · CAN1 左臂",
