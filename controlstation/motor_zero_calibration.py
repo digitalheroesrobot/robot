@@ -105,18 +105,18 @@ def main():
         def progress_callback(*_args, **_kwargs):
             pass
 
-        mode_results = robot.set_mode_all("mit", verbose=True, progress_callback=progress_callback)
+        mode_results = robot.set_mode_all("mit", verbose=False, progress_callback=progress_callback)
         if mode_results["summary"]["failed"]:
             raise RuntimeError(f"MIT mode setup failed on {mode_results['summary']['failed']} motor(s).")
 
-        enable_results = robot.enable_all(verbose=True, progress_callback=progress_callback)
+        enable_results = robot.enable_all(verbose=False, progress_callback=progress_callback)
         if enable_results["summary"]["failed"]:
             raise RuntimeError(f"Motor enable failed on {enable_results['summary']['failed']} motor(s).")
 
         moved = move_fourteen_joints_smoothly_to_zero(arms, args.duration)
 
         disable_results = robot.disable_all(
-            verbose=True, timeout=2.0, progress_callback=progress_callback
+            verbose=False, timeout=2.0, progress_callback=progress_callback
         )
         if disable_results["summary"]["failed"]:
             raise RuntimeError("Arms reached zero, but some motors could not release holding torque.")
