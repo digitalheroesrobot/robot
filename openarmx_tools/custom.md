@@ -1,4 +1,4 @@
-cd ~/openarmx_ws/src/openarmx_tools
+cd ~/openarmx_ws/openarmx_tools
 
 rm -rf build install log
 
