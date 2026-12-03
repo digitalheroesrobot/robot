@@ -277,7 +277,9 @@ class PaintingWorkPage(QFrame):
             "border:1px solid #39434D; }"
         )
         self.restart_rviz_button.clicked.connect(self.toggle_rviz)
-        rviz_toolbar.addWidget(self.restart_rviz_button)
+        # RViz is managed automatically with the environment; no manual button
+        # is shown in the 3D viewport.
+        self.restart_rviz_button.hide()
         view3d_layout.addLayout(rviz_toolbar)
 
         self.view3d_placeholder = QLabel(
