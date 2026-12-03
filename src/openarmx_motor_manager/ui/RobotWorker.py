@@ -293,7 +293,7 @@ class RobotWorker(QThread):
             # operation; the exclusion is scoped to Go Home only.
             left_arm.motor_ids = original_left_motor_ids
             self.log_signal.emit(
-                "Go Home完成：已恢复左臂原始电机列表（本次操作未包含8号电机）。",
+                "已恢复左臂原始电机列表；本次 Go Home 未包含8号电机。",
                 "INFO"
             )
 

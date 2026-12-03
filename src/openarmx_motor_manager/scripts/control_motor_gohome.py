@@ -121,10 +121,24 @@ def main():
             robot = Robot(left_can_channel=left_can, right_can_channel=right_can)
             robots.append(robot)
 
-            # 使能所有电机
-            robot.enable_all()
+            # The physical left gripper motor ID 8 is absent.
+            # Refuse to move unless the left-arm motor list can be restricted.
+            left_arm = getattr(robot, "left_arm", None)
+            if left_arm is None or not hasattr(left_arm, "motor_ids"):
+                raise RuntimeError(
+                    "无法确认左臂电机列表，安全中止：未执行使能或回零命令。"
+                )
 
-            # 回零
+            left_arm.motor_ids = list(range(1, 8))
+            if list(left_arm.motor_ids) != list(range(1, 8)):
+                raise RuntimeError(
+                    "左臂电机列表安全设置失败，安全中止：未执行使能或回零命令。"
+                )
+
+            print("[安全限制] 左臂仅处理电机 ID 1-7，已明确排除 8 号；右臂配置不变。")
+
+            # 仅对已配置电机执行使能和回零
+            robot.enable_all()
             robot.move_all_to_zero(kp=10, kd=1.0)
 
         except Exception as e:
