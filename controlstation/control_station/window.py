@@ -271,52 +271,69 @@ class MainWindow(QMainWindow):
             if hasattr(self, "parameters_page"):
                 self.parameters_page.shutdown_all()
 
-            shutdown_step(5, "[5/8] Stopping RViz...")
-            rviz_ok, rviz_targets, rviz_remaining = stop_process_category("rviz")
-            if rviz_ok:
-                rviz_text = (
-                    f"RViz: STOPPED ({len(rviz_targets)} process(es))."
-                    if rviz_targets else "RViz: NOT RUNNING — no RViz process found."
-                )
-            else:
-                rviz_text = "RViz: STOP FAILED — " + ", ".join(
-                    f'{p["name"]} (PID {p["pid"]})' for p in rviz_remaining
-                )
-            shutdown_step(5, rviz_text)
+            # Retry the complete ROS/RViz shutdown sequence automatically.
+            # Some launch processes need more than one pass to exit cleanly.
+            max_shutdown_attempts = 8
+            shutdown_complete = False
+            last_failure = []
 
-            shutdown_step(6, "[6/8] Stopping ROS 2 nodes and services...")
-            ros_ok, ros_targets, ros_remaining = stop_process_category("ros")
-            if ros_ok:
-                ros_text = (
-                    f"ROS 2 nodes/services: STOPPED ({len(ros_targets)} process(es))."
-                    if ros_targets else "ROS 2 nodes/services: NOT RUNNING — no ROS process found."
-                )
-            else:
-                ros_text = "ROS 2 shutdown incomplete — " + ", ".join(
-                    f'{p["name"]} (PID {p["pid"]})' for p in ros_remaining
-                )
-            shutdown_step(6, ros_text)
+            for attempt in range(1, max_shutdown_attempts + 1):
+                if attempt == 1:
+                    shutdown_step(5, "[5/8] Stopping RViz...")
+                else:
+                    shutdown_step(
+                        5,
+                        f"[SHUTDOWN RETRY {attempt}/{max_shutdown_attempts}] "
+                        "Stopping remaining RViz and ROS 2 processes..."
+                    )
 
-            shutdown_step(7, "[7/8] Stopping ROS 2 CLI daemon...")
-            daemon_ok, daemon_text = stop_ros2_daemon()
-            history.append(daemon_text)
-            progress.setLabelText("\n".join(history))
-            QApplication.processEvents()
-            self.write_log(daemon_text)
+                rviz_ok, rviz_targets, rviz_remaining = stop_process_category("rviz")
+                ros_ok, ros_targets, ros_remaining = stop_process_category("ros")
+                daemon_ok, daemon_text = stop_ros2_daemon()
+                verified, remaining = verify_ros_rviz_stopped()
 
-            shutdown_step(8, "[8/8] Verifying that no ROS 2 or RViz process remains...")
-            verified, remaining = verify_ros_rviz_stopped()
-            if not (rviz_ok and ros_ok and daemon_ok and verified):
-                detail = "\n".join(remaining) if remaining else daemon_text
+                last_failure = []
+                if not rviz_ok:
+                    last_failure.extend(
+                        f'RViz: {p["name"]} (PID {p["pid"]})'
+                        for p in rviz_remaining
+                    )
+                if not ros_ok:
+                    last_failure.extend(
+                        f'ROS 2: {p["name"]} (PID {p["pid"]})'
+                        for p in ros_remaining
+                    )
+                if not daemon_ok:
+                    last_failure.append(daemon_text)
+                if not verified:
+                    last_failure.extend(remaining)
+
+                if rviz_ok and ros_ok and daemon_ok and verified:
+                    shutdown_complete = True
+                    break
+
+                history.append(
+                    f"Shutdown pass {attempt}/{max_shutdown_attempts} "
+                    "did not finish; retrying automatically."
+                )
+                progress.setLabelText("\\n".join(history + last_failure))
+                QApplication.processEvents()
+                time.sleep(min(0.5 * attempt, 2.0))
+
+            if not shutdown_complete:
+                detail = "\\n".join(last_failure) or "Some ROS 2/RViz processes remain."
                 progress.close()
                 QMessageBox.critical(
                     self,
                     "SHUTDOWN INCOMPLETE",
-                    "Some ROS 2/RViz processes could not be confirmed stopped. "
-                    "The Control Station will remain open.\n\n" + detail,
+                    f"Automatic shutdown retry ({max_shutdown_attempts} attempts) "
+                    "could not stop every ROS 2/RViz process. "
+                    "The Control Station will remain open.\\n\\n" + detail,
                 )
                 event.ignore()
                 return
+
+            shutdown_step(8, "[8/8] Final verification passed — no ROS 2 or RViz process remains.")
 
             history.append("FINAL CHECK: PASS — no ROS 2 or RViz processes remain.")
             history.append("All ROS/RViz services are stopped. Control Station is closing.")
