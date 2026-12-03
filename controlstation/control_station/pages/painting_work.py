@@ -969,6 +969,7 @@ class PaintingWorkPage(QFrame):
         progress.setFixedHeight(8)
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self._startup_title_label = title
         self._startup_message_label = QLabel(
             "Checking CAN0 / CAN1 and returning all 14 arm joints to zero..."
         )
@@ -982,6 +983,21 @@ class PaintingWorkPage(QFrame):
         self._startup_overlay.setGeometry(self.rect())
         self._startup_overlay.show()
         self._startup_overlay.raise_()
+
+    def _show_mode_initialization_overlay(self, mode, message):
+        """Block Painting Work controls until environment startup and zero verification finish."""
+        mode_label = "SIMULATION" if mode == "simulation" else "REAL ROBOT"
+        self._startup_title_label.setText(f"INITIALIZING {mode_label}")
+        self._startup_message_label.setText(message)
+        self._startup_overlay.setGeometry(self.rect())
+        self._startup_overlay.show()
+        self._startup_overlay.raise_()
+        self._startup_overlay.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _hide_mode_initialization_overlay(self):
+        """Hide the mode overlay only after startup interlocks have succeeded."""
+        if self._startup_calibration_resolved and self._startup_calibration_success:
+            self._startup_overlay.hide()
 
     def resizeEvent(self, event):
         if hasattr(self, "_startup_overlay") and self._startup_overlay.isVisible():
@@ -1070,6 +1086,11 @@ class PaintingWorkPage(QFrame):
             "unset GTK_PATH && "
             f"exec bash {shlex.quote(str(script_path))}"
         )
+        self._show_mode_initialization_overlay(
+            mode,
+            "Starting the robot environment, waiting for RViz, then verifying "
+            "the zero position of all 14 arm joints. Please wait..."
+        )
         self._environment_mode = mode
         self._zero_calibration_completed = False
         self._zero_calibration_failed = False
@@ -1107,6 +1128,7 @@ class PaintingWorkPage(QFrame):
             self.environment_status.setText(
                 "STATUS: ENVIRONMENT FAILED — ZERO NOT RUN"
             )
+            self._hide_mode_initialization_overlay()
             self._refresh_controls()
             return
         rviz_ready = (
@@ -1124,6 +1146,7 @@ class PaintingWorkPage(QFrame):
             self.environment_status.setText(
                 "STATUS: RVIZ START TIMEOUT — ZERO NOT RUN"
             )
+            self._hide_mode_initialization_overlay()
             self._log(
                 "Automatic zero calibration was not started because RViz "
                 "did not become ready within 180 seconds."
@@ -1777,6 +1800,18 @@ class PaintingWorkPage(QFrame):
         self._log(
             f"{attribute}: process exited (code={exit_code}, status={exit_status})"
         )
+        if attribute == "environment_process" and not self._zero_calibration_completed:
+            intentional_stop = (
+                self._closing or attribute in self._stopping
+                or self._environment_mode is None
+            )
+            if not intentional_stop:
+                self._zero_calibration_failed = True
+                self._auto_zero_wait_active = False
+                self.environment_status.setText(
+                    "STATUS: ENVIRONMENT EXITED — ZERO NOT VERIFIED"
+                )
+                self._hide_mode_initialization_overlay()
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
@@ -1798,9 +1833,11 @@ class PaintingWorkPage(QFrame):
                     "AUTOMATIC ZERO POSITION VERIFIED: all 14 arm joint "
                     "feedback values are within ±0.03 rad."
                 )
+                self._hide_mode_initialization_overlay()
             elif not intentional_stop:
                 self._zero_calibration_completed = False
                 self._zero_calibration_failed = True
+                self._hide_mode_initialization_overlay()
                 self._log(
                     f"Automatic ZERO POSITION failed (exit_code={exit_code}, "
                     f"exit_status={exit_status}); painting remains disabled."
@@ -1899,6 +1936,13 @@ class PaintingWorkPage(QFrame):
 
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
+        if attribute in ("environment_process", "zero_calibration_process"):
+            self._zero_calibration_failed = True
+            self._auto_zero_wait_active = False
+            self.environment_status.setText(
+                "STATUS: INITIALIZATION FAILED — ZERO NOT VERIFIED"
+            )
+            self._hide_mode_initialization_overlay()
         if self._process_active(attribute):
             self._request_stop(attribute)
         else:
