@@ -599,6 +599,7 @@ class OpenArmXCSVCircle(Node):
     # Execution
     # ------------------------------------------------------------------
     def _cancel_execution_goal(self, goal_handle, result_future, label):
+        cancel_started = time.monotonic()
         self.get_logger().warning(
             f'{label}: STOP requested; cancelling the active MoveIt trajectory.'
         )
@@ -606,41 +607,86 @@ class OpenArmXCSVCircle(Node):
             'STOP_REQUESTED',
             f'{label}: user requested trajectory cancellation.'
         )
-        cancel_future = goal_handle.cancel_goal_async()
-        try:
-            rclpy.spin_until_future_complete(
-                self, cancel_future, timeout_sec=10.0
-            )
-        except KeyboardInterrupt:
-            self.get_logger().error(
-                f'{label}: second interrupt while waiting for cancellation.'
-            )
 
-        if not cancel_future.done():
-            self._emit_status(
-                'EXEC_CANCEL_TIMEOUT',
-                f'{label}: cancellation acknowledgement timed out.'
-            )
-            return False
+        # A MoveIt action cancellation acknowledgement should normally arrive
+        # quickly. Keep the wait bounded, retry once if the server is slow,
+        # and allow the controller time to report the stopped result.
+        cancel_accepted = False
+        for attempt, timeout_sec in enumerate((3.0, 2.0), start=1):
+            cancel_future = goal_handle.cancel_goal_async()
+            try:
+                rclpy.spin_until_future_complete(
+                    self, cancel_future, timeout_sec=timeout_sec
+                )
+            except KeyboardInterrupt:
+                self.get_logger().warning(
+                    f'{label}: additional interrupt while awaiting cancel acknowledgement.'
+                )
+
+            if cancel_future.done():
+                try:
+                    cancel_response = cancel_future.result()
+                except Exception as error:
+                    cancel_response = None
+                    self.get_logger().error(
+                        f'{label}: failed to read cancel response: {error}'
+                    )
+                cancel_accepted = bool(
+                    cancel_response is not None
+                    and getattr(cancel_response, 'goals_canceling', [])
+                )
+                if cancel_accepted:
+                    self.get_logger().info(
+                        f'{label}: MoveIt accepted trajectory cancellation '
+                        f'(attempt {attempt}).'
+                    )
+                    break
+                if result_future.done():
+                    self.get_logger().info(
+                        f'{label}: trajectory reached a terminal state before '
+                        'the cancellation acknowledgement.'
+                    )
+                    break
+                self.get_logger().warning(
+                    f'{label}: MoveIt did not confirm cancellation '
+                    f'(attempt {attempt});'
+                )
+            else:
+                self.get_logger().warning(
+                    f'{label}: cancellation acknowledgement timed out '
+                    f'after {timeout_sec:.1f}s (attempt {attempt}).'
+                )
 
         try:
             rclpy.spin_until_future_complete(
                 self, result_future, timeout_sec=5.0
             )
         except KeyboardInterrupt:
-            self.get_logger().error(
-                f'{label}: interrupt while waiting for the cancelled result.'
+            self.get_logger().warning(
+                f'{label}: additional interrupt while waiting for the stopped result.'
             )
 
+        elapsed = time.monotonic() - cancel_started
         if result_future.done():
             self._emit_status(
                 'EXEC_CANCELLED',
-                f'{label}: MoveIt completed the cancellation sequence.'
+                f'{label}: MoveIt reported a terminal trajectory state '
+                f'after {elapsed:.2f}s.'
+            )
+            self.get_logger().warning(
+                f'{label}: trajectory stop sequence completed in {elapsed:.2f}s '
+                f'(cancel accepted={cancel_accepted}).'
             )
         else:
             self._emit_status(
                 'EXEC_CANCEL_TIMEOUT',
-                f'{label}: cancellation was acknowledged but the result did not settle.'
+                f'{label}: MoveIt did not report a terminal result within '
+                f'{elapsed:.2f}s; check controller state and use the hardware '
+                'emergency stop if motion continues.'
+            )
+            self.get_logger().error(
+                f'{label}: STOP could not be verified after {elapsed:.2f}s. '
+                'Do not assume the robot has stopped.'
             )
         return False
 
