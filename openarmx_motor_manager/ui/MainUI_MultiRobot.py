@@ -878,9 +878,9 @@ class MainUI_MultiRobot(QMainWindow):
 
         # 常见的脚本位置
         base_paths = [
-            os.path.expanduser("~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config"),
-            os.path.expanduser("~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config"),
-            os.path.expanduser("~/openarmx_ros2/openarmx_bimanual_moveit_config"),
+            os.path.expanduser(
+                "~/openarmx_ws/openarmx_ros2/openarmx_bimanual_moveit_config"
+            ),
         ]
 
         script_names = {
