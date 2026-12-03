@@ -646,20 +646,85 @@ class PaintingWorkPage(QFrame):
                     foreign_window = QWindow.fromWinId(native_id)
                     if foreign_window is None:
                         continue
+
                     container = QWidget.createWindowContainer(
                         foreign_window, self.view3d_placeholder.parentWidget()
                     )
                     container.setObjectName("EmbeddedRvizWindow")
                     container.setMinimumSize(200, 160)
                     self.view3d_layout.addWidget(container)
+                    container.show()
+
+                    # Force creation of the native X11 host before attaching
+                    # the foreign RViz client window. Qt's foreign-window
+                    # wrapper alone can leave RViz managed as a top-level
+                    # window on some X11/Qt combinations.
+                    host_id = int(container.winId())
+                    attach = subprocess.run(
+                        [
+                            "xdotool", "windowreparent",
+                            hex(native_id), hex(host_id),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                        check=False,
+                    )
+                    if attach.returncode != 0:
+                        self.view3d_layout.removeWidget(container)
+                        container.hide()
+                        container.deleteLater()
+                        self._log(
+                            "RViz X11 reparent failed: "
+                            + (attach.stderr.strip() or attach.stdout.strip())
+                        )
+                        continue
+
+                    subprocess.run(
+                        ["xdotool", "windowmove", hex(native_id), "0", "0"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                        check=False,
+                    )
+                    subprocess.run(
+                        [
+                            "xdotool", "windowsize", hex(native_id),
+                            str(max(1, container.width())),
+                            str(max(1, container.height())),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                        check=False,
+                    )
+
+                    verify = subprocess.run(
+                        ["xwininfo", "-id", hex(host_id), "-tree"],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                        check=False,
+                    )
+                    child_id = f"0x{native_id:x}"
+                    if verify.returncode != 0 or child_id not in verify.stdout.lower():
+                        self.view3d_layout.removeWidget(container)
+                        container.hide()
+                        container.deleteLater()
+                        self._log(
+                            "RViz X11 reparent was not verified; "
+                            "the separate window was left untouched."
+                        )
+                        continue
+
                     self._rviz_window = foreign_window
                     self._rviz_container = container
                     self.view3d_placeholder.hide()
                     self.view_tabs.setCurrentIndex(0)
                     self._rviz_attach_timer.stop()
                     self._log(
-                        f"Embedded RViz window 0x{native_id:x} "
-                        f"from process {pid} into the 3D viewport."
+                        f"Embedded and verified RViz window 0x{native_id:x} "
+                        f"under viewport host 0x{host_id:x}."
                     )
                     return
             except (OSError, subprocess.SubprocessError) as exc:
