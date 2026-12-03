@@ -285,7 +285,7 @@ class PaintingWorkPage(QFrame):
         self.telemetry_status.setWordWrap(True)
         panel.add_widget(self.telemetry_status)
 
-        for arm in ("left", "right"):
+        for arm in ("left",):
             arm_panel = HUDPanel(f"{arm.upper()} ARM  /  LIVE JOINTS")
             for joint_index in range(1, 8):
                 joint_name = f"openarmx_{arm}_joint{joint_index}"
