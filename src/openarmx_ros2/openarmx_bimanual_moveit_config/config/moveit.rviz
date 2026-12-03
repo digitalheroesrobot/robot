@@ -422,7 +422,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /openarmx/actual_path_markers
+        Value: /paint_visualization
       Value: true
   Enabled: true
   Global Options:
