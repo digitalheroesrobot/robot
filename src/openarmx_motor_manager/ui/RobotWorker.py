@@ -56,8 +56,6 @@ class RobotWorker(QThread):
                 self._disable_all()
             elif self.task == 'go_home':
                 self._go_home()
-            elif self.task == 'check_connection':
-                self._check_connection()
             elif self.task == 'set_zero':
                 self._set_zero()
             elif self.task == 'test_all':
@@ -79,35 +77,6 @@ class RobotWorker(QThread):
         # Robot实例由RobotPage管理，不在这里关闭
 
     # ==================== 电机控制任务 ====================
-
-    def _check_connection(self):
-        """确认左右机械臂的实际电机通讯正常后，才允许提示回零。"""
-        self.log_signal.emit("正在确认电机通讯...", "INFO")
-        failures = []
-
-        arms = (
-            ("right", self.robot.right_arm, range(1, 9)),
-            ("left", self.robot.left_arm, range(1, 8)),
-        )
-        for arm_name, arm, motor_ids in arms:
-            arm_cn = "右臂" if arm_name == "right" else "左臂"
-            for motor_id in motor_ids:
-                try:
-                    status = arm.get_status(motor_id)
-                    if not status:
-                        failures.append(f"{arm_cn}电机{motor_id}")
-                except Exception as exc:
-                    failures.append(f"{arm_cn}电机{motor_id}({exc})")
-
-        if failures:
-            message = "电机通讯尚未全部确认，未启动自动回零：" + ", ".join(failures)
-            self.log_signal.emit(message, "WARNING")
-            self.finished_signal.emit(False, message)
-            return
-
-        message = "左右机械臂电机通讯均已确认（左臂仅检查1-7号）。"
-        self.log_signal.emit(message, "SUCCESS")
-        self.finished_signal.emit(True, message)
 
     def _enable_all(self):
         """启用所有电机"""
