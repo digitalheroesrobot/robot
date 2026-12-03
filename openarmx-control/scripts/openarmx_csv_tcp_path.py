@@ -39,7 +39,7 @@ class OpenArmXCSVCircle(Node):
     observe progress and failure causes in real time.
     """
 
-    def __init__(self, csv_file=None, velocity_scale=1.60, acceleration_scale=0.80):
+    def __init__(self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80):
         super().__init__('openarmx_csv_group_painting')
 
         self.base_frame = 'world'
@@ -1068,8 +1068,8 @@ def main(args=None):
         help='CSV trajectory file (defaults to the bundled 84.csv).',
     )
     parser.add_argument(
-        '--velocity-scale', type=float, default=1.60,
-        help='MoveIt Cartesian velocity scaling value (default: 1.60).',
+        '--velocity-scale', type=float, default=1.00,
+        help='MoveIt Cartesian velocity scaling value (valid range: (0, 1], default: 1.00).',
     )
     parser.add_argument(
         '--acceleration-scale', type=float, default=0.80,
