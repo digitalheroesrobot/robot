@@ -560,22 +560,22 @@ class ParametersPage(QWidget):
 
     def _find_hardware_source(self):
         source_name = "v10_simple_hardware.cpp"
+        # The workspace repositories live directly under openarmx_ws.
+        # Keep the package's own internal "src" directory: it contains C++ sources.
         candidates = [
-            self.WORKSPACE / "src" / "openarmx_hardware" / "src" / source_name,
-            self.WORKSPACE / "src" / "openarmx_ros2" / "openarmx_hardware" / "src" / source_name,
+            self.WORKSPACE / "openarmx_ros2" / "openarmx_hardware" / "src" / source_name,
         ]
         for path in candidates:
             if path.is_file():
                 return path
-        src_dir = self.WORKSPACE / "src"
-        if src_dir.is_dir():
-            matches = list(src_dir.glob(f"*/{source_name}"))
-            matches += list(src_dir.glob(f"**/{source_name}"))
+        search_root = self.WORKSPACE / "openarmx_ros2"
+        if search_root.is_dir():
+            matches = list(search_root.glob(f"**/{source_name}"))
             for path in matches:
                 if path.is_file():
                     return path
         raise FileNotFoundError(
-            f"Cannot locate {source_name} under {self.WORKSPACE / 'src'}."
+            f"Cannot locate {source_name} under {search_root}."
         )
 
     def _stop_reconfiguration_processes(self):
