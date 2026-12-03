@@ -46,12 +46,7 @@ class DeviceStatusWorker(QThread):
 
 
 class MotorStartupWorker(QThread):
-    """Verify motor communication or execute a synchronized 5-second MIT homing."""
-
-    HOME_DURATION_SECONDS = 5.0
-    HOME_COMMAND_HZ = 50
-    HOME_KP = 10.0
-    HOME_KD = 1.0
+    """Verify motor communication or run the standalone zero-correction script."""
 
     def __init__(self, task, duration_seconds=5.0):
         super().__init__()
@@ -59,92 +54,6 @@ class MotorStartupWorker(QThread):
         self.duration_seconds = float(duration_seconds)
         self.success = False
         self.message = ""
-
-    def _move_fourteen_joints_smoothly_to_zero(self, arms):
-        """Send synchronized 5-second quintic MIT setpoints to joint IDs 1-7."""
-        import math
-        import time
-
-        duration = self.HOME_DURATION_SECONDS
-        frequency = self.HOME_COMMAND_HZ
-        steps = int(duration * frequency)
-        joints = []
-
-        # Read and validate all 14 starting positions before commanding motion.
-        for arm_name, arm in arms:
-            for motor_id in range(1, 8):
-                status = arm.get_status(motor_id, timeout=0.5)
-                if not status or "angle" not in status:
-                    raise RuntimeError(
-                        f"Cannot read {arm_name} arm motor {motor_id}; "
-                        "smooth homing was cancelled before motion."
-                    )
-
-                start_position = float(status["angle"])
-                if not math.isfinite(start_position):
-                    raise RuntimeError(
-                        f"Invalid position from {arm_name} arm motor {motor_id}."
-                    )
-
-                limits = arm.get_motor_limits(motor_id)
-                p_min = float(limits["P_MIN"])
-                p_max = float(limits["P_MAX"])
-                v_min = float(limits["V_MIN"])
-                v_max = float(limits["V_MAX"])
-                if not (p_min <= start_position <= p_max and p_min <= 0.0 <= p_max):
-                    raise RuntimeError(
-                        f"{arm_name} arm motor {motor_id} position is outside "
-                        "the configured position limits; homing was cancelled."
-                    )
-
-                # Quintic smoothstep has a peak normalized derivative of 1.875.
-                peak_velocity = 1.875 * abs(start_position) / duration
-                if peak_velocity > min(abs(v_min), abs(v_max)):
-                    raise RuntimeError(
-                        f"{arm_name} arm motor {motor_id} needs up to "
-                        f"{peak_velocity:.3f} rad/s, exceeding its configured "
-                        "velocity limit; 5-second homing was cancelled."
-                    )
-
-                joints.append((arm_name, arm, motor_id, start_position))
-
-        # All 14 joints share one time base; commands are non-blocking and
-        # remain on each arm's own CAN bus (right=can0, left=can1).
-        start_time = time.perf_counter()
-        for step in range(steps + 1):
-            elapsed = min(step / frequency, duration)
-            s = elapsed / duration
-            smooth = 10.0 * s**3 - 15.0 * s**4 + 6.0 * s**5
-            smooth_velocity = (
-                30.0 * s**2 - 60.0 * s**3 + 30.0 * s**4
-            ) / duration
-
-            for arm_name, arm, motor_id, start_position in joints:
-                target_position = start_position * (1.0 - smooth)
-                target_velocity = -start_position * smooth_velocity
-                result = arm.move_joint_mit(
-                    motor_id,
-                    position=target_position,
-                    velocity=target_velocity,
-                    torque=0.0,
-                    kp=self.HOME_KP,
-                    kd=self.HOME_KD,
-                    wait_response=False,
-                    verbose=False,
-                )
-                if result != 0:
-                    raise RuntimeError(
-                        f"MIT command failed on {arm_name} arm motor {motor_id} "
-                        f"at {elapsed:.2f} seconds (state={result})."
-                    )
-
-            if step < steps:
-                next_deadline = start_time + (step + 1) / frequency
-                remaining = next_deadline - time.perf_counter()
-                if remaining > 0:
-                    time.sleep(remaining)
-
-        return len(joints)
 
     def run(self):
         # The verified homing sequence is isolated in a standalone script.
