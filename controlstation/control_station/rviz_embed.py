@@ -194,6 +194,7 @@ class RvizRenderPanelWidget(QWidget):
                     self._placeholder.hide()
                     self._placeholder.deleteLater()
                     self._placeholder = None
+                self._run_x11_command(["xdotool", "windowraise", hex(self._window_id)])
                 self.embedded.emit()
                 return
 
