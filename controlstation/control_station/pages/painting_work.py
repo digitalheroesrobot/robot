@@ -145,7 +145,7 @@ class PaintingWorkPage(QFrame):
             )
 
         self._joint_telemetry_timer = QTimer(self)
-        self._joint_telemetry_timer.setInterval(150)
+        self._joint_telemetry_timer.setInterval(500)
         self._joint_telemetry_timer.timeout.connect(
             self._update_joint_telemetry_ui
         )
@@ -153,11 +153,9 @@ class PaintingWorkPage(QFrame):
 
         # Keep the RViz control synchronized if RViz is closed directly (Ctrl+C).
         self._rviz_status_timer = QTimer(self)
-        self._rviz_status_timer.setInterval(500)
+        self._rviz_status_timer.setInterval(1000)
         self._rviz_status_timer.timeout.connect(self._refresh_controls)
         self._rviz_status_timer.start()
-
-        self._start_joint_telemetry()
 
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
@@ -1326,6 +1324,7 @@ class PaintingWorkPage(QFrame):
             self.MOVEIT_DIR,
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
+        self._start_joint_telemetry()
         if self.rviz_renderpanel_widget is not None:
             self._log(
                 "Launching the RViz RenderPanel asynchronously alongside MoveIt."
