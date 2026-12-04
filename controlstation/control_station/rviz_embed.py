@@ -89,7 +89,7 @@ class RvizRenderPanelWidget(QWidget):
 
         self._viewport_window_id = int(self.winId())
         self._placeholder.setText("STARTING 3D RENDERER...")
-        self._deadline = time.monotonic() + 45.0
+        self._deadline = time.monotonic() + 12.0
         self._poll_timer.start()
 
     @staticmethod
@@ -107,7 +107,7 @@ class RvizRenderPanelWidget(QWidget):
 
     def _find_host_window(self):
         result = self._run_x11_command(
-            ["xdotool", "search", "--onlyvisible", "--name", self.WINDOW_TITLE]
+            ["xdotool", "search", "--name", self.WINDOW_TITLE]
         )
         if result is None or result.returncode != 0:
             return None
