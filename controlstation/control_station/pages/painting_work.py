@@ -1847,6 +1847,33 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        try:
+            verify_position_tolerance_mm = float(motion_settings.value(
+                "tcp_verification/position_tolerance_mm", 10.0
+            ))
+            verify_orientation_tolerance_degrees = float(motion_settings.value(
+                "tcp_verification/orientation_tolerance_degrees", 3.0
+            ))
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, "INVALID TCP VERIFICATION SETTINGS",
+                "TCP verification settings are invalid. Open PARAMETERS → "
+                "TCP POSE VERIFICATION and correct the values. Painting was not started.",
+            )
+            return
+        if not 0.1 <= verify_position_tolerance_mm <= 50.0:
+            QMessageBox.warning(
+                self, "INVALID TCP POSITION TOLERANCE",
+                "TCP position tolerance must be between 0.1 and 50.0 mm.",
+            )
+            return
+        if not 0.1 <= verify_orientation_tolerance_degrees <= 180.0:
+            QMessageBox.warning(
+                self, "INVALID TCP ORIENTATION TOLERANCE",
+                "TCP orientation tolerance must be between 0.1 and 180.0 degrees.",
+            )
+            return
+
         monitor_command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -1869,7 +1896,9 @@ class PaintingWorkPage(QFrame):
             f"exec python3 {shlex.quote(script_name)} "
             f"--csv {shlex.quote(str(self.csv_path))} "
             f"--velocity-scale {velocity_scale:.2f} "
-            f"--acceleration-scale {acceleration_scale:.2f}"
+            f"--acceleration-scale {acceleration_scale:.2f} "
+            f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+            f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
         )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
