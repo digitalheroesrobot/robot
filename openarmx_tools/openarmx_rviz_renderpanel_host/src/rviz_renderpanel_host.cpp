@@ -45,10 +45,17 @@ public:
     setMinimumSize(1, 1);
 
     auto * central = new QWidget(this);
+    central->setAttribute(Qt::WA_StyledBackground, true);
+    central->setStyleSheet(
+      "QWidget { background-color:#050A10; border:0px; padding:0px; }");
     auto * layout = new QVBoxLayout(central);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
     render_panel_ = new rviz_common::RenderPanel(central);
+    render_panel_->setAttribute(Qt::WA_StyledBackground, true);
+    render_panel_->setStyleSheet(
+      "QWidget { background-color:#050A10; border:0px; padding:0px; }");
     render_panel_->setMinimumSize(1, 1);
     render_panel_->setSizePolicy(
       QSizePolicy::Expanding, QSizePolicy::Expanding);
