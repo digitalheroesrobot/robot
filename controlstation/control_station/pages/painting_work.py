@@ -1138,7 +1138,7 @@ class PaintingWorkPage(QFrame):
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
         self._startup_message_label = QLabel(
-            "Checking CAN0 / CAN1 and returning all 14 arm joints to zero..."
+            "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero..."
         )
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
@@ -1265,7 +1265,7 @@ class PaintingWorkPage(QFrame):
             "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
             "Starting the robot environment while the 3D viewport loads independently, "
-            "then verifying the zero position of all 14 arm joints. Please wait..."
+            "then verifying the left arm's seven joint positions at zero. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -1367,7 +1367,7 @@ class PaintingWorkPage(QFrame):
         )
         self._log(
             "RViz is running. Starting motor_calibration.py --auto-zero; "
-            "waiting for all 14 arm joint states and both arm controllers."
+            "waiting for fresh feedback on all seven left-arm joints and the left arm controller."
         )
         self._launch_managed_process(
             "zero_calibration_process", command,
@@ -1734,7 +1734,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, "ZERO CALIBRATION REQUIRED",
                 "Wait until automatic ZERO POSITION has completed and all "
-                "14 arm joint positions have been verified.",
+                "seven left-arm joint positions have been verified.",
             )
             return
         arm_mode = self.arm_selector.currentData()
@@ -2069,7 +2069,6 @@ class PaintingWorkPage(QFrame):
             self._painting_cycle_completed = (
                 exit_code == 0
                 and exit_status == QProcess.ExitStatus.NormalExit
-                and "painting_process" not in self._stopping
             )
             if self._painting_cycle_completed:
                 self._log(
@@ -2095,7 +2094,7 @@ class PaintingWorkPage(QFrame):
                 self._zero_calibration_completed = True
                 self._zero_calibration_failed = False
                 self._log(
-                    "AUTOMATIC ZERO POSITION VERIFIED: all 14 arm joint "
+                    "AUTOMATIC ZERO POSITION VERIFIED: all seven left-arm joint "
                     "feedback values are within ±0.03 rad."
                 )
                 self._hide_mode_initialization_overlay()
@@ -2109,8 +2108,8 @@ class PaintingWorkPage(QFrame):
                 )
                 QMessageBox.critical(
                     self, "ZERO POSITION CALIBRATION FAILED",
-                    "Automatic calibration did not complete and verify all 14 "
-                    "arm joints. Painting is disabled. Check the process terminal "
+                    "Automatic calibration did not complete and verify all seven "
+                    "left-arm joints. Painting is disabled. Check the process terminal "
                     "and robot environment before retrying.",
                 )
         if self._closing:
