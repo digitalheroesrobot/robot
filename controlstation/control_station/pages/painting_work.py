@@ -1218,7 +1218,7 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def _wait_for_environment_before_auto_zero(self):
-        """Wait for the MoveIt process and verified embedded RViz viewport."""
+        """Continue environment startup without waiting for RViz window embedding."""
         if (
             self._closing
             or not self._auto_zero_wait_active
@@ -1243,69 +1243,32 @@ class PaintingWorkPage(QFrame):
             self._refresh_controls()
             return
 
-        if self.rviz_renderpanel_widget is None:
-            self._auto_zero_wait_active = False
-            self._zero_calibration_failed = True
-            self.environment_status.setText(
-                "STATUS: EMBEDDED RVIZ VIEWPORT IS NOT AVAILABLE"
-            )
-            self._hide_mode_initialization_overlay()
-            self._log(
-                "Embedded RViz startup aborted because the RenderPanel widget is unavailable."
-            )
-            self._refresh_controls()
-            return
-
-        if not self.rviz_renderpanel_widget.is_running:
-            self._log(
-                "MoveIt launch is active. Starting the embedded RViz RenderPanel host."
-            )
-            self.rviz_renderpanel_widget.start()
-
-        if self.rviz_renderpanel_widget.is_embedded:
-            self._auto_zero_wait_active = False
-            self._log(
-                "The embedded RViz viewport is verified. Continuing environment initialization."
-            )
-            if self.DEVELOPMENT_MODE:
-                self._zero_calibration_completed = True
-                self._zero_calibration_failed = False
-                self.environment_status.setText(
-                    "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
-                )
-                self._hide_mode_initialization_overlay()
+        if self.rviz_renderpanel_widget is not None:
+            if not self.rviz_renderpanel_widget.is_running:
                 self._log(
-                    "Development mode: embedded RViz is ready; CAN and motor zero calibration were skipped."
+                    "Starting the RViz RenderPanel asynchronously; environment startup will not wait for window embedding."
                 )
-                self._refresh_controls()
-                return
-            self._start_auto_zero_calibration()
-            return
+                self.rviz_renderpanel_widget.start()
+        else:
+            self._log(
+                "RViz RenderPanel widget is unavailable; continuing environment startup without the 3D panel."
+            )
 
-        self._auto_zero_wait_attempts += 1
-        if self._auto_zero_wait_attempts >= 180:
-            self._auto_zero_wait_active = False
-            self._zero_calibration_failed = True
+        self._auto_zero_wait_active = False
+        if self.DEVELOPMENT_MODE:
+            self._zero_calibration_completed = True
+            self._zero_calibration_failed = False
             self.environment_status.setText(
-                "STATUS: EMBEDDED RVIZ START TIMEOUT — ZERO NOT RUN"
+                "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
             )
             self._hide_mode_initialization_overlay()
             self._log(
-                "Automatic zero calibration was not started because the embedded "
-                "RViz viewport was not verified within 180 seconds."
-            )
-            QMessageBox.critical(
-                self, "EMBEDDED 3D VIEWPORT NOT READY",
-                "The embedded RViz viewport was not ready within 180 seconds. "
-                "Automatic ZERO POSITION was not executed; painting remains disabled.",
+                "Development mode: simulation startup is independent of RViz embedding; hardware calibration is disabled."
             )
             self._refresh_controls()
             return
 
-        self.environment_status.setText(
-            "STATUS: WAITING FOR EMBEDDED 3D VIEWPORT..."
-        )
-        QTimer.singleShot(1000, self._wait_for_environment_before_auto_zero)
+        self._start_auto_zero_calibration()
 
     def _start_auto_zero_calibration(self):
         if self.DEVELOPMENT_MODE:
