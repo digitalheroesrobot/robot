@@ -266,6 +266,52 @@ class ParametersPage(QWidget):
         motion_scale_panel.add_widget(self.painting_scale_status)
         outer.addWidget(motion_scale_panel)
 
+        verification_panel = HUDPanel("TCP POSE VERIFICATION")
+        self.tcp_verification_widgets = {}
+        verification_defaults = {
+            "position_tolerance_mm": (10.0, 0.1, 50.0, 0.5, " mm"),
+            "orientation_tolerance_degrees": (3.0, 0.1, 180.0, 0.5, " °"),
+        }
+        verification_row = QHBoxLayout()
+        for key, label in (
+            ("position_tolerance_mm", "POSITION ERROR"),
+            ("orientation_tolerance_degrees", "ORIENTATION ERROR"),
+        ):
+            default, minimum, maximum, step, suffix = verification_defaults[key]
+            spin = QDoubleSpinBox()
+            spin.setDecimals(1)
+            spin.setRange(minimum, maximum)
+            spin.setSingleStep(step)
+            spin.setSuffix(suffix)
+            spin.setKeyboardTracking(False)
+            spin.setMinimumWidth(132)
+            raw_saved = self.calibration_settings.value(f"tcp_verification/{key}", default)
+            try:
+                saved = float(raw_saved)
+            except (TypeError, ValueError):
+                saved = default
+            if not minimum <= saved <= maximum:
+                saved = default
+            spin.setValue(saved)
+            spin.valueChanged.connect(
+                lambda value, setting_key=key: self._save_tcp_verification_setting(setting_key, value)
+            )
+            self.tcp_verification_widgets[key] = spin
+            verification_row.addWidget(QLabel(label))
+            verification_row.addWidget(spin, 1)
+        verification_panel.add_layout(verification_row)
+        verification_note = QLabel(
+            "Applied to the next painting run. These values control TCP pose verification only; "
+            "they do not change MoveIt approach-planning constraints."
+        )
+        verification_note.setObjectName("Dim")
+        verification_note.setWordWrap(True)
+        verification_panel.add_widget(verification_note)
+        self.tcp_verification_status = QLabel("SAVED AUTOMATICALLY")
+        self.tcp_verification_status.setObjectName("Dim")
+        verification_panel.add_widget(self.tcp_verification_status)
+        outer.addWidget(verification_panel)
+
         actions = QHBoxLayout()
 
         self.save_parameters_button = QPushButton("SAVE CURRENT PARAMETERS")
@@ -320,6 +366,11 @@ class ParametersPage(QWidget):
                     float(widget.value()),
                 )
 
+            for key, widget in self.tcp_verification_widgets.items():
+                self.calibration_settings.setValue(
+                    f"tcp_verification/{key}", float(widget.value())
+                )
+
             self.calibration_settings.sync()
             if self.calibration_settings.status() != QSettings.Status.NoError:
                 raise OSError("QSettings could not write the parameter settings.")
@@ -330,6 +381,7 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setText("SAVED")
             self.painting_scale_status.setStyleSheet("")
             self.painting_scale_invalid_values.clear()
+            self.tcp_verification_status.setText("SAVED")
             self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
             self._log(
                 "All current Parameters values saved: zero calibration, "
@@ -386,6 +438,11 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setText("SAVED AUTOMATICALLY")
             self.painting_scale_status.setStyleSheet("")
         self._log(f"Painting {key} scale saved: {value:.2f}")
+
+    def _save_tcp_verification_setting(self, key, value):
+        self.calibration_settings.setValue(f"tcp_verification/{key}", float(value))
+        self.tcp_verification_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"TCP verification setting saved: {key}={value:.1f}")
 
     def _log(self, message):
         self.build_terminal_output.append_output(f"[PARAMETERS] {message}\n")
