@@ -16,7 +16,7 @@ class RvizRenderPanelWidget(QWidget):
     embedded = Signal()
     failed = Signal(str)
 
-    WINDOW_TITLE = "OpenArmX RViz RenderPanel Test"
+    WINDOW_TITLE = "OpenArmX RViz RenderPanel"
     WINDOW_ID_FILE = "/tmp/openarmx_rviz_renderpanel_host.window_id"
     EMBED_READY_FILE = "/tmp/openarmx_rviz_renderpanel_host.embed_ready"
 
@@ -212,7 +212,7 @@ class RvizRenderPanelWidget(QWidget):
                     "3D RENDERER FAILED TO START. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
                 )
             self.failed.emit("The RViz RenderPanel host exited before embedding.")
-            self._close_log()
+            self._finish_async_stop()
             return
 
         if self._window_id is None:
