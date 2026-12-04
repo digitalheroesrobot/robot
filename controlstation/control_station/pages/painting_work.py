@@ -267,7 +267,7 @@ class PaintingWorkPage(QFrame):
         self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
         rviz_toolbar.addWidget(self.terminal_toggle_button)
 
-        self.sidebar_toggle_button = QPushButton("EXPAND JOINT MONITOR")
+        self.sidebar_toggle_button = QPushButton("COLLAPSE JOINT MONITOR")
         self.sidebar_toggle_button.setMinimumHeight(30)
         self.sidebar_toggle_button.setStyleSheet(
             "QPushButton { color:#00E5FF; background:#0B1820; "
@@ -486,7 +486,6 @@ class PaintingWorkPage(QFrame):
         self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
         self.right_sidebar_scroll.setMinimumWidth(320)
         self.right_sidebar_scroll.setMaximumWidth(390)
-        self.right_sidebar_scroll.hide()
         root.addWidget(self.right_sidebar_scroll)
 
     def _toggle_terminal_panel(self):
