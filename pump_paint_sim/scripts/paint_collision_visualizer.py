@@ -687,6 +687,35 @@ class PaintVisualizer(Node):
         # array.markers.append(mesh)
 
         # ------------------------------------------
+        # Product visual mesh
+        # ------------------------------------------
+
+        product = Marker()
+        product.header.frame_id = REFERENCE_FRAME
+        product.header.stamp = self.get_clock().now().to_msg()
+        product.ns = "pump_product"
+        product.id = 0
+        product.type = Marker.MESH_RESOURCE
+        product.action = Marker.ADD
+        product.mesh_resource = self.mesh_path.as_uri()
+        product.mesh_use_embedded_materials = False
+        product.pose.position.x = self.product_position[0]
+        product.pose.position.y = self.product_position[1]
+        product.pose.position.z = self.product_position[2]
+        product.pose.orientation.x = self.product_quaternion[0]
+        product.pose.orientation.y = self.product_quaternion[1]
+        product.pose.orientation.z = self.product_quaternion[2]
+        product.pose.orientation.w = self.product_quaternion[3]
+        product.scale.x = VISUAL_MESH_SCALE
+        product.scale.y = VISUAL_MESH_SCALE
+        product.scale.z = VISUAL_MESH_SCALE
+        product.color.r = 0.65
+        product.color.g = 0.68
+        product.color.b = 0.72
+        product.color.a = 1.0
+        array.markers.append(product)
+
+        # ------------------------------------------
         # CSV groups
         # ------------------------------------------
 
