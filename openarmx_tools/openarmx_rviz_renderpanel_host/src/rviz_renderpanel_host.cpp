@@ -1,0 +1,118 @@
+#include <memory>
+#include <string>
+
+#include <QApplication>
+#include <QMainWindow>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <rclcpp/rclcpp.hpp>
+
+#include <rviz_common/display.hpp>
+#include <rviz_common/render_panel.hpp>
+#include <rviz_common/ros_integration/ros_node_abstraction.hpp>
+#include <rviz_common/tool.hpp>
+#include <rviz_common/tool_manager.hpp>
+#include <rviz_common/view_manager.hpp>
+#include <rviz_common/view_controller.hpp>
+#include <rviz_common/visualization_manager.hpp>
+#include <rviz_rendering/render_window.hpp>
+
+class RenderPanelHost final : public QMainWindow
+{
+public:
+  explicit RenderPanelHost()
+  {
+    setWindowTitle("OpenArmX RViz RenderPanel Test");
+    resize(1200, 800);
+
+    auto * central = new QWidget(this);
+    auto * layout = new QVBoxLayout(central);
+    layout->setContentsMargins(0, 0, 0, 0);
+
+    render_panel_ = new rviz_common::RenderPanel(central);
+    render_panel_->setMinimumSize(640, 480);
+    layout->addWidget(render_panel_);
+    setCentralWidget(central);
+
+    QApplication::processEvents();
+
+    ros_node_ =
+      std::make_shared<rviz_common::ros_integration::RosNodeAbstraction>(
+      "openarmx_rviz_renderpanel");
+
+    const auto node = ros_node_->get_raw_node();
+    manager_ = new rviz_common::VisualizationManager(
+      render_panel_, ros_node_, nullptr, node->get_clock());
+
+    render_panel_->getRenderWindow()->initialize();
+    render_panel_->initialize(manager_);
+    manager_->initialize();
+
+    manager_->setFixedFrame("world");
+
+    addDisplay("rviz_default_plugins/Grid", "Grid");
+    addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
+
+    auto * move_camera =
+      manager_->getToolManager()->addTool("rviz_default_plugins/MoveCamera");
+    manager_->getToolManager()->setDefaultTool(move_camera);
+    manager_->getToolManager()->setCurrentTool(move_camera);
+
+    if (auto * view = manager_->getViewManager()->getCurrent()) {
+      view->subProp("Distance")->setValue(2.5);
+      view->subProp("Target Frame")->setValue("world");
+    }
+
+    manager_->startUpdate();
+  }
+
+  ~RenderPanelHost() override
+  {
+    if (manager_ != nullptr) {
+      manager_->stopUpdate();
+      delete manager_;
+      manager_ = nullptr;
+    }
+    render_panel_ = nullptr;
+  }
+
+private:
+  void addDisplay(const QString & class_id, const QString & display_name)
+  {
+    auto * display = manager_->createDisplay(class_id, display_name, true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+              "RViz could not load display plugin: " + class_id.toStdString());
+    }
+
+    if (display_name == "Robot Model") {
+      auto * description = display->subProp("Robot Description");
+      if (description != nullptr) {
+        description->setValue("robot_description");
+      }
+    }
+  }
+
+  rviz_common::RenderPanel * render_panel_{nullptr};
+  rviz_common::VisualizationManager * manager_{nullptr};
+  std::shared_ptr<rviz_common::ros_integration::RosNodeAbstraction> ros_node_;
+};
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  QApplication app(argc, argv);
+
+  try {
+    RenderPanelHost window;
+    window.show();
+    const int result = app.exec();
+    rclcpp::shutdown();
+    return result;
+  } catch (const std::exception & exception) {
+    RCLCPP_ERROR(rclcpp::get_logger("openarmx_rviz_renderpanel"), "%s", exception.what());
+    rclcpp::shutdown();
+    return 1;
+  }
+}
