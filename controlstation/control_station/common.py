@@ -537,15 +537,25 @@ class EmbeddedTerminal(QPlainTextEdit):
         self.moveCursor(QTextCursor.MoveOperation.End)
 
 
-def start_embedded_command(parent, command, working_directory, terminal, title):
+def start_embedded_command(
+    parent, command, working_directory, terminal, title, output_callback=None
+):
     """Start a command in its own process group and stream output into the UI."""
     process = QProcess(parent)
     process.setWorkingDirectory(str(Path(working_directory).expanduser()))
     process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-    process.readyReadStandardOutput.connect(
-        lambda p=process, t=terminal, n=title:
-            t.append_output(f"\n[{n}] " + bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace"))
-    )
+
+    def handle_output():
+        output = bytes(process.readAllStandardOutput()).decode(
+            "utf-8", errors="replace"
+        )
+        if not output:
+            return
+        terminal.append_output(f"\n[{title}] " + output)
+        if output_callback is not None:
+            output_callback(output)
+
+    process.readyReadStandardOutput.connect(handle_output)
     process.started.connect(lambda t=terminal, n=title: t.append_output(f"\n===== {n}: STARTED (PID {process.processId()}) =====\n"))
     process.finished.connect(
         lambda code, status, t=terminal, n=title:
