@@ -1606,6 +1606,8 @@ class PaintingWorkPage(QFrame):
                 "Stop painting before stopping the robot environment.",
             )
             return
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop()
         self._request_stop("environment_process")
 
     def toggle_painting(self):
