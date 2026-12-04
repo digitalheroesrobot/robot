@@ -79,6 +79,7 @@ class BackHome(Node):
             if time.monotonic() - received_at > self.JOINT_STATE_MAX_AGE:
                 continue
 
+            last_checked_sequence = self.joint_state_sequence
             positions = dict(zip(msg.name, msg.position))
             if not all(name in positions for name in self.joint_names):
                 continue
@@ -98,6 +99,7 @@ class BackHome(Node):
         deadline = time.monotonic() + timeout
         consecutive_samples = 0
         latest_errors = {}
+        last_checked_sequence = baseline_sequence
 
         while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.1)
@@ -106,7 +108,7 @@ class BackHome(Node):
             if (
                 msg is None
                 or received_at is None
-                or self.joint_state_sequence <= baseline_sequence
+                or self.joint_state_sequence <= last_checked_sequence
                 or time.monotonic() - received_at > self.JOINT_STATE_MAX_AGE
             ):
                 consecutive_samples = 0
