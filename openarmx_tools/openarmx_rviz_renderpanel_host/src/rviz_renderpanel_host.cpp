@@ -10,6 +10,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <rviz_common/display.hpp>
+#include <rviz_common/panel_dock_widget.hpp>
 #include <rviz_common/properties/property.hpp>
 #include <rviz_common/render_panel.hpp>
 #include <rviz_common/ros_integration/ros_node_abstraction.hpp>
@@ -18,9 +19,12 @@
 #include <rviz_common/view_manager.hpp>
 #include <rviz_common/view_controller.hpp>
 #include <rviz_common/visualization_manager.hpp>
+#include <rviz_common/window_manager_interface.hpp>
 #include <rviz_rendering/render_window.hpp>
 
-class RenderPanelHost final : public QMainWindow
+class RenderPanelHost final
+  : public QMainWindow,
+    public rviz_common::WindowManagerInterface
 {
 public:
   explicit RenderPanelHost()
@@ -39,15 +43,16 @@ public:
 
     QApplication::processEvents();
 
+    render_panel_->getRenderWindow()->initialize();
+
     ros_node_ =
       std::make_shared<rviz_common::ros_integration::RosNodeAbstraction>(
       "openarmx_rviz_renderpanel");
 
     const auto node = ros_node_->get_raw_node();
     manager_ = new rviz_common::VisualizationManager(
-      render_panel_, ros_node_, nullptr, node->get_clock());
+      render_panel_, ros_node_, this, node->get_clock());
 
-    render_panel_->getRenderWindow()->initialize();
     render_panel_->initialize(manager_);
     manager_->initialize();
 
@@ -77,6 +82,21 @@ public:
       manager_ = nullptr;
     }
     render_panel_ = nullptr;
+  }
+
+  QWidget * getParentWindow() override
+  {
+    return this;
+  }
+
+  rviz_common::PanelDockWidget * addPane(
+    const QString &, QWidget *, Qt::DockWidgetArea, bool) override
+  {
+    return nullptr;
+  }
+
+  void setStatus(const QString &) override
+  {
   }
 
 private:
