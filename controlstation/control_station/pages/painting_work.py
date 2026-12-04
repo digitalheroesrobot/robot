@@ -33,6 +33,7 @@ from ..common import (
     time,
 )
 from ..i18n import translate
+from ..rviz_embed import RvizRenderPanelWidget
 from PySide6.QtCore import QSettings
 import json
 
@@ -77,6 +78,7 @@ class PaintingWorkPage(QFrame):
         self.painting_process = None
         self.visualization_process = None
         self.rviz_process = None
+        self.rviz_renderpanel_widget = None
         self._pending_visualization_csv = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -84,6 +86,13 @@ class PaintingWorkPage(QFrame):
         self._process_groups = {}
         self._registration_attempts = {}
         self._stopping = set()
+        self._environment_stop_spinner_frames = ("◐", "◓", "◑", "◒")
+        self._environment_stop_spinner_index = 0
+        self._environment_stop_spinner_timer = QTimer(self)
+        self._environment_stop_spinner_timer.setInterval(110)
+        self._environment_stop_spinner_timer.timeout.connect(
+            self._advance_environment_stop_spinner
+        )
         self._closing = False
         self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self._startup_calibration_success = self._startup_calibration_resolved
@@ -256,6 +265,23 @@ class PaintingWorkPage(QFrame):
         self.rviz_status_label = QLabel("RVIZ  /  ENVIRONMENT CONTROLLED")
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
+        self.terminal_toggle_button = QPushButton("EXPAND TERMINALS")
+        self.terminal_toggle_button.setMinimumHeight(30)
+        self.terminal_toggle_button.setStyleSheet(
+            "QPushButton { color:#00E5FF; background:#0B1820; "
+            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
+        )
+        self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
+        rviz_toolbar.addWidget(self.terminal_toggle_button)
+
+        self.sidebar_toggle_button = QPushButton("COLLAPSE JOINT MONITOR")
+        self.sidebar_toggle_button.setMinimumHeight(30)
+        self.sidebar_toggle_button.setStyleSheet(
+            "QPushButton { color:#00E5FF; background:#0B1820; "
+            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
+        )
+        self.sidebar_toggle_button.clicked.connect(self._toggle_joint_monitor)
+        rviz_toolbar.addWidget(self.sidebar_toggle_button)
         rviz_toolbar.addStretch(1)
 
         self.restart_rviz_button = QPushButton("STOP RVIZ")
@@ -272,15 +298,25 @@ class PaintingWorkPage(QFrame):
         self.restart_rviz_button.hide()
         view3d_layout.addLayout(rviz_toolbar)
 
-        self.view3d_placeholder = QLabel(
-            "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW."
+        rviz_frame = QFrame(view3d_page)
+        rviz_frame.setObjectName("RVizHUDFrame")
+        rviz_frame.setStyleSheet(
+            "QFrame#RVizHUDFrame { background:#050A10; "
+            "border:1px solid #00AFC8; border-radius:3px; }"
         )
-        self.view3d_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.view3d_placeholder.setWordWrap(True)
-        self.view3d_placeholder.setStyleSheet(
-            "background:#070B10; color:#59616A; border:1px dashed #20303D;"
+        rviz_frame_layout = QVBoxLayout(rviz_frame)
+        rviz_frame_layout.setContentsMargins(2, 2, 2, 2)
+        rviz_frame_layout.setSpacing(0)
+
+        self.rviz_renderpanel_widget = RvizRenderPanelWidget(rviz_frame)
+        self.rviz_renderpanel_widget.embedded.connect(
+            self._on_renderpanel_embedded
         )
-        view3d_layout.addWidget(self.view3d_placeholder)
+        self.rviz_renderpanel_widget.failed.connect(
+            lambda message: self._log(f"RViz RenderPanel embedding failed: {message}")
+        )
+        rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 1)
+        view3d_layout.addWidget(rviz_frame, 1)
         self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
 
         camera_page = QFrame()
@@ -296,6 +332,9 @@ class PaintingWorkPage(QFrame):
         center.addWidget(self.view_tabs, 1)
 
         terminal_panel = HUDPanel("PROCESS TERMINALS")
+        self.terminal_panel = terminal_panel
+        self.terminal_panel.setMinimumHeight(260)
+        self.terminal_panel.setMaximumHeight(380)
         terminal_actions = QHBoxLayout()
         terminal_actions.setSpacing(6)
 
@@ -333,7 +372,8 @@ class PaintingWorkPage(QFrame):
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
-        center.addWidget(terminal_panel, 0)
+        center.addWidget(self.terminal_panel, 0)
+        self.terminal_panel.hide()
 
         root.addLayout(center, 1)
 
@@ -450,7 +490,36 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.home_button)
 
         panel.layout.addStretch(1)
-        root.addWidget(self._sidebar_scroll_area(panel))
+        self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
+        self.right_sidebar_scroll.setMinimumWidth(320)
+        self.right_sidebar_scroll.setMaximumWidth(390)
+        root.addWidget(self.right_sidebar_scroll)
+
+    def _toggle_terminal_panel(self):
+        expanded = not self.terminal_panel.isVisible()
+        if expanded:
+            self.terminal_panel.setMinimumHeight(260)
+            self.terminal_panel.setMaximumHeight(380)
+            self.terminal_panel.show()
+            self.terminal_toggle_button.setText("COLLAPSE TERMINALS")
+        else:
+            self.terminal_panel.hide()
+            self.terminal_toggle_button.setText("EXPAND TERMINALS")
+        self._resize_rviz_viewport()
+
+    def _toggle_joint_monitor(self):
+        expanded = not self.right_sidebar_scroll.isVisible()
+        self.right_sidebar_scroll.setVisible(expanded)
+        self.sidebar_toggle_button.setText(
+            "COLLAPSE JOINT MONITOR" if expanded else "EXPAND JOINT MONITOR"
+        )
+        self._resize_rviz_viewport()
+
+    def _resize_rviz_viewport(self):
+        widget = self.rviz_renderpanel_widget
+        if widget is not None and widget.is_embedded:
+            QTimer.singleShot(80, widget._fit_host_window)
+            QTimer.singleShot(250, widget._fit_host_window)
 
     def _start_joint_telemetry(self):
         if self._joint_telemetry_thread is not None:
@@ -1069,7 +1138,7 @@ class PaintingWorkPage(QFrame):
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
         self._startup_message_label = QLabel(
-            "Checking CAN0 / CAN1 and returning all 14 arm joints to zero..."
+            "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero..."
         )
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
@@ -1188,13 +1257,15 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
             "unset GTK_PATH && "
+            "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
-            "Starting the simulation and waiting for RViz. Hardware checks are disabled."
+            "Starting the simulation. The 3D viewport is loading independently. "
+            "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
-            "Starting the robot environment, waiting for RViz, then verifying "
-            "the zero position of all 14 arm joints. Please wait..."
+            "Starting the robot environment while the 3D viewport loads independently, "
+            "then verifying the left arm's seven joint positions at zero. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -1211,10 +1282,16 @@ class PaintingWorkPage(QFrame):
             self.MOVEIT_DIR,
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
+        if self.rviz_renderpanel_widget is not None:
+            self._log(
+                "Launching the RViz RenderPanel asynchronously alongside MoveIt."
+            )
+            self.rviz_renderpanel_widget.start()
         QTimer.singleShot(500, self._wait_for_environment_before_auto_zero)
         self._refresh_controls()
 
     def _wait_for_environment_before_auto_zero(self):
+        """Continue environment startup without waiting for RViz window embedding."""
         if (
             self._closing
             or not self._auto_zero_wait_active
@@ -1222,6 +1299,7 @@ class PaintingWorkPage(QFrame):
             or "environment_process" in self._stopping
         ):
             return
+
         environment_alive = (
             self._process_active("environment_process")
             or terminal_process_group_exists(
@@ -1237,49 +1315,33 @@ class PaintingWorkPage(QFrame):
             self._hide_mode_initialization_overlay()
             self._refresh_controls()
             return
-        rviz_ready = (
-            self._environment_rviz_is_running()
-            or self._process_active("rviz_process")
-        )
-        if rviz_ready:
-            self._auto_zero_wait_active = False
-            if self.DEVELOPMENT_MODE:
-                self._zero_calibration_completed = True
-                self._zero_calibration_failed = False
-                self.environment_status.setText(
-                    "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
-                )
-                self._hide_mode_initialization_overlay()
+
+        if self.rviz_renderpanel_widget is not None:
+            if not self.rviz_renderpanel_widget.is_running:
                 self._log(
-                    "Development mode: RViz is ready; CAN and motor zero calibration were skipped."
+                    "Starting the RViz RenderPanel asynchronously; environment startup will not wait for window embedding."
                 )
-                self._refresh_controls()
-                return
-            self._start_auto_zero_calibration()
-            return
-        self._auto_zero_wait_attempts += 1
-        if self._auto_zero_wait_attempts >= 180:
-            self._auto_zero_wait_active = False
-            self._zero_calibration_failed = True
+                self.rviz_renderpanel_widget.start()
+        else:
+            self._log(
+                "RViz RenderPanel widget is unavailable; continuing environment startup without the 3D panel."
+            )
+
+        self._auto_zero_wait_active = False
+        if self.DEVELOPMENT_MODE:
+            self._zero_calibration_completed = True
+            self._zero_calibration_failed = False
             self.environment_status.setText(
-                "STATUS: RVIZ START TIMEOUT — ZERO NOT RUN"
+                "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
             )
             self._hide_mode_initialization_overlay()
             self._log(
-                "Automatic zero calibration was not started because RViz "
-                "did not become ready within 180 seconds."
-            )
-            QMessageBox.critical(
-                self, "ROBOT ENVIRONMENT NOT READY",
-                "RViz did not start within 180 seconds. Automatic ZERO POSITION "
-                "was not executed; painting remains disabled.",
+                "Development mode: simulation startup is independent of RViz embedding; hardware calibration is disabled."
             )
             self._refresh_controls()
             return
-        self.environment_status.setText(
-            "STATUS: WAITING FOR RVIZ BEFORE ZERO CALIBRATION..."
-        )
-        QTimer.singleShot(1000, self._wait_for_environment_before_auto_zero)
+
+        self._start_auto_zero_calibration()
 
     def _start_auto_zero_calibration(self):
         if self.DEVELOPMENT_MODE:
@@ -1305,12 +1367,21 @@ class PaintingWorkPage(QFrame):
         )
         self._log(
             "RViz is running. Starting motor_calibration.py --auto-zero; "
-            "waiting for all 14 arm joint states and both arm controllers."
+            "waiting for fresh feedback on all seven left-arm joints and the left arm controller."
         )
         self._launch_managed_process(
             "zero_calibration_process", command,
             self.CONTROLSTATION_DIR, "AUTOMATIC ZERO POSITION"
         )
+        self._refresh_controls()
+
+    def _on_renderpanel_embedded(self):
+        self._log("RViz 3D render surface embedded into the Control Station.")
+        try:
+            self._stop_environment_rviz_process()
+            self.rviz_status_label.setText("RVIZ  /  EMBEDDED")
+        except Exception as exc:
+            self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
 
     def _environment_rviz_is_running(self):
@@ -1352,7 +1423,14 @@ class PaintingWorkPage(QFrame):
         return pids
 
     def _rviz_is_running(self):
-        return bool(self._rviz_process_ids()) or self._process_active("rviz_process")
+        return (
+            bool(self._rviz_process_ids())
+            or self._process_active("rviz_process")
+            or (
+                self.rviz_renderpanel_widget is not None
+                and self.rviz_renderpanel_widget.is_running
+            )
+        )
 
     def _stop_rviz_processes(self):
         """Send Ctrl+C-equivalent SIGINT only to RViz processes, never ROS groups."""
@@ -1450,7 +1528,7 @@ class PaintingWorkPage(QFrame):
             self._refresh_controls()
 
     def _stop_environment_rviz_process(self):
-        """Stop rviz2 only inside the private process group launched for MoveIt."""
+        """Stop only RViz processes verified inside the MoveIt process group."""
         pgid = self._process_groups.get("environment_process")
         if pgid is None or int(pgid) <= 1:
             raise RuntimeError(
@@ -1458,51 +1536,69 @@ class PaintingWorkPage(QFrame):
                 "refusing to stop an unverified RViz process."
             )
 
-        rviz_pids = []
-        proc_root = Path("/proc")
-        for entry in proc_root.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                if (entry / "comm").read_text().strip() != "rviz2":
+        def find_environment_rviz_pids():
+            matches = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
                     continue
-                stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-                process_state = stat_fields[0]
-                process_group = int(stat_fields[2])
-                if process_group == int(pgid) and process_state != "Z":
-                    rviz_pids.append(int(entry.name))
-            except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
-                continue
+                try:
+                    if (entry / "comm").read_text().strip() != "rviz2":
+                        continue
+                    fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                    if fields[0] != "Z" and int(fields[2]) == int(pgid):
+                        matches.append(int(entry.name))
+                except (
+                    FileNotFoundError, ProcessLookupError, PermissionError,
+                    ValueError, IndexError,
+                ):
+                    continue
+            return matches
+
+        rviz_pids = find_environment_rviz_pids()
+        if not rviz_pids:
+            self._log(
+                f"No standalone RViz process found in MoveIt process group {pgid}."
+            )
+            return
 
         for pid in rviz_pids:
             try:
+                os.kill(pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+
+        def wait_for_exit(timeout):
+            deadline = time.monotonic() + timeout
+            remaining = find_environment_rviz_pids()
+            while remaining and time.monotonic() < deadline:
+                time.sleep(0.05)
+                remaining = find_environment_rviz_pids()
+            return remaining
+
+        remaining = wait_for_exit(2.0)
+        for pid in remaining:
+            try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
-                continue
+                pass
 
-        deadline = time.monotonic() + 3.0
-        remaining = list(rviz_pids)
-        while remaining and time.monotonic() < deadline:
-            remaining = []
-            for pid in rviz_pids:
-                try:
-                    stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                    if stat_fields[0] != "Z":
-                        remaining.append(pid)
-                except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
-                    continue
-            if remaining:
-                time.sleep(0.05)
-
+        remaining = wait_for_exit(1.5)
         for pid in remaining:
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
+        remaining = wait_for_exit(0.5)
+        if remaining:
+            raise RuntimeError(
+                "Standalone RViz processes remain after shutdown: "
+                + ", ".join(str(pid) for pid in remaining)
+            )
+
         self._log(
-            f"Stopped {len(rviz_pids)} RViz process(es) in MoveIt process group {pgid}; "
-            "MoveIt and robot nodes remain running."
+            f"Stopped {len(rviz_pids)} standalone RViz process(es) "
+            f"in MoveIt process group {pgid}; MoveIt and robot nodes remain running."
         )
 
     def _start_standalone_rviz(self):
@@ -1575,6 +1671,24 @@ class PaintingWorkPage(QFrame):
             self._log("RViz exited before startup verification completed.")
         self._refresh_controls()
 
+    def _advance_environment_stop_spinner(self):
+        if "environment_process" not in self._stopping:
+            self._environment_stop_spinner_timer.stop()
+            return
+        self._environment_stop_spinner_index = (
+            self._environment_stop_spinner_index + 1
+        ) % len(self._environment_stop_spinner_frames)
+        symbol = self._environment_stop_spinner_frames[
+            self._environment_stop_spinner_index
+        ]
+        button = (
+            self.simulation_button
+            if self._environment_mode == "simulation"
+            else self.real_robot_button
+        )
+        button.setText(f"{symbol} STOPPING...")
+        button.setEnabled(False)
+
     def _stop_environment(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
@@ -1584,6 +1698,8 @@ class PaintingWorkPage(QFrame):
                 "Stop painting before stopping the robot environment.",
             )
             return
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
     def toggle_painting(self):
@@ -1618,7 +1734,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, "ZERO CALIBRATION REQUIRED",
                 "Wait until automatic ZERO POSITION has completed and all "
-                "14 arm joint positions have been verified.",
+                "seven left-arm joint positions have been verified.",
             )
             return
         arm_mode = self.arm_selector.currentData()
@@ -1751,7 +1867,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, "ZERO CALIBRATION REQUIRED",
                 "Wait until automatic ZERO POSITION has completed and all "
-                "14 arm joint positions have been verified.",
+                "seven left-arm joint positions have been verified.",
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -1885,6 +2001,9 @@ class PaintingWorkPage(QFrame):
             return
 
         self._stopping.add(attribute)
+        if attribute == "environment_process":
+            self._environment_stop_spinner_index = 0
+            self._environment_stop_spinner_timer.start()
         self._refresh_controls()
         if not self._signal_group(attribute, signal.SIGINT):
             self._wait_for_group_and_signal(attribute, 0)
@@ -1946,6 +2065,20 @@ class PaintingWorkPage(QFrame):
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
+        if attribute == "painting_process":
+            self._painting_cycle_completed = (
+                exit_code == 0
+                and exit_status == QProcess.ExitStatus.NormalExit
+            )
+            if self._painting_cycle_completed:
+                self._log(
+                    "PAINTING PROCESS COMPLETED NORMALLY; HOME MOTION IS AVAILABLE."
+                )
+            else:
+                self._log(
+                    "PAINTING DID NOT COMPLETE NORMALLY; HOME AVAILABILITY "
+                    "WAS NOT AUTOMATICALLY GRANTED."
+                )
         if attribute == "zero_calibration_process":
             self._auto_zero_wait_active = False
             intentional_stop = (
@@ -1961,7 +2094,7 @@ class PaintingWorkPage(QFrame):
                 self._zero_calibration_completed = True
                 self._zero_calibration_failed = False
                 self._log(
-                    "AUTOMATIC ZERO POSITION VERIFIED: all 14 arm joint "
+                    "AUTOMATIC ZERO POSITION VERIFIED: all seven left-arm joint "
                     "feedback values are within ±0.03 rad."
                 )
                 self._hide_mode_initialization_overlay()
@@ -1975,8 +2108,8 @@ class PaintingWorkPage(QFrame):
                 )
                 QMessageBox.critical(
                     self, "ZERO POSITION CALIBRATION FAILED",
-                    "Automatic calibration did not complete and verify all 14 "
-                    "arm joints. Painting is disabled. Check the process terminal "
+                    "Automatic calibration did not complete and verify all seven "
+                    "left-arm joints. Painting is disabled. Check the process terminal "
                     "and robot environment before retrying.",
                 )
         if self._closing:
@@ -2029,11 +2162,15 @@ class PaintingWorkPage(QFrame):
         self._process_groups.pop(attribute, None)
         self._registration_attempts.pop(attribute, None)
         self._stopping.discard(attribute)
+        if attribute == "environment_process":
+            self._environment_stop_spinner_timer.stop()
         if process is not None:
             process.deleteLater()
             setattr(self, attribute, None)
 
         if attribute == "environment_process":
+            if self.rviz_renderpanel_widget is not None:
+                self.rviz_renderpanel_widget.stop_async()
             self._environment_mode = None
             self._auto_zero_wait_active = False
             self._zero_calibration_completed = False
@@ -2049,10 +2186,12 @@ class PaintingWorkPage(QFrame):
             ):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
-            self._painting_cycle_completed = True
             self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
-            self._log("HOME MOTION PROCESS FINISHED")
+            self._log(
+                "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
+                "HOME VERIFIED result for measured-position confirmation."
+            )
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
             self._pending_visualization_csv = None
@@ -2218,6 +2357,15 @@ class PaintingWorkPage(QFrame):
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")
+            button = (
+                self.simulation_button
+                if self._environment_mode == "simulation"
+                else self.real_robot_button
+            )
+            button.setText(
+                f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING..."
+            )
+            button.setEnabled(False)
         elif calibration_active:
             self.environment_status.setText(
                 "ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0..."
@@ -2328,8 +2476,12 @@ class PaintingWorkPage(QFrame):
             self._process_active("rviz_process")
             or terminal_process_group_exists(self._process_groups.get("rviz_process"))
             or "rviz_process" in self._stopping
+            or (
+                self.rviz_renderpanel_widget is not None
+                and self.rviz_renderpanel_widget.is_running
+            )
         ):
-            active.append("RVIZ")
+            active.append("RVIZ RENDERPANEL")
         return active
 
     def shutdown_all(self):
@@ -2339,6 +2491,8 @@ class PaintingWorkPage(QFrame):
         self._joint_telemetry_timer.stop()
         self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop()
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None

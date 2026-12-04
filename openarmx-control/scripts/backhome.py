@@ -50,6 +50,7 @@ class BackHome(Node):
 
         self.current_state = None
         self.current_state_received_at = None
+        self.joint_state_sequence = 0
         self.joint_sub = self.create_subscription(
             JointState,
             "/joint_states",
@@ -60,6 +61,7 @@ class BackHome(Node):
     def joint_state_callback(self, msg):
         self.current_state = msg
         self.current_state_received_at = time.monotonic()
+        self.joint_state_sequence += 1
 
     def wait_for_joint_state(self, timeout=None):
         timeout = (
@@ -88,6 +90,66 @@ class BackHome(Node):
 
             return True
 
+        return False
+
+    def verify_home_position(self, timeout=12.0, tolerance=0.03, stable_samples=3):
+        """Require fresh post-motion feedback to confirm all seven joints are home."""
+        baseline_sequence = self.joint_state_sequence
+        deadline = time.monotonic() + timeout
+        consecutive_samples = 0
+        latest_errors = {}
+        last_checked_sequence = baseline_sequence
+
+        while rclpy.ok() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+            msg = self.current_state
+            received_at = self.current_state_received_at
+            if (
+                msg is None
+                or received_at is None
+                or self.joint_state_sequence <= last_checked_sequence
+                or time.monotonic() - received_at > self.JOINT_STATE_MAX_AGE
+            ):
+                consecutive_samples = 0
+                continue
+
+            last_checked_sequence = self.joint_state_sequence
+            positions = dict(zip(msg.name, msg.position))
+            if not all(name in positions for name in self.joint_names):
+                consecutive_samples = 0
+                continue
+            if not all(
+                math.isfinite(float(positions[name]))
+                for name in self.joint_names
+            ):
+                consecutive_samples = 0
+                continue
+
+            latest_errors = {
+                name: float(positions[name]) for name in self.joint_names
+            }
+            if all(abs(value) <= tolerance for value in latest_errors.values()):
+                consecutive_samples += 1
+                if consecutive_samples >= stable_samples:
+                    self.get_logger().info(
+                        "HOME VERIFIED: fresh feedback for all seven joints "
+                        f"remained within +/-{tolerance:.3f} rad."
+                    )
+                    return True
+            else:
+                consecutive_samples = 0
+
+        details = ", ".join(
+            f"{name}={value:.4f} rad"
+            for name, value in latest_errors.items()
+            if abs(value) > tolerance
+        )
+        if not latest_errors:
+            details = "no fresh post-motion feedback for all seven joints"
+        self.get_logger().error(
+            "Home motion was not verified from measured joint feedback: "
+            + details
+        )
         return False
 
     def _build_goal(self):
@@ -227,9 +289,10 @@ class BackHome(Node):
             error_code = result.error_code.val
             if error_code == 1:
                 self.get_logger().info(
-                    "Home motion completed successfully."
+                    "MoveIt reported successful home execution. "
+                    "Verifying measured joint positions..."
                 )
-                return True
+                return self.verify_home_position()
 
             self.get_logger().error(
                 f"MoveIt failed with error code: {error_code}"

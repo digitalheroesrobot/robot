@@ -63,7 +63,11 @@ echo ""
 if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     echo "✓ Package openarmx_bimanual_moveit_config found"
     # Launch MoveIt demo in simulation mode
-    ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
+    if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false
+    else
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
+    fi
 else
     echo "✗ Error: Package 'openarmx_bimanual_moveit_config' not found"
     echo "  Available packages:"
