@@ -4,7 +4,7 @@ import os
 
 from math import cos, pi, sin
 
-from PySide6.QtGui import QPixmap, QPainter, QPen, QFont, QColor
+from PySide6.QtGui import QPainter, QPen, QFont, QColor
 
 from .common import (
     shutil,
@@ -184,29 +184,14 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(15, 10, 15, 10)
 
-        brand = QHBoxLayout()
-        brand.setSpacing(12)
-        logo = QLabel()
-        logo_path = os.path.join(
-            os.path.dirname(__file__), "assets", "openarmx_control_station_logo.webp"
-        )
-        logo_pixmap = QPixmap(logo_path)
-        if not logo_pixmap.isNull():
-            logo.setPixmap(
-                logo_pixmap.scaled(
-                    78,
-                    78,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-        logo.setFixedSize(78, 78)
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setAccessibleName("OpenArmX AI painting robot emblem")
+        brand = QVBoxLayout()
+        title = QLabel("Painting Robot Control System")
+        title.setObjectName("Brand")
+        title.setWordWrap(True)
         subtitle = QLabel("ROBOT CONTROL STATION")
         subtitle.setObjectName("BrandSub")
-        brand.addWidget(logo)
-        brand.addWidget(subtitle, alignment=Qt.AlignmentFlag.AlignVCenter)
+        brand.addWidget(title)
+        brand.addWidget(subtitle)
         layout.addLayout(brand)
         layout.addStretch()
 
