@@ -79,7 +79,6 @@ class BackHome(Node):
             if time.monotonic() - received_at > self.JOINT_STATE_MAX_AGE:
                 continue
 
-            last_checked_sequence = self.joint_state_sequence
             positions = dict(zip(msg.name, msg.position))
             if not all(name in positions for name in self.joint_names):
                 continue
@@ -114,6 +113,7 @@ class BackHome(Node):
                 consecutive_samples = 0
                 continue
 
+            last_checked_sequence = self.joint_state_sequence
             positions = dict(zip(msg.name, msg.position))
             if not all(name in positions for name in self.joint_names):
                 consecutive_samples = 0
