@@ -168,7 +168,6 @@ class PaintingWorkPage(QFrame):
         self.arm_selector.addItem("LEFT ARM", "left")
         self.arm_selector.addItem("RIGHT ARM", "right")
         self.arm_selector.addItem("BOTH ARMS", "both")
-        self.arm_selector.currentIndexChanged.connect(self._update_csv_summary)
         panel.add_widget(self.arm_selector)
 
         self.csv_button = QPushButton("LOAD CSV PATH")
@@ -187,15 +186,6 @@ class PaintingWorkPage(QFrame):
         self.painting_status.setWordWrap(True)
         paint_info_panel.add_widget(self.painting_status)
 
-        summary_separator = QFrame()
-        summary_separator.setFrameShape(QFrame.Shape.HLine)
-        summary_separator.setStyleSheet("color: #20303D;")
-        paint_info_panel.add_widget(summary_separator)
-
-        self.csv_summary = QLabel("TRAJECTORY INFORMATION")
-        self.csv_summary.setWordWrap(True)
-        self.csv_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        paint_info_panel.add_widget(self.csv_summary)
         panel.add_widget(paint_info_panel)
 
         speed_panel = HUDPanel("LEFT TCP SPEED")
@@ -1019,31 +1009,9 @@ class PaintingWorkPage(QFrame):
             self.csv_status.setText(translate("NO CSV LOADED"))
             return
         self.csv_status.setText(
-            f"{self.csv_path.name}\n{self.csv_waypoints} "
-            f"{translate('WAYPOINTS')} / {self.csv_groups} {translate('GROUPS')}"
-        )
-
-    def _update_csv_summary(self, *_):
-        arm_key = self.arm_selector.currentData()
-        arm_label = {
-            "left": translate("LEFT ARM"),
-            "right": translate("RIGHT ARM"),
-            "both": translate("BOTH ARMS"),
-        }.get(arm_key, translate("LEFT ARM"))
-        if self.csv_path is None:
-            filename = translate("NO CSV LOADED")
-            waypoints = groups = duration = "—"
-        else:
-            filename = self.csv_path.name
-            waypoints = str(self.csv_waypoints)
-            groups = str(self.csv_groups)
-            duration = self._format_duration(self.csv_estimated_seconds)
-        self.csv_summary.setText(
-            f"{translate('ARM MODE')}: {arm_label}\n"
-            f"{translate('TRAJECTORY FILE')}: {filename}\n"
-            f"{translate('TOTAL WAYPOINTS')}: {waypoints}\n"
-            f"{translate('GROUP COUNT')}: {groups}\n"
-            f"{translate('ESTIMATED TIME')}: {duration}"
+            f"{self.csv_path.name}  |  {self.csv_waypoints} "
+            f"{translate('WAYPOINTS')}  |  {self.csv_groups} "
+            f"{translate('GROUPS')}  |  {self._format_duration(self.csv_estimated_seconds)}"
         )
 
     def retranslate(self):
@@ -1054,7 +1022,6 @@ class PaintingWorkPage(QFrame):
             1, "CONTROL SCRIPTS"
         )
         self._update_csv_status()
-        self._update_csv_summary()
         self._refresh_controls()
 
     def on_startup_calibration_finished(self, success, message=""):
