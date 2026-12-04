@@ -98,7 +98,11 @@ echo ""
 if ros2 pkg list 2>/dev/null | grep -q "openarmx_bimanual_moveit_config"; then
     echo "Package openarmx_bimanual_moveit_config found"
     # Launch MoveIt demo with CAN 2.0 configuration
-    ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false
+    if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
+        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false start_rviz:=false
+    else
+        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false
+    fi
 else
     echo "Error: Package 'openarmx_bimanual_moveit_config' not found"
     echo "Available packages:"
