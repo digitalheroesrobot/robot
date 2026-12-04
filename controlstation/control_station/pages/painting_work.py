@@ -1472,7 +1472,7 @@ class PaintingWorkPage(QFrame):
             self._refresh_controls()
 
     def _stop_environment_rviz_process(self):
-        """Stop rviz2 only inside the private process group launched for MoveIt."""
+        """Stop only RViz processes verified inside the MoveIt process group."""
         pgid = self._process_groups.get("environment_process")
         if pgid is None or int(pgid) <= 1:
             raise RuntimeError(
@@ -1480,51 +1480,69 @@ class PaintingWorkPage(QFrame):
                 "refusing to stop an unverified RViz process."
             )
 
-        rviz_pids = []
-        proc_root = Path("/proc")
-        for entry in proc_root.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                if (entry / "comm").read_text().strip() != "rviz2":
+        def find_environment_rviz_pids():
+            matches = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
                     continue
-                stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-                process_state = stat_fields[0]
-                process_group = int(stat_fields[2])
-                if process_group == int(pgid) and process_state != "Z":
-                    rviz_pids.append(int(entry.name))
-            except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
-                continue
+                try:
+                    if (entry / "comm").read_text().strip() != "rviz2":
+                        continue
+                    fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                    if fields[0] != "Z" and int(fields[2]) == int(pgid):
+                        matches.append(int(entry.name))
+                except (
+                    FileNotFoundError, ProcessLookupError, PermissionError,
+                    ValueError, IndexError,
+                ):
+                    continue
+            return matches
+
+        rviz_pids = find_environment_rviz_pids()
+        if not rviz_pids:
+            self._log(
+                f"No standalone RViz process found in MoveIt process group {pgid}."
+            )
+            return
 
         for pid in rviz_pids:
             try:
+                os.kill(pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+
+        def wait_for_exit(timeout):
+            deadline = time.monotonic() + timeout
+            remaining = find_environment_rviz_pids()
+            while remaining and time.monotonic() < deadline:
+                time.sleep(0.05)
+                remaining = find_environment_rviz_pids()
+            return remaining
+
+        remaining = wait_for_exit(2.0)
+        for pid in remaining:
+            try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
-                continue
+                pass
 
-        deadline = time.monotonic() + 3.0
-        remaining = list(rviz_pids)
-        while remaining and time.monotonic() < deadline:
-            remaining = []
-            for pid in rviz_pids:
-                try:
-                    stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                    if stat_fields[0] != "Z":
-                        remaining.append(pid)
-                except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError):
-                    continue
-            if remaining:
-                time.sleep(0.05)
-
+        remaining = wait_for_exit(1.5)
         for pid in remaining:
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
+        remaining = wait_for_exit(0.5)
+        if remaining:
+            raise RuntimeError(
+                "Standalone RViz processes remain after shutdown: "
+                + ", ".join(str(pid) for pid in remaining)
+            )
+
         self._log(
-            f"Stopped {len(rviz_pids)} RViz process(es) in MoveIt process group {pgid}; "
-            "MoveIt and robot nodes remain running."
+            f"Stopped {len(rviz_pids)} standalone RViz process(es) "
+            f"in MoveIt process group {pgid}; MoveIt and robot nodes remain running."
         )
 
     def _start_standalone_rviz(self):
