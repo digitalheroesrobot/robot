@@ -6,8 +6,10 @@
 #include <string>
 
 #include <QApplication>
+#include <QFile>
 #include <QMainWindow>
 #include <QSizePolicy>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -34,7 +36,7 @@ public:
   explicit RenderPanelHost()
   {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
-    setWindowTitle("OpenArmX RViz RenderPanel Test");
+    setWindowTitle("OpenArmX RViz RenderPanel");
     const char * width_value = std::getenv("OPENARMX_RVIZ_WIDTH");
     const char * height_value = std::getenv("OPENARMX_RVIZ_HEIGHT");
     const int initial_width =
@@ -209,19 +211,47 @@ int main(int argc, char ** argv)
 
   try {
     RenderPanelHost window;
-    window.show();
-    QApplication::processEvents();
+    window.setAttribute(Qt::WA_NativeWindow, true);
+    const auto window_id = window.winId();
 
     const char * window_id_file =
       std::getenv("OPENARMX_RVIZ_WINDOW_ID_FILE");
-    if (window_id_file != nullptr && window_id_file[0] != '\0') {
-      std::ofstream output(window_id_file, std::ios::trunc);
-      if (output.is_open()) {
-        output << static_cast<unsigned long>(window.winId()) << std::endl;
-      }
+    const char * embed_ready_file =
+      std::getenv("OPENARMX_RVIZ_EMBED_READY_FILE");
+    if (window_id_file == nullptr || window_id_file[0] == '\0' ||
+      embed_ready_file == nullptr || embed_ready_file[0] == '\0')
+    {
+      throw std::runtime_error("RViz embedding handshake paths are not configured.");
     }
 
-    window.initializeRviz();
+    {
+      std::ofstream output(window_id_file, std::ios::trunc);
+      if (!output.is_open()) {
+        throw std::runtime_error("Could not publish the RViz native window ID.");
+      }
+      output << static_cast<unsigned long>(window_id) << std::endl;
+    }
+
+    QTimer attach_timer;
+    QObject::connect(&attach_timer, &QTimer::timeout, [&]() {
+      if (!QFile::exists(QString::fromLocal8Bit(embed_ready_file))) {
+        return;
+      }
+
+      attach_timer.stop();
+      QFile::remove(QString::fromLocal8Bit(embed_ready_file));
+      window.show();
+      QApplication::processEvents();
+      try {
+        window.initializeRviz();
+      } catch (const std::exception & exception) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("openarmx_rviz_renderpanel"),
+          "RViz initialization failed after embedding: %s", exception.what());
+        app.exit(1);
+      }
+    });
+    attach_timer.start(25);
 
     const int result = app.exec();
     rclcpp::shutdown();
