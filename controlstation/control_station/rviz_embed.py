@@ -241,10 +241,89 @@ class RvizRenderPanelWidget(QWidget):
         if self._window_id is not None:
             self._fit_host_window()
 
-    def stop(self):
+    def stop_async(self):
+        """Stop the RViz host without blocking the Control Station UI."""
         self._poll_timer.stop()
+        if getattr(self, "_async_stop_timer", None) is not None:
+            if self._async_stop_timer.isActive():
+                return
+        process = self._process
+        if process is None or process.poll() is not None:
+            self._finish_async_stop()
+            return
+
+        self._async_stop_started = time.monotonic()
+        self._async_stop_stage = 0
+        try:
+            os.killpg(process.pid, signal.SIGINT)
+        except ProcessLookupError:
+            pass
+
+        if getattr(self, "_async_stop_timer", None) is None:
+            self._async_stop_timer = QTimer(self)
+            self._async_stop_timer.setInterval(100)
+            self._async_stop_timer.timeout.connect(self._poll_async_stop)
+        self._async_stop_timer.start()
+
+    def _poll_async_stop(self):
+        process = self._process
+        if process is None or process.poll() is not None:
+            self._async_stop_timer.stop()
+            self._finish_async_stop()
+            return
+
+        elapsed = time.monotonic() - self._async_stop_started
+        if elapsed >= 6.0 and self._async_stop_stage < 2:
+            self._async_stop_stage = 2
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        elif elapsed >= 4.0 and self._async_stop_stage < 1:
+            self._async_stop_stage = 1
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    def _finish_async_stop(self):
         process = self._process
         self._process = None
+        if process is not None:
+            try:
+                process.poll()
+            except Exception:
+                pass
+        if self._window_id is not None:
+            self._run_x11_command([
+                "xdotool", "windowunmap", hex(self._window_id),
+            ])
+        self._window_id = None
+        self._viewport_window_id = None
+        self._verified_embedded = False
+        self._embed_attempts = 0
+        try:
+            os.unlink(self.WINDOW_ID_FILE)
+        except FileNotFoundError:
+            pass
+        self._close_log()
+        if self._placeholder is None:
+            self._placeholder = QLabel(
+                "3D VIEW WILL APPEAR WHEN THE ROBOT ENVIRONMENT IS READY."
+            )
+            self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._placeholder.setStyleSheet(
+                "background:#050A10; color:#00AFC8; "
+                "border:1px solid #173A48; font-weight:600;"
+            )
+            self._layout.addWidget(self._placeholder)
+
+    def stop(self):
+        """Synchronous shutdown for final application teardown only."""
+        self._poll_timer.stop()
+        if getattr(self, "_async_stop_timer", None) is not None:
+            self._async_stop_timer.stop()
+        process = self._process
         if process is not None and process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGINT)
@@ -265,31 +344,7 @@ class RvizRenderPanelWidget(QWidget):
                     except ProcessLookupError:
                         pass
                     process.wait(timeout=1.0)
-
-        if self._window_id is not None:
-            self._run_x11_command([
-                "xdotool", "windowunmap", hex(self._window_id),
-            ])
-        self._window_id = None
-        self._viewport_window_id = None
-        self._verified_embedded = False
-        self._embed_attempts = 0
-
-        try:
-            os.unlink(self.WINDOW_ID_FILE)
-        except FileNotFoundError:
-            pass
-        self._close_log()
-        if self._placeholder is None:
-            self._placeholder = QLabel(
-                "3D VIEW WILL APPEAR WHEN THE ROBOT ENVIRONMENT IS READY."
-            )
-            self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._placeholder.setStyleSheet(
-                "background:#050A10; color:#00AFC8; "
-                "border:1px solid #173A48; font-weight:600;"
-            )
-            self._layout.addWidget(self._placeholder)
+        self._finish_async_stop()
 
     def _close_log(self):
         if self._log_file is not None:
