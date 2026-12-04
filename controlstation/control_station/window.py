@@ -2,7 +2,9 @@
 
 import os
 
-from PySide6.QtGui import QPixmap
+from math import cos, pi, sin
+
+from PySide6.QtGui import QPixmap, QPainter, QPen, QFont, QColor
 
 from .common import (
     shutil,
@@ -34,6 +36,72 @@ from .shutdown import (
     stop_ros2_daemon,
     verify_ros_rviz_stopped,
 )
+
+# HEADER HUD CLOCK
+# ============================================================
+
+class HUDClockWidget(QWidget):
+    """Compact real-time HUD clock for the main window header."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(320, 88)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def paintEvent(self, event):
+        now = datetime.now()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        center_x = 44
+        center_y = 44
+        radius = 34
+
+        painter.setPen(QPen(QColor("#20303D"), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(center_x - 39, center_y - 39, 78, 78)
+        painter.setPen(QPen(QColor("#00E5FF"), 1.4))
+        painter.drawArc(
+            center_x - 36, center_y - 36, 72, 72,
+            90 * 16, -int((now.second / 60.0) * 360 * 16)
+        )
+        painter.setPen(QPen(QColor("#258BFF"), 1))
+        painter.drawArc(
+            center_x - 31, center_y - 31, 62, 62,
+            90 * 16, -int(((now.minute + now.second / 60.0) / 60.0) * 360 * 16)
+        )
+
+        for index in range(48):
+            angle = (index / 48.0) * 2.0 * pi - pi / 2.0
+            major = index % 4 == 0
+            inner = radius - (8 if major else 4)
+            outer = radius
+            x1 = center_x + cos(angle) * inner
+            y1 = center_y + sin(angle) * inner
+            x2 = center_x + cos(angle) * outer
+            y2 = center_y + sin(angle) * outer
+            color = QColor("#00E5FF" if major else "#426273")
+            painter.setPen(QPen(color, 1.5 if major else 0.8))
+            painter.drawLine(round(x1), round(y1), round(x2), round(y2))
+
+        painter.setPen(QPen(QColor("#00E5FF"), 1))
+        painter.drawEllipse(center_x - 2, center_y - 2, 4, 4)
+
+        painter.setPen(QColor("#00E5FF"))
+        time_font = QFont("DejaVu Sans Mono", 22, QFont.Weight.Bold)
+        painter.setFont(time_font)
+        painter.drawText(94, 39, now.strftime("%H:%M:%S"))
+
+        painter.setPen(QColor("#718895"))
+        detail_font = QFont("DejaVu Sans", 8, QFont.Weight.Bold)
+        painter.setFont(detail_font)
+        painter.drawText(96, 57, now.strftime("%a  %d %b %Y").upper())
+
+        painter.setPen(QColor("#258BFF"))
+        painter.drawText(96, 74, "LOCAL SYSTEM TIME  //  LIVE")
+
+        painter.end()
+
 
 # MAIN WINDOW
 # ============================================================
@@ -142,18 +210,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(brand)
         layout.addStretch()
 
-        system = QVBoxLayout()
-        self.clock_label = QLabel("--:--:--")
-        self.clock_label.setObjectName("Value")
-        self.system_label = QLabel("SYSTEM STANDBY")
-        self.system_label.setObjectName("Dim")
-        system.addWidget(
-            self.clock_label, alignment=Qt.AlignmentFlag.AlignRight
+        self.hud_clock = HUDClockWidget()
+        layout.addWidget(
+            self.hud_clock, alignment=Qt.AlignmentFlag.AlignVCenter
         )
-        system.addWidget(
-            self.system_label, alignment=Qt.AlignmentFlag.AlignRight
-        )
-        layout.addLayout(system)
 
         language_box = QVBoxLayout()
         language_title = QLabel("LANGUAGE")
@@ -212,9 +272,7 @@ class MainWindow(QMainWindow):
         self.update_clock()
 
     def update_clock(self):
-        self.clock_label.setText(
-            datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
-        )
+        self.hud_clock.update()
 
     def closeEvent(self, event):
         robot_jobs = (
