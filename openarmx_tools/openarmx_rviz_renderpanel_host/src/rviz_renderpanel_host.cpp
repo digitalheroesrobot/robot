@@ -109,6 +109,11 @@ private:
     }
 
     if (display_name == "Robot Model") {
+      auto * description_source = display->subProp("Description Source");
+      if (description_source != nullptr) {
+        description_source->setValue("Topic");
+      }
+
       auto * description_topic = display->subProp("Description Topic");
       if (description_topic != nullptr) {
         description_topic->setValue("/robot_description");
