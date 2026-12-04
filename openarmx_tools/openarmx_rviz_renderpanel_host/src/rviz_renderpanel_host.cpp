@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdlib>
+#include <csignal>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 #include <QApplication>
 #include <QMainWindow>
 #include <QSizePolicy>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -25,6 +27,16 @@
 #include <rviz_common/visualization_manager.hpp>
 #include <rviz_common/window_manager_interface.hpp>
 #include <rviz_rendering/render_window.hpp>
+
+namespace
+{
+volatile std::sig_atomic_t shutdown_requested = 0;
+
+void request_shutdown(int)
+{
+  shutdown_requested = 1;
+}
+}  // namespace
 
 class RenderPanelHost final
   : public QMainWindow,
@@ -206,6 +218,21 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   QApplication app(argc, argv);
+
+  struct sigaction shutdown_action {};
+  shutdown_action.sa_handler = request_shutdown;
+  sigemptyset(&shutdown_action.sa_mask);
+  shutdown_action.sa_flags = 0;
+  sigaction(SIGINT, &shutdown_action, nullptr);
+  sigaction(SIGTERM, &shutdown_action, nullptr);
+
+  QTimer shutdown_timer;
+  QObject::connect(&shutdown_timer, &QTimer::timeout, &app, [&app]() {
+    if (shutdown_requested != 0) {
+      app.quit();
+    }
+  });
+  shutdown_timer.start(100);
 
   try {
     RenderPanelHost window;
