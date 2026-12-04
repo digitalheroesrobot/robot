@@ -299,6 +299,10 @@ def generate_launch_description():
     check_motor_status()
     declared_arguments = [
         DeclareLaunchArgument(
+            "start_rviz", default_value="true",
+            description="Start the standalone RViz window",
+        ),
+        DeclareLaunchArgument(
             "description_package",
             default_value="openarmx_description",
         ),
@@ -464,6 +468,7 @@ def generate_launch_description():
         executable="rviz2",
         name="rviz2",
         output="log",
+        condition=IfCondition(LaunchConfiguration("start_rviz")),
         arguments=["-d", rviz_cfg],
         parameters=[moveit_params],
     )
