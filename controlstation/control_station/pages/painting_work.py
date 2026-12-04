@@ -2423,7 +2423,10 @@ class PaintingWorkPage(QFrame):
             env_active and not env_stopping and not paint_active
             and not paint_stopping and not home_active
             and self._zero_calibration_completed
-            and self._painting_cycle_completed
+            and (
+                self._painting_cycle_completed
+                or self._painting_result_recorded
+            )
         )
         self.arm_selector.setEnabled(
             not paint_active and not paint_stopping and not home_active
