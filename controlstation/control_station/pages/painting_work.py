@@ -939,7 +939,6 @@ class PaintingWorkPage(QFrame):
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
         self._update_csv_status()
-        self._update_csv_summary()
         self._log(
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
@@ -2215,7 +2214,7 @@ class PaintingWorkPage(QFrame):
             self.rviz_status_label.setText("RVIZ  /  STOPPED")
         else:
             self.rviz_status_label.setText("RVIZ  /  OFFLINE")
-        self._update_csv_summary()
+        self._update_csv_status()
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")
