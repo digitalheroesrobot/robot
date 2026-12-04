@@ -70,6 +70,8 @@ class RvizRenderPanelWidget(QWidget):
             "source ~/openarmx_ws/install/setup.bash && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
             "export OPENARMX_RVIZ_WINDOW_ID_FILE=/tmp/openarmx_rviz_renderpanel_host.window_id && "
+            f"export OPENARMX_RVIZ_WIDTH={max(1, self.width())} && "
+            f"export OPENARMX_RVIZ_HEIGHT={max(1, self.height())} && "
             "export LD_LIBRARY_PATH=\"$(printf '%s' \"$LD_LIBRARY_PATH\" "
             "| tr ':' '\\n' | grep -v '^/snap/' | paste -sd ':' -)\" && "
             "exec ros2 run openarmx_rviz_renderpanel_host rviz_renderpanel_host"
@@ -232,7 +234,7 @@ class RvizRenderPanelWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._window_id is not None and self._verified_embedded:
+        if self._window_id is not None:
             self._fit_host_window()
 
     def stop(self):
