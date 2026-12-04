@@ -16,8 +16,9 @@ class RvizRenderPanelWidget(QWidget):
     embedded = Signal()
     failed = Signal(str)
 
-    WINDOW_TITLE = "OpenArmX RViz RenderPanel Test"
+    WINDOW_TITLE = "OpenArmX RViz RenderPanel"
     WINDOW_ID_FILE = "/tmp/openarmx_rviz_renderpanel_host.window_id"
+    EMBED_READY_FILE = "/tmp/openarmx_rviz_renderpanel_host.embed_ready"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -55,11 +56,42 @@ class RvizRenderPanelWidget(QWidget):
 
     @property
     def is_running(self):
-        return self._process is not None and self._process.poll() is None
+        return self._process is not None and self._process_group_has_live_members(
+            self._process.pid
+        )
 
     @property
     def is_embedded(self):
         return self._verified_embedded
+
+    @staticmethod
+    def _process_group_has_live_members(process_group_id):
+        if process_group_id is None:
+            return False
+        try:
+            result = subprocess.run(
+                ["ps", "-eo", "pgid=,stat="],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(process_group_id, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+        if result.returncode != 0:
+            return False
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0].isdigit():
+                if int(fields[0]) == process_group_id and not fields[1].startswith("Z"):
+                    return True
+        return False
 
     def start(self):
         if self.is_running:
@@ -73,6 +105,7 @@ class RvizRenderPanelWidget(QWidget):
             "source ~/openarmx_ws/install/setup.bash && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
             "export OPENARMX_RVIZ_WINDOW_ID_FILE=/tmp/openarmx_rviz_renderpanel_host.window_id && "
+            "export OPENARMX_RVIZ_EMBED_READY_FILE=/tmp/openarmx_rviz_renderpanel_host.embed_ready && "
             f"export OPENARMX_RVIZ_WIDTH={max(1, round(self.width() * self.devicePixelRatioF()))} && "
             f"export OPENARMX_RVIZ_HEIGHT={max(1, round(self.height() * self.devicePixelRatioF()))} && "
             "export LD_LIBRARY_PATH=\"$(printf '%s' \"$LD_LIBRARY_PATH\" "
@@ -80,10 +113,11 @@ class RvizRenderPanelWidget(QWidget):
             "exec ros2 run openarmx_rviz_renderpanel_host rviz_renderpanel_host"
         )
         log_path = "/tmp/openarmx_rviz_renderpanel_host.log"
-        try:
-            os.unlink(self.WINDOW_ID_FILE)
-        except FileNotFoundError:
-            pass
+        for handshake_path in (self.WINDOW_ID_FILE, self.EMBED_READY_FILE):
+            try:
+                os.unlink(handshake_path)
+            except FileNotFoundError:
+                pass
         try:
             self._log_file = open(log_path, "ab", buffering=0)
             self._process = subprocess.Popen(
@@ -178,7 +212,7 @@ class RvizRenderPanelWidget(QWidget):
                     "3D RENDERER FAILED TO START. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
                 )
             self.failed.emit("The RViz RenderPanel host exited before embedding.")
-            self._close_log()
+            self._finish_async_stop()
             return
 
         if self._window_id is None:
@@ -191,9 +225,15 @@ class RvizRenderPanelWidget(QWidget):
                 if result is None or result.returncode != 0:
                     self._window_id = None
                     return
-                self._run_x11_command([
-                    "xdotool", "windowmap", hex(self._window_id),
-                ])
+                try:
+                    with open(self.EMBED_READY_FILE, "w", encoding="ascii") as ready_file:
+                        ready_file.write("ready\n")
+                except OSError as exc:
+                    self.failed.emit(
+                        f"Could not complete the RViz embedding handshake: {exc}"
+                    )
+                    self.stop_async()
+                    return
 
         if self._window_id is not None:
             self._fit_host_window()
@@ -248,16 +288,20 @@ class RvizRenderPanelWidget(QWidget):
             if self._async_stop_timer.isActive():
                 return
         process = self._process
-        if process is None or process.poll() is not None:
+        if process is None:
             self._finish_async_stop()
             return
 
         self._async_stop_started = time.monotonic()
         self._async_stop_stage = 0
-        try:
-            os.killpg(process.pid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
+        if self._process_group_has_live_members(process.pid):
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+        else:
+            self._finish_async_stop()
+            return
 
         if getattr(self, "_async_stop_timer", None) is None:
             self._async_stop_timer = QTimer(self)
@@ -267,7 +311,7 @@ class RvizRenderPanelWidget(QWidget):
 
     def _poll_async_stop(self):
         process = self._process
-        if process is None or process.poll() is not None:
+        if process is None or not self._process_group_has_live_members(process.pid):
             self._async_stop_timer.stop()
             self._finish_async_stop()
             return
@@ -302,10 +346,11 @@ class RvizRenderPanelWidget(QWidget):
         self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
-        try:
-            os.unlink(self.WINDOW_ID_FILE)
-        except FileNotFoundError:
-            pass
+        for handshake_path in (self.WINDOW_ID_FILE, self.EMBED_READY_FILE):
+            try:
+                os.unlink(handshake_path)
+            except FileNotFoundError:
+                pass
         self._close_log()
         if self._placeholder is None:
             self._placeholder = QLabel(
@@ -319,31 +364,54 @@ class RvizRenderPanelWidget(QWidget):
             self._layout.addWidget(self._placeholder)
 
     def stop(self):
-        """Synchronous shutdown for final application teardown only."""
+        """Synchronously stop and verify the complete RViz host process group."""
         self._poll_timer.stop()
         if getattr(self, "_async_stop_timer", None) is not None:
             self._async_stop_timer.stop()
+
         process = self._process
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGINT)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=4.0)
-            except subprocess.TimeoutExpired:
+        if process is not None:
+            process_group_id = process.pid
+            stages = (
+                (signal.SIGINT, 4.0),
+                (signal.SIGTERM, 2.0),
+                (signal.SIGKILL, 2.0),
+            )
+            for stop_signal, wait_seconds in stages:
+                if not self._process_group_has_live_members(process_group_id):
+                    break
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    os.killpg(process_group_id, stop_signal)
                 except ProcessLookupError:
-                    pass
+                    break
+
+                deadline = time.monotonic() + wait_seconds
+                while time.monotonic() < deadline:
+                    if process.poll() is None:
+                        try:
+                            process.wait(timeout=0.05)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    if not self._process_group_has_live_members(process_group_id):
+                        break
+                    time.sleep(0.05)
+
+            if process.poll() is None:
                 try:
-                    process.wait(timeout=2.0)
+                    process.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait(timeout=1.0)
+                    pass
+
+            if self._process_group_has_live_members(process_group_id):
+                raise RuntimeError(
+                    "The RViz RenderPanel process group is still running "
+                    f"(PGID {process_group_id})."
+                )
+            if process.poll() is None:
+                raise RuntimeError(
+                    "The RViz RenderPanel launcher did not exit after group shutdown."
+                )
+
         self._finish_async_stop()
 
     def _close_log(self):
