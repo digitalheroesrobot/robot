@@ -29,6 +29,7 @@ class RenderPanelHost final
 public:
   explicit RenderPanelHost()
   {
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setWindowTitle("OpenArmX RViz RenderPanel Test");
     resize(1200, 800);
 
