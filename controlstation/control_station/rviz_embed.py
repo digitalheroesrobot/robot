@@ -44,6 +44,7 @@ class RvizRenderPanelWidget(QWidget):
         self._container = None
         self._window_id = None
         self._container_window_id = None
+        self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
         self._poll_timer = QTimer(self)
@@ -130,11 +131,18 @@ class RvizRenderPanelWidget(QWidget):
         )
         return int(match.group(1), 16) if match else None
 
-    def _is_descendant_of_container(self, window_id):
+    def _is_descendant_of_viewport(self, window_id):
+        target_ids = {
+            value for value in (
+                self._container_window_id,
+                self._viewport_window_id,
+            )
+            if value is not None
+        }
         current_id = window_id
         visited = set()
-        for _ in range(12):
-            if current_id == self._container_window_id:
+        for _ in range(16):
+            if current_id in target_ids:
                 return True
             if current_id in visited:
                 return False
@@ -150,6 +158,7 @@ class RvizRenderPanelWidget(QWidget):
         if foreign_window is None:
             return False
 
+        self._viewport_window_id = int(self.winId())
         container = QWidget.createWindowContainer(foreign_window, self)
         container.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         container.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -189,7 +198,7 @@ class RvizRenderPanelWidget(QWidget):
 
         if self._container is not None:
             self._embed_attempts += 1
-            if not self._is_descendant_of_container(self._window_id):
+            if not self._is_descendant_of_viewport(self._window_id):
                 if not self._reparent_attempted:
                     self._reparent_attempted = True
                     self._run_x11_command([
@@ -200,7 +209,7 @@ class RvizRenderPanelWidget(QWidget):
                         "xdotool", "windowmap", hex(self._window_id),
                     ])
 
-            if self._is_descendant_of_container(self._window_id):
+            if self._is_descendant_of_viewport(self._window_id):
                 self._verified_embedded = True
                 self._poll_timer.stop()
                 self.embedded.emit()
@@ -251,6 +260,7 @@ class RvizRenderPanelWidget(QWidget):
             self._foreign_window = None
             self._window_id = None
             self._container_window_id = None
+            self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
 
