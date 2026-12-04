@@ -1,4 +1,4 @@
-"""X11 foreign-window host for the Qt5 RViz RenderPanel process."""
+"""Direct X11 child-window embedding for the isolated Qt5 RViz host."""
 
 import os
 import re
@@ -7,12 +7,11 @@ import subprocess
 import time
 
 from PySide6.QtCore import QTimer, Signal, Qt
-from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 
 class RvizRenderPanelWidget(QWidget):
-    """Launch and embed the isolated Qt5 RViz host into the Qt6 application."""
+    """Embed the Qt5 RViz host as a native X11 child of this Qt6 widget."""
 
     embedded = Signal()
     failed = Signal(str)
@@ -38,12 +37,10 @@ class RvizRenderPanelWidget(QWidget):
             "background:#070B10; color:#71808A; border:1px dashed #20303D;"
         )
         self._layout.addWidget(self._placeholder)
+
         self._process = None
         self._log_file = None
-        self._foreign_window = None
-        self._container = None
         self._window_id = None
-        self._container_window_id = None
         self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
@@ -90,8 +87,9 @@ class RvizRenderPanelWidget(QWidget):
             self.failed.emit(f"Could not start the RViz RenderPanel host: {exc}")
             return
 
+        self._viewport_window_id = int(self.winId())
         self._placeholder.setText("STARTING 3D RENDERER...")
-        self._deadline = time.monotonic() + 30.0
+        self._deadline = time.monotonic() + 45.0
         self._poll_timer.start()
 
     @staticmethod
@@ -101,7 +99,7 @@ class RvizRenderPanelWidget(QWidget):
                 arguments,
                 capture_output=True,
                 text=True,
-                timeout=1.0,
+                timeout=2.0,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -119,113 +117,109 @@ class RvizRenderPanelWidget(QWidget):
         ]
         return int(window_ids[-1]) if window_ids else None
 
-    def _get_parent_window_id(self, window_id):
+    def _window_info(self, window_id):
         result = self._run_x11_command(
             ["xwininfo", "-id", hex(window_id)]
         )
         if result is None or result.returncode != 0:
             return None
-        match = re.search(
-            r"Parent window id:\s*(0x[0-9a-fA-F]+)",
-            result.stdout,
+        parent = re.search(
+            r"Parent window id:\\s*(0x[0-9a-fA-F]+)", result.stdout
         )
-        return int(match.group(1), 16) if match else None
-
-    def _is_descendant_of_viewport(self, window_id):
-        target_ids = {
-            value for value in (
-                self._container_window_id,
-                self._viewport_window_id,
-            )
-            if value is not None
+        width = re.search(r"Width:\\s*(\\d+)", result.stdout)
+        height = re.search(r"Height:\\s*(\\d+)", result.stdout)
+        mapped = "Map State: IsViewable" in result.stdout
+        if parent is None or width is None or height is None:
+            return None
+        return {
+            "parent": int(parent.group(1), 16),
+            "width": int(width.group(1)),
+            "height": int(height.group(1)),
+            "mapped": mapped,
         }
-        current_id = window_id
-        visited = set()
-        for _ in range(16):
-            if current_id in target_ids:
-                return True
-            if current_id in visited:
-                return False
-            visited.add(current_id)
-            parent_id = self._get_parent_window_id(current_id)
-            if parent_id is None or parent_id == current_id:
-                return False
-            current_id = parent_id
-        return False
 
-    def _create_container(self, window_id):
-        foreign_window = QWindow.fromWinId(window_id)
-        if foreign_window is None:
-            return False
-
-        self._viewport_window_id = int(self.winId())
-        container = QWidget.createWindowContainer(foreign_window, self)
-        container.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        container.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        container.setMinimumSize(1, 1)
-
-        if self._placeholder is not None:
-            self._layout.removeWidget(self._placeholder)
-            self._placeholder.deleteLater()
-            self._placeholder = None
-
-        self._foreign_window = foreign_window
-        self._container = container
-        self._window_id = window_id
-        self._layout.addWidget(container, 1)
-        container.show()
-
-        self._container_window_id = int(container.winId())
-        self.winId()
-        self._embed_attempts = 0
-        self._reparent_attempted = False
-        return True
+    def _fit_host_window(self):
+        if self._window_id is None:
+            return
+        width = max(1, self.width())
+        height = max(1, self.height())
+        self._run_x11_command([
+            "xdotool", "windowsize", hex(self._window_id),
+            str(width), str(height),
+        ])
+        self._run_x11_command([
+            "xdotool", "windowmove", hex(self._window_id), "0", "0",
+        ])
 
     def _try_embed(self):
         if not self.is_running:
             self._poll_timer.stop()
-            self._placeholder.setText(
-                "3D RENDERER FAILED TO START. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
-            )
+            if self._placeholder is not None:
+                self._placeholder.setText(
+                    "3D RENDERER FAILED TO START. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
+                )
             self.failed.emit("The RViz RenderPanel host exited before embedding.")
             self._close_log()
             return
 
-        if self._container is None:
-            window_id = self._find_host_window()
-            if window_id is not None and not self._create_container(window_id):
-                return
+        if self._window_id is None:
+            self._window_id = self._find_host_window()
+            if self._window_id is not None:
+                result = self._run_x11_command([
+                    "xdotool", "windowreparent",
+                    hex(self._window_id), hex(self._viewport_window_id),
+                ])
+                if result is None or result.returncode != 0:
+                    self._window_id = None
+                    return
+                self._run_x11_command([
+                    "xdotool", "windowmap", hex(self._window_id),
+                ])
 
-        if self._container is not None:
+        if self._window_id is not None:
+            self._fit_host_window()
+            info = self._window_info(self._window_id)
             self._embed_attempts += 1
-            if not self._is_descendant_of_viewport(self._window_id):
-                if not self._reparent_attempted:
-                    self._reparent_attempted = True
-                    self._run_x11_command([
-                        "xdotool", "windowreparent",
-                        hex(self._window_id), hex(self._container_window_id),
-                    ])
-                    self._run_x11_command([
-                        "xdotool", "windowmap", hex(self._window_id),
-                    ])
-
-            if self._is_descendant_of_viewport(self._window_id):
+            if (
+                info is not None
+                and info["parent"] == self._viewport_window_id
+                and info["mapped"]
+                and info["width"] >= max(1, self.width() - 4)
+                and info["height"] >= max(1, self.height() - 4)
+            ):
                 self._verified_embedded = True
                 self._poll_timer.stop()
+                if self._placeholder is not None:
+                    self._layout.removeWidget(self._placeholder)
+                    self._placeholder.hide()
+                    self._placeholder.deleteLater()
+                    self._placeholder = None
                 self.embedded.emit()
                 return
 
         if time.monotonic() >= self._deadline:
             self._poll_timer.stop()
+            info = (
+                self._window_info(self._window_id)
+                if self._window_id is not None else None
+            )
+            detail = (
+                f"parent={hex(info['parent'])}, expected={hex(self._viewport_window_id)}"
+                if info is not None else "RViz X11 window was not found"
+            )
             message = (
-                "X11 reparent verification failed: the RViz window is not a "
-                "child of the Control Station 3D viewport."
+                "Direct X11 child embedding could not be verified: " + detail
             )
             if self._placeholder is not None:
                 self._placeholder.setText(
                     "3D RENDERER COULD NOT BE EMBEDDED. CHECK THE CONTROL STATION LOG."
                 )
             self.failed.emit(message)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._window_id is not None and self._verified_embedded:
+            self._fit_host_window()
 
     def stop(self):
         self._poll_timer.stop()
@@ -252,15 +246,12 @@ class RvizRenderPanelWidget(QWidget):
                         pass
                     process.wait(timeout=1.0)
 
-        if self._container is not None:
-            self._layout.removeWidget(self._container)
-            self._container.hide()
-            self._container.deleteLater()
-            self._container = None
-            self._foreign_window = None
-            self._window_id = None
-            self._container_window_id = None
-            self._viewport_window_id = None
+        if self._window_id is not None:
+            self._run_x11_command([
+                "xdotool", "windowunmap", hex(self._window_id),
+            ])
+        self._window_id = None
+        self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
 
