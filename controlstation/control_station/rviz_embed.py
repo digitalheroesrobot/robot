@@ -125,7 +125,7 @@ class RvizRenderPanelWidget(QWidget):
         if result is None or result.returncode != 0:
             return None
         match = re.search(
-            r"Parent window id:\\s*(0x[0-9a-fA-F]+)",
+            r"Parent window id:\s*(0x[0-9a-fA-F]+)",
             result.stdout,
         )
         return int(match.group(1), 16) if match else None
