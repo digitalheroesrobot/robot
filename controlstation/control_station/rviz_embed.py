@@ -53,9 +53,28 @@ class RvizRenderPanelWidget(QWidget):
         self._poll_timer.timeout.connect(self._try_embed)
         self._deadline = 0.0
 
+    @staticmethod
+    def _process_group_exists(pgid):
+        if pgid is None or int(pgid) <= 1:
+            return False
+        try:
+            os.killpg(int(pgid), 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
     @property
     def is_running(self):
-        return self._process is not None and self._process.poll() is None
+        if self._process is None:
+            return False
+        return (
+            self._process.poll() is None
+            or self._process_group_exists(self._process.pid)
+        )
 
     @property
     def is_embedded(self):
@@ -267,7 +286,14 @@ class RvizRenderPanelWidget(QWidget):
 
     def _poll_async_stop(self):
         process = self._process
-        if process is None or process.poll() is not None:
+        if process is None:
+            self._async_stop_timer.stop()
+            self._finish_async_stop()
+            return
+
+        process.poll()
+        group_alive = self._process_group_exists(process.pid)
+        if not group_alive:
             self._async_stop_timer.stop()
             self._finish_async_stop()
             return
@@ -324,26 +350,30 @@ class RvizRenderPanelWidget(QWidget):
         if getattr(self, "_async_stop_timer", None) is not None:
             self._async_stop_timer.stop()
         process = self._process
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGINT)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=4.0)
-            except subprocess.TimeoutExpired:
+        if process is not None:
+            pgid = process.pid
+            for sig, timeout in (
+                (signal.SIGINT, 4.0),
+                (signal.SIGTERM, 2.0),
+                (signal.SIGKILL, 1.0),
+            ):
+                if not self._process_group_exists(pgid):
+                    break
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
+                    os.killpg(pgid, sig)
                 except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait(timeout=1.0)
+                    break
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    process.poll()
+                    if not self._process_group_exists(pgid):
+                        break
+                    time.sleep(0.05)
+            process.poll()
+            if self._process_group_exists(pgid):
+                raise RuntimeError(
+                    f"RViz RenderPanel process group {pgid} is still running."
+                )
         self._finish_async_stop()
 
     def _close_log(self):
