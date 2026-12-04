@@ -73,6 +73,8 @@ public:
 
     addDisplay("rviz_default_plugins/Grid", "Grid");
     addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
+    addMarkerArrayDisplay("Paint Path and Product", "/paint_visualization");
+    addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
 
     auto * move_camera =
       manager_->getToolManager()->addTool("rviz_default_plugins/MoveCamera");
@@ -150,6 +152,28 @@ private:
         description_topic->setValue("/robot_description");
       }
     }
+  }
+
+  void addMarkerArrayDisplay(
+    const QString & display_name, const QString & topic_name)
+  {
+    auto * display = manager_->createDisplay(
+      "rviz_default_plugins/MarkerArray", display_name, true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+        "RViz could not load MarkerArray display: " + display_name.toStdString());
+    }
+
+    auto * topic = display->subProp("Marker Topic");
+    if (topic != nullptr) {
+      topic->setValue(topic_name);
+    }
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created enabled MarkerArray display: %s on %s",
+      display_name.toStdString().c_str(),
+      topic_name.toStdString().c_str());
   }
 
   rviz_common::RenderPanel * render_panel_{nullptr};
