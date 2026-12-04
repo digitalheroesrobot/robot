@@ -101,6 +101,7 @@ class PaintingWorkPage(QFrame):
         self._painting_completion_signal_received = False
         self._painting_stop_requested = False
         self._painting_output_buffer = ""
+        self._painting_result_recorded = False
         self._session_failed_count = 0
         self._active_paint_product_name = None
         self._session_product_counts = {}
@@ -1877,6 +1878,7 @@ class PaintingWorkPage(QFrame):
         self._painting_completion_signal_received = False
         self._painting_stop_requested = False
         self._painting_output_buffer = ""
+        self._painting_result_recorded = False
         with self._joint_telemetry_lock:
             self._joint_telemetry_data.update({
                 "painting_speed_active": False,
@@ -1900,6 +1902,17 @@ class PaintingWorkPage(QFrame):
         )[-512:]
         if "PROGRAM_END:" in self._painting_output_buffer:
             self._painting_completion_signal_received = True
+
+    def _record_painting_failure(self):
+        """Increment the incomplete-cycle counter at most once per run."""
+        if self._painting_result_recorded:
+            return
+        self._painting_result_recorded = True
+        self._session_failed_count += 1
+        self.failed_count_display.display(
+            min(self._session_failed_count, 9999999)
+        )
+        self._log("PAINTING CYCLE RECORDED AS FAILED / STOPPED.")
 
     def stop_painting(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -2148,15 +2161,13 @@ class PaintingWorkPage(QFrame):
                 self.product_count_display.display(
                     min(sum(self._session_product_counts.values()), 9999999)
                 )
+                self._painting_result_recorded = True
                 self._log(
                     f"COMPLETED PRODUCT COUNT UPDATED: {product_name} "
                     f"({self._session_product_counts[record_key]} completed)"
                 )
             else:
-                self._session_failed_count += 1
-                self.failed_count_display.display(
-                    min(self._session_failed_count, 9999999)
-                )
+                self._record_painting_failure()
                 self._log(
                     "PAINTING CYCLE MARKED INCOMPLETE: completion marker missing, "
                     "stop requested, or process exited unsuccessfully."
@@ -2286,6 +2297,11 @@ class PaintingWorkPage(QFrame):
 
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
+        if (
+            attribute == "painting_process"
+            and error == QProcess.ProcessError.FailedToStart
+        ):
+            self._record_painting_failure()
         if attribute in ("environment_process", "zero_calibration_process"):
             self._zero_calibration_failed = True
             self._auto_zero_wait_active = False
