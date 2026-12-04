@@ -1867,7 +1867,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, "ZERO CALIBRATION REQUIRED",
                 "Wait until automatic ZERO POSITION has completed and all "
-                "14 arm joint positions have been verified.",
+                "seven left-arm joint positions have been verified.",
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
