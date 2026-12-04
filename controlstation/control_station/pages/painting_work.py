@@ -86,6 +86,13 @@ class PaintingWorkPage(QFrame):
         self._process_groups = {}
         self._registration_attempts = {}
         self._stopping = set()
+        self._environment_stop_spinner_frames = ("◐", "◓", "◑", "◒")
+        self._environment_stop_spinner_index = 0
+        self._environment_stop_spinner_timer = QTimer(self)
+        self._environment_stop_spinner_timer.setInterval(110)
+        self._environment_stop_spinner_timer.timeout.connect(
+            self._advance_environment_stop_spinner
+        )
         self._closing = False
         self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self._startup_calibration_success = self._startup_calibration_resolved
@@ -1664,6 +1671,24 @@ class PaintingWorkPage(QFrame):
             self._log("RViz exited before startup verification completed.")
         self._refresh_controls()
 
+    def _advance_environment_stop_spinner(self):
+        if "environment_process" not in self._stopping:
+            self._environment_stop_spinner_timer.stop()
+            return
+        self._environment_stop_spinner_index = (
+            self._environment_stop_spinner_index + 1
+        ) % len(self._environment_stop_spinner_frames)
+        symbol = self._environment_stop_spinner_frames[
+            self._environment_stop_spinner_index
+        ]
+        button = (
+            self.simulation_button
+            if self._environment_mode == "simulation"
+            else self.real_robot_button
+        )
+        button.setText(f"{symbol} STOPPING...")
+        button.setEnabled(False)
+
     def _stop_environment(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
@@ -1674,7 +1699,7 @@ class PaintingWorkPage(QFrame):
             )
             return
         if self.rviz_renderpanel_widget is not None:
-            self.rviz_renderpanel_widget.stop()
+            self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
     def toggle_painting(self):
@@ -1976,6 +2001,9 @@ class PaintingWorkPage(QFrame):
             return
 
         self._stopping.add(attribute)
+        if attribute == "environment_process":
+            self._environment_stop_spinner_index = 0
+            self._environment_stop_spinner_timer.start()
         self._refresh_controls()
         if not self._signal_group(attribute, signal.SIGINT):
             self._wait_for_group_and_signal(attribute, 0)
@@ -2120,13 +2148,15 @@ class PaintingWorkPage(QFrame):
         self._process_groups.pop(attribute, None)
         self._registration_attempts.pop(attribute, None)
         self._stopping.discard(attribute)
+        if attribute == "environment_process":
+            self._environment_stop_spinner_timer.stop()
         if process is not None:
             process.deleteLater()
             setattr(self, attribute, None)
 
         if attribute == "environment_process":
             if self.rviz_renderpanel_widget is not None:
-                self.rviz_renderpanel_widget.stop()
+                self.rviz_renderpanel_widget.stop_async()
             self._environment_mode = None
             self._auto_zero_wait_active = False
             self._zero_calibration_completed = False
@@ -2311,6 +2341,15 @@ class PaintingWorkPage(QFrame):
 
         if env_stopping:
             self.environment_status.setText("STOPPING...")
+            button = (
+                self.simulation_button
+                if self._environment_mode == "simulation"
+                else self.real_robot_button
+            )
+            button.setText(
+                f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING..."
+            )
+            button.setEnabled(False)
         elif calibration_active:
             self.environment_status.setText(
                 "ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0..."
