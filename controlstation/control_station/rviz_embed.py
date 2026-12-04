@@ -23,8 +23,10 @@ class RvizRenderPanelWidget(QWidget):
         super().__init__(parent)
         self.setObjectName("RvizRenderPanelWidget")
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            "QWidget#RvizRenderPanelWidget { background:#070B10; }"
+            "QWidget#RvizRenderPanelWidget { background:#050A10; "
+            "border:0px; padding:0px; margin:0px; }"
         )
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -35,7 +37,8 @@ class RvizRenderPanelWidget(QWidget):
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder.setWordWrap(True)
         self._placeholder.setStyleSheet(
-            "background:#070B10; color:#71808A; border:1px dashed #20303D;"
+            "background:#050A10; color:#00AFC8; "
+            "border:1px solid #173A48; font-weight:600;"
         )
         self._layout.addWidget(self._placeholder)
 
@@ -70,8 +73,8 @@ class RvizRenderPanelWidget(QWidget):
             "source ~/openarmx_ws/install/setup.bash && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
             "export OPENARMX_RVIZ_WINDOW_ID_FILE=/tmp/openarmx_rviz_renderpanel_host.window_id && "
-            f"export OPENARMX_RVIZ_WIDTH={max(1, self.width())} && "
-            f"export OPENARMX_RVIZ_HEIGHT={max(1, self.height())} && "
+            f"export OPENARMX_RVIZ_WIDTH={max(1, round(self.width() * self.devicePixelRatioF()))} && "
+            f"export OPENARMX_RVIZ_HEIGHT={max(1, round(self.height() * self.devicePixelRatioF()))} && "
             "export LD_LIBRARY_PATH=\"$(printf '%s' \"$LD_LIBRARY_PATH\" "
             "| tr ':' '\\n' | grep -v '^/snap/' | paste -sd ':' -)\" && "
             "exec ros2 run openarmx_rviz_renderpanel_host rviz_renderpanel_host"
@@ -156,8 +159,9 @@ class RvizRenderPanelWidget(QWidget):
     def _fit_host_window(self):
         if self._window_id is None:
             return
-        width = max(1, self.width())
-        height = max(1, self.height())
+        scale = max(1.0, float(self.devicePixelRatioF()))
+        width = max(1, round(self.width() * scale))
+        height = max(1, round(self.height() * scale))
         self._run_x11_command([
             "xdotool", "windowsize", hex(self._window_id),
             str(width), str(height),
@@ -199,8 +203,8 @@ class RvizRenderPanelWidget(QWidget):
                 info is not None
                 and info["parent"] == self._viewport_window_id
                 and info["mapped"]
-                and info["width"] >= max(1, self.width() - 4)
-                and info["height"] >= max(1, self.height() - 4)
+                and info["width"] >= max(1, round(self.width() * self.devicePixelRatioF()) - 4)
+                and info["height"] >= max(1, round(self.height() * self.devicePixelRatioF()) - 4)
             ):
                 self._verified_embedded = True
                 self._poll_timer.stop()
@@ -282,7 +286,8 @@ class RvizRenderPanelWidget(QWidget):
             )
             self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._placeholder.setStyleSheet(
-                "background:#070B10; color:#71808A; border:1px dashed #20303D;"
+                "background:#050A10; color:#00AFC8; "
+                "border:1px solid #173A48; font-weight:600;"
             )
             self._layout.addWidget(self._placeholder)
 
