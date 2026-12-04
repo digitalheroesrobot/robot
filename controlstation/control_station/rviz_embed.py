@@ -1,6 +1,7 @@
 """X11 foreign-window host for the Qt5 RViz RenderPanel process."""
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -21,6 +22,7 @@ class RvizRenderPanelWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("RvizRenderPanelWidget")
+        self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         self.setStyleSheet(
             "QWidget#RvizRenderPanelWidget { background:#070B10; }"
         )
@@ -41,6 +43,9 @@ class RvizRenderPanelWidget(QWidget):
         self._foreign_window = None
         self._container = None
         self._window_id = None
+        self._container_window_id = None
+        self._verified_embedded = False
+        self._embed_attempts = 0
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
         self._poll_timer.timeout.connect(self._try_embed)
@@ -52,7 +57,7 @@ class RvizRenderPanelWidget(QWidget):
 
     @property
     def is_embedded(self):
-        return self._container is not None
+        return self._verified_embedded
 
     def start(self):
         if self.is_running:
@@ -88,6 +93,69 @@ class RvizRenderPanelWidget(QWidget):
         self._deadline = time.monotonic() + 30.0
         self._poll_timer.start()
 
+    @staticmethod
+    def _run_x11_command(arguments):
+        try:
+            return subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def _find_host_window(self):
+        result = self._run_x11_command(
+            ["xdotool", "search", "--onlyvisible", "--name", self.WINDOW_TITLE]
+        )
+        if result is None or result.returncode != 0:
+            return None
+        window_ids = [
+            value.strip() for value in result.stdout.splitlines()
+            if value.strip().isdigit()
+        ]
+        return int(window_ids[-1]) if window_ids else None
+
+    def _get_parent_window_id(self, window_id):
+        result = self._run_x11_command(
+            ["xwininfo", "-id", hex(window_id)]
+        )
+        if result is None or result.returncode != 0:
+            return None
+        match = re.search(
+            r"Parent window id:\\s*(0x[0-9a-fA-F]+)",
+            result.stdout,
+        )
+        return int(match.group(1), 16) if match else None
+
+    def _create_container(self, window_id):
+        foreign_window = QWindow.fromWinId(window_id)
+        if foreign_window is None:
+            return False
+
+        container = QWidget.createWindowContainer(foreign_window, self)
+        container.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        container.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        container.setMinimumSize(1, 1)
+
+        if self._placeholder is not None:
+            self._layout.removeWidget(self._placeholder)
+            self._placeholder.deleteLater()
+            self._placeholder = None
+
+        self._foreign_window = foreign_window
+        self._container = container
+        self._window_id = window_id
+        self._layout.addWidget(container, 1)
+        container.show()
+
+        self._container_window_id = int(container.winId())
+        self.winId()
+        self._embed_attempts = 0
+        return True
+
     def _try_embed(self):
         if not self.is_running:
             self._poll_timer.stop()
@@ -98,50 +166,45 @@ class RvizRenderPanelWidget(QWidget):
             self._close_log()
             return
 
-        try:
-            result = subprocess.run(
-                ["xdotool", "search", "--onlyvisible", "--name", self.WINDOW_TITLE],
-                capture_output=True,
-                text=True,
-                timeout=1.0,
-                check=False,
-            )
-            window_ids = [
-                value.strip() for value in result.stdout.splitlines()
-                if value.strip().isdigit()
-            ]
-        except (OSError, subprocess.TimeoutExpired):
-            window_ids = []
+        if self._container is None:
+            window_id = self._find_host_window()
+            if window_id is not None and not self._create_container(window_id):
+                return
 
-        if window_ids:
-            window_id = int(window_ids[-1])
-            if window_id == self._window_id:
+        if self._container is not None:
+            self._embed_attempts += 1
+            parent_id = self._get_parent_window_id(self._window_id)
+
+            if parent_id != self._container_window_id:
+                self._run_x11_command([
+                    "xdotool", "windowreparent",
+                    hex(self._window_id), hex(self._container_window_id),
+                ])
+                self._run_x11_command([
+                    "xdotool", "windowmap", hex(self._window_id),
+                ])
+                parent_id = self._get_parent_window_id(self._window_id)
+
+            if parent_id == self._container_window_id:
+                self._verified_embedded = True
+                self._run_x11_command([
+                    "xdotool", "windowraise", hex(self._window_id),
+                ])
+                self._poll_timer.stop()
+                self.embedded.emit()
                 return
-            foreign_window = QWindow.fromWinId(window_id)
-            if foreign_window is None:
-                return
-            container = QWidget.createWindowContainer(foreign_window, self)
-            container.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            container.setMinimumSize(1, 1)
-            if self._placeholder is not None:
-                self._layout.removeWidget(self._placeholder)
-                self._placeholder.deleteLater()
-                self._placeholder = None
-            self._foreign_window = foreign_window
-            self._container = container
-            self._window_id = window_id
-            self._layout.addWidget(container, 1)
-            container.show()
-            self.embedded.emit()
-            self._poll_timer.stop()
-            return
 
         if time.monotonic() >= self._deadline:
             self._poll_timer.stop()
-            self._placeholder.setText(
-                "3D RENDERER WINDOW NOT FOUND. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
+            message = (
+                "X11 reparent verification failed: the RViz window is not a "
+                "child of the Control Station 3D viewport."
             )
-            self.failed.emit("Timed out waiting for the RViz RenderPanel native window.")
+            if self._placeholder is not None:
+                self._placeholder.setText(
+                    "3D RENDERER COULD NOT BE EMBEDDED. CHECK THE CONTROL STATION LOG."
+                )
+            self.failed.emit(message)
 
     def stop(self):
         self._poll_timer.stop()
@@ -175,6 +238,9 @@ class RvizRenderPanelWidget(QWidget):
             self._container = None
             self._foreign_window = None
             self._window_id = None
+            self._container_window_id = None
+        self._verified_embedded = False
+        self._embed_attempts = 0
 
         self._close_log()
         if self._placeholder is None:
