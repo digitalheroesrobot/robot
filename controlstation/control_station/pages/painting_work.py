@@ -33,6 +33,7 @@ from ..common import (
     time,
 )
 from ..i18n import translate
+from ..rviz_embed import RvizRenderPanelWidget
 from PySide6.QtCore import QSettings
 import json
 
@@ -77,6 +78,7 @@ class PaintingWorkPage(QFrame):
         self.painting_process = None
         self.visualization_process = None
         self.rviz_process = None
+        self.rviz_renderpanel_widget = None
         self._pending_visualization_csv = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -272,15 +274,14 @@ class PaintingWorkPage(QFrame):
         self.restart_rviz_button.hide()
         view3d_layout.addLayout(rviz_toolbar)
 
-        self.view3d_placeholder = QLabel(
-            "3D VIEWPORT IS RESERVED FOR THE TRAJECTORY PREVIEW."
+        self.rviz_renderpanel_widget = RvizRenderPanelWidget(view3d_page)
+        self.rviz_renderpanel_widget.embedded.connect(
+            self._on_renderpanel_embedded
         )
-        self.view3d_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.view3d_placeholder.setWordWrap(True)
-        self.view3d_placeholder.setStyleSheet(
-            "background:#070B10; color:#59616A; border:1px dashed #20303D;"
+        self.rviz_renderpanel_widget.failed.connect(
+            lambda message: self._log(f"RViz RenderPanel embedding failed: {message}")
         )
-        view3d_layout.addWidget(self.view3d_placeholder)
+        view3d_layout.addWidget(self.rviz_renderpanel_widget, 1)
         self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
 
         camera_page = QFrame()
@@ -1242,6 +1243,11 @@ class PaintingWorkPage(QFrame):
             or self._process_active("rviz_process")
         )
         if rviz_ready:
+            if (
+                self.rviz_renderpanel_widget is not None
+                and not self.rviz_renderpanel_widget.is_running
+            ):
+                self.rviz_renderpanel_widget.start()
             self._auto_zero_wait_active = False
             if self.DEVELOPMENT_MODE:
                 self._zero_calibration_completed = True
@@ -1313,6 +1319,15 @@ class PaintingWorkPage(QFrame):
         )
         self._refresh_controls()
 
+    def _on_renderpanel_embedded(self):
+        self._log("RViz 3D render surface embedded into the Control Station.")
+        try:
+            self._stop_environment_rviz_process()
+            self.rviz_status_label.setText("RVIZ  /  EMBEDDED")
+        except Exception as exc:
+            self._log(f"Could not close the original RViz window after embedding: {exc}")
+        self._refresh_controls()
+
     def _environment_rviz_is_running(self):
         """Check for RViz started inside the private MoveIt process group."""
         pgid = self._process_groups.get("environment_process")
@@ -1352,7 +1367,14 @@ class PaintingWorkPage(QFrame):
         return pids
 
     def _rviz_is_running(self):
-        return bool(self._rviz_process_ids()) or self._process_active("rviz_process")
+        return (
+            bool(self._rviz_process_ids())
+            or self._process_active("rviz_process")
+            or (
+                self.rviz_renderpanel_widget is not None
+                and self.rviz_renderpanel_widget.is_running
+            )
+        )
 
     def _stop_rviz_processes(self):
         """Send Ctrl+C-equivalent SIGINT only to RViz processes, never ROS groups."""
@@ -2034,6 +2056,8 @@ class PaintingWorkPage(QFrame):
             setattr(self, attribute, None)
 
         if attribute == "environment_process":
+            if self.rviz_renderpanel_widget is not None:
+                self.rviz_renderpanel_widget.stop()
             self._environment_mode = None
             self._auto_zero_wait_active = False
             self._zero_calibration_completed = False
@@ -2328,8 +2352,12 @@ class PaintingWorkPage(QFrame):
             self._process_active("rviz_process")
             or terminal_process_group_exists(self._process_groups.get("rviz_process"))
             or "rviz_process" in self._stopping
+            or (
+                self.rviz_renderpanel_widget is not None
+                and self.rviz_renderpanel_widget.is_running
+            )
         ):
-            active.append("RVIZ")
+            active.append("RVIZ RENDERPANEL")
         return active
 
     def shutdown_all(self):
@@ -2339,6 +2367,8 @@ class PaintingWorkPage(QFrame):
         self._joint_telemetry_timer.stop()
         self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop()
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
