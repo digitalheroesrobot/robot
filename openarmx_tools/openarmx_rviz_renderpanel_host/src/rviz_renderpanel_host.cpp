@@ -164,7 +164,7 @@ private:
         "RViz could not load MarkerArray display: " + display_name.toStdString());
     }
 
-    auto * topic = display->subProp("Marker Topic");
+    auto * topic = display->subProp("Topic");
     if (topic != nullptr) {
       topic->setValue(topic_name);
     }
