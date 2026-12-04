@@ -130,6 +130,21 @@ class RvizRenderPanelWidget(QWidget):
         )
         return int(match.group(1), 16) if match else None
 
+    def _is_descendant_of_container(self, window_id):
+        current_id = window_id
+        visited = set()
+        for _ in range(12):
+            if current_id == self._container_window_id:
+                return True
+            if current_id in visited:
+                return False
+            visited.add(current_id)
+            parent_id = self._get_parent_window_id(current_id)
+            if parent_id is None or parent_id == current_id:
+                return False
+            current_id = parent_id
+        return False
+
     def _create_container(self, window_id):
         foreign_window = QWindow.fromWinId(window_id)
         if foreign_window is None:
@@ -154,6 +169,7 @@ class RvizRenderPanelWidget(QWidget):
         self._container_window_id = int(container.winId())
         self.winId()
         self._embed_attempts = 0
+        self._reparent_attempted = False
         return True
 
     def _try_embed(self):
@@ -173,23 +189,19 @@ class RvizRenderPanelWidget(QWidget):
 
         if self._container is not None:
             self._embed_attempts += 1
-            parent_id = self._get_parent_window_id(self._window_id)
+            if not self._is_descendant_of_container(self._window_id):
+                if not self._reparent_attempted:
+                    self._reparent_attempted = True
+                    self._run_x11_command([
+                        "xdotool", "windowreparent",
+                        hex(self._window_id), hex(self._container_window_id),
+                    ])
+                    self._run_x11_command([
+                        "xdotool", "windowmap", hex(self._window_id),
+                    ])
 
-            if parent_id != self._container_window_id:
-                self._run_x11_command([
-                    "xdotool", "windowreparent",
-                    hex(self._window_id), hex(self._container_window_id),
-                ])
-                self._run_x11_command([
-                    "xdotool", "windowmap", hex(self._window_id),
-                ])
-                parent_id = self._get_parent_window_id(self._window_id)
-
-            if parent_id == self._container_window_id:
+            if self._is_descendant_of_container(self._window_id):
                 self._verified_embedded = True
-                self._run_x11_command([
-                    "xdotool", "windowraise", hex(self._window_id),
-                ])
                 self._poll_timer.stop()
                 self.embedded.emit()
                 return
