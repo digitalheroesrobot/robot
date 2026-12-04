@@ -39,7 +39,11 @@ class OpenArmXCSVCircle(Node):
     observe progress and failure causes in real time.
     """
 
-    def __init__(self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80):
+    def __init__(
+        self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
+        verify_position_tolerance_mm=10.0,
+        verify_orientation_tolerance_degrees=3.0,
+    ):
         super().__init__('openarmx_csv_group_painting')
 
         self.base_frame = 'world'
@@ -74,8 +78,10 @@ class OpenArmXCSVCircle(Node):
 
         self.approach_position_tolerance = 0.005
         self.approach_orientation_tolerance = 0.02
-        self.verify_position_tolerance = 0.01
-        self.verify_orientation_tolerance = math.radians(3.0)
+        self.verify_position_tolerance = float(verify_position_tolerance_mm) / 1000.0
+        self.verify_orientation_tolerance = math.radians(
+            float(verify_orientation_tolerance_degrees)
+        )
 
         self.max_step = 0.0025
         self.jump_threshold = 0.0
@@ -1126,11 +1132,23 @@ def main(args=None):
         '--acceleration-scale', type=float, default=0.80,
         help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
     )
+    parser.add_argument(
+        '--verify-position-tolerance-mm', type=float, default=10.0,
+        help='TCP position verification tolerance in millimeters (0.1 to 50.0).',
+    )
+    parser.add_argument(
+        '--verify-orientation-tolerance-deg', type=float, default=3.0,
+        help='TCP orientation verification tolerance in degrees (0.1 to 180.0).',
+    )
     options, ros_args = parser.parse_known_args(args)
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
+    if not 0.1 <= options.verify_position_tolerance_mm <= 50.0:
+        parser.error("--verify-position-tolerance-mm must be between 0.1 and 50.0")
+    if not 0.1 <= options.verify_orientation_tolerance_deg <= 180.0:
+        parser.error("--verify-orientation-tolerance-deg must be between 0.1 and 180.0")
 
     rclpy.init(
         args=ros_args,
@@ -1143,6 +1161,8 @@ def main(args=None):
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
+            verify_position_tolerance_mm=options.verify_position_tolerance_mm,
+            verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
         )
         success = node.run()
         if success:
