@@ -40,8 +40,20 @@ public:
     render_panel_->setMinimumSize(640, 480);
     layout->addWidget(render_panel_);
     setCentralWidget(central);
+  }
+
+  void initializeRviz()
+  {
+    if (manager_ != nullptr) {
+      return;
+    }
 
     QApplication::processEvents();
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Initializing RenderPanel after the host window is visible: %dx%d",
+      render_panel_->width(), render_panel_->height());
 
     render_panel_->getRenderWindow()->initialize();
 
@@ -67,11 +79,24 @@ public:
     manager_->getToolManager()->setCurrentTool(move_camera);
 
     if (auto * view = manager_->getViewManager()->getCurrent()) {
-      view->subProp("Distance")->setValue(2.5);
-      view->subProp("Target Frame")->setValue("world");
+      auto * distance = view->subProp("Distance");
+      if (distance != nullptr) {
+        distance->setValue(2.5);
+      }
+      auto * target_frame = view->subProp("Target Frame");
+      if (target_frame != nullptr) {
+        target_frame->setValue("world");
+      }
     }
 
     manager_->startUpdate();
+
+    RCLCPP_INFO(
+      node->get_logger(),
+      "RViz initialized. Fixed frame: %s. RenderPanel visible: %s. Size: %dx%d",
+      manager_->getFixedFrame().c_str(),
+      render_panel_->isVisible() ? "true" : "false",
+      render_panel_->width(), render_panel_->height());
   }
 
   ~RenderPanelHost() override
@@ -108,6 +133,11 @@ private:
               "RViz could not load display plugin: " + class_id.toStdString());
     }
 
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created enabled RViz display: %s",
+      display_name.toStdString().c_str());
+
     if (display_name == "Robot Model") {
       auto * description_source = display->subProp("Description Source");
       if (description_source != nullptr) {
@@ -134,6 +164,9 @@ int main(int argc, char ** argv)
   try {
     RenderPanelHost window;
     window.show();
+    QApplication::processEvents();
+    window.initializeRviz();
+
     const int result = app.exec();
     rclcpp::shutdown();
     return result;
