@@ -1,3 +1,4 @@
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -190,6 +191,16 @@ int main(int argc, char ** argv)
     RenderPanelHost window;
     window.show();
     QApplication::processEvents();
+
+    const char * window_id_file =
+      std::getenv("OPENARMX_RVIZ_WINDOW_ID_FILE");
+    if (window_id_file != nullptr && window_id_file[0] != '\0') {
+      std::ofstream output(window_id_file, std::ios::trunc);
+      if (output.is_open()) {
+        output << static_cast<unsigned long>(window.winId()) << std::endl;
+      }
+    }
+
     window.initializeRviz();
 
     const int result = app.exec();
