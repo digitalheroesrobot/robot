@@ -1193,11 +1193,11 @@ class PaintingWorkPage(QFrame):
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
-            "Starting the simulation and waiting for the embedded 3D viewport. "
+            "Starting the simulation. The 3D viewport is loading independently. "
             "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
-            "Starting the robot environment and embedded 3D viewport, then "
-            "verifying the zero position of all 14 arm joints. Please wait..."
+            "Starting the robot environment while the 3D viewport loads independently, "
+            "then verifying the zero position of all 14 arm joints. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -1214,6 +1214,11 @@ class PaintingWorkPage(QFrame):
             self.MOVEIT_DIR,
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
+        if self.rviz_renderpanel_widget is not None:
+            self._log(
+                "Launching the RViz RenderPanel asynchronously alongside MoveIt."
+            )
+            self.rviz_renderpanel_widget.start()
         QTimer.singleShot(500, self._wait_for_environment_before_auto_zero)
         self._refresh_controls()
 
