@@ -258,6 +258,23 @@ class PaintingWorkPage(QFrame):
         self.rviz_status_label = QLabel("RVIZ  /  ENVIRONMENT CONTROLLED")
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
+        self.terminal_toggle_button = QPushButton("EXPAND TERMINALS")
+        self.terminal_toggle_button.setMinimumHeight(30)
+        self.terminal_toggle_button.setStyleSheet(
+            "QPushButton { color:#00E5FF; background:#0B1820; "
+            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
+        )
+        self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
+        rviz_toolbar.addWidget(self.terminal_toggle_button)
+
+        self.sidebar_toggle_button = QPushButton("EXPAND JOINT MONITOR")
+        self.sidebar_toggle_button.setMinimumHeight(30)
+        self.sidebar_toggle_button.setStyleSheet(
+            "QPushButton { color:#00E5FF; background:#0B1820; "
+            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
+        )
+        self.sidebar_toggle_button.clicked.connect(self._toggle_joint_monitor)
+        rviz_toolbar.addWidget(self.sidebar_toggle_button)
         rviz_toolbar.addStretch(1)
 
         self.restart_rviz_button = QPushButton("STOP RVIZ")
@@ -274,14 +291,25 @@ class PaintingWorkPage(QFrame):
         self.restart_rviz_button.hide()
         view3d_layout.addLayout(rviz_toolbar)
 
-        self.rviz_renderpanel_widget = RvizRenderPanelWidget(view3d_page)
+        rviz_frame = QFrame(view3d_page)
+        rviz_frame.setObjectName("RVizHUDFrame")
+        rviz_frame.setStyleSheet(
+            "QFrame#RVizHUDFrame { background:#050A10; "
+            "border:1px solid #00AFC8; border-radius:3px; }"
+        )
+        rviz_frame_layout = QVBoxLayout(rviz_frame)
+        rviz_frame_layout.setContentsMargins(2, 2, 2, 2)
+        rviz_frame_layout.setSpacing(0)
+
+        self.rviz_renderpanel_widget = RvizRenderPanelWidget(rviz_frame)
         self.rviz_renderpanel_widget.embedded.connect(
             self._on_renderpanel_embedded
         )
         self.rviz_renderpanel_widget.failed.connect(
             lambda message: self._log(f"RViz RenderPanel embedding failed: {message}")
         )
-        view3d_layout.addWidget(self.rviz_renderpanel_widget, 1)
+        rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 1)
+        view3d_layout.addWidget(rviz_frame, 1)
         self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
 
         camera_page = QFrame()
@@ -297,6 +325,9 @@ class PaintingWorkPage(QFrame):
         center.addWidget(self.view_tabs, 1)
 
         terminal_panel = HUDPanel("PROCESS TERMINALS")
+        self.terminal_panel = terminal_panel
+        self.terminal_panel.setMinimumHeight(260)
+        self.terminal_panel.setMaximumHeight(380)
         terminal_actions = QHBoxLayout()
         terminal_actions.setSpacing(6)
 
@@ -334,7 +365,8 @@ class PaintingWorkPage(QFrame):
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
-        center.addWidget(terminal_panel, 0)
+        center.addWidget(self.terminal_panel, 0)
+        self.terminal_panel.hide()
 
         root.addLayout(center, 1)
 
@@ -451,7 +483,37 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.home_button)
 
         panel.layout.addStretch(1)
-        root.addWidget(self._sidebar_scroll_area(panel))
+        self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
+        self.right_sidebar_scroll.setMinimumWidth(320)
+        self.right_sidebar_scroll.setMaximumWidth(390)
+        self.right_sidebar_scroll.hide()
+        root.addWidget(self.right_sidebar_scroll)
+
+    def _toggle_terminal_panel(self):
+        expanded = not self.terminal_panel.isVisible()
+        if expanded:
+            self.terminal_panel.setMinimumHeight(260)
+            self.terminal_panel.setMaximumHeight(380)
+            self.terminal_panel.show()
+            self.terminal_toggle_button.setText("COLLAPSE TERMINALS")
+        else:
+            self.terminal_panel.hide()
+            self.terminal_toggle_button.setText("EXPAND TERMINALS")
+        self._resize_rviz_viewport()
+
+    def _toggle_joint_monitor(self):
+        expanded = not self.right_sidebar_scroll.isVisible()
+        self.right_sidebar_scroll.setVisible(expanded)
+        self.sidebar_toggle_button.setText(
+            "COLLAPSE JOINT MONITOR" if expanded else "EXPAND JOINT MONITOR"
+        )
+        self._resize_rviz_viewport()
+
+    def _resize_rviz_viewport(self):
+        widget = self.rviz_renderpanel_widget
+        if widget is not None and widget.is_embedded:
+            QTimer.singleShot(80, widget._fit_host_window)
+            QTimer.singleShot(250, widget._fit_host_window)
 
     def _start_joint_telemetry(self):
         if self._joint_telemetry_thread is not None:
