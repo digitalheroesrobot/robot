@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
@@ -6,6 +7,7 @@
 
 #include <QApplication>
 #include <QMainWindow>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -33,14 +35,24 @@ public:
   {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setWindowTitle("OpenArmX RViz RenderPanel Test");
-    resize(1200, 800);
+    const char * width_value = std::getenv("OPENARMX_RVIZ_WIDTH");
+    const char * height_value = std::getenv("OPENARMX_RVIZ_HEIGHT");
+    const int initial_width =
+      width_value != nullptr ? std::max(1, std::atoi(width_value)) : 1200;
+    const int initial_height =
+      height_value != nullptr ? std::max(1, std::atoi(height_value)) : 800;
+    resize(initial_width, initial_height);
+    setMinimumSize(1, 1);
 
     auto * central = new QWidget(this);
     auto * layout = new QVBoxLayout(central);
     layout->setContentsMargins(0, 0, 0, 0);
 
     render_panel_ = new rviz_common::RenderPanel(central);
-    render_panel_->setMinimumSize(640, 480);
+    render_panel_->setMinimumSize(1, 1);
+    render_panel_->setSizePolicy(
+      QSizePolicy::Expanding, QSizePolicy::Expanding);
+    central->setMinimumSize(1, 1);
     layout->addWidget(render_panel_);
     setCentralWidget(central);
   }
