@@ -98,6 +98,9 @@ class PaintingWorkPage(QFrame):
         self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
         self._painting_cycle_completed = False
+        self._active_paint_product_name = None
+        self._session_product_counts = {}
+        self._session_records_saved = False
         self._joint_telemetry_lock = threading.Lock()
         self._joint_telemetry_stop_event = threading.Event()
         self._joint_telemetry_thread = None
@@ -189,13 +192,28 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
-        paint_info_panel = HUDPanel("PAINT CONTROL")
-        self.painting_status = QLabel("PAINTING READY")
-        self.painting_status.setObjectName("Dim")
-        self.painting_status.setWordWrap(True)
-        paint_info_panel.add_widget(self.painting_status)
+        from PySide6.QtWidgets import QLCDNumber
 
-        panel.add_widget(paint_info_panel)
+        product_count_panel = HUDPanel("PRODUCTS PAINTED")
+        self.product_count_display = QLCDNumber()
+        self.product_count_display.setDigitCount(7)
+        self.product_count_display.setSegmentStyle(
+            QLCDNumber.SegmentStyle.Filled
+        )
+        self.product_count_display.display(0)
+        self.product_count_display.setFixedHeight(72)
+        self.product_count_display.setMinimumWidth(176)
+        self.product_count_display.setStyleSheet(
+            "QLCDNumber { background:#050A10; color:#42E8C5; "
+            "border:1px solid #245064; border-radius:4px; "
+            "padding:5px; }"
+        )
+        product_count_panel.add_widget(self.product_count_display)
+        count_caption = QLabel("COMPLETED PRODUCTS THIS SESSION")
+        count_caption.setObjectName("Dim")
+        count_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        product_count_panel.add_widget(count_caption)
+        panel.add_widget(product_count_panel)
 
         speed_panel = HUDPanel("LEFT TCP SPEED")
         speed_panel.add_widget(QLabel("LIVE LINEAR SPEED"))
@@ -1828,6 +1846,7 @@ class PaintingWorkPage(QFrame):
             f"--acceleration-scale {acceleration_scale:.2f}"
         )
         self.painting_status.setText("STATUS: OPENING TERMINAL...")
+        self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
         self._painting_cycle_completed = False
@@ -2074,6 +2093,20 @@ class PaintingWorkPage(QFrame):
                 self._log(
                     "PAINTING PROCESS COMPLETED NORMALLY; HOME MOTION IS AVAILABLE."
                 )
+                if attribute not in self._stopping:
+                    product_name = (
+                        self._active_paint_product_name or "UNKNOWN_PRODUCT"
+                    )
+                    self._session_product_counts[product_name] = (
+                        self._session_product_counts.get(product_name, 0) + 1
+                    )
+                    self.product_count_display.display(
+                        min(sum(self._session_product_counts.values()), 9999999)
+                    )
+                    self._log(
+                        f"PRODUCT COUNT UPDATED: {product_name} "
+                        f"({self._session_product_counts[product_name]} completed)"
+                    )
             else:
                 self._log(
                     "PAINTING DID NOT COMPLETE NORMALLY; HOME AVAILABILITY "
@@ -2484,9 +2517,39 @@ class PaintingWorkPage(QFrame):
             active.append("RVIZ RENDERPANEL")
         return active
 
+    def _save_painting_session_records(self):
+        """Append completed product counts for this application session."""
+        if self._session_records_saved:
+            return
+        self._session_records_saved = True
+        if not self._session_product_counts:
+            return
+
+        record_path = (
+            Path.home() / ".local" / "share" / "OpenArmXControlStation"
+            / "painting_records.csv"
+        )
+        try:
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            needs_header = (
+                not record_path.exists() or record_path.stat().st_size == 0
+            )
+            with record_path.open("a", newline="", encoding="utf-8") as record_file:
+                writer = csv.writer(record_file)
+                if needs_header:
+                    writer.writerow(("date", "product_name", "count"))
+                record_date = time.strftime("%Y-%m-%d")
+                for product_name, count in sorted(self._session_product_counts.items()):
+                    writer.writerow((record_date, product_name, count))
+            self._log(f"PAINTING SESSION RECORDS SAVED: {record_path}")
+        except (OSError, csv.Error) as exc:
+            self._session_records_saved = False
+            self._log(f"FAILED TO SAVE PAINTING SESSION RECORDS: {exc}")
+
     def shutdown_all(self):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
+        self._save_painting_session_records()
         self._pending_visualization_csv = None
         self._joint_telemetry_timer.stop()
         self._rviz_status_timer.stop()
