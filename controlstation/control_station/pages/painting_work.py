@@ -98,6 +98,14 @@ class PaintingWorkPage(QFrame):
         self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
         self._painting_cycle_completed = False
+        self._painting_completion_signal_received = False
+        self._painting_stop_requested = False
+        self._painting_output_buffer = ""
+        self._painting_result_recorded = False
+        self._session_failed_count = 0
+        self._active_paint_product_name = None
+        self._session_product_counts = {}
+        self._session_records_saved = False
         self._joint_telemetry_lock = threading.Lock()
         self._joint_telemetry_stop_event = threading.Event()
         self._joint_telemetry_thread = None
@@ -189,13 +197,49 @@ class PaintingWorkPage(QFrame):
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
-        paint_info_panel = HUDPanel("PAINT CONTROL")
-        self.painting_status = QLabel("PAINTING READY")
-        self.painting_status.setObjectName("Dim")
-        self.painting_status.setWordWrap(True)
-        paint_info_panel.add_widget(self.painting_status)
+        from PySide6.QtWidgets import QLCDNumber
 
-        panel.add_widget(paint_info_panel)
+        product_count_panel = HUDPanel("PRODUCTS PAINTED")
+        self.product_count_display = QLCDNumber()
+        self.product_count_display.setDigitCount(7)
+        self.product_count_display.setSegmentStyle(
+            QLCDNumber.SegmentStyle.Filled
+        )
+        self.product_count_display.display(0)
+        self.product_count_display.setFixedHeight(72)
+        self.product_count_display.setMinimumWidth(176)
+        self.product_count_display.setStyleSheet(
+            "QLCDNumber { background:#050A10; color:#42E8C5; "
+            "border:1px solid #245064; border-radius:4px; "
+            "padding:5px; }"
+        )
+        product_count_panel.add_widget(self.product_count_display)
+        count_caption = QLabel("COMPLETED PRODUCTS THIS SESSION")
+        count_caption.setObjectName("Dim")
+        count_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        product_count_panel.add_widget(count_caption)
+        panel.add_widget(product_count_panel)
+
+        failed_count_panel = HUDPanel("FAILED / STOPPED")
+        self.failed_count_display = QLCDNumber()
+        self.failed_count_display.setDigitCount(7)
+        self.failed_count_display.setSegmentStyle(
+            QLCDNumber.SegmentStyle.Filled
+        )
+        self.failed_count_display.display(0)
+        self.failed_count_display.setFixedHeight(72)
+        self.failed_count_display.setMinimumWidth(176)
+        self.failed_count_display.setStyleSheet(
+            "QLCDNumber { background:#100708; color:#FF6B6B; "
+            "border:1px solid #63343A; border-radius:4px; "
+            "padding:5px; }"
+        )
+        failed_count_panel.add_widget(self.failed_count_display)
+        failed_caption = QLabel("INCOMPLETE PAINTING CYCLES THIS SESSION")
+        failed_caption.setObjectName("Dim")
+        failed_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        failed_count_panel.add_widget(failed_caption)
+        panel.add_widget(failed_count_panel)
 
         speed_panel = HUDPanel("LEFT TCP SPEED")
         speed_panel.add_widget(QLabel("LIVE LINEAR SPEED"))
@@ -1827,10 +1871,14 @@ class PaintingWorkPage(QFrame):
             f"--velocity-scale {velocity_scale:.2f} "
             f"--acceleration-scale {acceleration_scale:.2f}"
         )
-        self.painting_status.setText("STATUS: OPENING TERMINAL...")
+        self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
         self._painting_cycle_completed = False
+        self._painting_completion_signal_received = False
+        self._painting_stop_requested = False
+        self._painting_output_buffer = ""
+        self._painting_result_recorded = False
         with self._joint_telemetry_lock:
             self._joint_telemetry_data.update({
                 "painting_speed_active": False,
@@ -1842,9 +1890,29 @@ class PaintingWorkPage(QFrame):
                 "painting_average_ready": False,
             })
         self._launch_managed_process(
-            "painting_process", command, self.PAINT_DIR, "PAINTING"
+            "painting_process", command, self.PAINT_DIR, "PAINTING",
+            output_callback=self._handle_painting_output,
         )
         self._refresh_controls()
+
+    def _handle_painting_output(self, output):
+        """Recognize the trajectory executor's explicit success marker."""
+        self._painting_output_buffer = (
+            self._painting_output_buffer + str(output)
+        )[-512:]
+        if "PROGRAM_END:" in self._painting_output_buffer:
+            self._painting_completion_signal_received = True
+
+    def _record_painting_failure(self):
+        """Increment the incomplete-cycle counter at most once per run."""
+        if self._painting_result_recorded:
+            return
+        self._painting_result_recorded = True
+        self._session_failed_count += 1
+        self.failed_count_display.display(
+            min(self._session_failed_count, 9999999)
+        )
+        self._log("PAINTING CYCLE RECORDED AS FAILED / STOPPED.")
 
     def stop_painting(self):
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -1910,7 +1978,10 @@ class PaintingWorkPage(QFrame):
         )
         self._refresh_controls()
 
-    def _launch_managed_process(self, attribute, command, working_directory, title):
+    def _launch_managed_process(
+        self, attribute, command, working_directory, title,
+        output_callback=None,
+    ):
         self._process_groups.pop(attribute, None)
         self._registration_attempts.pop(attribute, None)
 
@@ -1920,7 +1991,8 @@ class PaintingWorkPage(QFrame):
             else self.control_terminal
         )
         process = start_embedded_command(
-            self, command, working_directory, terminal, title
+            self, command, working_directory, terminal, title,
+            output_callback=output_callback,
         )
         process.started.connect(
             lambda attr=attribute: self._record_process_group(attr, 0)
@@ -2000,6 +2072,8 @@ class PaintingWorkPage(QFrame):
             self._complete_process_stop(attribute)
             return
 
+        if attribute == "painting_process":
+            self._painting_stop_requested = True
         self._stopping.add(attribute)
         if attribute == "environment_process":
             self._environment_stop_spinner_index = 0
@@ -2067,17 +2141,36 @@ class PaintingWorkPage(QFrame):
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
         if attribute == "painting_process":
             self._painting_cycle_completed = (
-                exit_code == 0
+                self._painting_completion_signal_received
+                and not self._painting_stop_requested
+                and exit_code == 0
                 and exit_status == QProcess.ExitStatus.NormalExit
             )
             if self._painting_cycle_completed:
                 self._log(
-                    "PAINTING PROCESS COMPLETED NORMALLY; HOME MOTION IS AVAILABLE."
+                    "PAINTING COMPLETION SIGNAL VERIFIED; HOME MOTION IS AVAILABLE."
+                )
+                product_name = (
+                    self._active_paint_product_name or "UNKNOWN_PRODUCT"
+                )
+                record_date = time.strftime("%Y-%m-%d")
+                record_key = (record_date, product_name)
+                self._session_product_counts[record_key] = (
+                    self._session_product_counts.get(record_key, 0) + 1
+                )
+                self.product_count_display.display(
+                    min(sum(self._session_product_counts.values()), 9999999)
+                )
+                self._painting_result_recorded = True
+                self._log(
+                    f"COMPLETED PRODUCT COUNT UPDATED: {product_name} "
+                    f"({self._session_product_counts[record_key]} completed)"
                 )
             else:
+                self._record_painting_failure()
                 self._log(
-                    "PAINTING DID NOT COMPLETE NORMALLY; HOME AVAILABILITY "
-                    "WAS NOT AUTOMATICALLY GRANTED."
+                    "PAINTING CYCLE MARKED INCOMPLETE: completion marker missing, "
+                    "stop requested, or process exited unsuccessfully."
                 )
         if attribute == "zero_calibration_process":
             self._auto_zero_wait_active = False
@@ -2185,8 +2278,6 @@ class PaintingWorkPage(QFrame):
                 self._process_groups.get("painting_process")
             ):
                 self._request_stop("painting_process")
-        if attribute == "painting_process":
-            self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
             self._log(
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
@@ -2206,6 +2297,11 @@ class PaintingWorkPage(QFrame):
 
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
+        if (
+            attribute == "painting_process"
+            and error == QProcess.ProcessError.FailedToStart
+        ):
+            self._record_painting_failure()
         if attribute in ("environment_process", "zero_calibration_process"):
             self._zero_calibration_failed = True
             self._auto_zero_wait_active = False
@@ -2386,16 +2482,6 @@ class PaintingWorkPage(QFrame):
         else:
             self.environment_status.setText("MODE NOT SELECTED")
 
-        if paint_stopping:
-            self.painting_status.setText("STOPPING...")
-        elif paint_active:
-            self.painting_status.setText("PAINTING")
-        elif env_active and not self._zero_calibration_completed:
-            self.painting_status.setText("ZERO CALIBRATION REQUIRED")
-        elif self._painting_cycle_completed:
-            self.painting_status.setText("PAINTING STOPPED — HOME AVAILABLE")
-        else:
-            self.painting_status.setText("PAINTING READY")
 
     def motor_calibration_block_reason(self):
         """Return why factory-zero motion must be blocked, or None when safe."""
@@ -2484,9 +2570,40 @@ class PaintingWorkPage(QFrame):
             active.append("RVIZ RENDERPANEL")
         return active
 
+    def _save_painting_session_records(self):
+        """Append completed product counts for this application session."""
+        if self._session_records_saved:
+            return
+        self._session_records_saved = True
+        if not self._session_product_counts:
+            return
+
+        record_path = (
+            Path.home() / ".local" / "share" / "OpenArmXControlStation"
+            / "painting_records.csv"
+        )
+        try:
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            needs_header = (
+                not record_path.exists() or record_path.stat().st_size == 0
+            )
+            with record_path.open("a", newline="", encoding="utf-8") as record_file:
+                writer = csv.writer(record_file)
+                if needs_header:
+                    writer.writerow(("date", "product_name", "count"))
+                for (record_date, product_name), count in sorted(
+                    self._session_product_counts.items()
+                ):
+                    writer.writerow((record_date, product_name, count))
+            self._log(f"PAINTING SESSION RECORDS SAVED: {record_path}")
+        except (OSError, csv.Error) as exc:
+            self._session_records_saved = False
+            self._log(f"FAILED TO SAVE PAINTING SESSION RECORDS: {exc}")
+
     def shutdown_all(self):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
+        self._save_painting_session_records()
         self._pending_visualization_csv = None
         self._joint_telemetry_timer.stop()
         self._rviz_status_timer.stop()
