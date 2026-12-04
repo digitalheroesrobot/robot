@@ -94,7 +94,7 @@ public:
     RCLCPP_INFO(
       node->get_logger(),
       "RViz initialized. Fixed frame: %s. RenderPanel visible: %s. Size: %dx%d",
-      manager_->getFixedFrame().c_str(),
+      manager_->getFixedFrame().toStdString().c_str(),
       render_panel_->isVisible() ? "true" : "false",
       render_panel_->width(), render_panel_->height());
   }
