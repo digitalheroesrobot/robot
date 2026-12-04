@@ -1189,6 +1189,7 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
             "unset GTK_PATH && "
+            "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
