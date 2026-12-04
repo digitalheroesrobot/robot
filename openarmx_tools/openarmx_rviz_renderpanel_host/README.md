@@ -47,3 +47,22 @@ before integration work begins. The next stage will test embedding the host
 window into the existing PySide6 Control Station using its X11 native window
 ID. Control Station and robot-control source files are not changed by this
 package.
+
+
+## Control Station X11 embedding
+
+The `controlstation/control_station/rviz_embed.py` widget launches this host
+after the MoveIt environment has started, locates the native X11 window with
+`xdotool`, and embeds that window into the Painting Work 3D viewport.
+The standalone RViz window is stopped only after the embedded RenderPanel window
+has been found and attached successfully.
+
+Install the X11 helper if needed:
+
+```bash
+sudo apt install xdotool
+```
+
+The embedding path requires an X11 desktop session. It does not embed the
+Qt5 widget directly into the Qt6 process; the Qt5 host remains an isolated
+process and only its native X11 window is reparented.
