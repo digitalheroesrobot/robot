@@ -267,7 +267,11 @@ class RvizRenderPanelWidget(QWidget):
             if self._async_stop_timer.isActive():
                 return
         process = self._process
-        if process is None or process.poll() is not None:
+        if process is None:
+            self._finish_async_stop()
+            return
+        process.poll()
+        if not self._process_group_exists(process.pid):
             self._finish_async_stop()
             return
 
