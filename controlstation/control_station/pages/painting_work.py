@@ -2065,6 +2065,21 @@ class PaintingWorkPage(QFrame):
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
             self.rviz_status_label.setText("RVIZ  /  START FAILED")
+        if attribute == "painting_process":
+            self._painting_cycle_completed = (
+                exit_code == 0
+                and exit_status == QProcess.ExitStatus.NormalExit
+                and "painting_process" not in self._stopping
+            )
+            if self._painting_cycle_completed:
+                self._log(
+                    "PAINTING PROCESS COMPLETED NORMALLY; HOME MOTION IS AVAILABLE."
+                )
+            else:
+                self._log(
+                    "PAINTING DID NOT COMPLETE NORMALLY; HOME AVAILABILITY "
+                    "WAS NOT AUTOMATICALLY GRANTED."
+                )
         if attribute == "zero_calibration_process":
             self._auto_zero_wait_active = False
             intentional_stop = (
@@ -2172,10 +2187,12 @@ class PaintingWorkPage(QFrame):
             ):
                 self._request_stop("painting_process")
         if attribute == "painting_process":
-            self._painting_cycle_completed = True
             self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
-            self._log("HOME MOTION PROCESS FINISHED")
+            self._log(
+                "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
+                "HOME VERIFIED result for measured-position confirmation."
+            )
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
             self._pending_visualization_csv = None
