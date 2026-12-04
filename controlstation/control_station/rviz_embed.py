@@ -17,6 +17,7 @@ class RvizRenderPanelWidget(QWidget):
     failed = Signal(str)
 
     WINDOW_TITLE = "OpenArmX RViz RenderPanel Test"
+    WINDOW_ID_FILE = "/tmp/openarmx_rviz_renderpanel_host.window_id"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -68,11 +69,16 @@ class RvizRenderPanelWidget(QWidget):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
+            "export OPENARMX_RVIZ_WINDOW_ID_FILE=/tmp/openarmx_rviz_renderpanel_host.window_id && "
             "export LD_LIBRARY_PATH=\"$(printf '%s' \"$LD_LIBRARY_PATH\" "
             "| tr ':' '\\n' | grep -v '^/snap/' | paste -sd ':' -)\" && "
             "exec ros2 run openarmx_rviz_renderpanel_host rviz_renderpanel_host"
         )
         log_path = "/tmp/openarmx_rviz_renderpanel_host.log"
+        try:
+            os.unlink(self.WINDOW_ID_FILE)
+        except FileNotFoundError:
+            pass
         try:
             self._log_file = open(log_path, "ab", buffering=0)
             self._process = subprocess.Popen(
@@ -106,6 +112,13 @@ class RvizRenderPanelWidget(QWidget):
             return None
 
     def _find_host_window(self):
+        try:
+            value = open(self.WINDOW_ID_FILE, "r", encoding="ascii").read().strip()
+            if value.isdigit():
+                return int(value)
+        except (OSError, ValueError):
+            pass
+
         result = self._run_x11_command(
             ["xdotool", "search", "--name", self.WINDOW_TITLE]
         )
@@ -256,6 +269,10 @@ class RvizRenderPanelWidget(QWidget):
         self._verified_embedded = False
         self._embed_attempts = 0
 
+        try:
+            os.unlink(self.WINDOW_ID_FILE)
+        except FileNotFoundError:
+            pass
         self._close_log()
         if self._placeholder is None:
             self._placeholder = QLabel(
