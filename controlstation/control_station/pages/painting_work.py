@@ -1845,7 +1845,6 @@ class PaintingWorkPage(QFrame):
             f"--velocity-scale {velocity_scale:.2f} "
             f"--acceleration-scale {acceleration_scale:.2f}"
         )
-        self.painting_status.setText("STATUS: OPENING TERMINAL...")
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
@@ -2220,8 +2219,6 @@ class PaintingWorkPage(QFrame):
                 self._process_groups.get("painting_process")
             ):
                 self._request_stop("painting_process")
-        if attribute == "painting_process":
-            self.painting_status.setText("PAINTING READY")
         if attribute == "home_process":
             self._log(
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
@@ -2421,16 +2418,6 @@ class PaintingWorkPage(QFrame):
         else:
             self.environment_status.setText("MODE NOT SELECTED")
 
-        if paint_stopping:
-            self.painting_status.setText("STOPPING...")
-        elif paint_active:
-            self.painting_status.setText("PAINTING")
-        elif env_active and not self._zero_calibration_completed:
-            self.painting_status.setText("ZERO CALIBRATION REQUIRED")
-        elif self._painting_cycle_completed:
-            self.painting_status.setText("PAINTING STOPPED — HOME AVAILABLE")
-        else:
-            self.painting_status.setText("PAINTING READY")
 
     def motor_calibration_block_reason(self):
         """Return why factory-zero motion must be blocked, or None when safe."""
