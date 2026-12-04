@@ -1193,10 +1193,11 @@ class PaintingWorkPage(QFrame):
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
-            "Starting the simulation and waiting for RViz. Hardware checks are disabled."
+            "Starting the simulation and waiting for the embedded 3D viewport. "
+            "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
-            "Starting the robot environment, waiting for RViz, then verifying "
-            "the zero position of all 14 arm joints. Please wait..."
+            "Starting the robot environment and embedded 3D viewport, then "
+            "verifying the zero position of all 14 arm joints. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -1217,6 +1218,7 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def _wait_for_environment_before_auto_zero(self):
+        """Wait for the MoveIt process and verified embedded RViz viewport."""
         if (
             self._closing
             or not self._auto_zero_wait_active
@@ -1224,6 +1226,7 @@ class PaintingWorkPage(QFrame):
             or "environment_process" in self._stopping
         ):
             return
+
         environment_alive = (
             self._process_active("environment_process")
             or terminal_process_group_exists(
@@ -1239,17 +1242,31 @@ class PaintingWorkPage(QFrame):
             self._hide_mode_initialization_overlay()
             self._refresh_controls()
             return
-        rviz_ready = (
-            self._environment_rviz_is_running()
-            or self._process_active("rviz_process")
-        )
-        if rviz_ready:
-            if (
-                self.rviz_renderpanel_widget is not None
-                and not self.rviz_renderpanel_widget.is_running
-            ):
-                self.rviz_renderpanel_widget.start()
+
+        if self.rviz_renderpanel_widget is None:
             self._auto_zero_wait_active = False
+            self._zero_calibration_failed = True
+            self.environment_status.setText(
+                "STATUS: EMBEDDED RVIZ VIEWPORT IS NOT AVAILABLE"
+            )
+            self._hide_mode_initialization_overlay()
+            self._log(
+                "Embedded RViz startup aborted because the RenderPanel widget is unavailable."
+            )
+            self._refresh_controls()
+            return
+
+        if not self.rviz_renderpanel_widget.is_running:
+            self._log(
+                "MoveIt launch is active. Starting the embedded RViz RenderPanel host."
+            )
+            self.rviz_renderpanel_widget.start()
+
+        if self.rviz_renderpanel_widget.is_embedded:
+            self._auto_zero_wait_active = False
+            self._log(
+                "The embedded RViz viewport is verified. Continuing environment initialization."
+            )
             if self.DEVELOPMENT_MODE:
                 self._zero_calibration_completed = True
                 self._zero_calibration_failed = False
@@ -1258,33 +1275,35 @@ class PaintingWorkPage(QFrame):
                 )
                 self._hide_mode_initialization_overlay()
                 self._log(
-                    "Development mode: RViz is ready; CAN and motor zero calibration were skipped."
+                    "Development mode: embedded RViz is ready; CAN and motor zero calibration were skipped."
                 )
                 self._refresh_controls()
                 return
             self._start_auto_zero_calibration()
             return
+
         self._auto_zero_wait_attempts += 1
         if self._auto_zero_wait_attempts >= 180:
             self._auto_zero_wait_active = False
             self._zero_calibration_failed = True
             self.environment_status.setText(
-                "STATUS: RVIZ START TIMEOUT — ZERO NOT RUN"
+                "STATUS: EMBEDDED RVIZ START TIMEOUT — ZERO NOT RUN"
             )
             self._hide_mode_initialization_overlay()
             self._log(
-                "Automatic zero calibration was not started because RViz "
-                "did not become ready within 180 seconds."
+                "Automatic zero calibration was not started because the embedded "
+                "RViz viewport was not verified within 180 seconds."
             )
             QMessageBox.critical(
-                self, "ROBOT ENVIRONMENT NOT READY",
-                "RViz did not start within 180 seconds. Automatic ZERO POSITION "
-                "was not executed; painting remains disabled.",
+                self, "EMBEDDED 3D VIEWPORT NOT READY",
+                "The embedded RViz viewport was not ready within 180 seconds. "
+                "Automatic ZERO POSITION was not executed; painting remains disabled.",
             )
             self._refresh_controls()
             return
+
         self.environment_status.setText(
-            "STATUS: WAITING FOR RVIZ BEFORE ZERO CALIBRATION..."
+            "STATUS: WAITING FOR EMBEDDED 3D VIEWPORT..."
         )
         QTimer.singleShot(1000, self._wait_for_environment_before_auto_zero)
 
