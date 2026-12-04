@@ -2097,15 +2097,17 @@ class PaintingWorkPage(QFrame):
                     product_name = (
                         self._active_paint_product_name or "UNKNOWN_PRODUCT"
                     )
-                    self._session_product_counts[product_name] = (
-                        self._session_product_counts.get(product_name, 0) + 1
+                    record_date = time.strftime("%Y-%m-%d")
+                    record_key = (record_date, product_name)
+                    self._session_product_counts[record_key] = (
+                        self._session_product_counts.get(record_key, 0) + 1
                     )
                     self.product_count_display.display(
                         min(sum(self._session_product_counts.values()), 9999999)
                     )
                     self._log(
                         f"PRODUCT COUNT UPDATED: {product_name} "
-                        f"({self._session_product_counts[product_name]} completed)"
+                        f"({self._session_product_counts[record_key]} completed)"
                     )
             else:
                 self._log(
@@ -2538,8 +2540,9 @@ class PaintingWorkPage(QFrame):
                 writer = csv.writer(record_file)
                 if needs_header:
                     writer.writerow(("date", "product_name", "count"))
-                record_date = time.strftime("%Y-%m-%d")
-                for product_name, count in sorted(self._session_product_counts.items()):
+                for (record_date, product_name), count in sorted(
+                    self._session_product_counts.items()
+                ):
                     writer.writerow((record_date, product_name, count))
             self._log(f"PAINTING SESSION RECORDS SAVED: {record_path}")
         except (OSError, csv.Error) as exc:
