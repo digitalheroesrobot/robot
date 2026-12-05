@@ -1246,8 +1246,11 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
 
         result = np.vstack([header, canvas])
 
-        cv2.imshow(WINDOW_NAME, result)
-        cv2.waitKey(1)
+        if CONTROL_STATION_MODE:
+            publish_control_station_frame(result)
+        else:
+            cv2.imshow(WINDOW_NAME, result)
+            cv2.waitKey(1)
         return True
 
     except Exception as exc:
@@ -4092,6 +4095,7 @@ def megapose_worker():
     global initial_selection_center_u, initial_selection_depth_m, initial_K
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
+    global control_station_roi
     global selected_pre_icp_pose
     global latest_pose_display, latest_abnormal_pose_display
     global pose_success_overlay, pose_success_pending
