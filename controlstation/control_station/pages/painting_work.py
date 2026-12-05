@@ -524,7 +524,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("ROBOT ENVIRONMENT NOT READY"),
                 translate("Product arrival is blocked until the robot environment is active ")
-                translate("and zero calibration is verified."),
+                + translate("and zero calibration is verified."),
             )
             return
         if self._process_active("painting_process") or self._process_active("home_process"):
@@ -686,7 +686,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("TRAJECTORY GENERATION FAILED"),
                 translate("The product-specific CSV could not be generated. ")
-                translate("The robot was not started. Check the Control Scripts terminal."),
+                + translate("The robot was not started. Check the Control Scripts terminal."),
             )
             self._refresh_controls()
             return
@@ -698,7 +698,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("GENERATED TRAJECTORY INVALID"),
                 translate(f"The generated CSV failed validation: {exc}. ")
-                translate("The robot was not started."),
+                + translate("The robot was not started."),
             )
             self._refresh_controls()
             return
@@ -1471,7 +1471,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("STARTUP CALIBRATION FAILED"),
                 translate("Automatic CAN / motor zero calibration did not complete. ")
-                translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
+                + translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
@@ -2085,7 +2085,7 @@ class PaintingWorkPage(QFrame):
                 QMessageBox.warning(
                     self, translate("ZERO CALIBRATION REQUIRED"),
                     translate("Wait until automatic ZERO POSITION has completed and all ")
-                    translate("seven left-arm joint positions have been verified."),
+                    + translate("seven left-arm joint positions have been verified."),
                 )
                 return
             self._product_wait_armed = True
@@ -2124,7 +2124,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("ZERO CALIBRATION REQUIRED"),
                 translate("Wait until automatic ZERO POSITION has completed and all ")
-                translate("seven left-arm joint positions have been verified."),
+                + translate("seven left-arm joint positions have been verified."),
             )
             return
         arm_mode = self.arm_selector.currentData()
@@ -2134,7 +2134,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("PAINT PROGRAM NOT FOUND"),
                 translate(f"{translate('Selected arm program is not available yet:')} ")
-                translate(f"{script_path or arm_mode}"),
+                + translate(f"{script_path or arm_mode}"),
             )
             return
 
@@ -2166,7 +2166,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("INVALID VELOCITY SCALE"),
                 translate(f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ")
-                translate("Open PARAMETERS → PAINTING MOTION SCALE and save a value ")
+                + translate("Open PARAMETERS → PAINTING MOTION SCALE and save a value ")
                 translate("greater than 0 and no more than 1.00. Painting was not started."),
             )
             return
@@ -2174,9 +2174,9 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("INVALID VELOCITY SCALE"),
                 translate(f"The saved velocity scale is {velocity_scale:.3f}. ")
-                translate("MoveIt2 requires a value greater than 0 and no more than 1.00. ")
+                + translate("MoveIt2 requires a value greater than 0 and no more than 1.00. ")
                 translate("The saved value was not changed. Open PARAMETERS → ")
-                translate("PAINTING MOTION SCALE, choose a valid value, and save it. ")
+                + translate("PAINTING MOTION SCALE, choose a valid value, and save it. ")
                 translate("Painting was not started."),
             )
             return
@@ -2189,7 +2189,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("INVALID ACCELERATION SCALE"),
                 translate("The saved acceleration scale is not numeric. ")
-                translate("Correct it in PARAMETERS before starting painting."),
+                + translate("Correct it in PARAMETERS before starting painting."),
             )
             return
 
@@ -2204,7 +2204,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("INVALID TCP VERIFICATION SETTINGS"),
                 translate("TCP verification settings are invalid. Open PARAMETERS → ")
-                translate("TCP POSE VERIFICATION and correct the values. Painting was not started."),
+                + translate("TCP POSE VERIFICATION and correct the values. Painting was not started."),
             )
             return
         if not 0.1 <= verify_position_tolerance_mm <= 50.0:
@@ -2312,7 +2312,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("ZERO CALIBRATION REQUIRED"),
                 translate("Wait until automatic ZERO POSITION has completed and all ")
-                translate("seven left-arm joint positions have been verified."),
+                + translate("seven left-arm joint positions have been verified."),
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -2333,7 +2333,7 @@ class PaintingWorkPage(QFrame):
                 self,
                 translate("REAL ROBOT HOME MOTION"),
                 translate(f"Move {' and '.join(arms)} arm(s) to the home position? ")
-                translate("Confirm the robot workspace is clear."),
+                + translate("Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -2579,7 +2579,7 @@ class PaintingWorkPage(QFrame):
                 QMessageBox.critical(
                     self, translate("ZERO POSITION CALIBRATION FAILED"),
                     translate("Automatic calibration did not complete and verify all seven ")
-                    translate("left-arm joints. Painting is disabled. Check the process terminal ")
+                    + translate("left-arm joints. Painting is disabled. Check the process terminal ")
                     translate("and robot environment before retrying."),
                 )
         if self._closing:
