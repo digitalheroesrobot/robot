@@ -165,7 +165,7 @@ class PaintingWorkPage(QFrame):
         application = QApplication.instance()
         if application is not None:
             application.aboutToQuit.connect(self.megapose_camera_widget.stop)
-        QTimer.singleShot(0, self.megapose_camera_widget.start)
+        # MegaPose starts from the camera widget's showEvent, after the CAMERA VIEW tab is visible.
 
     @staticmethod
     def _sidebar_scroll_area(panel):

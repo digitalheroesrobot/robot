@@ -28,7 +28,7 @@ class MegaPoseCameraWidget(QWidget):
     def _debug(cls, message):
         try:
             with cls.EMBED_DEBUG_PATH.open("a", encoding="utf-8") as stream:
-                stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\\n")
+                stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
         except OSError:
             pass
 
@@ -167,6 +167,12 @@ class MegaPoseCameraWidget(QWidget):
 
     def start(self):
         if self.is_running:
+            return
+        if not self.isVisible() or self.width() <= 100 or self.height() <= 60:
+            self._debug(
+                f"START_DEFERRED visible={self.isVisible()} "
+                f"size={self.width()}x{self.height()}"
+            )
             return
         if os.environ.get("XDG_SESSION_TYPE", "x11").lower() != "x11":
             self._fail("MegaPose camera embedding requires an X11 desktop session.")
@@ -429,6 +435,8 @@ class MegaPoseCameraWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self.is_running:
+            QTimer.singleShot(150, self.start)
         if self._window_id is not None:
             QTimer.singleShot(50, self._fit_camera_window)
             QTimer.singleShot(
