@@ -6,27 +6,27 @@
 Intel RealSense D435 + SIFT ROI Tracker
 ---------------------------------------
 
-기능:
-1. RealSense D435 RGB / Depth 실시간 캡처
-2. Depth를 Color 영상 좌표계로 정렬
-3. RGB, Depth, Camera Intrinsics를 NPZ로 원자적 저장
-4. 사용자가 선택한 ROI를 SIFT 특징점으로 추적
-5. BFMatcher + Lowe Ratio Test + RANSAC Homography
-6. 추적 결과를 JSON 및 Overlay 영상으로 저장
-7. 카메라 캡처 Thread와 SIFT 처리 Thread 분리
+Features:
+1. Capture RGB and depth streams from an Intel RealSense D435 in real time
+2. Align depth data to the color image coordinate system
+3. Atomically save RGB, depth, and camera intrinsics to an NPZ file
+4. Track the user-selected ROI using SIFT features
+5. Match features with BFMatcher, Lowe's ratio test, and RANSAC homography
+6. Save tracking results as JSON and overlay images
+7. Run camera capture and SIFT processing in separate threads
 
-저장 경로:
+Output paths:
 ~/megapose6d_cpu/live_data/live_frame.npz
 ~/megapose6d_cpu/roi_tracking/live_roi.json
 ~/megapose6d_cpu/roi_tracking/live_roi_overlay.jpg
 ~/megapose6d_cpu/roi_tracking/anchor_roi.jpg
 
-조작:
-Q : 종료
-R : ROI 재선택 및 Anchor 재설정
-P : SIFT 추적 일시정지 / 재개
+Controls:
+Q: Quit
+R: Reselect the ROI and reset the anchor
+P: Pause or resume SIFT tracking
 
-실행:
+Run:
 python3 realsense_sift_tracker.py
 """
 
