@@ -297,7 +297,9 @@ class PaintingWorkPage(QFrame):
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
 
-        root.addWidget(self._sidebar_scroll_area(panel))
+        left_sidebar = self._sidebar_scroll_area(panel)
+        left_sidebar.setFixedWidth(440)
+        root.addWidget(left_sidebar)
 
     def _build_center_workspace(self, root):
         center = QVBoxLayout()
