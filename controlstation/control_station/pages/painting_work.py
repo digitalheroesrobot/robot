@@ -2332,7 +2332,10 @@ class PaintingWorkPage(QFrame):
             answer = QMessageBox.warning(
                 self,
                 translate("REAL ROBOT HOME MOTION"),
-                translate(f"Move {' and '.join(arms)} arm(s) to the home position? ")
+                translate("Move") + " " + " and ".join(
+                    translate("LEFT ARM") if arm == "left" else translate("RIGHT ARM")
+                    for arm in arms
+                ) + " " + translate("to the home position?") + " "
                 + translate("Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
