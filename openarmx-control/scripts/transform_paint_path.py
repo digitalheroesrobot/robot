@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Transform a WORLD-frame painting path for a changed object pose and 3D motion.
+"""Transform a WORLD-frame painting path for object orientation and 3D motion.
+
+The live object position is intentionally not applied. The source CSV already
+contains the reference object's initial position and orientation.
 
 Input CSV columns:
     t,x,y,z,qx,qy,qz,qw,group_id
@@ -77,7 +80,7 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed,
         center: Fixed rotation center in WORLD coordinates, in meters.
         object_speed: Legacy WORLD +Y velocity in meters per second.
         endpoint_speed: Assumed constant TCP path speed, in meters per second.
-        new_position: New object reference position in WORLD coordinates.
+        new_position: Deprecated compatibility argument; intentionally ignored.
         object_velocity: WORLD-frame (vx, vy, vz) in meters per second.
 
     Returns:
@@ -99,9 +102,7 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed,
         raise ValueError("center must contain exactly three values.")
 
     q_delta = q_normalize(q_multiply(qn, q_conjugate(qm)))
-    new_center = tuple(float(value) for value in (new_position or center))
-    if len(new_center) != 3:
-        raise ValueError("new_position must contain exactly three values.")
+    # Keep the original CSV reference position fixed; live position is not used.
     velocity = (
         tuple(float(value) for value in object_velocity)
         if object_velocity is not None
@@ -148,7 +149,7 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed,
         )
         rotated_relative = q_rotate_vector(q_delta, relative_position)
         p_new = tuple(
-            new_center[index] + rotated_relative[index] + object_displacement[index]
+            center[index] + rotated_relative[index] + object_displacement[index]
             for index in range(3)
         )
 
@@ -227,7 +228,7 @@ def parse_args():
         type=float,
         default=None,
         metavar=("XN", "YN", "ZN"),
-        help="New object reference position in WORLD coordinates (meters)",
+        help="Deprecated compatibility option; accepted but intentionally ignored",
     )
     parser.add_argument(
         "--object-velocity",

@@ -593,7 +593,6 @@ class PaintingWorkPage(QFrame):
                 "--qm", *[f"{value:.12g}" for value in base_quaternion],
                 "--qn", *[f"{value:.12g}" for value in target_quaternion],
                 "--center", *[f"{base[key]:.12g}" for key in ("x", "y", "z")],
-                "--new-position", *[f"{value:.12g}" for value in target_position],
                 "--object-speed", "0.0",
                 "--object-velocity", *[f"{value:.12g}" for value in object_velocity],
                 "--endpoint-speed", "0.07",
@@ -623,6 +622,8 @@ class PaintingWorkPage(QFrame):
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
                 f"pose_age={pose_age:.3f}s, "
+                f"position_received_not_applied=({target_position[0]:.5f}, "
+                f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
                 f"velocity=({object_velocity[0]:.5f}, {object_velocity[1]:.5f}, "
                 f"{object_velocity[2]:.5f}) m/s."
             )
