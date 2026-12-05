@@ -419,8 +419,8 @@ class PaintingWorkPage(QFrame):
         camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
-        camera_controls_hint = QLabel(
-            "Drag in the camera view to select the target.  R: reselect  |  "
+        camera_controls_hint = self._bind_translation(
+            QLabel(), "Drag in the camera view to select the target.  R: reselect  |  "
             "P: pause/resume tracking  |  Q: stop MegaPose"
         )
         camera_controls_hint.setObjectName("Dim")
@@ -514,37 +514,37 @@ class PaintingWorkPage(QFrame):
         """Generate a product-specific trajectory from one fresh MegaPose snapshot."""
         if not self._product_wait_armed:
             QMessageBox.warning(
-                self, "PRODUCT WAIT MODE REQUIRED",
-                "Press ARM / WAIT FOR PRODUCT before confirming product arrival.",
+                self, translate("PRODUCT WAIT MODE REQUIRED"),
+                translate("Press ARM / WAIT FOR PRODUCT before confirming product arrival."),
             )
             return
         if self._live_trajectory_process is not None:
             return
         if not self._process_active("environment_process") or not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT NOT READY",
-                "Product arrival is blocked until the robot environment is active "
-                "and zero calibration is verified.",
+                self, translate("ROBOT ENVIRONMENT NOT READY"),
+                translate("Product arrival is blocked until the robot environment is active ")
+                translate("and zero calibration is verified."),
             )
             return
         if self._process_active("painting_process") or self._process_active("home_process"):
             QMessageBox.warning(
-                self, "ROBOT MOTION IN PROGRESS",
-                "Wait until the current robot motion has finished.",
+                self, translate("ROBOT MOTION IN PROGRESS"),
+                translate("Wait until the current robot motion has finished."),
             )
             return
         if not self.megapose_camera_widget.is_running:
             QMessageBox.warning(
-                self, "MEGAPOSE CAMERA UNAVAILABLE",
-                "Start the MegaPose camera and wait for a valid tracked pose.",
+                self, translate("MEGAPOSE CAMERA UNAVAILABLE"),
+                translate("Start the MegaPose camera and wait for a valid tracked pose."),
             )
             return
 
         source_csv = self._source_csv_path or self.csv_path
         if source_csv is None or not source_csv.is_file():
             QMessageBox.warning(
-                self, "ORIGINAL CSV REQUIRED",
-                "Load a valid original painting CSV before product arrival.",
+                self, translate("ORIGINAL CSV REQUIRED"),
+                translate("Load a valid original painting CSV before product arrival."),
             )
             return
 
@@ -653,8 +653,8 @@ class PaintingWorkPage(QFrame):
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             self._log(f"PRODUCT ARRIVAL REJECTED: {exc}")
             QMessageBox.warning(
-                self, "PRODUCT POSE NOT READY",
-                f"Could not create a safe product trajectory: {exc}",
+                self, translate("PRODUCT POSE NOT READY"),
+                translate(f"Could not create a safe product trajectory: {exc}"),
             )
             self._refresh_controls()
 
@@ -684,9 +684,9 @@ class PaintingWorkPage(QFrame):
         ):
             self._log("LIVE PRODUCT TRAJECTORY GENERATION FAILED; ROBOT MOTION BLOCKED.")
             QMessageBox.critical(
-                self, "TRAJECTORY GENERATION FAILED",
-                "The product-specific CSV could not be generated. "
-                "The robot was not started. Check the Control Scripts terminal.",
+                self, translate("TRAJECTORY GENERATION FAILED"),
+                translate("The product-specific CSV could not be generated. ")
+                translate("The robot was not started. Check the Control Scripts terminal."),
             )
             self._refresh_controls()
             return
@@ -696,9 +696,9 @@ class PaintingWorkPage(QFrame):
         except (OSError, ValueError, UnicodeError) as exc:
             self._log(f"GENERATED CSV VALIDATION FAILED: {exc}")
             QMessageBox.critical(
-                self, "GENERATED TRAJECTORY INVALID",
-                f"The generated CSV failed validation: {exc}. "
-                "The robot was not started.",
+                self, translate("GENERATED TRAJECTORY INVALID"),
+                translate(f"The generated CSV failed validation: {exc}. ")
+                translate("The robot was not started."),
             )
             self._refresh_controls()
             return
@@ -1073,7 +1073,7 @@ class PaintingWorkPage(QFrame):
         start = self._painting_elapsed_start
         end = self._painting_elapsed_end
         if start is None:
-            self.painting_elapsed_label.setText("--:--:--")
+            self.painting_elapsed_label.setText(translate("--:--:--"))
         else:
             elapsed = max(0.0, (end if end is not None else time.monotonic()) - start)
             self.painting_elapsed_label.setText(
@@ -1097,10 +1097,10 @@ class PaintingWorkPage(QFrame):
         if snapshot["painting_average_ready"]:
             average = snapshot["painting_average_speed_mm_s"]
             if average is None:
-                self.tcp_speed_label.setText("--.- mm/s")
+                self.tcp_speed_label.setText(translate("--.- mm/s"))
                 self.tcp_speed_status.setText(translate("AVERAGE SPEED  /  NO VALID SAMPLES"))
             else:
-                self.tcp_speed_label.setText(f"{average:.1f} mm/s")
+                self.tcp_speed_label.setText(translate(f"{average:.1f} mm/s"))
                 self.tcp_speed_status.setText(translate("PAINTING COMPLETE  /  AVERAGE SPEED"))
             now = time.monotonic()
             if now - self._tcp_speed_last_blink >= 0.5:
@@ -1113,14 +1113,14 @@ class PaintingWorkPage(QFrame):
             )
         elif speed_update is not None and time.monotonic() - speed_update < 1.0:
             speed_value = snapshot["tcp_speed_mm_s"]
-            self.tcp_speed_label.setText(f"{speed_value:.1f} mm/s")
+            self.tcp_speed_label.setText(translate(f"{speed_value:.1f} mm/s"))
             self.tcp_speed_status.setText(translate("LIVE  /  READ-ONLY TELEMETRY"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
                 "font-family:monospace; padding:8px 2px;"
             )
         else:
-            self.tcp_speed_label.setText("--.- mm/s")
+            self.tcp_speed_label.setText(translate("--.- mm/s"))
             self.tcp_speed_status.setText(translate("TCP SPEED: WAITING / STALE"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
@@ -1140,7 +1140,7 @@ class PaintingWorkPage(QFrame):
             effort_limit = snapshot["effort_limits"].get(name, 10.0)
             bar = self.joint_torque_bars[name]
             if effort is None:
-                torque_label.setText("-- Nm")
+                torque_label.setText(translate("-- Nm"))
                 bar.setValue(0)
                 bar.setToolTip("Waiting for motor torque feedback")
                 continue
@@ -1149,7 +1149,7 @@ class PaintingWorkPage(QFrame):
                 100.0,
                 abs(effort) / max(float(effort_limit), 1e-6) * 100.0
             )
-            torque_label.setText(f"{effort:+.2f} Nm")
+            torque_label.setText(translate(f"{effort:+.2f} Nm"))
             bar.setValue(round(load))
             bar.setToolTip(
                 f"Motor load: {load:.1f}% of URDF effort limit "
@@ -1347,8 +1347,8 @@ class PaintingWorkPage(QFrame):
         except (OSError, ValueError, UnicodeError) as exc:
             QMessageBox.critical(
                 self,
-                "CSV FILE INVALID",
-                f"{translate('Could not load CSV:')} {exc}",
+                translate("CSV FILE INVALID"),
+                translate(f"{translate('Could not load CSV:')} {exc}"),
             )
             return
 
@@ -1385,8 +1385,8 @@ class PaintingWorkPage(QFrame):
         run_script = self.PUMP_SIM_DIR / "run.sh"
         if not run_script.is_file():
             QMessageBox.critical(
-                self, "VISUALIZATION SCRIPT NOT FOUND",
-                f"Cannot find visualization script: {run_script}",
+                self, translate("VISUALIZATION SCRIPT NOT FOUND"),
+                translate(f"Cannot find visualization script: {run_script}"),
             )
             return
 
@@ -1469,9 +1469,9 @@ class PaintingWorkPage(QFrame):
                 "Open Device Connection to inspect CAN and retry."
             )
             QMessageBox.critical(
-                self, "STARTUP CALIBRATION FAILED",
-                "Automatic CAN / motor zero calibration did not complete. "
-                "Painting Work remains locked until startup calibration succeeds.\\n\\n"
+                self, translate("STARTUP CALIBRATION FAILED"),
+                translate("Automatic CAN / motor zero calibration did not complete. ")
+                translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
@@ -1542,8 +1542,8 @@ class PaintingWorkPage(QFrame):
                 or terminal_process_group_exists(self._process_groups.get("home_process"))
             ):
                 QMessageBox.warning(
-                    self, "ROBOT MOTION IN PROGRESS",
-                    "Stop painting and wait for home motion to finish before stopping the environment.",
+                    self, translate("ROBOT MOTION IN PROGRESS"),
+                    translate("Stop painting and wait for home motion to finish before stopping the environment."),
                 )
                 return
             self._stop_environment()
@@ -1555,8 +1555,8 @@ class PaintingWorkPage(QFrame):
     def _start_environment(self, mode):
         if self.DEVELOPMENT_MODE and mode != "simulation":
             QMessageBox.warning(
-                self, "DEVELOPMENT MODE",
-                "The development entry point is simulation-only. Use the standard entry point for real robot operation.",
+                self, translate("DEVELOPMENT MODE"),
+                translate("The development entry point is simulation-only. Use the standard entry point for real robot operation."),
             )
             return
         if not self._startup_calibration_resolved or not self._startup_calibration_success:
@@ -1567,15 +1567,15 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before changing the robot environment.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before changing the robot environment."),
             )
             return
 
         if not self.MOVEIT_DIR.is_dir():
             QMessageBox.critical(
-                self, "Launch Directory Not Found",
-                f"{translate('Cannot find directory:')} {self.MOVEIT_DIR}",
+                self, translate("Launch Directory Not Found"),
+                translate(f"{translate('Cannot find directory:')} {self.MOVEIT_DIR}"),
             )
             return
 
@@ -1587,24 +1587,24 @@ class PaintingWorkPage(QFrame):
         script_path = self.MOVEIT_DIR / script_name
         if not script_path.is_file():
             QMessageBox.critical(
-                self, "Launch Script Not Found",
-                f"{translate('Cannot find launch script:')} {script_path}",
+                self, translate("Launch Script Not Found"),
+                translate(f"{translate('Cannot find launch script:')} {script_path}"),
             )
             return
 
         calibration_script = self.CONTROLSTATION_DIR / "motor_calibration.py"
         if not self.DEVELOPMENT_MODE and not calibration_script.is_file():
             QMessageBox.critical(
-                self, "MOTOR CALIBRATION PROGRAM NOT FOUND",
-                f"Cannot find the automatic ZERO POSITION program: {calibration_script}",
+                self, translate("MOTOR CALIBRATION PROGRAM NOT FOUND"),
+                translate(f"Cannot find the automatic ZERO POSITION program: {calibration_script}"),
             )
             return
 
         if mode == "real":
             answer = QMessageBox.warning(
                 self,
-                "REAL ROBOT START",
-                "Start the real robot MoveIt environment? Confirm the robot workspace is clear.",
+                translate("REAL ROBOT START"),
+                translate("Start the real robot MoveIt environment? Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1858,7 +1858,7 @@ class PaintingWorkPage(QFrame):
             except Exception as exc:
                 self.rviz_status_label.setText(translate("RVIZ  /  STOP FAILED"))
                 self._log(f"RViz stop failed: {exc}")
-                QMessageBox.critical(self, "RVIZ STOP FAILED", str(exc))
+                QMessageBox.critical(self, translate("RVIZ STOP FAILED"), str(exc))
             self._refresh_controls()
             return
 
@@ -1871,8 +1871,8 @@ class PaintingWorkPage(QFrame):
         )
         if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment before starting RViz.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before starting RViz."),
             )
             return
 
@@ -1884,7 +1884,7 @@ class PaintingWorkPage(QFrame):
             self._rviz_launch_failed = True
             self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
             self._log(f"RViz start failed: {exc}")
-            QMessageBox.critical(self, "RVIZ START FAILED", str(exc))
+            QMessageBox.critical(self, translate("RVIZ START FAILED"), str(exc))
             self._refresh_controls()
 
     def _stop_environment_rviz_process(self):
@@ -2046,7 +2046,7 @@ class PaintingWorkPage(QFrame):
             if self._environment_mode == "simulation"
             else self.real_robot_button
         )
-        button.setText(f"{symbol} STOPPING...")
+        button.setText(translate(f"{symbol} STOPPING..."))
         button.setEnabled(False)
 
     def _stop_environment(self):
@@ -2054,8 +2054,8 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before stopping the robot environment.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before stopping the robot environment."),
             )
             return
         if self.rviz_renderpanel_widget is not None:
@@ -2071,21 +2071,21 @@ class PaintingWorkPage(QFrame):
                 return
             if self.csv_path is None or not self.csv_path.is_file():
                 QMessageBox.warning(
-                    self, "CSV PATH REQUIRED",
-                    "Load the original painting CSV before arming the product cycle.",
+                    self, translate("CSV PATH REQUIRED"),
+                    translate("Load the original painting CSV before arming the product cycle."),
                 )
                 return
             if not self._process_active("environment_process"):
                 QMessageBox.warning(
-                    self, "ROBOT ENVIRONMENT REQUIRED",
-                    "Start the simulation or real robot environment first.",
+                    self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                    translate("Start the simulation or real robot environment first."),
                 )
                 return
             if not self._zero_calibration_completed:
                 QMessageBox.warning(
-                    self, "ZERO CALIBRATION REQUIRED",
-                    "Wait until automatic ZERO POSITION has completed and all "
-                    "seven left-arm joint positions have been verified.",
+                    self, translate("ZERO CALIBRATION REQUIRED"),
+                    translate("Wait until automatic ZERO POSITION has completed and all ")
+                    translate("seven left-arm joint positions have been verified."),
                 )
                 return
             self._product_wait_armed = True
@@ -2104,27 +2104,27 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("home_process")
         ):
             QMessageBox.warning(
-                self, "HOME MOTION IN PROGRESS",
-                "Wait for the home motion to finish before starting painting.",
+                self, translate("HOME MOTION IN PROGRESS"),
+                translate("Wait for the home motion to finish before starting painting."),
             )
             return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
-                self, "CSV PATH REQUIRED",
-                "Load a CSV trajectory before starting painting.",
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a CSV trajectory before starting painting."),
             )
             return
         if not self._process_active("environment_process"):
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment first.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment first."),
             )
             return
         if not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ZERO CALIBRATION REQUIRED",
-                "Wait until automatic ZERO POSITION has completed and all "
-                "seven left-arm joint positions have been verified.",
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all ")
+                translate("seven left-arm joint positions have been verified."),
             )
             return
         arm_mode = self.arm_selector.currentData()
@@ -2132,23 +2132,23 @@ class PaintingWorkPage(QFrame):
         script_path = self.PAINT_DIR / script_name if script_name else None
         if script_path is None or not script_path.is_file():
             QMessageBox.critical(
-                self, "PAINT PROGRAM NOT FOUND",
-                f"{translate('Selected arm program is not available yet:')} "
-                f"{script_path or arm_mode}",
+                self, translate("PAINT PROGRAM NOT FOUND"),
+                translate(f"{translate('Selected arm program is not available yet:')} ")
+                translate(f"{script_path or arm_mode}"),
             )
             return
 
         if not self.MONITOR_DIR.is_dir():
             QMessageBox.critical(
-                self, "MONITOR DIRECTORY NOT FOUND",
-                f"{translate('Cannot find directory:')} {self.MONITOR_DIR}",
+                self, translate("MONITOR DIRECTORY NOT FOUND"),
+                translate(f"{translate('Cannot find directory:')} {self.MONITOR_DIR}"),
             )
             return
         monitor_script = self.MONITOR_DIR / "arm_monitor_ui.py"
         if not monitor_script.is_file():
             QMessageBox.critical(
-                self, "MONITOR PROGRAM NOT FOUND",
-                f"{translate('Cannot find monitor program:')} {monitor_script}",
+                self, translate("MONITOR PROGRAM NOT FOUND"),
+                translate(f"{translate('Cannot find monitor program:')} {monitor_script}"),
             )
             return
 
@@ -2164,20 +2164,20 @@ class PaintingWorkPage(QFrame):
             velocity_scale = float(raw_velocity_scale)
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID VELOCITY SCALE",
-                f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. "
-                "Open PARAMETERS → PAINTING MOTION SCALE and save a value "
-                "greater than 0 and no more than 1.00. Painting was not started.",
+                self, translate("INVALID VELOCITY SCALE"),
+                translate(f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ")
+                translate("Open PARAMETERS → PAINTING MOTION SCALE and save a value ")
+                translate("greater than 0 and no more than 1.00. Painting was not started."),
             )
             return
         if not 0.0 < velocity_scale <= 1.0:
             QMessageBox.warning(
-                self, "INVALID VELOCITY SCALE",
-                f"The saved velocity scale is {velocity_scale:.3f}. "
-                "MoveIt2 requires a value greater than 0 and no more than 1.00. "
-                "The saved value was not changed. Open PARAMETERS → "
-                "PAINTING MOTION SCALE, choose a valid value, and save it. "
-                "Painting was not started.",
+                self, translate("INVALID VELOCITY SCALE"),
+                translate(f"The saved velocity scale is {velocity_scale:.3f}. ")
+                translate("MoveIt2 requires a value greater than 0 and no more than 1.00. ")
+                translate("The saved value was not changed. Open PARAMETERS → ")
+                translate("PAINTING MOTION SCALE, choose a valid value, and save it. ")
+                translate("Painting was not started."),
             )
             return
 
@@ -2187,9 +2187,9 @@ class PaintingWorkPage(QFrame):
             ))
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID ACCELERATION SCALE",
-                "The saved acceleration scale is not numeric. "
-                "Correct it in PARAMETERS before starting painting.",
+                self, translate("INVALID ACCELERATION SCALE"),
+                translate("The saved acceleration scale is not numeric. ")
+                translate("Correct it in PARAMETERS before starting painting."),
             )
             return
 
@@ -2202,21 +2202,21 @@ class PaintingWorkPage(QFrame):
             ))
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID TCP VERIFICATION SETTINGS",
-                "TCP verification settings are invalid. Open PARAMETERS → "
-                "TCP POSE VERIFICATION and correct the values. Painting was not started.",
+                self, translate("INVALID TCP VERIFICATION SETTINGS"),
+                translate("TCP verification settings are invalid. Open PARAMETERS → ")
+                translate("TCP POSE VERIFICATION and correct the values. Painting was not started."),
             )
             return
         if not 0.1 <= verify_position_tolerance_mm <= 50.0:
             QMessageBox.warning(
-                self, "INVALID TCP POSITION TOLERANCE",
-                "TCP position tolerance must be between 0.1 and 50.0 mm.",
+                self, translate("INVALID TCP POSITION TOLERANCE"),
+                translate("TCP position tolerance must be between 0.1 and 50.0 mm."),
             )
             return
         if not 0.1 <= verify_orientation_tolerance_degrees <= 180.0:
             QMessageBox.warning(
-                self, "INVALID TCP ORIENTATION TOLERANCE",
-                "TCP orientation tolerance must be between 0.1 and 180.0 degrees.",
+                self, translate("INVALID TCP ORIENTATION TOLERANCE"),
+                translate("TCP orientation tolerance must be between 0.1 and 180.0 degrees."),
             )
             return
 
@@ -2304,23 +2304,23 @@ class PaintingWorkPage(QFrame):
         )
         if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment before returning home.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before returning home."),
             )
             return
         if not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ZERO CALIBRATION REQUIRED",
-                "Wait until automatic ZERO POSITION has completed and all "
-                "seven left-arm joint positions have been verified.",
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all ")
+                translate("seven left-arm joint positions have been verified."),
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before moving the arm to its home position.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before moving the arm to its home position."),
             )
             return
         if self._process_active("home_process") or "home_process" in self._stopping:
@@ -2331,9 +2331,9 @@ class PaintingWorkPage(QFrame):
         if self._environment_mode == "real":
             answer = QMessageBox.warning(
                 self,
-                "REAL ROBOT HOME MOTION",
-                f"Move {' and '.join(arms)} arm(s) to the home position? "
-                "Confirm the robot workspace is clear.",
+                translate("REAL ROBOT HOME MOTION"),
+                translate(f"Move {' and '.join(arms)} arm(s) to the home position? ")
+                translate("Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -2577,10 +2577,10 @@ class PaintingWorkPage(QFrame):
                     f"exit_status={exit_status}); painting remains disabled."
                 )
                 QMessageBox.critical(
-                    self, "ZERO POSITION CALIBRATION FAILED",
-                    "Automatic calibration did not complete and verify all seven "
-                    "left-arm joints. Painting is disabled. Check the process terminal "
-                    "and robot environment before retrying.",
+                    self, translate("ZERO POSITION CALIBRATION FAILED"),
+                    translate("Automatic calibration did not complete and verify all seven ")
+                    translate("left-arm joints. Painting is disabled. Check the process terminal ")
+                    translate("and robot environment before retrying."),
                 )
         if self._closing:
             return
