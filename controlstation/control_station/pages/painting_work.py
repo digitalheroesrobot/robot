@@ -63,6 +63,8 @@ class PaintingWorkPage(QFrame):
         super().__init__()
         self.setObjectName("Panel")
 
+        self._translation_bindings = []
+        self._combo_translation_bindings = []
         self.csv_path = None
         self._source_csv_path = None
         self._product_wait_armed = False
@@ -147,7 +149,7 @@ class PaintingWorkPage(QFrame):
             self._startup_overlay.hide()
             self.real_robot_button.setEnabled(False)
             self.environment_status.setText(
-                "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY"
+                translate("DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY")
             )
 
         self._joint_telemetry_timer = QTimer(self)
@@ -172,6 +174,22 @@ class PaintingWorkPage(QFrame):
             application.aboutToQuit.connect(self.megapose_camera_widget.stop)
         # MegaPose starts from the camera widget's showEvent, after the CAMERA VIEW tab is visible.
 
+    def _bind_translation(self, widget, source):
+        self._translation_bindings.append((widget, source))
+        widget.setText(translate(source))
+        return widget
+
+    def _bind_panel_translation(self, panel, source):
+        self._translation_bindings.append((panel.heading, source))
+        panel.heading.setText(translate(source))
+        return panel
+
+    def _bind_combo_translation(self, combo, entries):
+        self._combo_translation_bindings.append((combo, tuple(entries)))
+        for index, (source, _data) in enumerate(entries):
+            combo.setItemText(index, translate(source))
+        return combo
+
     @staticmethod
     def _sidebar_scroll_area(panel):
         """Keep sidebar controls reachable on short or low-resolution screens."""
@@ -188,28 +206,29 @@ class PaintingWorkPage(QFrame):
         return scroll
 
     def _build_left_sidebar(self, root):
-        panel = HUDPanel("WORKFLOW CONTROL")
+        panel = self._bind_panel_translation(HUDPanel("WORKFLOW CONTROL"), "WORKFLOW CONTROL")
 
-        panel.add_widget(QLabel("ARM MODE"))
+        panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
         self.arm_selector = QComboBox()
         self.arm_selector.addItem("LEFT ARM", "left")
         self.arm_selector.addItem("RIGHT ARM", "right")
         self.arm_selector.addItem("BOTH ARMS", "both")
+        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"), ("RIGHT ARM", "right"), ("BOTH ARMS", "both")))
         panel.add_widget(self.arm_selector)
 
-        self.csv_button = QPushButton("LOAD CSV PATH")
+        self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
 
-        self.csv_status = QLabel("NO CSV LOADED")
+        self.csv_status = self._bind_translation(QLabel(), "NO CSV LOADED")
         self.csv_status.setObjectName("Dim")
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
         from PySide6.QtWidgets import QLCDNumber
 
-        product_count_panel = HUDPanel("PRODUCTS PAINTED")
+        product_count_panel = self._bind_panel_translation(HUDPanel("PRODUCTS PAINTED"), "PRODUCTS PAINTED")
         self.product_count_display = QLCDNumber()
         self.product_count_display.setDigitCount(7)
         self.product_count_display.setSegmentStyle(
@@ -225,13 +244,13 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         product_count_panel.add_widget(self.product_count_display)
-        count_caption = QLabel("COMPLETED PRODUCTS THIS SESSION")
+        count_caption = self._bind_translation(QLabel(), "COMPLETED PRODUCTS THIS SESSION")
         count_caption.setObjectName("Dim")
         count_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         product_count_panel.add_widget(count_caption)
         panel.add_widget(product_count_panel)
 
-        failed_count_panel = HUDPanel("FAILED / STOPPED")
+        failed_count_panel = self._bind_panel_translation(HUDPanel("FAILED / STOPPED"), "FAILED / STOPPED")
         self.failed_count_display = QLCDNumber()
         self.failed_count_display.setDigitCount(7)
         self.failed_count_display.setSegmentStyle(
@@ -247,14 +266,14 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         failed_count_panel.add_widget(self.failed_count_display)
-        failed_caption = QLabel("INCOMPLETE PAINTING CYCLES THIS SESSION")
+        failed_caption = self._bind_translation(QLabel(), "INCOMPLETE PAINTING CYCLES THIS SESSION")
         failed_caption.setObjectName("Dim")
         failed_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         failed_count_panel.add_widget(failed_caption)
         panel.add_widget(failed_count_panel)
 
-        speed_panel = HUDPanel("LEFT TCP SPEED")
-        speed_panel.add_widget(QLabel("LIVE LINEAR SPEED"))
+        speed_panel = self._bind_panel_translation(HUDPanel("LEFT TCP SPEED"), "LEFT TCP SPEED")
+        speed_panel.add_widget(self._bind_translation(QLabel(), "LIVE LINEAR SPEED"))
         self.tcp_speed_label = QLabel("--.- mm/s")
         self.tcp_speed_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tcp_speed_label.setStyleSheet(
@@ -262,7 +281,7 @@ class PaintingWorkPage(QFrame):
             "font-family:monospace; padding:8px 2px;"
         )
         speed_panel.add_widget(self.tcp_speed_label)
-        self.tcp_speed_status = QLabel("WAITING FOR TCP TELEMETRY")
+        self.tcp_speed_status = self._bind_translation(QLabel(), "WAITING FOR TCP TELEMETRY")
         self.tcp_speed_status.setObjectName("Dim")
         self._tcp_speed_blink_visible = True
         self._tcp_speed_last_blink = 0.0
@@ -275,24 +294,24 @@ class PaintingWorkPage(QFrame):
         mode_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(mode_separator)
 
-        panel.add_widget(QLabel("ROBOT MODE"))
-        self.simulation_button = QPushButton("SIMULATION")
+        panel.add_widget(self._bind_translation(QLabel(), "ROBOT MODE"))
+        self.simulation_button = self._bind_translation(QPushButton(), "SIMULATION")
         self.simulation_button.setMinimumHeight(48)
         self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
         panel.add_widget(self.simulation_button)
 
-        self.real_robot_button = QPushButton("REAL ROBOT")
+        self.real_robot_button = self._bind_translation(QPushButton(), "REAL ROBOT")
         self.real_robot_button.setMinimumHeight(48)
         self.real_robot_button.clicked.connect(lambda: self._toggle_environment("real"))
         panel.add_widget(self.real_robot_button)
 
-        self.environment_status = QLabel("STATUS: WAITING FOR STARTUP CALIBRATION")
+        self.environment_status = self._bind_translation(QLabel(), "STATUS: WAITING FOR STARTUP CALIBRATION")
         self.environment_status.setObjectName("Dim")
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
 
         panel.layout.addStretch(1)
-        self.environment_status = QLabel("STATUS: STANDBY")
+        self.environment_status = self._bind_translation(QLabel(), "STATUS: STANDBY")
         self.environment_status.setObjectName("Dim")
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
@@ -321,10 +340,10 @@ class PaintingWorkPage(QFrame):
         view3d_layout.setContentsMargins(8, 8, 8, 8)
         rviz_toolbar = QHBoxLayout()
         rviz_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.rviz_status_label = QLabel("RVIZ  /  ENVIRONMENT CONTROLLED")
+        self.rviz_status_label = self._bind_translation(QLabel(), "RVIZ  /  ENVIRONMENT CONTROLLED")
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
-        self.terminal_toggle_button = QPushButton("EXPAND TERMINALS")
+        self.terminal_toggle_button = self._bind_translation(QPushButton(), "EXPAND TERMINALS")
         self.terminal_toggle_button.setMinimumHeight(30)
         self.terminal_toggle_button.setStyleSheet(
             "QPushButton { color:#00E5FF; background:#0B1820; "
@@ -333,7 +352,7 @@ class PaintingWorkPage(QFrame):
         self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
         rviz_toolbar.addWidget(self.terminal_toggle_button)
 
-        self.sidebar_toggle_button = QPushButton("COLLAPSE JOINT MONITOR")
+        self.sidebar_toggle_button = self._bind_translation(QPushButton(), "COLLAPSE JOINT MONITOR")
         self.sidebar_toggle_button.setMinimumHeight(30)
         self.sidebar_toggle_button.setStyleSheet(
             "QPushButton { color:#00E5FF; background:#0B1820; "
@@ -343,7 +362,7 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(self.sidebar_toggle_button)
         rviz_toolbar.addStretch(1)
 
-        self.restart_rviz_button = QPushButton("STOP RVIZ")
+        self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
         self.restart_rviz_button.setMinimumHeight(36)
         self.restart_rviz_button.setStyleSheet(
             f"color:{COLORS['cyan']}; background:#0B1820; "
@@ -376,34 +395,32 @@ class PaintingWorkPage(QFrame):
         )
         rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 1)
         view3d_layout.addWidget(rviz_frame, 1)
-        self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
+        self.view_tabs.addTab(view3d_page, translate("3D PATH VIEW"))
 
         camera_page = QFrame()
         camera_layout = QVBoxLayout(camera_page)
         camera_layout.setContentsMargins(8, 8, 8, 8)
         camera_toolbar = QHBoxLayout()
         camera_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.megapose_camera_status = QLabel(
-            "MEGAPOSE CAMERA  /  INITIALIZING IN THE ISOLATED CONDA ENVIRONMENT"
-        )
+        self.megapose_camera_status = self._bind_translation(QLabel(), "MEGAPOSE CAMERA  /  INITIALIZING IN THE ISOLATED CONDA ENVIRONMENT")
         self.megapose_camera_status.setObjectName("Dim")
         camera_toolbar.addWidget(self.megapose_camera_status, 1)
-        self.megapose_camera_restart_button = QPushButton("RESTART CAMERA")
+        self.megapose_camera_restart_button = self._bind_translation(QPushButton(), "RESTART CAMERA")
         self.megapose_camera_restart_button.setMinimumHeight(30)
         self.megapose_camera_restart_button.setEnabled(False)
         self.megapose_camera_restart_button.clicked.connect(
             self._restart_megapose_camera
         )
         camera_toolbar.addWidget(self.megapose_camera_restart_button)
-        self.product_arrived_button = QPushButton("PRODUCT ARRIVED")
+        self.product_arrived_button = self._bind_translation(QPushButton(), "PRODUCT ARRIVED")
         self.product_arrived_button.setMinimumHeight(30)
         self.product_arrived_button.setEnabled(False)
         self.product_arrived_button.clicked.connect(self.product_arrived)
         camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
-        camera_controls_hint = QLabel(
-            "Drag in the camera view to select the target.  R: reselect  |  "
+        camera_controls_hint = self._bind_translation(
+            QLabel(), "Drag in the camera view to select the target.  R: reselect  |  "
             "P: pause/resume tracking  |  Q: stop MegaPose"
         )
         camera_controls_hint.setObjectName("Dim")
@@ -424,22 +441,22 @@ class PaintingWorkPage(QFrame):
             self._on_megapose_camera_stopped
         )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
-        self.view_tabs.addTab(camera_page, "CAMERA VIEW")
+        self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
         center.addWidget(self.view_tabs, 1)
 
-        terminal_panel = HUDPanel("PROCESS TERMINALS")
+        terminal_panel = self._bind_panel_translation(HUDPanel("PROCESS TERMINALS"), "PROCESS TERMINALS")
         self.terminal_panel = terminal_panel
         self.terminal_panel.setMinimumHeight(260)
         self.terminal_panel.setMaximumHeight(380)
         terminal_actions = QHBoxLayout()
         terminal_actions.setSpacing(6)
 
-        self.copy_terminal_button = QPushButton("COPY OUTPUT")
+        self.copy_terminal_button = self._bind_translation(QPushButton(), "COPY OUTPUT")
         self.copy_terminal_button.setMinimumHeight(32)
         self.copy_terminal_button.clicked.connect(self.copy_terminal_output)
         terminal_actions.addWidget(self.copy_terminal_button)
 
-        self.clear_terminal_button = QPushButton("CLEAR")
+        self.clear_terminal_button = self._bind_translation(QPushButton(), "CLEAR")
         self.clear_terminal_button.setMinimumHeight(32)
         self.clear_terminal_button.clicked.connect(self.clear_terminal_output)
         terminal_actions.addWidget(self.clear_terminal_button)
@@ -461,10 +478,10 @@ class PaintingWorkPage(QFrame):
             terminal.setMinimumHeight(90)
             terminal.setMaximumHeight(130)
         self.terminal_tabs.addTab(
-            self.environment_terminal, "SIMULATION / REAL ROBOT"
+            self.environment_terminal, translate("SIMULATION / REAL ROBOT")
         )
         self.terminal_tabs.addTab(
-            self.control_terminal, "CONTROL SCRIPTS"
+            self.control_terminal, translate("CONTROL SCRIPTS")
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
@@ -474,60 +491,60 @@ class PaintingWorkPage(QFrame):
         root.addLayout(center, 1)
 
     def _on_megapose_camera_embedded(self):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  UNAVAILABLE")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self._log(f"MegaPose camera startup failed: {message}")
 
     def _on_megapose_camera_stopped(self):
         if self._megapose_camera_restart_pending:
             self._megapose_camera_restart_pending = False
-            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+            self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
             self.megapose_camera_restart_button.setEnabled(False)
             QTimer.singleShot(300, self.megapose_camera_widget.start)
             return
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STOPPED"))
         self.megapose_camera_restart_button.setEnabled(True)
 
     def product_arrived(self):
         """Generate a product-specific trajectory from one fresh MegaPose snapshot."""
         if not self._product_wait_armed:
             QMessageBox.warning(
-                self, "PRODUCT WAIT MODE REQUIRED",
-                "Press ARM / WAIT FOR PRODUCT before confirming product arrival.",
+                self, translate("PRODUCT WAIT MODE REQUIRED"),
+                translate("Press ARM / WAIT FOR PRODUCT before confirming product arrival."),
             )
             return
         if self._live_trajectory_process is not None:
             return
         if not self._process_active("environment_process") or not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT NOT READY",
-                "Product arrival is blocked until the robot environment is active "
-                "and zero calibration is verified.",
+                self, translate("ROBOT ENVIRONMENT NOT READY"),
+                translate("Product arrival is blocked until the robot environment is active ")
+                + translate("and zero calibration is verified."),
             )
             return
         if self._process_active("painting_process") or self._process_active("home_process"):
             QMessageBox.warning(
-                self, "ROBOT MOTION IN PROGRESS",
-                "Wait until the current robot motion has finished.",
+                self, translate("ROBOT MOTION IN PROGRESS"),
+                translate("Wait until the current robot motion has finished."),
             )
             return
         if not self.megapose_camera_widget.is_running:
             QMessageBox.warning(
-                self, "MEGAPOSE CAMERA UNAVAILABLE",
-                "Start the MegaPose camera and wait for a valid tracked pose.",
+                self, translate("MEGAPOSE CAMERA UNAVAILABLE"),
+                translate("Start the MegaPose camera and wait for a valid tracked pose."),
             )
             return
 
         source_csv = self._source_csv_path or self.csv_path
         if source_csv is None or not source_csv.is_file():
             QMessageBox.warning(
-                self, "ORIGINAL CSV REQUIRED",
-                "Load a valid original painting CSV before product arrival.",
+                self, translate("ORIGINAL CSV REQUIRED"),
+                translate("Load a valid original painting CSV before product arrival."),
             )
             return
 
@@ -622,7 +639,7 @@ class PaintingWorkPage(QFrame):
             process.finished.connect(self._on_live_trajectory_finished)
             self.product_arrived_button.setEnabled(False)
             self.megapose_camera_status.setText(
-                f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH"
+                translate(f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH")
             )
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
@@ -636,8 +653,8 @@ class PaintingWorkPage(QFrame):
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             self._log(f"PRODUCT ARRIVAL REJECTED: {exc}")
             QMessageBox.warning(
-                self, "PRODUCT POSE NOT READY",
-                f"Could not create a safe product trajectory: {exc}",
+                self, translate("PRODUCT POSE NOT READY"),
+                translate(f"Could not create a safe product trajectory: {exc}"),
             )
             self._refresh_controls()
 
@@ -667,9 +684,9 @@ class PaintingWorkPage(QFrame):
         ):
             self._log("LIVE PRODUCT TRAJECTORY GENERATION FAILED; ROBOT MOTION BLOCKED.")
             QMessageBox.critical(
-                self, "TRAJECTORY GENERATION FAILED",
-                "The product-specific CSV could not be generated. "
-                "The robot was not started. Check the Control Scripts terminal.",
+                self, translate("TRAJECTORY GENERATION FAILED"),
+                translate("The product-specific CSV could not be generated. ")
+                + translate("The robot was not started. Check the Control Scripts terminal."),
             )
             self._refresh_controls()
             return
@@ -679,9 +696,9 @@ class PaintingWorkPage(QFrame):
         except (OSError, ValueError, UnicodeError) as exc:
             self._log(f"GENERATED CSV VALIDATION FAILED: {exc}")
             QMessageBox.critical(
-                self, "GENERATED TRAJECTORY INVALID",
-                f"The generated CSV failed validation: {exc}. "
-                "The robot was not started.",
+                self, translate("GENERATED TRAJECTORY INVALID"),
+                translate(f"The generated CSV failed validation: {exc}. ")
+                + translate("The robot was not started."),
             )
             self._refresh_controls()
             return
@@ -702,15 +719,15 @@ class PaintingWorkPage(QFrame):
         if self.megapose_camera_widget.is_running:
             self._megapose_camera_restart_pending = True
             self.megapose_camera_restart_button.setEnabled(False)
-            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  RESTARTING...")
+            self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  RESTARTING..."))
             self.megapose_camera_widget.stop_async()
             return
         self.megapose_camera_restart_button.setEnabled(False)
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
         self.megapose_camera_widget.start()
 
     def _build_right_sidebar(self, root):
-        panel = HUDPanel("JOINT MONITOR")
+        panel = self._bind_panel_translation(HUDPanel("JOINT MONITOR"), "JOINT MONITOR")
 
         # Compact elapsed-time display: icon + full HH:MM:SS value.
         painting_time_frame = QFrame()
@@ -747,12 +764,12 @@ class PaintingWorkPage(QFrame):
         telemetry_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(telemetry_separator)
 
-        self.telemetry_status = QLabel("JOINT FEEDBACK: WAITING FOR ROS 2")
+        self.telemetry_status = self._bind_translation(QLabel(), "JOINT FEEDBACK: WAITING FOR ROS 2")
         self.telemetry_status.setObjectName("Dim")
         self.telemetry_status.setWordWrap(True)
         panel.add_widget(self.telemetry_status)
 
-        arm_panel = HUDPanel("LEFT ARM  /  TORQUE LOAD")
+        arm_panel = self._bind_panel_translation(HUDPanel("LEFT ARM  /  TORQUE LOAD"), "LEFT ARM  /  TORQUE LOAD")
         for joint_index in range(1, 8):
             joint_name = f"openarmx_left_joint{joint_index}"
             joint_frame = QFrame()
@@ -806,17 +823,17 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = QPushButton("ARM / WAIT FOR PRODUCT")
+        self.paint_button = self._bind_translation(QPushButton(), "ARM / WAIT FOR PRODUCT")
         self.paint_button.setMinimumHeight(52)
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
 
-        self.stop_paint_button = QPushButton("STOP PAINTING")
+        self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
         self.stop_paint_button.clicked.connect(self.stop_painting)
         panel.add_widget(self.stop_paint_button)
 
-        self.home_button = QPushButton("⌂ RETURN TO HOME")
+        self.home_button = self._bind_translation(QPushButton(), "⌂ RETURN TO HOME")
         self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
         panel.add_widget(self.home_button)
@@ -833,17 +850,17 @@ class PaintingWorkPage(QFrame):
             self.terminal_panel.setMinimumHeight(260)
             self.terminal_panel.setMaximumHeight(380)
             self.terminal_panel.show()
-            self.terminal_toggle_button.setText("COLLAPSE TERMINALS")
+            self.terminal_toggle_button.setText(translate("COLLAPSE TERMINALS"))
         else:
             self.terminal_panel.hide()
-            self.terminal_toggle_button.setText("EXPAND TERMINALS")
+            self.terminal_toggle_button.setText(translate("EXPAND TERMINALS"))
         self._resize_rviz_viewport()
 
     def _toggle_joint_monitor(self):
         expanded = not self.right_sidebar_scroll.isVisible()
         self.right_sidebar_scroll.setVisible(expanded)
         self.sidebar_toggle_button.setText(
-            "COLLAPSE JOINT MONITOR" if expanded else "EXPAND JOINT MONITOR"
+            translate("COLLAPSE JOINT MONITOR") if expanded else translate("EXPAND JOINT MONITOR")
         )
         self._resize_rviz_viewport()
 
@@ -1056,7 +1073,7 @@ class PaintingWorkPage(QFrame):
         start = self._painting_elapsed_start
         end = self._painting_elapsed_end
         if start is None:
-            self.painting_elapsed_label.setText("--:--:--")
+            self.painting_elapsed_label.setText(translate("--:--:--"))
         else:
             elapsed = max(0.0, (end if end is not None else time.monotonic()) - start)
             self.painting_elapsed_label.setText(
@@ -1080,11 +1097,11 @@ class PaintingWorkPage(QFrame):
         if snapshot["painting_average_ready"]:
             average = snapshot["painting_average_speed_mm_s"]
             if average is None:
-                self.tcp_speed_label.setText("--.- mm/s")
-                self.tcp_speed_status.setText("AVERAGE SPEED  /  NO VALID SAMPLES")
+                self.tcp_speed_label.setText(translate("--.- mm/s"))
+                self.tcp_speed_status.setText(translate("AVERAGE SPEED  /  NO VALID SAMPLES"))
             else:
-                self.tcp_speed_label.setText(f"{average:.1f} mm/s")
-                self.tcp_speed_status.setText("PAINTING COMPLETE  /  AVERAGE SPEED")
+                self.tcp_speed_label.setText(translate(f"{average:.1f} mm/s"))
+                self.tcp_speed_status.setText(translate("PAINTING COMPLETE  /  AVERAGE SPEED"))
             now = time.monotonic()
             if now - self._tcp_speed_last_blink >= 0.5:
                 self._tcp_speed_blink_visible = not self._tcp_speed_blink_visible
@@ -1096,15 +1113,15 @@ class PaintingWorkPage(QFrame):
             )
         elif speed_update is not None and time.monotonic() - speed_update < 1.0:
             speed_value = snapshot["tcp_speed_mm_s"]
-            self.tcp_speed_label.setText(f"{speed_value:.1f} mm/s")
-            self.tcp_speed_status.setText("LIVE  /  READ-ONLY TELEMETRY")
+            self.tcp_speed_label.setText(translate(f"{speed_value:.1f} mm/s"))
+            self.tcp_speed_status.setText(translate("LIVE  /  READ-ONLY TELEMETRY"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
                 "font-family:monospace; padding:8px 2px;"
             )
         else:
-            self.tcp_speed_label.setText("--.- mm/s")
-            self.tcp_speed_status.setText("TCP SPEED: WAITING / STALE")
+            self.tcp_speed_label.setText(translate("--.- mm/s"))
+            self.tcp_speed_status.setText(translate("TCP SPEED: WAITING / STALE"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
                 "font-family:monospace; padding:8px 2px;"
@@ -1112,31 +1129,31 @@ class PaintingWorkPage(QFrame):
 
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
-            self.telemetry_status.setText("MOTOR LOAD  /  LIVE")
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  LIVE"))
         elif last_update is not None:
-            self.telemetry_status.setText("MOTOR LOAD  /  STALE")
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  STALE"))
         else:
-            self.telemetry_status.setText("MOTOR LOAD  /  " + snapshot["status"])
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  ") + translate(snapshot["status"]))
 
         for name, torque_label in self.joint_torque_labels.items():
             effort = snapshot["efforts"].get(name)
             effort_limit = snapshot["effort_limits"].get(name, 10.0)
             bar = self.joint_torque_bars[name]
             if effort is None:
-                torque_label.setText("-- Nm")
+                torque_label.setText(translate("-- Nm"))
                 bar.setValue(0)
-                bar.setToolTip("Waiting for motor torque feedback")
+                bar.setToolTip(translate("Waiting for motor torque feedback"))
                 continue
 
             load = min(
                 100.0,
                 abs(effort) / max(float(effort_limit), 1e-6) * 100.0
             )
-            torque_label.setText(f"{effort:+.2f} Nm")
+            torque_label.setText(translate(f"{effort:+.2f} Nm"))
             bar.setValue(round(load))
             bar.setToolTip(
-                f"Motor load: {load:.1f}% of URDF effort limit "
-                f"({effort_limit:.2f} Nm)"
+                translate("Motor load:") + f" {load:.1f}% "
+                + translate("of URDF effort limit") + f" ({effort_limit:.2f} Nm)"
             )
 
     def _selected_terminal(self):
@@ -1283,16 +1300,16 @@ class PaintingWorkPage(QFrame):
                     return QIcon(pixmap)
                 return super().icon(info)
 
-        dialog = QFileDialog(self, "LOAD CSV PATH", str(start_dir))
+        dialog = QFileDialog(self, translate("LOAD CSV PATH"), str(start_dir))
         dialog.setIconProvider(CsvIconProvider(dialog))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
         dialog.setNameFilters([
-            "CSV files (*.csv)",
-            "All files (*)",
+            translate("CSV files (*.csv)"),
+            translate("All files (*)"),
         ])
-        dialog.selectNameFilter("CSV files (*.csv)")
+        dialog.selectNameFilter(translate("CSV files (*.csv)"))
         dialog.setViewMode(QFileDialog.ViewMode.List)
 
         # QFileDialog contains more than one QListView. Only change the actual
@@ -1330,8 +1347,8 @@ class PaintingWorkPage(QFrame):
         except (OSError, ValueError, UnicodeError) as exc:
             QMessageBox.critical(
                 self,
-                "CSV FILE INVALID",
-                f"{translate('Could not load CSV:')} {exc}",
+                translate("CSV FILE INVALID"),
+                translate(f"{translate('Could not load CSV:')} {exc}"),
             )
             return
 
@@ -1368,8 +1385,8 @@ class PaintingWorkPage(QFrame):
         run_script = self.PUMP_SIM_DIR / "run.sh"
         if not run_script.is_file():
             QMessageBox.critical(
-                self, "VISUALIZATION SCRIPT NOT FOUND",
-                f"Cannot find visualization script: {run_script}",
+                self, translate("VISUALIZATION SCRIPT NOT FOUND"),
+                translate(f"Cannot find visualization script: {run_script}"),
             )
             return
 
@@ -1417,11 +1434,21 @@ class PaintingWorkPage(QFrame):
         )
 
     def retranslate(self):
+        for widget, source in self._translation_bindings:
+            try:
+                widget.setText(translate(source))
+            except RuntimeError:
+                continue
+        for combo, entries in self._combo_translation_bindings:
+            for index, (source, _data) in enumerate(entries):
+                combo.setItemText(index, translate(source))
+        self.view_tabs.setTabText(0, translate("3D PATH VIEW"))
+        self.view_tabs.setTabText(1, translate("CAMERA VIEW"))
         self.terminal_tabs.setTabText(
-            0, "SIMULATION / REAL ROBOT"
+            0, translate("SIMULATION / REAL ROBOT")
         )
         self.terminal_tabs.setTabText(
-            1, "CONTROL SCRIPTS"
+            1, translate("CONTROL SCRIPTS")
         )
         self._update_csv_status()
         self._refresh_controls()
@@ -1435,16 +1462,16 @@ class PaintingWorkPage(QFrame):
         self._startup_calibration_message = str(message or "")
         if success:
             self._startup_overlay.hide()
-            self.environment_status.setText("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE")
+            self.environment_status.setText(translate("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE"))
         else:
             self._startup_message_label.setText(
-                "STARTUP CALIBRATION FAILED — Painting Work remains locked. "
-                "Open Device Connection to inspect CAN and retry."
+                translate("STARTUP CALIBRATION FAILED — Painting Work remains locked. "
+                "Open Device Connection to inspect CAN and retry.")
             )
             QMessageBox.critical(
-                self, "STARTUP CALIBRATION FAILED",
-                "Automatic CAN / motor zero calibration did not complete. "
-                "Painting Work remains locked until startup calibration succeeds.\\n\\n"
+                self, translate("STARTUP CALIBRATION FAILED"),
+                translate("Automatic CAN / motor zero calibration did not complete. ")
+                + translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
@@ -1460,7 +1487,7 @@ class PaintingWorkPage(QFrame):
         layout = QVBoxLayout(self._startup_overlay)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.addStretch(1)
-        title = QLabel("INITIALIZING CAN COMMUNICATION")
+        title = self._bind_translation(QLabel(), "INITIALIZING CAN COMMUNICATION")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("color:#E6F1F7; font-size:20px; font-weight:700; border:none;")
         layout.addWidget(title)
@@ -1471,9 +1498,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = QLabel(
-            "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero..."
-        )
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -1488,8 +1513,8 @@ class PaintingWorkPage(QFrame):
     def _show_mode_initialization_overlay(self, mode, message):
         """Block Painting Work controls until environment startup and zero verification finish."""
         mode_label = "SIMULATION" if mode == "simulation" else "REAL ROBOT"
-        self._startup_title_label.setText(f"INITIALIZING {mode_label}")
-        self._startup_message_label.setText(message)
+        self._startup_title_label.setText(translate("INITIALIZING") + " " + translate(mode_label))
+        self._startup_message_label.setText(translate(message))
         self._startup_overlay.setGeometry(self.rect())
         self._startup_overlay.show()
         self._startup_overlay.raise_()
@@ -1517,8 +1542,8 @@ class PaintingWorkPage(QFrame):
                 or terminal_process_group_exists(self._process_groups.get("home_process"))
             ):
                 QMessageBox.warning(
-                    self, "ROBOT MOTION IN PROGRESS",
-                    "Stop painting and wait for home motion to finish before stopping the environment.",
+                    self, translate("ROBOT MOTION IN PROGRESS"),
+                    translate("Stop painting and wait for home motion to finish before stopping the environment."),
                 )
                 return
             self._stop_environment()
@@ -1530,8 +1555,8 @@ class PaintingWorkPage(QFrame):
     def _start_environment(self, mode):
         if self.DEVELOPMENT_MODE and mode != "simulation":
             QMessageBox.warning(
-                self, "DEVELOPMENT MODE",
-                "The development entry point is simulation-only. Use the standard entry point for real robot operation.",
+                self, translate("DEVELOPMENT MODE"),
+                translate("The development entry point is simulation-only. Use the standard entry point for real robot operation."),
             )
             return
         if not self._startup_calibration_resolved or not self._startup_calibration_success:
@@ -1542,15 +1567,15 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before changing the robot environment.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before changing the robot environment."),
             )
             return
 
         if not self.MOVEIT_DIR.is_dir():
             QMessageBox.critical(
-                self, "Launch Directory Not Found",
-                f"{translate('Cannot find directory:')} {self.MOVEIT_DIR}",
+                self, translate("Launch Directory Not Found"),
+                translate(f"{translate('Cannot find directory:')} {self.MOVEIT_DIR}"),
             )
             return
 
@@ -1562,24 +1587,24 @@ class PaintingWorkPage(QFrame):
         script_path = self.MOVEIT_DIR / script_name
         if not script_path.is_file():
             QMessageBox.critical(
-                self, "Launch Script Not Found",
-                f"{translate('Cannot find launch script:')} {script_path}",
+                self, translate("Launch Script Not Found"),
+                translate(f"{translate('Cannot find launch script:')} {script_path}"),
             )
             return
 
         calibration_script = self.CONTROLSTATION_DIR / "motor_calibration.py"
         if not self.DEVELOPMENT_MODE and not calibration_script.is_file():
             QMessageBox.critical(
-                self, "MOTOR CALIBRATION PROGRAM NOT FOUND",
-                f"Cannot find the automatic ZERO POSITION program: {calibration_script}",
+                self, translate("MOTOR CALIBRATION PROGRAM NOT FOUND"),
+                translate(f"Cannot find the automatic ZERO POSITION program: {calibration_script}"),
             )
             return
 
         if mode == "real":
             answer = QMessageBox.warning(
                 self,
-                "REAL ROBOT START",
-                "Start the real robot MoveIt environment? Confirm the robot workspace is clear.",
+                translate("REAL ROBOT START"),
+                translate("Start the real robot MoveIt environment? Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1608,7 +1633,7 @@ class PaintingWorkPage(QFrame):
         self._auto_zero_wait_active = True
         self._auto_zero_wait_attempts = 0
         self.environment_status.setText(
-            "STATUS: STARTING ENVIRONMENT — WAITING FOR RVIZ..."
+            translate("STATUS: STARTING ENVIRONMENT — WAITING FOR RVIZ...")
         )
         self._launch_managed_process(
             "environment_process",
@@ -1645,7 +1670,7 @@ class PaintingWorkPage(QFrame):
             self._auto_zero_wait_active = False
             self._zero_calibration_failed = True
             self.environment_status.setText(
-                "STATUS: ENVIRONMENT FAILED — ZERO NOT RUN"
+                translate("STATUS: ENVIRONMENT FAILED — ZERO NOT RUN")
             )
             self._hide_mode_initialization_overlay()
             self._refresh_controls()
@@ -1667,7 +1692,7 @@ class PaintingWorkPage(QFrame):
             self._zero_calibration_completed = True
             self._zero_calibration_failed = False
             self.environment_status.setText(
-                "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
+                translate("STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED")
             )
             self._hide_mode_initialization_overlay()
             self._log(
@@ -1698,7 +1723,7 @@ class PaintingWorkPage(QFrame):
         )
         self._zero_calibration_failed = False
         self.environment_status.setText(
-            "STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION..."
+            translate("STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION...")
         )
         self._log(
             "RViz is running. Starting motor_calibration.py --auto-zero; "
@@ -1714,7 +1739,7 @@ class PaintingWorkPage(QFrame):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
             self._stop_environment_rviz_process()
-            self.rviz_status_label.setText("RVIZ  /  EMBEDDED")
+            self.rviz_status_label.setText(translate("RVIZ  /  EMBEDDED"))
         except Exception as exc:
             self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
@@ -1826,14 +1851,14 @@ class PaintingWorkPage(QFrame):
             return
 
         if self._rviz_is_running():
-            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPING..."))
             self.restart_rviz_button.setEnabled(False)
             try:
                 self._stop_rviz_processes()
             except Exception as exc:
-                self.rviz_status_label.setText("RVIZ  /  STOP FAILED")
+                self.rviz_status_label.setText(translate("RVIZ  /  STOP FAILED"))
                 self._log(f"RViz stop failed: {exc}")
-                QMessageBox.critical(self, "RVIZ STOP FAILED", str(exc))
+                QMessageBox.critical(self, translate("RVIZ STOP FAILED"), str(exc))
             self._refresh_controls()
             return
 
@@ -1846,20 +1871,20 @@ class PaintingWorkPage(QFrame):
         )
         if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment before starting RViz.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before starting RViz."),
             )
             return
 
         self.restart_rviz_button.setEnabled(False)
-        self.rviz_status_label.setText("RVIZ  /  STARTING...")
+        self.rviz_status_label.setText(translate("RVIZ  /  STARTING..."))
         try:
             self._start_standalone_rviz()
         except Exception as exc:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
             self._log(f"RViz start failed: {exc}")
-            QMessageBox.critical(self, "RVIZ START FAILED", str(exc))
+            QMessageBox.critical(self, translate("RVIZ START FAILED"), str(exc))
             self._refresh_controls()
 
     def _stop_environment_rviz_process(self):
@@ -1984,7 +2009,7 @@ class PaintingWorkPage(QFrame):
         self._launch_managed_process(
             "rviz_process", command, self.MOVEIT_DIR, "RVIZ"
         )
-        self.rviz_status_label.setText("RVIZ  /  STARTING...")
+        self.rviz_status_label.setText(translate("RVIZ  /  STARTING..."))
         self._log(
             "RViz launch requested with Snap library paths removed; "
             "MoveIt and motor nodes were not restarted."
@@ -1998,11 +2023,11 @@ class PaintingWorkPage(QFrame):
             return
         if self._process_active("rviz_process"):
             self._rviz_launch_failed = False
-            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+            self.rviz_status_label.setText(translate("RVIZ  /  RUNNING"))
             self._log("RViz process is alive after startup verification.")
         else:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
             self._log("RViz exited before startup verification completed.")
         self._refresh_controls()
 
@@ -2021,7 +2046,7 @@ class PaintingWorkPage(QFrame):
             if self._environment_mode == "simulation"
             else self.real_robot_button
         )
-        button.setText(f"{symbol} STOPPING...")
+        button.setText(translate(f"{symbol} STOPPING..."))
         button.setEnabled(False)
 
     def _stop_environment(self):
@@ -2029,8 +2054,8 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before stopping the robot environment.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before stopping the robot environment."),
             )
             return
         if self.rviz_renderpanel_widget is not None:
@@ -2046,21 +2071,21 @@ class PaintingWorkPage(QFrame):
                 return
             if self.csv_path is None or not self.csv_path.is_file():
                 QMessageBox.warning(
-                    self, "CSV PATH REQUIRED",
-                    "Load the original painting CSV before arming the product cycle.",
+                    self, translate("CSV PATH REQUIRED"),
+                    translate("Load the original painting CSV before arming the product cycle."),
                 )
                 return
             if not self._process_active("environment_process"):
                 QMessageBox.warning(
-                    self, "ROBOT ENVIRONMENT REQUIRED",
-                    "Start the simulation or real robot environment first.",
+                    self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                    translate("Start the simulation or real robot environment first."),
                 )
                 return
             if not self._zero_calibration_completed:
                 QMessageBox.warning(
-                    self, "ZERO CALIBRATION REQUIRED",
-                    "Wait until automatic ZERO POSITION has completed and all "
-                    "seven left-arm joint positions have been verified.",
+                    self, translate("ZERO CALIBRATION REQUIRED"),
+                    translate("Wait until automatic ZERO POSITION has completed and all ")
+                    + translate("seven left-arm joint positions have been verified."),
                 )
                 return
             self._product_wait_armed = True
@@ -2079,27 +2104,27 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("home_process")
         ):
             QMessageBox.warning(
-                self, "HOME MOTION IN PROGRESS",
-                "Wait for the home motion to finish before starting painting.",
+                self, translate("HOME MOTION IN PROGRESS"),
+                translate("Wait for the home motion to finish before starting painting."),
             )
             return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
-                self, "CSV PATH REQUIRED",
-                "Load a CSV trajectory before starting painting.",
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a CSV trajectory before starting painting."),
             )
             return
         if not self._process_active("environment_process"):
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment first.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment first."),
             )
             return
         if not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ZERO CALIBRATION REQUIRED",
-                "Wait until automatic ZERO POSITION has completed and all "
-                "seven left-arm joint positions have been verified.",
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all ")
+                + translate("seven left-arm joint positions have been verified."),
             )
             return
         arm_mode = self.arm_selector.currentData()
@@ -2107,23 +2132,23 @@ class PaintingWorkPage(QFrame):
         script_path = self.PAINT_DIR / script_name if script_name else None
         if script_path is None or not script_path.is_file():
             QMessageBox.critical(
-                self, "PAINT PROGRAM NOT FOUND",
-                f"{translate('Selected arm program is not available yet:')} "
-                f"{script_path or arm_mode}",
+                self, translate("PAINT PROGRAM NOT FOUND"),
+                translate(f"{translate('Selected arm program is not available yet:')} ")
+                + translate(f"{script_path or arm_mode}"),
             )
             return
 
         if not self.MONITOR_DIR.is_dir():
             QMessageBox.critical(
-                self, "MONITOR DIRECTORY NOT FOUND",
-                f"{translate('Cannot find directory:')} {self.MONITOR_DIR}",
+                self, translate("MONITOR DIRECTORY NOT FOUND"),
+                translate(f"{translate('Cannot find directory:')} {self.MONITOR_DIR}"),
             )
             return
         monitor_script = self.MONITOR_DIR / "arm_monitor_ui.py"
         if not monitor_script.is_file():
             QMessageBox.critical(
-                self, "MONITOR PROGRAM NOT FOUND",
-                f"{translate('Cannot find monitor program:')} {monitor_script}",
+                self, translate("MONITOR PROGRAM NOT FOUND"),
+                translate(f"{translate('Cannot find monitor program:')} {monitor_script}"),
             )
             return
 
@@ -2139,20 +2164,20 @@ class PaintingWorkPage(QFrame):
             velocity_scale = float(raw_velocity_scale)
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID VELOCITY SCALE",
-                f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. "
-                "Open PARAMETERS → PAINTING MOTION SCALE and save a value "
-                "greater than 0 and no more than 1.00. Painting was not started.",
+                self, translate("INVALID VELOCITY SCALE"),
+                translate(f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ")
+                + translate("Open PARAMETERS → PAINTING MOTION SCALE and save a value ")
+                + translate("greater than 0 and no more than 1.00. Painting was not started."),
             )
             return
         if not 0.0 < velocity_scale <= 1.0:
             QMessageBox.warning(
-                self, "INVALID VELOCITY SCALE",
-                f"The saved velocity scale is {velocity_scale:.3f}. "
-                "MoveIt2 requires a value greater than 0 and no more than 1.00. "
-                "The saved value was not changed. Open PARAMETERS → "
-                "PAINTING MOTION SCALE, choose a valid value, and save it. "
-                "Painting was not started.",
+                self, translate("INVALID VELOCITY SCALE"),
+                translate(f"The saved velocity scale is {velocity_scale:.3f}. ")
+                + translate("MoveIt2 requires a value greater than 0 and no more than 1.00. ")
+                + translate("The saved value was not changed. Open PARAMETERS → ")
+                + translate("PAINTING MOTION SCALE, choose a valid value, and save it. ")
+                + translate("Painting was not started."),
             )
             return
 
@@ -2162,9 +2187,9 @@ class PaintingWorkPage(QFrame):
             ))
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID ACCELERATION SCALE",
-                "The saved acceleration scale is not numeric. "
-                "Correct it in PARAMETERS before starting painting.",
+                self, translate("INVALID ACCELERATION SCALE"),
+                translate("The saved acceleration scale is not numeric. ")
+                + translate("Correct it in PARAMETERS before starting painting."),
             )
             return
 
@@ -2177,21 +2202,21 @@ class PaintingWorkPage(QFrame):
             ))
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, "INVALID TCP VERIFICATION SETTINGS",
-                "TCP verification settings are invalid. Open PARAMETERS → "
-                "TCP POSE VERIFICATION and correct the values. Painting was not started.",
+                self, translate("INVALID TCP VERIFICATION SETTINGS"),
+                translate("TCP verification settings are invalid. Open PARAMETERS → ")
+                + translate("TCP POSE VERIFICATION and correct the values. Painting was not started."),
             )
             return
         if not 0.1 <= verify_position_tolerance_mm <= 50.0:
             QMessageBox.warning(
-                self, "INVALID TCP POSITION TOLERANCE",
-                "TCP position tolerance must be between 0.1 and 50.0 mm.",
+                self, translate("INVALID TCP POSITION TOLERANCE"),
+                translate("TCP position tolerance must be between 0.1 and 50.0 mm."),
             )
             return
         if not 0.1 <= verify_orientation_tolerance_degrees <= 180.0:
             QMessageBox.warning(
-                self, "INVALID TCP ORIENTATION TOLERANCE",
-                "TCP orientation tolerance must be between 0.1 and 180.0 degrees.",
+                self, translate("INVALID TCP ORIENTATION TOLERANCE"),
+                translate("TCP orientation tolerance must be between 0.1 and 180.0 degrees."),
             )
             return
 
@@ -2279,23 +2304,23 @@ class PaintingWorkPage(QFrame):
         )
         if not environment_active or "environment_process" in self._stopping:
             QMessageBox.warning(
-                self, "ROBOT ENVIRONMENT REQUIRED",
-                "Start the simulation or real robot environment before returning home.",
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before returning home."),
             )
             return
         if not self._zero_calibration_completed:
             QMessageBox.warning(
-                self, "ZERO CALIBRATION REQUIRED",
-                "Wait until automatic ZERO POSITION has completed and all "
-                "seven left-arm joint positions have been verified.",
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all ")
+                + translate("seven left-arm joint positions have been verified."),
             )
             return
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
             QMessageBox.warning(
-                self, "PAINTING IS RUNNING",
-                "Stop painting before moving the arm to its home position.",
+                self, translate("PAINTING IS RUNNING"),
+                translate("Stop painting before moving the arm to its home position."),
             )
             return
         if self._process_active("home_process") or "home_process" in self._stopping:
@@ -2306,9 +2331,12 @@ class PaintingWorkPage(QFrame):
         if self._environment_mode == "real":
             answer = QMessageBox.warning(
                 self,
-                "REAL ROBOT HOME MOTION",
-                f"Move {' and '.join(arms)} arm(s) to the home position? "
-                "Confirm the robot workspace is clear.",
+                translate("REAL ROBOT HOME MOTION"),
+                translate("Move") + " " + " and ".join(
+                    translate("LEFT ARM") if arm == "left" else translate("RIGHT ARM")
+                    for arm in arms
+                ) + " " + translate("to the home position?") + " "
+                + translate("Confirm the robot workspace is clear."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -2485,12 +2513,12 @@ class PaintingWorkPage(QFrame):
                 self._zero_calibration_failed = True
                 self._auto_zero_wait_active = False
                 self.environment_status.setText(
-                    "STATUS: ENVIRONMENT EXITED — ZERO NOT VERIFIED"
+                    translate("STATUS: ENVIRONMENT EXITED — ZERO NOT VERIFIED")
                 )
                 self._hide_mode_initialization_overlay()
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         if attribute == "painting_process":
             self._painting_cycle_completed = (
                 self._painting_completion_signal_received
@@ -2552,10 +2580,10 @@ class PaintingWorkPage(QFrame):
                     f"exit_status={exit_status}); painting remains disabled."
                 )
                 QMessageBox.critical(
-                    self, "ZERO POSITION CALIBRATION FAILED",
-                    "Automatic calibration did not complete and verify all seven "
-                    "left-arm joints. Painting is disabled. Check the process terminal "
-                    "and robot environment before retrying.",
+                    self, translate("ZERO POSITION CALIBRATION FAILED"),
+                    translate("Automatic calibration did not complete and verify all seven ")
+                    + translate("left-arm joints. Painting is disabled. Check the process terminal ")
+                    + translate("and robot environment before retrying."),
                 )
         if self._closing:
             return
@@ -2643,7 +2671,7 @@ class PaintingWorkPage(QFrame):
                     0, lambda path=pending_csv: self._start_csv_visualization(path)
                 )
         if attribute == "rviz_process":
-            self.rviz_status_label.setText("RVIZ  /  STOPPED")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
 
         self._refresh_controls()
 
@@ -2658,7 +2686,7 @@ class PaintingWorkPage(QFrame):
             self._zero_calibration_failed = True
             self._auto_zero_wait_active = False
             self.environment_status.setText(
-                "STATUS: INITIALIZATION FAILED — ZERO NOT VERIFIED"
+                translate("STATUS: INITIALIZATION FAILED — ZERO NOT VERIFIED")
             )
             self._hide_mode_initialization_overlay()
         if self._process_active(attribute):
@@ -2723,12 +2751,12 @@ class PaintingWorkPage(QFrame):
         mode_active = self._environment_mode
         mode_stopping = "environment_process" in self._stopping
         self.simulation_button.setText(
-            "SIMULATION STARTING..." if mode_active == "simulation" and not self._zero_calibration_completed
-            else ("STOP SIMULATION" if mode_active == "simulation" else "SIMULATION")
+            translate("SIMULATION STARTING...") if mode_active == "simulation" and not self._zero_calibration_completed
+            else (translate("STOP SIMULATION") if mode_active == "simulation" else translate("SIMULATION"))
         )
         self.real_robot_button.setText(
-            "REAL ROBOT STARTING..." if mode_active == "real" and not self._zero_calibration_completed
-            else ("STOP REAL ROBOT" if mode_active == "real" else "REAL ROBOT")
+            translate("REAL ROBOT STARTING...") if mode_active == "real" and not self._zero_calibration_completed
+            else (translate("STOP REAL ROBOT") if mode_active == "real" else translate("REAL ROBOT"))
         )
         self._apply_state_button_style(self.simulation_button, COLORS["cyan"], mode_active == "simulation")
         self._apply_state_button_style(self.real_robot_button, COLORS["orange"], mode_active == "real")
@@ -2746,12 +2774,12 @@ class PaintingWorkPage(QFrame):
         )
 
         self.paint_button.setText(
-            "CANCEL PRODUCT WAIT" if self._product_wait_armed
-            else "ARM / WAIT FOR PRODUCT"
+            translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
+            else translate("ARM / WAIT FOR PRODUCT")
         )
         self.stop_paint_button.setText(
-            "🛑 STOPPING..." if paint_stopping
-            else "🛑 STOP PAINTING"
+            translate("🛑 STOPPING...") if paint_stopping
+            else translate("🛑 STOP PAINTING")
         )
         calibration_active = (
             self._process_active("zero_calibration_process")
@@ -2779,8 +2807,8 @@ class PaintingWorkPage(QFrame):
             paint_active and not paint_stopping
         )
         self.home_button.setText(
-            "⌂ RETURNING HOME..." if home_active
-            else "⌂ RETURN TO HOME"
+            translate("⌂ RETURNING HOME...") if home_active
+            else translate("⌂ RETURN TO HOME")
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
@@ -2802,53 +2830,53 @@ class PaintingWorkPage(QFrame):
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
         self.restart_rviz_button.setText(
-            "STOP RVIZ" if rviz_running or rviz_stopping else "START RVIZ"
+            translate("STOP RVIZ") if rviz_running or rviz_stopping else translate("START RVIZ")
         )
         self.restart_rviz_button.setEnabled(
             (rviz_running or env_active) and not rviz_stopping
         )
         if rviz_stopping:
-            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPING..."))
         elif self._rviz_launch_failed:
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         elif rviz_running:
-            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+            self.rviz_status_label.setText(translate("RVIZ  /  RUNNING"))
         elif env_active:
-            self.rviz_status_label.setText("RVIZ  /  STOPPED")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
         else:
-            self.rviz_status_label.setText("RVIZ  /  OFFLINE")
+            self.rviz_status_label.setText(translate("RVIZ  /  OFFLINE"))
         self._update_csv_status()
 
         if env_stopping:
-            self.environment_status.setText("STOPPING...")
+            self.environment_status.setText(translate("STOPPING..."))
             button = (
                 self.simulation_button
                 if self._environment_mode == "simulation"
                 else self.real_robot_button
             )
             button.setText(
-                f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING..."
+                translate(f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING...")
             )
             button.setEnabled(False)
         elif calibration_active:
             self.environment_status.setText(
-                "ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0..."
+                translate("ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0...")
             )
         elif self._zero_calibration_failed:
             self.environment_status.setText(
-                "ZERO CALIBRATION FAILED — PAINTING DISABLED"
+                translate("ZERO CALIBRATION FAILED — PAINTING DISABLED")
             )
         elif env_active and not self._zero_calibration_completed:
             self.environment_status.setText(
-                "WAITING FOR ENVIRONMENT / ZERO CALIBRATION"
+                translate("WAITING FOR ENVIRONMENT / ZERO CALIBRATION")
             )
         elif env_active:
             self.environment_status.setText(
-                ("SIMULATION" if self._environment_mode == "simulation"
-                 else "REAL ROBOT") + " — ZERO VERIFIED"
+                (translate("SIMULATION") if self._environment_mode == "simulation"
+                 else translate("REAL ROBOT")) + " — " + translate("ZERO VERIFIED")
             )
         else:
-            self.environment_status.setText("MODE NOT SELECTED")
+            self.environment_status.setText(translate("MODE NOT SELECTED"))
 
 
     def motor_calibration_block_reason(self):
