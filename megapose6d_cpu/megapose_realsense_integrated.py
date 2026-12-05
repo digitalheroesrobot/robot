@@ -158,7 +158,10 @@ def publish_control_station_frame(image):
         print(f"[CONTROL STATION] Frame publish failed: {exc}", flush=True)
 
 
-def publish_control_station_pose(pose_display, quaternion=None, sequence=None):
+def publish_control_station_pose(
+    pose_display, quaternion=None, sequence=None, velocity=None,
+    velocity_valid=False
+):
     """Publish the already accepted MegaPose result for native Qt presentation."""
     if not CONTROL_STATION_MODE or pose_display is None:
         return
@@ -171,6 +174,11 @@ def publish_control_station_pose(pose_display, quaternion=None, sequence=None):
         "yaw": float(pose_display["yaw"]),
         "quaternion": [float(value) for value in quaternion] if quaternion is not None else None,
         "sequence": int(sequence) if sequence is not None else None,
+        "vx": float(velocity[0]) if velocity is not None else None,
+        "vy": float(velocity[1]) if velocity is not None else None,
+        "vz": float(velocity[2]) if velocity is not None else None,
+        "velocity": [float(value) for value in velocity] if velocity is not None else None,
+        "velocity_valid": bool(velocity_valid),
         "timestamp": time.time(),
     }
     try:
@@ -4633,6 +4641,8 @@ def megapose_worker():
                 pose_display,
                 quaternion=(qx, qy, qz, qw),
                 sequence=sequence,
+                velocity=estimated_velocity,
+                velocity_valid=processed_frames >= 3,
             )
             print(f"[POSE PUBLISHED] sequence={sequence}, XYZ=({x:.4f}, {y:.4f}, {z:.4f})m, RPY=({roll:.2f}, {pitch:.2f}, {yaw:.2f})deg", flush=True)
 

@@ -64,6 +64,11 @@ class PaintingWorkPage(QFrame):
         self.setObjectName("Panel")
 
         self.csv_path = None
+        self._source_csv_path = None
+        self._product_wait_armed = False
+        self._product_arrival_pending = False
+        self._live_trajectory_process = None
+        self._live_trajectory_output = None
         self.csv_waypoints = 0
         self.csv_groups = 0
         self.csv_estimated_seconds = 0.0
@@ -385,6 +390,11 @@ class PaintingWorkPage(QFrame):
             self._restart_megapose_camera
         )
         camera_toolbar.addWidget(self.megapose_camera_restart_button)
+        self.product_arrived_button = QPushButton("PRODUCT ARRIVED")
+        self.product_arrived_button.setMinimumHeight(30)
+        self.product_arrived_button.setEnabled(False)
+        self.product_arrived_button.clicked.connect(self.product_arrived)
+        camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
         camera_controls_hint = QLabel(
@@ -477,6 +487,210 @@ class PaintingWorkPage(QFrame):
             return
         self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
         self.megapose_camera_restart_button.setEnabled(True)
+
+    def product_arrived(self):
+        """Generate a product-specific trajectory from one fresh MegaPose snapshot."""
+        if not self._product_wait_armed:
+            QMessageBox.warning(
+                self, "PRODUCT WAIT MODE REQUIRED",
+                "Press ARM / WAIT FOR PRODUCT before confirming product arrival.",
+            )
+            return
+        if self._live_trajectory_process is not None:
+            return
+        if not self._process_active("environment_process") or not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, "ROBOT ENVIRONMENT NOT READY",
+                "Product arrival is blocked until the robot environment is active "
+                "and zero calibration is verified.",
+            )
+            return
+        if self._process_active("painting_process") or self._process_active("home_process"):
+            QMessageBox.warning(
+                self, "ROBOT MOTION IN PROGRESS",
+                "Wait until the current robot motion has finished.",
+            )
+            return
+        if not self.megapose_camera_widget.is_running:
+            QMessageBox.warning(
+                self, "MEGAPOSE CAMERA UNAVAILABLE",
+                "Start the MegaPose camera and wait for a valid tracked pose.",
+            )
+            return
+
+        source_csv = self._source_csv_path or self.csv_path
+        if source_csv is None or not source_csv.is_file():
+            QMessageBox.warning(
+                self, "ORIGINAL CSV REQUIRED",
+                "Load a valid original painting CSV before product arrival.",
+            )
+            return
+
+        try:
+            with self.megapose_camera_widget.POSE_PATH.open("r", encoding="utf-8") as stream:
+                pose = json.load(stream)
+            pose_timestamp = float(pose["timestamp"])
+            pose_age = time.time() - pose_timestamp
+            if not 0.0 <= pose_age <= 1.0:
+                raise ValueError(f"MegaPose result is stale ({pose_age:.2f} seconds old).")
+            if pose.get("sequence") is None:
+                raise ValueError("MegaPose sequence number is missing.")
+            if pose.get("velocity_valid") is not True:
+                raise ValueError(
+                    "MegaPose velocity estimate is not initialized yet."
+                )
+
+            target_position = [float(pose[key]) for key in ("x", "y", "z")]
+            target_quaternion = [float(value) for value in pose["quaternion"]]
+            object_velocity = [float(value) for value in pose["velocity"]]
+            if len(target_quaternion) != 4 or len(object_velocity) != 3:
+                raise ValueError("MegaPose quaternion or velocity has an invalid size.")
+            numeric_values = target_position + target_quaternion + object_velocity
+            if not all(math.isfinite(value) for value in numeric_values):
+                raise ValueError("MegaPose pose contains a non-finite value.")
+            quaternion_norm = math.sqrt(sum(value * value for value in target_quaternion))
+            if quaternion_norm < 1e-8:
+                raise ValueError("MegaPose quaternion norm is zero.")
+            target_quaternion = [value / quaternion_norm for value in target_quaternion]
+
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            defaults = {
+                "x": 0.12, "y": 0.725, "z": 0.44,
+                "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+            }
+            base = {
+                key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+                for key, default in defaults.items()
+            }
+            roll, pitch, yaw = (
+                math.radians(base["roll"]),
+                math.radians(base["pitch"]),
+                math.radians(base["yaw"]),
+            )
+            cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+            cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+            cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+            base_quaternion = (
+                sr * cp * cy - cr * sp * sy,
+                cr * sp * cy + sr * cp * sy,
+                cr * cp * sy - sr * sp * cy,
+                cr * cp * cy + sr * sp * sy,
+            )
+
+            output_dir = self.PAINT_DIR / "live_data"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            stamp += f"_{int(time.time() * 1000) % 1000:03d}"
+            output_csv = output_dir / f"live_product_trajectory_{stamp}.csv"
+            transform_script = self.PAINT_DIR / "transform_paint_path.py"
+            if not transform_script.is_file():
+                raise FileNotFoundError(f"Trajectory transformer not found: {transform_script}")
+
+            arguments = [
+                str(transform_script),
+                "--input", str(source_csv),
+                "--output", str(output_csv),
+                "--qm", *[f"{value:.12g}" for value in base_quaternion],
+                "--qn", *[f"{value:.12g}" for value in target_quaternion],
+                "--center", *[f"{base[key]:.12g}" for key in ("x", "y", "z")],
+                "--new-position", *[f"{value:.12g}" for value in target_position],
+                "--object-speed", "0.0",
+                "--object-velocity", *[f"{value:.12g}" for value in object_velocity],
+                "--endpoint-speed", "0.07",
+            ]
+
+            process = QProcess(self)
+            self._live_trajectory_process = process
+            self._live_trajectory_output = output_csv
+            process.setProgram(sys.executable)
+            process.setArguments(arguments)
+            process.setWorkingDirectory(str(self.PAINT_DIR))
+            process.readyReadStandardOutput.connect(
+                lambda: self._log(bytes(process.readAllStandardOutput()).decode(
+                    "utf-8", errors="replace"
+                ).strip())
+            )
+            process.readyReadStandardError.connect(
+                lambda: self._log(bytes(process.readAllStandardError()).decode(
+                    "utf-8", errors="replace"
+                ).strip())
+            )
+            process.finished.connect(self._on_live_trajectory_finished)
+            self.product_arrived_button.setEnabled(False)
+            self.megapose_camera_status.setText(
+                f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH"
+            )
+            self._log(
+                f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
+                f"pose_age={pose_age:.3f}s, "
+                f"velocity=({object_velocity[0]:.5f}, {object_velocity[1]:.5f}, "
+                f"{object_velocity[2]:.5f}) m/s."
+            )
+            process.start()
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            self._log(f"PRODUCT ARRIVAL REJECTED: {exc}")
+            QMessageBox.warning(
+                self, "PRODUCT POSE NOT READY",
+                f"Could not create a safe product trajectory: {exc}",
+            )
+            self._refresh_controls()
+
+    def _on_live_trajectory_finished(self, exit_code, exit_status):
+        process = self._live_trajectory_process
+        output_csv = self._live_trajectory_output
+        self._live_trajectory_process = None
+        self._live_trajectory_output = None
+        if process is not None:
+            stdout = bytes(process.readAllStandardOutput()).decode(
+                "utf-8", errors="replace"
+            ).strip()
+            stderr = bytes(process.readAllStandardError()).decode(
+                "utf-8", errors="replace"
+            ).strip()
+            if stdout:
+                self._log(stdout)
+            if stderr:
+                self._log(stderr)
+            process.deleteLater()
+
+        if (
+            exit_code != 0
+            or exit_status != QProcess.ExitStatus.NormalExit
+            or output_csv is None
+            or not output_csv.is_file()
+        ):
+            self._log("LIVE PRODUCT TRAJECTORY GENERATION FAILED; ROBOT MOTION BLOCKED.")
+            QMessageBox.critical(
+                self, "TRAJECTORY GENERATION FAILED",
+                "The product-specific CSV could not be generated. "
+                "The robot was not started. Check the Control Scripts terminal.",
+            )
+            self._refresh_controls()
+            return
+
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(output_csv)
+        except (OSError, ValueError, UnicodeError) as exc:
+            self._log(f"GENERATED CSV VALIDATION FAILED: {exc}")
+            QMessageBox.critical(
+                self, "GENERATED TRAJECTORY INVALID",
+                f"The generated CSV failed validation: {exc}. "
+                "The robot was not started.",
+            )
+            self._refresh_controls()
+            return
+
+        self.csv_path = output_csv
+        self.csv_waypoints = total
+        self.csv_groups = group_count
+        self.csv_estimated_seconds = estimated_seconds
+        self._update_csv_status()
+        self._log(
+            f"LIVE PRODUCT CSV READY: {output_csv} "
+            f"({total} waypoints, {group_count} groups)."
+        )
+        self._product_arrival_pending = True
+        self.toggle_painting()
 
     def _restart_megapose_camera(self):
         if self.megapose_camera_widget.is_running:
@@ -586,7 +800,7 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = QPushButton("START PAINTING")
+        self.paint_button = QPushButton("ARM / WAIT FOR PRODUCT")
         self.paint_button.setMinimumHeight(52)
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
@@ -1116,6 +1330,8 @@ class PaintingWorkPage(QFrame):
             return
 
         self.csv_path = path
+        self._source_csv_path = path
+        self._product_wait_armed = False
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
@@ -1816,6 +2032,36 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def toggle_painting(self):
+        if not self._product_arrival_pending:
+            if self._product_wait_armed:
+                self._product_wait_armed = False
+                self._log("PRODUCT WAITING MODE CANCELLED.")
+                self._refresh_controls()
+                return
+            if self.csv_path is None or not self.csv_path.is_file():
+                QMessageBox.warning(
+                    self, "CSV PATH REQUIRED",
+                    "Load the original painting CSV before arming the product cycle.",
+                )
+                return
+            if not self._process_active("environment_process"):
+                QMessageBox.warning(
+                    self, "ROBOT ENVIRONMENT REQUIRED",
+                    "Start the simulation or real robot environment first.",
+                )
+                return
+            if not self._zero_calibration_completed:
+                QMessageBox.warning(
+                    self, "ZERO CALIBRATION REQUIRED",
+                    "Wait until automatic ZERO POSITION has completed and all "
+                    "seven left-arm joint positions have been verified.",
+                )
+                return
+            self._product_wait_armed = True
+            self._log("ARMED: WAITING FOR PRODUCT ARRIVAL. NO ROBOT MOTION STARTED.")
+            self._refresh_controls()
+            return
+        self._product_arrival_pending = False
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
@@ -2013,6 +2259,8 @@ class PaintingWorkPage(QFrame):
         self._log("PAINTING CYCLE RECORDED AS FAILED / STOPPED.")
 
     def stop_painting(self):
+        self._product_wait_armed = False
+        self._refresh_controls()
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
@@ -2492,7 +2740,8 @@ class PaintingWorkPage(QFrame):
         )
 
         self.paint_button.setText(
-            "▶ START PAINTING"
+            "CANCEL PRODUCT WAIT" if self._product_wait_armed
+            else "ARM / WAIT FOR PRODUCT"
         )
         self.stop_paint_button.setText(
             "🛑 STOPPING..." if paint_stopping
@@ -2509,6 +2758,16 @@ class PaintingWorkPage(QFrame):
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
+            and self._live_trajectory_process is None
+        )
+        self.product_arrived_button.setEnabled(
+            self._product_wait_armed
+            and env_active and self._zero_calibration_completed
+            and not calibration_active and not env_stopping
+            and self.megapose_camera_widget.is_running
+            and not paint_active and not paint_stopping and not home_active
+            and self._live_trajectory_process is None
+            and not self._closing
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
@@ -2527,10 +2786,12 @@ class PaintingWorkPage(QFrame):
             )
         )
         self.arm_selector.setEnabled(
-            not paint_active and not paint_stopping and not home_active
+            not self._product_wait_armed
+            and not paint_active and not paint_stopping and not home_active
         )
         self.csv_button.setEnabled(
-            not paint_active and not paint_stopping and not home_active
+            not self._product_wait_armed
+            and not paint_active and not paint_stopping and not home_active
         )
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
