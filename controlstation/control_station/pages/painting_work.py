@@ -498,6 +498,19 @@ class PaintingWorkPage(QFrame):
             return
         if self._live_trajectory_process is not None:
             return
+        if not self._process_active("environment_process") or not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, "ROBOT ENVIRONMENT NOT READY",
+                "Product arrival is blocked until the robot environment is active "
+                "and zero calibration is verified.",
+            )
+            return
+        if self._process_active("painting_process") or self._process_active("home_process"):
+            QMessageBox.warning(
+                self, "ROBOT MOTION IN PROGRESS",
+                "Wait until the current robot motion has finished.",
+            )
+            return
         if not self.megapose_camera_widget.is_running:
             QMessageBox.warning(
                 self, "MEGAPOSE CAMERA UNAVAILABLE",
@@ -2745,6 +2758,8 @@ class PaintingWorkPage(QFrame):
         )
         self.product_arrived_button.setEnabled(
             self._product_wait_armed
+            and env_active and self._zero_calibration_completed
+            and not calibration_active and not env_stopping
             and self.megapose_camera_widget.is_running
             and not paint_active and not paint_stopping and not home_active
             and self._live_trajectory_process is None
