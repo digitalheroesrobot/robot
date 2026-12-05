@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Signal, Qt, QRect
@@ -38,8 +39,10 @@ class MegaPoseCameraWidget(QWidget):
         self._poll.setInterval(33)
         self._poll.timeout.connect(self._poll_frame)
         self._health = QTimer(self)
-        self._health.setInterval(500)
+        self._health.setInterval(250)
         self._health.timeout.connect(self._check_process)
+        self._stop_deadline = 0.0
+        self._stop_stage = 0
 
     @property
     def is_embedded(self):
@@ -87,6 +90,10 @@ class MegaPoseCameraWidget(QWidget):
         )
         try:
             self.FRAME_PATH.unlink(missing_ok=True)
+            self._mtime = 0
+            self._pixmap = QPixmap()
+            self._stop_deadline = 0.0
+            self._stop_stage = 0
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
             self._process = subprocess.Popen(
                 ["/bin/bash", "-lc", command], cwd=str(self.camera_root),
@@ -122,16 +129,28 @@ class MegaPoseCameraWidget(QWidget):
             pass
 
     def _check_process(self):
-        if self.is_running:
+        process = self._process
+        if process is None:
+            self._poll.stop()
+            self._health.stop()
             return
-        self._poll.stop()
-        self._health.stop()
-        self._close_log()
-        self._pixmap = QPixmap()
-        self._message = "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
-        self._announced = False
-        self.update()
-        self.stopped.emit()
+        if process.poll() is not None:
+            self._finish_stop()
+            self._message = "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
+            self._pixmap = QPixmap()
+            self.update()
+            return
+        if self._stop_deadline and time.monotonic() >= self._stop_deadline:
+            try:
+                if self._stop_stage == 0:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    self._stop_stage = 1
+                    self._stop_deadline = time.monotonic() + 2.0
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    self._stop_deadline = 0.0
+            except ProcessLookupError:
+                self._stop_deadline = time.monotonic() + 0.1
 
     def _fail(self, message):
         self._message = "MEGAPOSE CAMERA UNAVAILABLE\n" + message
@@ -226,22 +245,28 @@ class MegaPoseCameraWidget(QWidget):
         self._finish_stop()
 
     def stop_async(self):
-        self._send("quit")
         process = self._process
         if process is None or process.poll() is not None:
             self._finish_stop()
             return
-        try:
-            os.killpg(process.pid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
+        if self._stop_deadline:
+            return
+        self._send("quit")
+        self._stop_stage = 0
+        self._stop_deadline = time.monotonic() + 6.0
+        if not self._health.isActive():
+            self._health.start()
 
     def _finish_stop(self):
         self._poll.stop()
         self._health.stop()
+        self._stop_deadline = 0.0
+        self._stop_stage = 0
         self._close_log()
         self._process = None
         self._announced = False
+        self._drag_start = None
+        self._drag_end = None
         self.stopped.emit()
 
     def _close_log(self):
