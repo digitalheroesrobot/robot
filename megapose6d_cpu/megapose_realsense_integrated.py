@@ -5154,8 +5154,8 @@ def main():
                     if action == "quit":
                         stop_event.set()
                         break
-                    if action == "reselect":
-                        key = ord("r")
+                    if action in ("reselect", "begin_select"):
+                        key = ord("r") if action == "reselect" else 32
                     elif action == "pause":
                         key = ord("p")
             else:
