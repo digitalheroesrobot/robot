@@ -94,7 +94,7 @@ class HUDClockWidget(QWidget):
         painter.drawText(94, 39, now.strftime("%H:%M:%S"))
 
         painter.setPen(QColor("#718895"))
-        detail_font = QFont("DejaVu Sans", 8, QFont.Weight.Bold)
+        detail_font = QFont("DejaVu Sans", 10, QFont.Weight.Bold)
         painter.setFont(detail_font)
         locale_name = "zh_CN" if current_language() == "zh" else "en_US"
         clock_locale = QLocale(locale_name)
