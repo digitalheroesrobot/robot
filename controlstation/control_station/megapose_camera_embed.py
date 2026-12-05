@@ -124,6 +124,8 @@ class MegaPoseCameraWidget(QWidget):
                 if not image.isNull():
                     self._mtime = stat.st_mtime_ns
                     self._pixmap = QPixmap.fromImage(image)
+                    if self._message.startswith("STARTING "):
+                        self._message = ""
                     if not self._announced:
                         self._announced = True
                         self.embedded.emit()
@@ -197,6 +199,20 @@ class MegaPoseCameraWidget(QWidget):
                 painter.drawText(banner.adjusted(8, 0, -8, 0),
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     self._message)
+            if self._pending_bbox is not None:
+                area = self._image_rect()
+                if not area.isEmpty():
+                    sx = area.width() / self._pixmap.width()
+                    sy = area.height() / self._pixmap.height()
+                    x, y, w, h = self._pending_bbox
+                    preview_rect = QRect(
+                        round(area.x() + x * sx),
+                        round(area.y() + y * sy),
+                        round(w * sx),
+                        round(h * sy),
+                    )
+                    painter.setPen(QPen(Qt.GlobalColor.green, 2))
+                    painter.drawRect(preview_rect)
             if self._drag_start is not None and self._drag_end is not None:
                 painter.setPen(QPen(Qt.GlobalColor.green, 2))
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
