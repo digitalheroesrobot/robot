@@ -1255,6 +1255,47 @@ EN.update({
     "and robot environment before retrying.": "and robot environment before retrying."
 })
 
+
+# Painting Work file picker, tooltip, and initialization overlay translations.
+ZH.update({
+    "MOTOR LOAD  /  ": "电机负载 / ",
+    "WAITING FOR JOINT STATES": "等待关节状态",
+    "WAITING FOR ROBOT DESCRIPTION": "等待机器人描述",
+    "TORQUE LIMITS LOADED": "力矩限制已加载",
+    "URDF LIMIT PARSE ERROR": "URDF 限制解析错误",
+    "ROS TELEMETRY ERROR:": "ROS 遥测错误：",
+    "Waiting for motor torque feedback": "等待电机力矩反馈",
+    "Motor load:": "电机负载：",
+    "of URDF effort limit": "占 URDF 力矩限制",
+    "CSV files (*.csv)": "CSV 文件 (*.csv)",
+    "All files (*)": "所有文件 (*)",
+    "Starting the simulation.": "正在启动仿真。",
+    "The 3D viewport is loading independently.": "3D 视图正在独立加载。",
+    "Hardware checks are disabled.": "硬件检查已禁用。",
+    "Starting the robot environment while the 3D viewport loads independently,": "正在启动机器人运行环境，同时独立加载 3D 视图，",
+    "then verifying the left arm's seven joint positions at zero. Please wait...": "随后验证左臂七个关节的零位。请稍候...",
+    "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY": "开发模式 — CAN / 电机零位校准已禁用；仅支持仿真"
+})
+EN.update({
+    "MOTOR LOAD  /  ": "MOTOR LOAD  /  ",
+    "WAITING FOR JOINT STATES": "WAITING FOR JOINT STATES",
+    "WAITING FOR ROBOT DESCRIPTION": "WAITING FOR ROBOT DESCRIPTION",
+    "TORQUE LIMITS LOADED": "TORQUE LIMITS LOADED",
+    "URDF LIMIT PARSE ERROR": "URDF LIMIT PARSE ERROR",
+    "ROS TELEMETRY ERROR:": "ROS TELEMETRY ERROR:",
+    "Waiting for motor torque feedback": "Waiting for motor torque feedback",
+    "Motor load:": "Motor load:",
+    "of URDF effort limit": "of URDF effort limit",
+    "CSV files (*.csv)": "CSV files (*.csv)",
+    "All files (*)": "All files (*)",
+    "Starting the simulation.": "Starting the simulation.",
+    "The 3D viewport is loading independently.": "The 3D viewport is loading independently.",
+    "Hardware checks are disabled.": "Hardware checks are disabled.",
+    "Starting the robot environment while the 3D viewport loads independently,": "Starting the robot environment while the 3D viewport loads independently,",
+    "then verifying the left arm's seven joint positions at zero. Please wait...": "then verifying the left arm's seven joint positions at zero. Please wait...",
+    "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY": "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY"
+})
+
 def register_widget(widget):
     _WIDGETS.append(weakref.ref(widget))
 
