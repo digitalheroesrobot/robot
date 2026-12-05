@@ -564,10 +564,12 @@ class PaintingWorkPage(QFrame):
 
             target_position = [float(pose[key]) for key in ("x", "y", "z")]
             target_quaternion = [float(value) for value in pose["quaternion"]]
-            object_velocity = [float(value) for value in pose["velocity"]]
-            if len(target_quaternion) != 4 or len(object_velocity) != 3:
+            measured_object_velocity = [float(value) for value in pose["velocity"]]
+            if len(target_quaternion) != 4 or len(measured_object_velocity) != 3:
                 raise ValueError("MegaPose quaternion or velocity has an invalid size.")
-            numeric_values = target_position + target_quaternion + object_velocity
+            # Temporary stationary-object test: preserve MegaPose pose input but disable translation.
+            object_velocity = [0.0, 0.0, 0.0]
+            numeric_values = target_position + target_quaternion + measured_object_velocity
             if not all(math.isfinite(value) for value in numeric_values):
                 raise ValueError("MegaPose pose contains a non-finite value.")
             quaternion_norm = math.sqrt(sum(value * value for value in target_quaternion))
@@ -646,8 +648,9 @@ class PaintingWorkPage(QFrame):
                 f"pose_age={pose_age:.3f}s, "
                 f"position_received_not_applied=({target_position[0]:.5f}, "
                 f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
-                f"velocity=({object_velocity[0]:.5f}, {object_velocity[1]:.5f}, "
-                f"{object_velocity[2]:.5f}) m/s."
+                f"measured_velocity=({measured_object_velocity[0]:.5f}, "
+                f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
+                f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
             )
             process.start()
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
