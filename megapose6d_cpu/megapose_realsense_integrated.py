@@ -4236,6 +4236,10 @@ def megapose_worker():
 
             valid_frame, frame_reason = validate_frame(frame)
             if not valid_frame:
+                now = time.monotonic()
+                if now - last_status_time >= 1.0:
+                    print(f"[INFERENCE WAIT] Frame validation rejected sequence={sequence}: {frame_reason}", flush=True)
+                    last_status_time = now
                 continue
             rgb = frame["rgb"]
             depth_mm = frame["depth_mm"]
@@ -4246,6 +4250,7 @@ def megapose_worker():
                 failed_detections += 1
                 now = time.monotonic()
                 if now - last_status_time >= 1.0:
+                    print(f"[INFERENCE WAIT] ROI validation rejected sequence={sequence}: {roi_reason}", flush=True)
                     last_status_time = now
                 continue
 
@@ -4274,9 +4279,21 @@ def megapose_worker():
 
             depth_m = depth_mm.astype(np.float32) / 1000.0
             observation_depth = depth_m if model_info["requires_depth"] else None
+            input_start = time.perf_counter()
+            print(
+                f"[INFERENCE INPUT] sequence={sequence}, ROI={detection['bbox']}, "
+                f"depth={current_depth_m * 1000.0:.1f}mm, "
+                f"motion={motion_info.get('source', 'UNKNOWN')}, device={device}",
+                flush=True,
+            )
             observation = ObservationTensor.from_numpy(rgb, observation_depth, K).to(device)
             object_data = ObjectData.from_json({"label": LABEL, "bbox_modal": detection["bbox"]})
             detections = make_detections_from_object_data([object_data]).to(device)
+            print(
+                f"[INFERENCE INPUT READY] sequence={sequence}, "
+                f"preparation={time.perf_counter() - input_start:.3f}s",
+                flush=True,
+            )
 
             inference_start = time.perf_counter()
             selected_pre_icp_pose = None
@@ -4284,11 +4301,13 @@ def megapose_worker():
                 with torch.inference_mode():
                     if previous_data_TCO is None:
                         # First accepted frame: full Coarse -> Refiner -> Scoring -> ICP.
+                        print(f"[INFERENCE START] sequence={sequence}, pipeline=COARSE_REFINER_SCORING_ICP", flush=True)
                         output, pipeline_data = pose_estimator.run_inference_pipeline(
                             observation, detections=detections, cuda_timer=True,
                             pose_selection_fn=select_temporally_consistent_pose,
                             **model_info["inference_parameters"]
                         )
+                        print(f"[INFERENCE PIPELINE COMPLETE] sequence={sequence}, elapsed={time.perf_counter() - inference_start:.3f}s", flush=True)
                     else:
                         # Normal LK: preserve the existing last-accepted-pose path.
                         # SIFT recovery: restart from the immutable first accepted pose.
@@ -4367,6 +4386,7 @@ def megapose_worker():
                             flush=True,
                         )
 
+                        print(f"[INFERENCE START] sequence={sequence}, pipeline=REFINER, reference={reference_name}", flush=True)
                         refiner_preds, pipeline_data = pose_estimator.forward_refiner(
                             observation,
                             refiner_init,
@@ -4374,22 +4394,27 @@ def megapose_worker():
                             cuda_timer=True,
                         )
                         output = refiner_preds["iteration=5"]
+                        print(f"[INFERENCE REFINER COMPLETE] sequence={sequence}, elapsed={time.perf_counter() - inference_start:.3f}s", flush=True)
             except PoseOutlierError as exc:
                 rejected_poses += 1
+                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=PoseOutlierError, detail={exc}", flush=True)
                 continue
 
             if device.type == "cuda":
                 torch.cuda.synchronize()
             inference_time = time.perf_counter() - inference_start
+            print(f"[INFERENCE COMPLETE] sequence={sequence}, elapsed={inference_time:.3f}s", flush=True)
 
             if len(output.poses) == 0:
                 rejected_poses += 1
+                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=EMPTY_POSE_OUTPUT", flush=True)
                 continue
             labels = output.infos["label"]
             poses = output.poses.detach().cpu().numpy()
             pose = poses[0]
             if pose.shape != (4, 4) or not np.all(np.isfinite(pose)):
                 rejected_poses += 1
+                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=INVALID_POSE_MATRIX, shape={pose.shape}", flush=True)
                 continue
 
             # ------------------------------------------------
@@ -4609,6 +4634,7 @@ def megapose_worker():
                 quaternion=(qx, qy, qz, qw),
                 sequence=sequence,
             )
+            print(f"[POSE PUBLISHED] sequence={sequence}, XYZ=({x:.4f}, {y:.4f}, {z:.4f})m, RPY=({roll:.2f}, {pitch:.2f}, {yaw:.2f})deg", flush=True)
 
             # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
