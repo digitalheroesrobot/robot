@@ -576,6 +576,7 @@ class PaintingWorkPage(QFrame):
             if quaternion_norm < 1e-8:
                 raise ValueError("MegaPose quaternion norm is zero.")
             target_quaternion = [value / quaternion_norm for value in target_quaternion]
+            measured_target_quaternion = list(target_quaternion)
 
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             defaults = {
@@ -600,6 +601,8 @@ class PaintingWorkPage(QFrame):
                 cr * cp * sy - sr * sp * cy,
                 cr * cp * cy + sr * sp * sy,
             )
+            # Temporary orientation test: use the initial CSV product orientation.
+            target_quaternion = list(base_quaternion)
 
             output_dir = self.PAINT_DIR / "live_data"
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -648,6 +651,11 @@ class PaintingWorkPage(QFrame):
                 f"pose_age={pose_age:.3f}s, "
                 f"position_received_not_applied=({target_position[0]:.5f}, "
                 f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
+                f"measured_orientation=({measured_target_quaternion[0]:.6f}, "
+                f"{measured_target_quaternion[1]:.6f}, "
+                f"{measured_target_quaternion[2]:.6f}, "
+                f"{measured_target_quaternion[3]:.6f}), "
+                f"applied_orientation=initial_product_pose, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
                 f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
                 f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
