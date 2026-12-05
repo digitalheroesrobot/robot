@@ -34,6 +34,7 @@ from ..common import (
 )
 from ..i18n import translate
 from ..rviz_embed import RvizRenderPanelWidget
+from ..megapose_camera_embed import MegaPoseCameraWidget
 from PySide6.QtCore import QSettings
 import json
 
@@ -159,6 +160,12 @@ class PaintingWorkPage(QFrame):
 
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
+
+        self._megapose_camera_restart_pending = False
+        application = QApplication.instance()
+        if application is not None:
+            application.aboutToQuit.connect(self.megapose_camera_widget.stop)
+        QTimer.singleShot(0, self.megapose_camera_widget.start)
 
     @staticmethod
     def _sidebar_scroll_area(panel):
@@ -364,12 +371,43 @@ class PaintingWorkPage(QFrame):
         camera_page = QFrame()
         camera_layout = QVBoxLayout(camera_page)
         camera_layout.setContentsMargins(8, 8, 8, 8)
-        self.camera_placeholder = QLabel("CAMERA FEED WILL APPEAR HERE.")
-        self.camera_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.camera_placeholder.setStyleSheet(
-            "background:#070B10; color:#59616A; border:1px dashed #20303D;"
+        camera_toolbar = QHBoxLayout()
+        camera_toolbar.setContentsMargins(0, 0, 0, 4)
+        self.megapose_camera_status = QLabel(
+            "MEGAPOSE CAMERA  /  INITIALIZING IN THE ISOLATED CONDA ENVIRONMENT"
         )
-        camera_layout.addWidget(self.camera_placeholder)
+        self.megapose_camera_status.setObjectName("Dim")
+        camera_toolbar.addWidget(self.megapose_camera_status, 1)
+        self.megapose_camera_restart_button = QPushButton("RESTART CAMERA")
+        self.megapose_camera_restart_button.setMinimumHeight(30)
+        self.megapose_camera_restart_button.clicked.connect(
+            self._restart_megapose_camera
+        )
+        camera_toolbar.addWidget(self.megapose_camera_restart_button)
+        camera_layout.addLayout(camera_toolbar)
+
+        camera_controls_hint = QLabel(
+            "Click the camera image to focus.  SPACE: select target  |  "
+            "R: reselect target  |  P: pause/resume tracking  |  Q: stop MegaPose"
+        )
+        camera_controls_hint.setObjectName("Dim")
+        camera_controls_hint.setWordWrap(True)
+        camera_layout.addWidget(camera_controls_hint)
+
+        self.megapose_camera_widget = MegaPoseCameraWidget(
+            Path.home() / "openarmx_ws" / "megapose6d_cpu",
+            camera_page,
+        )
+        self.megapose_camera_widget.embedded.connect(
+            self._on_megapose_camera_embedded
+        )
+        self.megapose_camera_widget.failed.connect(
+            self._on_megapose_camera_failed
+        )
+        self.megapose_camera_widget.stopped.connect(
+            self._on_megapose_camera_stopped
+        )
+        camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, "CAMERA VIEW")
         center.addWidget(self.view_tabs, 1)
 
@@ -418,6 +456,34 @@ class PaintingWorkPage(QFrame):
         self.terminal_panel.hide()
 
         root.addLayout(center, 1)
+
+    def _on_megapose_camera_embedded(self):
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  EMBEDDED")
+        self.megapose_camera_restart_button.setEnabled(True)
+        self._log("MegaPose camera window embedded into the CAMERA VIEW tab.")
+
+    def _on_megapose_camera_failed(self, message):
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  UNAVAILABLE")
+        self.megapose_camera_restart_button.setEnabled(True)
+        self._log(f"MegaPose camera startup failed: {message}")
+
+    def _on_megapose_camera_stopped(self):
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
+        self.megapose_camera_restart_button.setEnabled(True)
+        if self._megapose_camera_restart_pending:
+            self._megapose_camera_restart_pending = False
+            QTimer.singleShot(300, self.megapose_camera_widget.start)
+
+    def _restart_megapose_camera(self):
+        if self.megapose_camera_widget.is_running:
+            self._megapose_camera_restart_pending = True
+            self.megapose_camera_restart_button.setEnabled(False)
+            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  RESTARTING...")
+            self.megapose_camera_widget.stop_async()
+            return
+        self.megapose_camera_restart_button.setEnabled(False)
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+        self.megapose_camera_widget.start()
 
     def _build_right_sidebar(self, root):
         panel = HUDPanel("JOINT MONITOR")
