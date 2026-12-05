@@ -62,6 +62,10 @@ class MegaPoseCameraWidget(QWidget):
         self._poll_timer.setInterval(250)
         self._poll_timer.timeout.connect(self._try_embed)
 
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(1000)
+        self._health_timer.timeout.connect(self._check_process)
+
         self._stop_timer = QTimer(self)
         self._stop_timer.setInterval(100)
         self._stop_timer.timeout.connect(self._poll_stop)
@@ -232,8 +236,29 @@ class MegaPoseCameraWidget(QWidget):
         self._poll_timer.start()
 
     def _set_placeholder(self, message):
-        if self._placeholder is not None:
-            self._placeholder.setText(message)
+        if self._placeholder is None:
+            self._placeholder = QLabel()
+            self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._placeholder.setWordWrap(True)
+            self._placeholder.setStyleSheet(
+                "background:#050A10; color:#42C7F5; "
+                "border:1px solid #173A48; font-weight:600; padding:12px;"
+            )
+            self._layout.addWidget(self._placeholder)
+        self._placeholder.setText(message)
+
+    def _check_process(self):
+        if self.is_running:
+            return
+        self._health_timer.stop()
+        self._verified_embedded = False
+        self._window_id = None
+        self._close_log()
+        self._set_placeholder(
+            "MEGAPOSE CAMERA STOPPED.\\n"
+            "Press RESTART CAMERA to initialize the camera again."
+        )
+        self.stopped.emit()
 
     def _fail(self, message):
         self._poll_timer.stop()
@@ -307,6 +332,10 @@ class MegaPoseCameraWidget(QWidget):
                 self._run_x11_command([
                     "xdotool", "windowraise", hex(self._window_id)
                 ])
+                self._run_x11_command([
+                    "xdotool", "windowfocus", hex(self._window_id)
+                ])
+                self._health_timer.start()
                 self.setFocus(Qt.FocusReason.OtherFocusReason)
                 self.embedded.emit()
                 return
@@ -327,10 +356,17 @@ class MegaPoseCameraWidget(QWidget):
         super().showEvent(event)
         if self._window_id is not None:
             QTimer.singleShot(50, self._fit_camera_window)
+            QTimer.singleShot(
+                80,
+                lambda: self._run_x11_command([
+                    "xdotool", "windowfocus", hex(self._window_id)
+                ]) if self._window_id is not None else None,
+            )
 
     def stop(self):
         """Stop only the MegaPose process group; never signal ROS or robot processes."""
         self._poll_timer.stop()
+        self._health_timer.stop()
         self._stop_timer.stop()
         process = self._process
         if process is None:
@@ -368,6 +404,7 @@ class MegaPoseCameraWidget(QWidget):
     def stop_async(self):
         """Request a non-blocking stop while the UI is still running."""
         self._poll_timer.stop()
+        self._health_timer.stop()
         process = self._process
         if process is None:
             self._finish_stop()
@@ -406,6 +443,7 @@ class MegaPoseCameraWidget(QWidget):
 
     def _finish_stop(self):
         self._stop_timer.stop()
+        self._health_timer.stop()
         self._close_log()
         self._verified_embedded = False
         self._window_id = None
