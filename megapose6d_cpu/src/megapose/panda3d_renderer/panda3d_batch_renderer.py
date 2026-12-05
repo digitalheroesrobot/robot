@@ -24,6 +24,8 @@ from typing import List, Optional, Set, Union
 import numpy as np
 import torch
 import torch.multiprocessing
+import queue
+import os
 
 # MegaPose
 from megapose.datasets.object_dataset import RigidObjectDataset
@@ -53,9 +55,10 @@ class RenderOutput:
     """
 
     data_id: int
-    rgb: np.ndarray
+    rgb: Optional[np.ndarray]
     normals: Optional[np.ndarray]
     depth: Optional[np.ndarray]
+    error: Optional[str] = None
 
 
 @dataclass
@@ -98,6 +101,7 @@ def worker_loop(
         asset_dataset=object_dataset,
         preload_labels=preload_labels,
     )
+    print(f"[RENDER WORKER READY] worker={worker_id} pid={os.getpid()}", flush=True)
 
     while True:
         render_args: Union[RenderArguments, None] = in_queue.get()
@@ -111,27 +115,39 @@ def worker_loop(
             and np.isfinite(scene_data.camera_data.K).all()
         )
 
-        if is_valid:
-            # Set copy_arrays=True so that the numpy
-            # arrays are contiguous. This ensures that they
-            # have non-negative strides and can be converted into
-            # torch.tensors.
-            renderings = renderer.render_scene(
-                object_datas=scene_data.object_datas,
-                camera_datas=[scene_data.camera_data],
-                light_datas=scene_data.light_datas,
-                render_normals=render_args.render_normals,
-                render_depth=render_args.render_depth,
-                copy_arrays=True,
-            )
-            renderings_ = renderings[0]
-        else:
-            h, w = scene_data.camera_data.resolution
-            renderings_ = CameraRenderingData(
-                rgb=np.zeros((h, w, 3), dtype=np.uint8),
-                normals=np.zeros((h, w, 1), dtype=np.uint8),
-                depth=np.zeros((h, w, 1), dtype=np.float32),
-            )
+        print(f"[RENDER JOB START] worker={worker_id} data_id={render_args.data_id}", flush=True)
+        try:
+            if is_valid:
+                # Set copy_arrays=True so that the numpy
+                # arrays are contiguous. This ensures that they
+                # have non-negative strides and can be converted into
+                # torch.tensors.
+                renderings = renderer.render_scene(
+                    object_datas=scene_data.object_datas,
+                    camera_datas=[scene_data.camera_data],
+                    light_datas=scene_data.light_datas,
+                    render_normals=render_args.render_normals,
+                    render_depth=render_args.render_depth,
+                    copy_arrays=True,
+                )
+                renderings_ = renderings[0]
+            else:
+                h, w = scene_data.camera_data.resolution
+                renderings_ = CameraRenderingData(
+                    rgb=np.zeros((h, w, 3), dtype=np.uint8),
+                    normals=np.zeros((h, w, 1), dtype=np.uint8),
+                    depth=np.zeros((h, w, 1), dtype=np.float32),
+                )
+        except Exception as exc:
+            out_queue.put(RenderOutput(
+                data_id=render_args.data_id,
+                rgb=None,
+                normals=None,
+                depth=None,
+                error=f"{type(exc).__name__}: {exc}",
+            ))
+            print(f"[RENDER JOB FAILED] worker={worker_id} data_id={render_args.data_id}: {exc}", flush=True)
+            continue
 
         # Keep rendered images as NumPy arrays.
         # Avoid Torch shared-memory allocation inside Panda3D workers.
@@ -158,6 +174,7 @@ def worker_loop(
 
         del render_args
         out_queue.put(output)
+        print(f"[RENDER JOB COMPLETE] worker={worker_id} data_id={output.data_id}", flush=True)
 
     logger.debug(f"Close worker: {worker_id}")
 
@@ -279,7 +296,19 @@ class Panda3dBatchRenderer:
         list_normals = [None for _ in np.arange(bsz)]
 
         for n in np.arange(bsz):
-            renders = self._out_queue.get()
+            try:
+                renders = self._out_queue.get(timeout=90.0)
+            except queue.Empty as exc:
+                worker_states = [
+                    f"pid={worker.pid}, alive={worker.is_alive()}, exitcode={worker.exitcode}"
+                    for worker in self._renderers
+                ]
+                raise RuntimeError(
+                    "Timed out waiting 90 seconds for Panda3D render output; "
+                    + "; ".join(worker_states)
+                ) from exc
+            if renders.error:
+                raise RuntimeError(f"Panda3D render worker failed: {renders.error}")
             data_id = renders.data_id
             list_rgbs[data_id] = renders.rgb
             if render_depth:

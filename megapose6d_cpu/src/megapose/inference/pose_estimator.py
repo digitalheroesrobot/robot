@@ -159,6 +159,7 @@ class PoseEstimator(torch.nn.Module):
         model_time = 0.0
 
         for (batch_idx, (batch_ids,)) in enumerate(dl):
+            print(f"[REFINER BATCH START] {batch_idx + 1}/{len(dl)} size={len(batch_ids)}", flush=True)
             data_TCO_input_ = data_TCO_input[batch_ids]
             df_ = data_TCO_input_.infos
             TCO_input_ = data_TCO_input_.poses
@@ -185,6 +186,7 @@ class PoseEstimator(torch.nn.Module):
             )
             timer_.stop()
             model_time += timer_.elapsed()
+            print(f"[REFINER BATCH COMPLETE] {batch_idx + 1}/{len(dl)} elapsed={timer_.elapsed():.3f}s", flush=True)
 
             if keep_all_outputs:
                 all_outputs.append(outputs_)
@@ -264,7 +266,8 @@ class PoseEstimator(torch.nn.Module):
         render_time = 0
         model_time = 0
 
-        for (batch_ids,) in dl:
+        for batch_idx, (batch_ids,) in enumerate(dl):
+            print(f"[SCORING BATCH START] {batch_idx + 1}/{len(dl)} size={len(batch_ids)}", flush=True)
             data_TCO_ = data_TCO[batch_ids]
             df_ = data_TCO_.infos
             TCO_ = data_TCO_.poses
@@ -274,6 +277,7 @@ class PoseEstimator(torch.nn.Module):
             images_ = observation.images[batch_im_ids_]
             K_ = observation.K[batch_im_ids_]
 
+            print(f"[SCORING BATCH MODEL START] {batch_idx + 1}/{len(dl)}", flush=True)
             out_ = self.coarse_model.forward_coarse(
                 images=images_,
                 K=K_,
@@ -282,6 +286,7 @@ class PoseEstimator(torch.nn.Module):
                 cuda_timer=cuda_timer,
                 return_debug_data=return_debug_data,
             )
+            print(f"[SCORING BATCH COMPLETE] {batch_idx + 1}/{len(dl)}", flush=True)
 
             render_time += out_["render_time"]
             model_time += out_["model_time"]
@@ -400,8 +405,9 @@ class PoseEstimator(torch.nn.Module):
         model_time = 0
         TCO_init = []
 
-        for (batch_ids,) in dl:
+        for batch_idx, (batch_ids,) in enumerate(dl):
 
+            print(f"[COARSE BATCH START] {batch_idx + 1}/{len(dl)} size={len(batch_ids)}", flush=True)
             _t = time.perf_counter()
 
             # b = bsz_images
@@ -450,6 +456,7 @@ class PoseEstimator(torch.nn.Module):
             del points_
 
             _t = time.perf_counter()
+            print(f"[COARSE BATCH MODEL START] {batch_idx + 1}/{len(dl)}", flush=True)
             out_ = coarse_model.forward_coarse(
                 images=images_,
                 K=K_,
@@ -458,6 +465,7 @@ class PoseEstimator(torch.nn.Module):
                 cuda_timer=cuda_timer,
                 return_debug_data=return_debug_data,
             )
+            print(f"[COARSE BATCH COMPLETE] {batch_idx + 1}/{len(dl)}", flush=True)
             _forward_time += time.perf_counter() - _t
 
             render_time += out_["render_time"]
@@ -647,11 +655,14 @@ class PoseEstimator(torch.nn.Module):
                 )
 
             # Run the coarse estimator using gt_detections
+            print(f"[PIPELINE COARSE START] hypotheses={self._SO3_grid.shape[0]} batch_size={self.bsz_images}", flush=True)
+            coarse_stage_start = time.perf_counter()
             data_TCO_coarse, coarse_extra_data = self.forward_coarse_model(
                 observation=observation,
                 detections=detections,
                 cuda_timer=cuda_timer,
             )
+            print(f"[PIPELINE COARSE COMPLETE] elapsed={time.perf_counter() - coarse_stage_start:.3f}s details={coarse_extra_data['timing_str']}", flush=True)
             timing_str += (
                 f"coarse={coarse_extra_data['time']:.2f}, "
                 f"coarse_render={coarse_extra_data['render_time']:.2f}, "
@@ -668,6 +679,8 @@ class PoseEstimator(torch.nn.Module):
             coarse_extra_data = None
             data_TCO_filtered = coarse_estimates
 
+        print(f"[PIPELINE REFINER START] iterations={n_refiner_iterations}", flush=True)
+        refiner_stage_start = time.perf_counter()
         preds, refiner_extra_data = self.forward_refiner(
             observation,
             data_TCO_filtered,
@@ -675,15 +688,19 @@ class PoseEstimator(torch.nn.Module):
             keep_all_outputs=keep_all_refiner_outputs,
             cuda_timer=cuda_timer,
         )
+        print(f"[PIPELINE REFINER COMPLETE] elapsed={time.perf_counter() - refiner_stage_start:.3f}s", flush=True)
         data_TCO_refined = preds[f"iteration={n_refiner_iterations}"]
         timing_str += f"refiner={refiner_extra_data['time']:.2f}, "
 
         # Score the refined poses using the coarse model.
+        print("[PIPELINE SCORING START]", flush=True)
+        scoring_stage_start = time.perf_counter()
         data_TCO_scored, scoring_extra_data = self.forward_scoring_model(
             observation,
             data_TCO_refined,
             cuda_timer=cuda_timer,
         )
+        print(f"[PIPELINE SCORING COMPLETE] elapsed={time.perf_counter() - scoring_stage_start:.3f}s", flush=True)
         timing_str += f"scoring={scoring_extra_data['time']:.2f}, "
 
         # Select one refined pose before depth refinement.
