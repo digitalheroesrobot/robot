@@ -236,15 +236,16 @@ class MegaPoseCameraWidget(QWidget):
             self.update()
         elif event.key() == Qt.Key.Key_P:
             self._send("pause")
-        elif event.key() in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
+        elif event.key() == Qt.Key.Key_Escape:
             if self._selection_active:
+                self._send("cancel_select")
                 self._selection_active = False
                 self._pending_bbox = None
                 self._drag_start = self._drag_end = None
                 self._message = "SELECTION CANCELED."
                 self.update()
-            else:
-                self.stop_async()
+        elif event.key() == Qt.Key.Key_Q:
+            self.stop_async()
         else:
             super().keyPressEvent(event)
 
