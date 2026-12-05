@@ -2167,7 +2167,7 @@ class PaintingWorkPage(QFrame):
                 self, translate("INVALID VELOCITY SCALE"),
                 translate(f"The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ")
                 + translate("Open PARAMETERS → PAINTING MOTION SCALE and save a value ")
-                translate("greater than 0 and no more than 1.00. Painting was not started."),
+                + translate("greater than 0 and no more than 1.00. Painting was not started."),
             )
             return
         if not 0.0 < velocity_scale <= 1.0:
@@ -2175,9 +2175,9 @@ class PaintingWorkPage(QFrame):
                 self, translate("INVALID VELOCITY SCALE"),
                 translate(f"The saved velocity scale is {velocity_scale:.3f}. ")
                 + translate("MoveIt2 requires a value greater than 0 and no more than 1.00. ")
-                translate("The saved value was not changed. Open PARAMETERS → ")
+                + translate("The saved value was not changed. Open PARAMETERS → ")
                 + translate("PAINTING MOTION SCALE, choose a valid value, and save it. ")
-                translate("Painting was not started."),
+                + translate("Painting was not started."),
             )
             return
 
@@ -2580,7 +2580,7 @@ class PaintingWorkPage(QFrame):
                     self, translate("ZERO POSITION CALIBRATION FAILED"),
                     translate("Automatic calibration did not complete and verify all seven ")
                     + translate("left-arm joints. Painting is disabled. Check the process terminal ")
-                    translate("and robot environment before retrying."),
+                    + translate("and robot environment before retrying."),
                 )
         if self._closing:
             return
