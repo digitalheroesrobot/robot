@@ -4096,6 +4096,7 @@ def megapose_worker():
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
     global control_station_roi
+    global control_station_roi
     global selected_pre_icp_pose
     global latest_pose_display, latest_abnormal_pose_display
     global pose_success_overlay, pose_success_pending
