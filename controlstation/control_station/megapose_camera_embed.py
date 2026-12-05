@@ -108,52 +108,29 @@ class MegaPoseCameraWidget(QWidget):
         except (OSError, subprocess.TimeoutExpired):
             return None
 
-    @staticmethod
-    def _process_tree_pids(root_pid):
-        pending = [int(root_pid)]
-        found = set()
-        while pending:
-            pid = pending.pop()
-            if pid in found:
-                continue
-            found.add(pid)
-            children_file = Path(f"/proc/{pid}/task/{pid}/children")
-            try:
-                children = children_file.read_text(encoding="ascii").split()
-            except (OSError, UnicodeError):
-                children = []
-            for child in children:
-                try:
-                    pending.append(int(child))
-                except ValueError:
-                    continue
-        return found
-
     def _find_camera_window(self):
-        if self._process is None:
+        """Find the HighGUI window by its X11 title, as the RViz embedder does."""
+        result = self._run_x11_command(
+            ["xdotool", "search", "--name", self.WINDOW_TITLE]
+        )
+        if result is None or result.returncode != 0:
             return None
-        for pid in sorted(
-            self._process_tree_pids(self._process.pid), reverse=True
-        ):
-            result = self._run_x11_command(
-                ["xdotool", "search", "--pid", str(pid)]
-            )
-            if result is None or result.returncode != 0:
+
+        # Prefer the newest matching window in case an old window is closing.
+        for value in reversed(result.stdout.splitlines()):
+            value = value.strip()
+            if not value.isdigit():
                 continue
-            for value in reversed(result.stdout.splitlines()):
-                value = value.strip()
-                if not value.isdigit():
-                    continue
-                window_id = int(value)
-                name = self._run_x11_command(
-                    ["xdotool", "getwindowname", hex(window_id)]
-                )
-                if (
-                    name is not None
-                    and name.returncode == 0
-                    and self.WINDOW_TITLE in name.stdout.strip()
-                ):
-                    return window_id
+            window_id = int(value)
+            name = self._run_x11_command(
+                ["xdotool", "getwindowname", hex(window_id)]
+            )
+            if (
+                name is not None
+                and name.returncode == 0
+                and self.WINDOW_TITLE in name.stdout.strip()
+            ):
+                return window_id
         return None
 
     def _window_info(self, window_id):
@@ -309,57 +286,75 @@ class MegaPoseCameraWidget(QWidget):
 
         if self._window_id is None:
             self._window_id = self._find_camera_window()
-            if self._window_id is not None:
-                result = self._run_x11_command([
-                    "xdotool", "windowreparent",
-                    hex(self._window_id), hex(self._viewport_window_id),
-                ])
-                if result is None or result.returncode != 0:
-                    self._window_id = None
-                    return
-                self._run_x11_command([
-                    "xdotool", "windowmap", hex(self._window_id),
-                ])
 
         if self._window_id is not None:
-            self._fit_camera_window()
             info = self._window_info(self._window_id)
-            expected_width = max(
-                1, round(self.width() * self.devicePixelRatioF()) - 4
-            )
-            expected_height = max(
-                1, round(self.height() * self.devicePixelRatioF()) - 4
-            )
-            if (
-                info is not None
-                and info["parent"] == self._viewport_window_id
-                and info["width"] >= expected_width
-                and info["height"] >= expected_height
-            ):
-                self._verified_embedded = True
-                self._poll_timer.stop()
-                if self._placeholder is not None:
-                    self._layout.removeWidget(self._placeholder)
-                    self._placeholder.hide()
-                    self._placeholder.deleteLater()
-                    self._placeholder = None
-                self._run_x11_command([
-                    "xdotool", "windowraise", hex(self._window_id)
-                ])
-                self._health_timer.start()
-                if self.isVisible():
-                    self._run_x11_command([
-                        "xdotool", "windowfocus", hex(self._window_id)
+            if info is None:
+                # The window may have been recreated during OpenCV initialization.
+                self._window_id = None
+            else:
+                # Reparent on every poll until the X11 parent is verified. This
+                # mirrors the proven RViz embedding sequence and recovers from
+                # transient window-manager reparenting during HighGUI startup.
+                if info["parent"] != self._viewport_window_id:
+                    result = self._run_x11_command([
+                        "xdotool", "windowreparent",
+                        hex(self._window_id), hex(self._viewport_window_id),
                     ])
-                    self.setFocus(Qt.FocusReason.OtherFocusReason)
-                self.embedded.emit()
-                return
+                    if result is not None and result.returncode == 0:
+                        self._run_x11_command([
+                            "xdotool", "windowmap", hex(self._window_id),
+                        ])
+
+                self._fit_camera_window()
+                info = self._window_info(self._window_id)
+                expected_width = max(
+                    1, round(self.width() * self.devicePixelRatioF()) - 4
+                )
+                expected_height = max(
+                    1, round(self.height() * self.devicePixelRatioF()) - 4
+                )
+                if (
+                    info is not None
+                    and info["parent"] == self._viewport_window_id
+                    and info["width"] >= expected_width
+                    and info["height"] >= expected_height
+                ):
+                    self._verified_embedded = True
+                    self._poll_timer.stop()
+                    if self._placeholder is not None:
+                        self._layout.removeWidget(self._placeholder)
+                        self._placeholder.hide()
+                        self._placeholder.deleteLater()
+                        self._placeholder = None
+                    self._run_x11_command([
+                        "xdotool", "windowraise", hex(self._window_id)
+                    ])
+                    self._health_timer.start()
+                    if self.isVisible():
+                        self._run_x11_command([
+                            "xdotool", "windowfocus", hex(self._window_id)
+                        ])
+                        self.setFocus(Qt.FocusReason.OtherFocusReason)
+                    self.embedded.emit()
+                    return
 
         if time.monotonic() >= self._deadline:
             self._poll_timer.stop()
+            info = (
+                self._window_info(self._window_id)
+                if self._window_id is not None else None
+            )
+            detail = (
+                f"window={hex(self._window_id)}, "
+                f"parent={hex(info['parent'])}, "
+                f"expected={hex(self._viewport_window_id)}"
+                if info is not None and self._window_id is not None
+                else "the titled MegaPose X11 window was not found"
+            )
             self._fail(
-                "The MegaPose OpenCV window was not found or could not be "
-                "verified as a child of the Control Station camera view."
+                "The MegaPose OpenCV window could not be embedded in the "
+                f"Control Station camera view ({detail})."
             )
 
     def resizeEvent(self, event):
