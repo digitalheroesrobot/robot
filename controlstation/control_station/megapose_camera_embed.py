@@ -318,7 +318,6 @@ class MegaPoseCameraWidget(QWidget):
             if (
                 info is not None
                 and info["parent"] == self._viewport_window_id
-                and info["mapped"]
                 and info["width"] >= expected_width
                 and info["height"] >= expected_height
             ):
@@ -332,11 +331,12 @@ class MegaPoseCameraWidget(QWidget):
                 self._run_x11_command([
                     "xdotool", "windowraise", hex(self._window_id)
                 ])
-                self._run_x11_command([
-                    "xdotool", "windowfocus", hex(self._window_id)
-                ])
                 self._health_timer.start()
-                self.setFocus(Qt.FocusReason.OtherFocusReason)
+                if self.isVisible():
+                    self._run_x11_command([
+                        "xdotool", "windowfocus", hex(self._window_id)
+                    ])
+                    self.setFocus(Qt.FocusReason.OtherFocusReason)
                 self.embedded.emit()
                 return
 
