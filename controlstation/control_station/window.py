@@ -49,6 +49,13 @@ class HUDClockWidget(QWidget):
         self.setFixedSize(320, 88)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
+        self.language_combo = QComboBox(self)
+        self.language_combo.addItem("中文（普通话）", "zh")
+        self.language_combo.addItem("English (US)", "en")
+        self.language_combo.setMinimumWidth(150)
+        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
+        self.language_combo.setGeometry(96, 59, 180, 25)
+
     def paintEvent(self, event):
         now = datetime.now()
         painter = QPainter(self)
@@ -91,7 +98,7 @@ class HUDClockWidget(QWidget):
         painter.setPen(QColor("#00E5FF"))
         time_font = QFont("DejaVu Sans Mono", 22, QFont.Weight.Bold)
         painter.setFont(time_font)
-        painter.drawText(94, 39, now.strftime("%H:%M:%S"))
+        painter.drawText(94, 29, now.strftime("%H:%M:%S"))
 
         painter.setPen(QColor("#718895"))
         detail_font = QFont("DejaVu Sans", 10, QFont.Weight.Bold)
@@ -100,7 +107,7 @@ class HUDClockWidget(QWidget):
         clock_locale = QLocale(locale_name)
         date_value = QDate(now.year, now.month, now.day)
         date_text = clock_locale.toString(date_value, "ddd  dd MMM yyyy")
-        painter.drawText(96, 57, date_text.upper() if current_language() == "en" else date_text)
+        painter.drawText(96, 49, date_text.upper() if current_language() == "en" else date_text)
 
         painter.end()
 
@@ -197,25 +204,12 @@ class MainWindow(QMainWindow):
         layout.addLayout(brand)
         layout.addStretch()
 
-        right_header = QVBoxLayout()
-        right_header.setContentsMargins(0, 0, 0, 0)
-        right_header.setSpacing(3)
-
         self.hud_clock = HUDClockWidget()
-        right_header.addWidget(
-            self.hud_clock, alignment=Qt.AlignmentFlag.AlignRight
-        )
-
-        self.language_combo = QComboBox()
-        self.language_combo.addItem("中文（普通话）", "zh")
-        self.language_combo.addItem("English (US)", "en")
-        self.language_combo.setMinimumWidth(150)
-        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
+        self.language_combo = self.hud_clock.language_combo
         self.language_combo.currentIndexChanged.connect(self.change_language)
-        right_header.addWidget(
-            self.language_combo, alignment=Qt.AlignmentFlag.AlignRight
+        layout.addWidget(
+            self.hud_clock, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        layout.addLayout(right_header)
         return panel
 
     def change_language(self, index):
