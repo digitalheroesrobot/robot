@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transform a WORLD-frame painting path for a changed object pose and Y motion.
+"""Transform a WORLD-frame painting path for a changed object pose and 3D motion.
 
 Input CSV columns:
     t,x,y,z,qx,qy,qz,qw,group_id
@@ -9,7 +9,7 @@ estimated from cumulative straight-line TCP path length:
     elapsed_i = cumulative_distance_i / endpoint_speed
 
 Object displacement at each point:
-    dy_i = object_speed * elapsed_i
+    dxyz_i = object_velocity_xyz * elapsed_i
 
 Quaternion convention: (qx, qy, qz, qw), Hamilton product.
 """
@@ -26,7 +26,9 @@ DEBUG_FIELDS = (
     "group_id",
     "path_distance_m",
     "estimated_elapsed_s",
+    "object_x_displacement_m",
     "object_y_displacement_m",
+    "object_z_displacement_m",
 )
 
 
@@ -64,7 +66,8 @@ def q_rotate_vector(q, p):
     return (rotated[0], rotated[1], rotated[2])
 
 
-def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
+def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed,
+                  new_position=None, object_velocity=None):
     """Calculate transformed path rows without performing file I/O.
 
     Args:
@@ -72,8 +75,10 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
         qm: Original object quaternion in (qx, qy, qz, qw) order.
         qn: New object quaternion in (qx, qy, qz, qw) order.
         center: Fixed rotation center in WORLD coordinates, in meters.
-        object_speed: Object velocity along WORLD +Y, in meters per second.
+        object_speed: Legacy WORLD +Y velocity in meters per second.
         endpoint_speed: Assumed constant TCP path speed, in meters per second.
+        new_position: New object reference position in WORLD coordinates.
+        object_velocity: WORLD-frame (vx, vy, vz) in meters per second.
 
     Returns:
         A tuple containing:
@@ -94,6 +99,16 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
         raise ValueError("center must contain exactly three values.")
 
     q_delta = q_normalize(q_multiply(qn, q_conjugate(qm)))
+    new_center = tuple(float(value) for value in (new_position or center))
+    if len(new_center) != 3:
+        raise ValueError("new_position must contain exactly three values.")
+    velocity = (
+        tuple(float(value) for value in object_velocity)
+        if object_velocity is not None
+        else (0.0, float(object_speed), 0.0)
+    )
+    if len(velocity) != 3 or not all(math.isfinite(value) for value in velocity):
+        raise ValueError("object_velocity must contain three finite values.")
 
     output_rows = []
     debug_rows = []
@@ -126,16 +141,15 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
             cumulative_distance += segment_length
 
         elapsed = cumulative_distance / endpoint_speed
-        object_y_displacement = object_speed * elapsed
+        object_displacement = tuple(value * elapsed for value in velocity)
 
         relative_position = tuple(
             p_old[index] - center[index] for index in range(3)
         )
         rotated_relative = q_rotate_vector(q_delta, relative_position)
-        p_new = (
-            center[0] + rotated_relative[0],
-            center[1] + rotated_relative[1] + object_y_displacement,
-            center[2] + rotated_relative[2],
+        p_new = tuple(
+            new_center[index] + rotated_relative[index] + object_displacement[index]
+            for index in range(3)
         )
 
         q_new_tool = q_normalize(q_multiply(q_delta, q_old))
@@ -155,7 +169,9 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
             "group_id": row.get("group_id", ""),
             "path_distance_m": f"{cumulative_distance:.9f}",
             "estimated_elapsed_s": f"{elapsed:.9f}",
-            "object_y_displacement_m": f"{object_y_displacement:.9f}",
+            "object_x_displacement_m": f"{object_displacement[0]:.9f}",
+            "object_y_displacement_m": f"{object_displacement[1]:.9f}",
+            "object_z_displacement_m": f"{object_displacement[2]:.9f}",
         })
         previous_position = p_old
 
@@ -164,7 +180,9 @@ def calculate_new(rows, qm, qn, center, object_speed, endpoint_speed):
         "row_count": len(output_rows),
         "total_distance_m": cumulative_distance,
         "estimated_time_s": total_time,
-        "final_object_y_displacement_m": object_speed * total_time,
+        "final_object_x_displacement_m": velocity[0] * total_time,
+        "final_object_y_displacement_m": velocity[1] * total_time,
+        "final_object_z_displacement_m": velocity[2] * total_time,
     }
     return output_rows, debug_rows, summary
 
@@ -174,7 +192,7 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description=(
             "Transform a world-frame painting path for a changed object pose "
-            "and Y motion."
+            "and 3D motion."
         )
     )
     parser.add_argument("--input", required=True, help="Input path CSV")
@@ -202,6 +220,22 @@ def parse_args():
         required=True,
         metavar=("CX", "CY", "CZ"),
         help="Object rotation center in WORLD coordinates (meters)",
+    )
+    parser.add_argument(
+        "--new-position",
+        nargs=3,
+        type=float,
+        default=None,
+        metavar=("XN", "YN", "ZN"),
+        help="New object reference position in WORLD coordinates (meters)",
+    )
+    parser.add_argument(
+        "--object-velocity",
+        nargs=3,
+        type=float,
+        default=None,
+        metavar=("VX", "VY", "VZ"),
+        help="Object velocity in WORLD coordinates (m/s)",
     )
     parser.add_argument(
         "--object-speed",
@@ -261,6 +295,8 @@ def main():
             center=args.center,
             object_speed=args.object_speed,
             endpoint_speed=args.endpoint_speed,
+            new_position=args.new_position,
+            object_velocity=args.object_velocity,
         )
     except (TypeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
@@ -283,10 +319,16 @@ def main():
     print(f"Total estimated path   : {summary['total_distance_m']:.6f} m")
     print(f"Endpoint speed         : {args.endpoint_speed:.6f} m/s")
     print(f"Estimated execution    : {summary['estimated_time_s']:.6f} s")
-    print(f"Object Y speed         : {args.object_speed:.6f} m/s")
+    velocity = args.object_velocity or (0.0, args.object_speed, 0.0)
     print(
-        "Final object Y shift   : "
-        f"{summary['final_object_y_displacement_m']:.6f} m"
+        "Object velocity        : "
+        f"({velocity[0]:.6f}, {velocity[1]:.6f}, {velocity[2]:.6f}) m/s"
+    )
+    print(
+        "Final object displacement: "
+        f"({summary['final_object_x_displacement_m']:.6f}, "
+        f"{summary['final_object_y_displacement_m']:.6f}, "
+        f"{summary['final_object_z_displacement_m']:.6f}) m"
     )
     print(f"Output CSV             : {output_path}")
     if args.debug_csv:
