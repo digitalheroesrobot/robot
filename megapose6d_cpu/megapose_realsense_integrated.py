@@ -636,10 +636,11 @@ def build_anchor_from_bbox(frame, bbox, sift):
 def initialize_anchor(frame, sift):
     """Select the first ROI manually and create its fixed SIFT anchor."""
     bgr = cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW_NAME, CAMERA_WIDTH, CAMERA_HEIGHT)
     roi = cv2.selectROI(
-        "Select Target ROI", bgr, showCrosshair=True, fromCenter=False
+        WINDOW_NAME, bgr, showCrosshair=True, fromCenter=False
     )
-    cv2.destroyWindow("Select Target ROI")
     x, y, w, h = [int(v) for v in roi]
     if w <= 0 or h <= 0:
         raise RuntimeError("No valid ROI selected.")
@@ -2050,7 +2051,7 @@ SHOW_WINDOW = True
 # 0 = continuous inference
 # 1 = stop after the first successfully processed pose
 
-WINDOW_NAME = "MegaPose Live 6D Pose"
+WINDOW_NAME = "RealSense D435 - SIFT + MegaPose"
 
 POLL_INTERVAL = 0.01
 
@@ -4795,7 +4796,7 @@ def main():
                             ),
                         }
 
-                        window_name = "Restart - Select Target ROI"
+                        window_name = WINDOW_NAME
 
                         try:
                             selected_bgr = cv2.cvtColor(
@@ -4870,10 +4871,8 @@ def main():
                             )
 
                         finally:
-                            try:
-                                cv2.destroyWindow(window_name)
-                            except Exception:
-                                pass
+                            # Keep the shared camera window available for live preview.
+                            pass
 
                     except Exception as exc:
                         print(
@@ -5060,10 +5059,7 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
-                cv2.imshow(
-                    "RealSense D435 - SIFT + MegaPose",
-                    display_view,
-                )
+                cv2.imshow(WINDOW_NAME, display_view)
 
             time.sleep(0.005)
 
