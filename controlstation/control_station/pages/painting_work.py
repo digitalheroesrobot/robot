@@ -639,7 +639,7 @@ class PaintingWorkPage(QFrame):
             process.finished.connect(self._on_live_trajectory_finished)
             self.product_arrived_button.setEnabled(False)
             self.megapose_camera_status.setText(
-                f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH"
+                translate(f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH")
             )
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
@@ -1465,8 +1465,8 @@ class PaintingWorkPage(QFrame):
             self.environment_status.setText(translate("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE"))
         else:
             self._startup_message_label.setText(
-                "STARTUP CALIBRATION FAILED — Painting Work remains locked. "
-                "Open Device Connection to inspect CAN and retry."
+                translate("STARTUP CALIBRATION FAILED — Painting Work remains locked. "
+                "Open Device Connection to inspect CAN and retry.")
             )
             QMessageBox.critical(
                 self, translate("STARTUP CALIBRATION FAILED"),
@@ -1514,7 +1514,7 @@ class PaintingWorkPage(QFrame):
         """Block Painting Work controls until environment startup and zero verification finish."""
         mode_label = "SIMULATION" if mode == "simulation" else "REAL ROBOT"
         self._startup_title_label.setText(translate("INITIALIZING") + " " + translate(mode_label))
-        self._startup_message_label.setText(message)
+        self._startup_message_label.setText(translate(message))
         self._startup_overlay.setGeometry(self.rect())
         self._startup_overlay.show()
         self._startup_overlay.raise_()
@@ -1633,7 +1633,7 @@ class PaintingWorkPage(QFrame):
         self._auto_zero_wait_active = True
         self._auto_zero_wait_attempts = 0
         self.environment_status.setText(
-            "STATUS: STARTING ENVIRONMENT — WAITING FOR RVIZ..."
+            translate("STATUS: STARTING ENVIRONMENT — WAITING FOR RVIZ...")
         )
         self._launch_managed_process(
             "environment_process",
@@ -1670,7 +1670,7 @@ class PaintingWorkPage(QFrame):
             self._auto_zero_wait_active = False
             self._zero_calibration_failed = True
             self.environment_status.setText(
-                "STATUS: ENVIRONMENT FAILED — ZERO NOT RUN"
+                translate("STATUS: ENVIRONMENT FAILED — ZERO NOT RUN")
             )
             self._hide_mode_initialization_overlay()
             self._refresh_controls()
@@ -1692,7 +1692,7 @@ class PaintingWorkPage(QFrame):
             self._zero_calibration_completed = True
             self._zero_calibration_failed = False
             self.environment_status.setText(
-                "STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED"
+                translate("STATUS: SIMULATION READY — HARDWARE CALIBRATION SKIPPED")
             )
             self._hide_mode_initialization_overlay()
             self._log(
@@ -1723,7 +1723,7 @@ class PaintingWorkPage(QFrame):
         )
         self._zero_calibration_failed = False
         self.environment_status.setText(
-            "STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION..."
+            translate("STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION...")
         )
         self._log(
             "RViz is running. Starting motor_calibration.py --auto-zero; "
@@ -2510,7 +2510,7 @@ class PaintingWorkPage(QFrame):
                 self._zero_calibration_failed = True
                 self._auto_zero_wait_active = False
                 self.environment_status.setText(
-                    "STATUS: ENVIRONMENT EXITED — ZERO NOT VERIFIED"
+                    translate("STATUS: ENVIRONMENT EXITED — ZERO NOT VERIFIED")
                 )
                 self._hide_mode_initialization_overlay()
         if attribute == "rviz_process" and exit_code != 0:
@@ -2683,7 +2683,7 @@ class PaintingWorkPage(QFrame):
             self._zero_calibration_failed = True
             self._auto_zero_wait_active = False
             self.environment_status.setText(
-                "STATUS: INITIALIZATION FAILED — ZERO NOT VERIFIED"
+                translate("STATUS: INITIALIZATION FAILED — ZERO NOT VERIFIED")
             )
             self._hide_mode_initialization_overlay()
         if self._process_active(attribute):
@@ -2852,20 +2852,20 @@ class PaintingWorkPage(QFrame):
                 else self.real_robot_button
             )
             button.setText(
-                f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING..."
+                translate(f"{self._environment_stop_spinner_frames[self._environment_stop_spinner_index]} STOPPING...")
             )
             button.setEnabled(False)
         elif calibration_active:
             self.environment_status.setText(
-                "ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0..."
+                translate("ZERO CALIBRATION: WAITING FOR CONTROLLERS / MOVING TO 0...")
             )
         elif self._zero_calibration_failed:
             self.environment_status.setText(
-                "ZERO CALIBRATION FAILED — PAINTING DISABLED"
+                translate("ZERO CALIBRATION FAILED — PAINTING DISABLED")
             )
         elif env_active and not self._zero_calibration_completed:
             self.environment_status.setText(
-                "WAITING FOR ENVIRONMENT / ZERO CALIBRATION"
+                translate("WAITING FOR ENVIRONMENT / ZERO CALIBRATION")
             )
         elif env_active:
             self.environment_status.setText(
