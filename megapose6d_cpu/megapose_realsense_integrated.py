@@ -3232,13 +3232,19 @@ def draw_clean_tracking_overlay(
             (xyz_text, height - 48),
             (rpy_text, height - 18),
         ):
+            text_x = 15
+            if CONTROL_STATION_MODE:
+                (text_width, _), _ = cv2.getTextSize(
+                    text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1
+                )
+                text_x = max(15, width - text_width - 15)
             cv2.putText(
-                image, text, (15, y),
+                image, text, (text_x, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 (0, 0, 0), 3, cv2.LINE_AA,
             )
             cv2.putText(
-                image, text, (15, y),
+                image, text, (text_x, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 text_color, 1, cv2.LINE_AA,
             )
