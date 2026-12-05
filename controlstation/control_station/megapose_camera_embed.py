@@ -18,6 +18,7 @@ class MegaPoseCameraWidget(QWidget):
     stopped = Signal()
     LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
     FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
+    POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
     CONDA_ENV = os.environ.get("OPENARMX_MEGAPOSE_CONDA_ENV", "megapose")
 
     def __init__(self, camera_root, parent=None):
@@ -31,6 +32,8 @@ class MegaPoseCameraWidget(QWidget):
         self._log_file = None
         self._pixmap = QPixmap()
         self._mtime = 0
+        self._pose = None
+        self._pose_mtime = 0
         self._announced = False
         self._drag_start = None
         self._drag_end = None
@@ -84,6 +87,9 @@ class MegaPoseCameraWidget(QWidget):
             return
         try:
             self.FRAME_PATH.unlink(missing_ok=True)
+            self.POSE_PATH.unlink(missing_ok=True)
+            self._pose = None
+            self._pose_mtime = 0
             self._mtime = 0
             self._pixmap = QPixmap()
             self._stop_deadline = 0.0
@@ -127,6 +133,20 @@ class MegaPoseCameraWidget(QWidget):
             self.update()
         except FileNotFoundError:
             pass
+        try:
+            pose_stat = self.POSE_PATH.stat()
+            if pose_stat.st_mtime_ns != self._pose_mtime:
+                with self.POSE_PATH.open("r", encoding="utf-8") as stream:
+                    pose = json.load(stream)
+                required = ("x", "y", "z", "roll", "pitch", "yaw")
+                if all(key in pose for key in required):
+                    self._pose = {key: float(pose[key]) for key in required}
+                    self._pose["sequence"] = pose.get("sequence")
+                    self._pose["quaternion"] = pose.get("quaternion")
+                    self._pose_mtime = pose_stat.st_mtime_ns
+                    self.update()
+        except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
 
     def _check_process(self):
         process = self._process
@@ -165,6 +185,14 @@ class MegaPoseCameraWidget(QWidget):
                                       Qt.TransformationMode.SmoothTransformation)
             ox, oy = (self.width()-pix.width())//2, (self.height()-pix.height())//2
             painter.drawPixmap(ox, oy, pix)
+            if self._pose is not None:
+                panel = QRect(ox + 10, oy + pix.height() - 82, min(pix.width() - 20, 470), 72)
+                painter.fillRect(panel, Qt.GlobalColor.black)
+                painter.setPen(Qt.GlobalColor.white)
+                painter.drawText(panel.adjusted(8, 5, -8, -5),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    "XYZ (m):  {x:+.4f}  {y:+.4f}  {z:+.4f}\n"
+                    "RPY (deg): {roll:+.2f}  {pitch:+.2f}  {yaw:+.2f}".format(**self._pose))
             if self._drag_start is not None and self._drag_end is not None:
                 painter.setPen(QPen(Qt.GlobalColor.green, 2))
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())

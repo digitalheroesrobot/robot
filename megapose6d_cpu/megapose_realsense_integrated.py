@@ -129,6 +129,8 @@ stop_event = threading.Event()
 CONTROL_STATION_MODE = False
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
 CONTROL_STATION_FRAME_TEMP = Path("/tmp/openarmx_megapose_frame.tmp.jpg")
+CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
+CONTROL_STATION_POSE_TEMP = Path("/tmp/openarmx_megapose_pose.tmp.json")
 CONTROL_STATION_LAST_PUBLISH = 0.0
 CONTROL_STATION_PUBLISH_INTERVAL = 1.0 / 15.0
 control_station_commands = queue.Queue()
@@ -154,6 +156,29 @@ def publish_control_station_frame(image):
         os.replace(CONTROL_STATION_FRAME_TEMP, CONTROL_STATION_FRAME_PATH)
     except Exception as exc:
         print(f"[CONTROL STATION] Frame publish failed: {exc}", flush=True)
+
+
+def publish_control_station_pose(pose_display, quaternion=None, sequence=None):
+    """Publish the already accepted MegaPose result for native Qt presentation."""
+    if not CONTROL_STATION_MODE or pose_display is None:
+        return
+    payload = {
+        "x": float(pose_display["x"]),
+        "y": float(pose_display["y"]),
+        "z": float(pose_display["z"]),
+        "roll": float(pose_display["roll"]),
+        "pitch": float(pose_display["pitch"]),
+        "yaw": float(pose_display["yaw"]),
+        "quaternion": [float(value) for value in quaternion] if quaternion is not None else None,
+        "sequence": int(sequence) if sequence is not None else None,
+        "timestamp": time.time(),
+    }
+    try:
+        with open(CONTROL_STATION_POSE_TEMP, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream)
+        os.replace(CONTROL_STATION_POSE_TEMP, CONTROL_STATION_POSE_PATH)
+    except Exception as exc:
+        print(f"[CONTROL STATION] Pose publish failed: {exc}", flush=True)
 
 
 def control_station_input_worker():
@@ -4573,6 +4598,11 @@ def megapose_worker():
                 "pitch": float(pitch),
                 "yaw": float(yaw),
             }
+            publish_control_station_pose(
+                pose_display,
+                quaternion=(qx, qy, qz, qw),
+                sequence=sequence,
+            )
 
             # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
