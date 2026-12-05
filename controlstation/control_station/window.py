@@ -197,24 +197,25 @@ class MainWindow(QMainWindow):
         layout.addLayout(brand)
         layout.addStretch()
 
+        right_header = QVBoxLayout()
+        right_header.setContentsMargins(0, 0, 0, 0)
+        right_header.setSpacing(3)
+
         self.hud_clock = HUDClockWidget()
-        layout.addWidget(
-            self.hud_clock, alignment=Qt.AlignmentFlag.AlignVCenter
+        right_header.addWidget(
+            self.hud_clock, alignment=Qt.AlignmentFlag.AlignRight
         )
 
-        language_box = QVBoxLayout()
-        language_title = QLabel("LANGUAGE")
-        language_title.setObjectName("Dim")
-        language_title.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.language_combo = QComboBox()
         self.language_combo.addItem("中文（普通话）", "zh")
         self.language_combo.addItem("English (US)", "en")
         self.language_combo.setMinimumWidth(150)
         self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
         self.language_combo.currentIndexChanged.connect(self.change_language)
-        language_box.addWidget(language_title)
-        language_box.addWidget(self.language_combo)
-        layout.addLayout(language_box)
+        right_header.addWidget(
+            self.language_combo, alignment=Qt.AlignmentFlag.AlignRight
+        )
+        layout.addLayout(right_header)
         return panel
 
     def change_language(self, index):
