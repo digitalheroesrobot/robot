@@ -216,12 +216,13 @@ class PaintingWorkPage(QFrame):
             QLCDNumber.SegmentStyle.Filled
         )
         self.product_count_display.display(0)
-        self.product_count_display.setFixedHeight(72)
-        self.product_count_display.setMinimumWidth(176)
+        self.product_count_display.setFixedHeight(50)
+        self.product_count_display.setMinimumWidth(160)
         self.product_count_display.setStyleSheet(
-            "QLCDNumber { background:#050A10; color:#42E8C5; "
-            "border:1px solid #245064; border-radius:4px; "
-            "padding:5px; }"
+            "QLCDNumber { background:qlineargradient(x1:0,y1:0,x2:0,y2:1, "
+            "stop:0 #0B1B23, stop:1 #04090E); color:#55FFD6; "
+            "border:1px solid #287A78; border-bottom:2px solid #42E8C5; "
+            "border-radius:3px; padding:2px; }"
         )
         product_count_panel.add_widget(self.product_count_display)
         count_caption = QLabel("COMPLETED PRODUCTS THIS SESSION")
@@ -237,12 +238,13 @@ class PaintingWorkPage(QFrame):
             QLCDNumber.SegmentStyle.Filled
         )
         self.failed_count_display.display(0)
-        self.failed_count_display.setFixedHeight(72)
-        self.failed_count_display.setMinimumWidth(176)
+        self.failed_count_display.setFixedHeight(50)
+        self.failed_count_display.setMinimumWidth(160)
         self.failed_count_display.setStyleSheet(
-            "QLCDNumber { background:#100708; color:#FF6B6B; "
-            "border:1px solid #63343A; border-radius:4px; "
-            "padding:5px; }"
+            "QLCDNumber { background:qlineargradient(x1:0,y1:0,x2:0,y2:1, "
+            "stop:0 #211014, stop:1 #0A0609); color:#FF777F; "
+            "border:1px solid #7A3C46; border-bottom:2px solid #FF626F; "
+            "border-radius:3px; padding:2px; }"
         )
         failed_count_panel.add_widget(self.failed_count_display)
         failed_caption = QLabel("INCOMPLETE PAINTING CYCLES THIS SESSION")
