@@ -636,10 +636,11 @@ def build_anchor_from_bbox(frame, bbox, sift):
 def initialize_anchor(frame, sift):
     """Select the first ROI manually and create its fixed SIFT anchor."""
     bgr = cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW_NAME, CAMERA_WIDTH, CAMERA_HEIGHT)
     roi = cv2.selectROI(
-        "Select Target ROI", bgr, showCrosshair=True, fromCenter=False
+        WINDOW_NAME, bgr, showCrosshair=True, fromCenter=False
     )
-    cv2.destroyWindow("Select Target ROI")
     x, y, w, h = [int(v) for v in roi]
     if w <= 0 or h <= 0:
         raise RuntimeError("No valid ROI selected.")
@@ -1168,7 +1169,7 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
 
         result = np.vstack([header, canvas])
 
-        cv2.imshow("SIFT Restart Diagnostic", result)
+        cv2.imshow(WINDOW_NAME, result)
         cv2.waitKey(1)
         return True
 
@@ -2050,7 +2051,7 @@ SHOW_WINDOW = True
 # 0 = continuous inference
 # 1 = stop after the first successfully processed pose
 
-WINDOW_NAME = "MegaPose Live 6D Pose"
+WINDOW_NAME = "RealSense D435 - SIFT + MegaPose"
 
 POLL_INTERVAL = 0.01
 
@@ -2144,22 +2145,10 @@ if MODEL_NAME not in NAMED_MODELS:
 
 model_info = NAMED_MODELS[MODEL_NAME]
 
-model_start = time.perf_counter()
-
-pose_estimator = load_named_model(
-    MODEL_NAME,
-    object_dataset,
-    n_workers=1,
-    bsz_images=16,
-    device=device,
-)
-
-if device.type == "cuda":
-    torch.cuda.synchronize()
-
-model_load_time = (
-    time.perf_counter() - model_start
-)
+# Load the inference model only after the camera preview and ROI selection are ready.
+# This keeps camera startup responsive on CPU-only systems.
+pose_estimator = None
+model_load_time = None
 
 
 
@@ -4017,6 +4006,7 @@ def get_latest_tracking_after(last_sequence):
 
 
 def megapose_worker():
+    global pose_estimator, model_load_time
     global previous_pose_matrix, previous_data_TCO
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
@@ -4045,6 +4035,29 @@ def megapose_worker():
             flush=True,
         )
     try:
+        if pose_estimator is None:
+            if not MESH_PATH.exists():
+                raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
+            print(
+                "[MODEL] Loading MegaPose inference model after camera selection...",
+                flush=True,
+            )
+            model_start = time.perf_counter()
+            pose_estimator = load_named_model(
+                MODEL_NAME,
+                object_dataset,
+                n_workers=1,
+                bsz_images=16,
+                device=device,
+            )
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            model_load_time = time.perf_counter() - model_start
+            print(
+                f"[MODEL] MegaPose model ready in {model_load_time:.2f}s.",
+                flush=True,
+            )
+
         while not stop_event.is_set():
             if (replay_eof.is_set() and sift_finished.is_set()
                     and last_sequence >= replay_final_sequence):
@@ -4592,8 +4605,6 @@ def main():
 
         create_directories()
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        if not MESH_PATH.exists():
-            raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
 
         if args.source == "live":
             print("[INPUT] Live RealSense camera", flush=True)
@@ -4795,7 +4806,7 @@ def main():
                             ),
                         }
 
-                        window_name = "Restart - Select Target ROI"
+                        window_name = WINDOW_NAME
 
                         try:
                             selected_bgr = cv2.cvtColor(
@@ -4870,10 +4881,8 @@ def main():
                             )
 
                         finally:
-                            try:
-                                cv2.destroyWindow(window_name)
-                            except Exception:
-                                pass
+                            # Keep the shared camera window available for live preview.
+                            pass
 
                     except Exception as exc:
                         print(
@@ -5060,10 +5069,7 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
-                cv2.imshow(
-                    "RealSense D435 - SIFT + MegaPose",
-                    display_view,
-                )
+                cv2.imshow(WINDOW_NAME, display_view)
 
             time.sleep(0.005)
 
@@ -5078,9 +5084,19 @@ def main():
     finally:
         stop_event.set()
 
-        # Wait for an in-flight MegaPose call to finish before taking the final snapshot.
+        # Preserve the final snapshot when inference is active, but do not
+        # block camera shutdown indefinitely while the model is still loading.
         if inference_thread is not None:
-            inference_thread.join()
+            if pose_estimator is None:
+                inference_thread.join(timeout=5.0)
+                if inference_thread.is_alive():
+                    print(
+                        "[WARNING] Model initialization is still running; "
+                        "stopping the camera process without waiting for it.",
+                        flush=True,
+                    )
+            else:
+                inference_thread.join()
         for thread in (tracker_thread, capture_thread):
             if thread is not None:
                 thread.join(timeout=3.0)
