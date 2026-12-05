@@ -162,8 +162,7 @@ def control_station_input_worker():
                 if isinstance(bbox, list) and len(bbox) == 4:
                     control_station_roi = tuple(int(value) for value in bbox)
                     control_station_roi_event.set()
-            else:
-                control_station_commands.put(command)
+            control_station_commands.put(command)
         except Exception as exc:
             print(f"[CONTROL STATION] Invalid input command: {exc}", flush=True)
 
@@ -5025,17 +5024,17 @@ def main():
                 if capture_error:
                     raise RuntimeError(capture_error)
                 if CONTROL_STATION_MODE:
-                    try:
-                        command = control_station_commands.get(timeout=0.02)
-                    except queue.Empty:
-                        continue
-                    if command.get("action") == "quit":
-                        stop_event.set()
-                        break
-                    if command.get("action") == "select":
+                    if control_station_roi_event.wait(0.02):
                         first_frame = get_latest_frame()
                         if first_frame is not None:
                             break
+                    try:
+                        command = control_station_commands.get_nowait()
+                    except queue.Empty:
+                        command = None
+                    if command is not None and command.get("action") == "quit":
+                        stop_event.set()
+                        break
                 else:
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
@@ -5057,7 +5056,15 @@ def main():
                 cv2.destroyWindow("Replay - SPACE to select object")
             except cv2.error:
                 pass
-            active_anchor = initialize_anchor(first_frame, sift)
+            if CONTROL_STATION_MODE:
+                initial_bbox = control_station_roi
+                control_station_roi = None
+                control_station_roi_event.clear()
+                if initial_bbox is None:
+                    raise RuntimeError("Initial Control Station ROI selection was not received.")
+                active_anchor = build_anchor_from_bbox(first_frame, initial_bbox, sift)
+            else:
+                active_anchor = initialize_anchor(first_frame, sift)
             initial_anchor_for_checkpoint = _restore_restart_anchor(
                 _serialize_restart_anchor(active_anchor), sift
             )
