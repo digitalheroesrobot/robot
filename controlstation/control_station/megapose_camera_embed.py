@@ -34,7 +34,9 @@ class MegaPoseCameraWidget(QWidget):
         self._announced = False
         self._drag_start = None
         self._drag_end = None
-        self._message = "PREPARING MEGAPOSE CAMERA..."
+        self._pending_bbox = None
+        self._selection_active = False
+        self._message = "Press SPACE to select the target."
         self._poll = QTimer(self)
         self._poll.setInterval(33)
         self._poll.timeout.connect(self._poll_frame)
@@ -179,7 +181,7 @@ class MegaPoseCameraWidget(QWidget):
         return QRect((self.width()-w)//2, (self.height()-h)//2, w, h)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and not self._pixmap.isNull():
+        if event.button() == Qt.MouseButton.LeftButton and self._selection_active and not self._pixmap.isNull():
             self._drag_start = event.position().toPoint()
             self._drag_end = self._drag_start
             self.update()
@@ -200,22 +202,49 @@ class MegaPoseCameraWidget(QWidget):
             rect = rect.intersected(area)
             if rect.width() >= 5 and rect.height() >= 5 and not area.isEmpty():
                 sx, sy = self._pixmap.width()/area.width(), self._pixmap.height()/area.height()
-                bbox = [round((rect.x()-area.x())*sx), round((rect.y()-area.y())*sy),
-                        round(rect.width()*sx), round(rect.height()*sy)]
-                self._send("select", bbox=bbox)
+                self._pending_bbox = [
+                    round((rect.x()-area.x())*sx), round((rect.y()-area.y())*sy),
+                    round(rect.width()*sx), round(rect.height()*sy),
+                ]
+                self._message = "ROI READY. Press ENTER to confirm or ESC to cancel."
             self._drag_start = self._drag_end = None
             self.update()
             return
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_R:
+        if event.key() == Qt.Key.Key_Space:
+            if not self._selection_active:
+                self._selection_active = True
+                self._pending_bbox = None
+                self._send("begin_select")
+                self._message = "DRAG TO SELECT THE TARGET, THEN PRESS ENTER."
+                self.setFocus()
+                self.update()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._selection_active and self._pending_bbox is not None:
+                self._send("select", bbox=self._pending_bbox)
+                self._selection_active = False
+                self._pending_bbox = None
+                self._message = "TARGET POSITION CONFIRMED. INITIALIZING SIFT / MEGAPOSE."
+                self.update()
+        elif event.key() == Qt.Key.Key_R:
+            self._selection_active = True
+            self._pending_bbox = None
             self._send("reselect")
-            self._message = "DRAG A NEW BOUNDING BOX IN THE CAMERA VIEW"
+            self._message = "DRAG A NEW TARGET REGION, THEN PRESS ENTER."
             self.update()
         elif event.key() == Qt.Key.Key_P:
             self._send("pause")
-        elif event.key() in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
+        elif event.key() == Qt.Key.Key_Escape:
+            if self._selection_active:
+                self._send("cancel_select")
+                self._selection_active = False
+                self._pending_bbox = None
+                self._drag_start = self._drag_end = None
+                self._message = "SELECTION CANCELED."
+                self.update()
+        elif event.key() == Qt.Key.Key_Q:
             self.stop_async()
         else:
             super().keyPressEvent(event)
