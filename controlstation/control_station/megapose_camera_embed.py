@@ -206,6 +206,11 @@ class MegaPoseCameraWidget(QWidget):
             return
 
         command = (
+            "unset PYTHONPATH PYTHONHOME AMENT_PREFIX_PATH CMAKE_PREFIX_PATH "
+            "COLCON_PREFIX_PATH ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION "
+            "RMW_IMPLEMENTATION CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL "
+            "CONDA_PROMPT_MODIFIER LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH "
+            "QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QT_QPA_FONTDIR GTK_PATH; "
             "if ! command -v conda >/dev/null 2>&1; then "
             "for conda_base in \"${OPENARMX_CONDA_BASE:-}\" "
             "\"$HOME/miniconda3\" \"$HOME/anaconda3\" "
