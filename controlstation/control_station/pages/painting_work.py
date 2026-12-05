@@ -469,11 +469,14 @@ class PaintingWorkPage(QFrame):
         self._log(f"MegaPose camera startup failed: {message}")
 
     def _on_megapose_camera_stopped(self):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
-        self.megapose_camera_restart_button.setEnabled(True)
         if self._megapose_camera_restart_pending:
             self._megapose_camera_restart_pending = False
+            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+            self.megapose_camera_restart_button.setEnabled(False)
             QTimer.singleShot(300, self.megapose_camera_widget.start)
+            return
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
+        self.megapose_camera_restart_button.setEnabled(True)
 
     def _restart_megapose_camera(self):
         if self.megapose_camera_widget.is_running:
