@@ -129,6 +129,8 @@ stop_event = threading.Event()
 CONTROL_STATION_MODE = False
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
 CONTROL_STATION_FRAME_TEMP = Path("/tmp/openarmx_megapose_frame.tmp.jpg")
+CONTROL_STATION_LAST_PUBLISH = 0.0
+CONTROL_STATION_PUBLISH_INTERVAL = 1.0 / 15.0
 control_station_commands = queue.Queue()
 control_station_roi_event = threading.Event()
 control_station_roi = None
@@ -136,8 +138,13 @@ control_station_roi = None
 
 def publish_control_station_frame(image):
     """Publish the latest annotated BGR frame for the Qt host without HighGUI."""
+    global CONTROL_STATION_LAST_PUBLISH
     if not CONTROL_STATION_MODE or image is None:
         return
+    now = time.monotonic()
+    if now - CONTROL_STATION_LAST_PUBLISH < CONTROL_STATION_PUBLISH_INTERVAL:
+        return
+    CONTROL_STATION_LAST_PUBLISH = now
     try:
         ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 82])
         if not ok:
