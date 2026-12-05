@@ -1169,7 +1169,7 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
 
         result = np.vstack([header, canvas])
 
-        cv2.imshow("SIFT Restart Diagnostic", result)
+        cv2.imshow(WINDOW_NAME, result)
         cv2.waitKey(1)
         return True
 
