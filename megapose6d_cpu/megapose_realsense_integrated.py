@@ -4624,6 +4624,7 @@ def megapose_worker():
 
 
 def main():
+    global control_station_roi
     global latest_sift_overlay, latest_pose_overlay
     global latest_pose_display, latest_abnormal_pose_display
     global pose_success_overlay
