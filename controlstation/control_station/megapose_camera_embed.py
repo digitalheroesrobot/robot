@@ -255,7 +255,7 @@ class MegaPoseCameraWidget(QWidget):
         self._window_id = None
         self._close_log()
         self._set_placeholder(
-            "MEGAPOSE CAMERA STOPPED.\\n"
+            "MEGAPOSE CAMERA STOPPED.\n"
             "Press RESTART CAMERA to initialize the camera again."
         )
         self.stopped.emit()
