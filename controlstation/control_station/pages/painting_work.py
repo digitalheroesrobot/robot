@@ -1142,7 +1142,7 @@ class PaintingWorkPage(QFrame):
             if effort is None:
                 torque_label.setText(translate("-- Nm"))
                 bar.setValue(0)
-                bar.setToolTip("Waiting for motor torque feedback")
+                bar.setToolTip(translate("Waiting for motor torque feedback"))
                 continue
 
             load = min(
@@ -1152,8 +1152,8 @@ class PaintingWorkPage(QFrame):
             torque_label.setText(translate(f"{effort:+.2f} Nm"))
             bar.setValue(round(load))
             bar.setToolTip(
-                f"Motor load: {load:.1f}% of URDF effort limit "
-                f"({effort_limit:.2f} Nm)"
+                translate("Motor load:") + f" {load:.1f}% "
+                + translate("of URDF effort limit") + f" ({effort_limit:.2f} Nm)"
             )
 
     def _selected_terminal(self):
@@ -1300,16 +1300,16 @@ class PaintingWorkPage(QFrame):
                     return QIcon(pixmap)
                 return super().icon(info)
 
-        dialog = QFileDialog(self, "LOAD CSV PATH", str(start_dir))
+        dialog = QFileDialog(self, translate("LOAD CSV PATH"), str(start_dir))
         dialog.setIconProvider(CsvIconProvider(dialog))
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
         dialog.setNameFilters([
-            "CSV files (*.csv)",
-            "All files (*)",
+            translate("CSV files (*.csv)"),
+            translate("All files (*)"),
         ])
-        dialog.selectNameFilter("CSV files (*.csv)")
+        dialog.selectNameFilter(translate("CSV files (*.csv)"))
         dialog.setViewMode(QFileDialog.ViewMode.List)
 
         # QFileDialog contains more than one QListView. Only change the actual
