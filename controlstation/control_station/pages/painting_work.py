@@ -388,8 +388,8 @@ class PaintingWorkPage(QFrame):
         camera_layout.addLayout(camera_toolbar)
 
         camera_controls_hint = QLabel(
-            "Click the camera image to focus.  SPACE: select target  |  "
-            "R: reselect target  |  P: pause/resume tracking  |  Q: stop MegaPose"
+            "Drag in the camera view to select the target.  R: reselect  |  "
+            "P: pause/resume tracking  |  Q: stop MegaPose"
         )
         camera_controls_hint.setObjectName("Dim")
         camera_controls_hint.setWordWrap(True)
@@ -459,9 +459,9 @@ class PaintingWorkPage(QFrame):
         root.addLayout(center, 1)
 
     def _on_megapose_camera_embedded(self):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  EMBEDDED")
+        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE")
         self.megapose_camera_restart_button.setEnabled(True)
-        self._log("MegaPose camera window embedded into the CAMERA VIEW tab.")
+        self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
         self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  UNAVAILABLE")
