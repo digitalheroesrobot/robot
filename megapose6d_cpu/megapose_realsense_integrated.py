@@ -4036,6 +4036,8 @@ def megapose_worker():
         )
     try:
         if pose_estimator is None:
+            if not MESH_PATH.exists():
+                raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
             print(
                 "[MODEL] Loading MegaPose inference model after camera selection...",
                 flush=True,
@@ -4603,8 +4605,6 @@ def main():
 
         create_directories()
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        if not MESH_PATH.exists():
-            raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
 
         if args.source == "live":
             print("[INPUT] Live RealSense camera", flush=True)
