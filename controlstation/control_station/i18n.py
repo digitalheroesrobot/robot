@@ -1306,6 +1306,18 @@ EN.update({
     "to the home position?": "to the home position?"
 })
 
+
+ZH.update({
+    "Product arrival is blocked until the robot environment is active ": "只有机器人运行环境已启动且",
+    "and zero calibration is verified.": "零位校准通过后，才能确认产品到位。",
+    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\\n\\\\n"
+})
+EN.update({
+    "Product arrival is blocked until the robot environment is active ": "Product arrival is blocked until the robot environment is active ",
+    "and zero calibration is verified.": "and zero calibration is verified.",
+    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n"
+})
+
 def register_widget(widget):
     _WIDGETS.append(weakref.ref(widget))
 
