@@ -380,6 +380,7 @@ class PaintingWorkPage(QFrame):
         camera_toolbar.addWidget(self.megapose_camera_status, 1)
         self.megapose_camera_restart_button = QPushButton("RESTART CAMERA")
         self.megapose_camera_restart_button.setMinimumHeight(30)
+        self.megapose_camera_restart_button.setEnabled(False)
         self.megapose_camera_restart_button.clicked.connect(
             self._restart_megapose_camera
         )
