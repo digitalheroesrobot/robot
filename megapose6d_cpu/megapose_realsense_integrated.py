@@ -2145,22 +2145,10 @@ if MODEL_NAME not in NAMED_MODELS:
 
 model_info = NAMED_MODELS[MODEL_NAME]
 
-model_start = time.perf_counter()
-
-pose_estimator = load_named_model(
-    MODEL_NAME,
-    object_dataset,
-    n_workers=1,
-    bsz_images=16,
-    device=device,
-)
-
-if device.type == "cuda":
-    torch.cuda.synchronize()
-
-model_load_time = (
-    time.perf_counter() - model_start
-)
+# Load the inference model only after the camera preview and ROI selection are ready.
+# This keeps camera startup responsive on CPU-only systems.
+pose_estimator = None
+model_load_time = None
 
 
 
@@ -4018,6 +4006,7 @@ def get_latest_tracking_after(last_sequence):
 
 
 def megapose_worker():
+    global pose_estimator, model_load_time
     global previous_pose_matrix, previous_data_TCO
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
@@ -4046,6 +4035,27 @@ def megapose_worker():
             flush=True,
         )
     try:
+        if pose_estimator is None:
+            print(
+                "[MODEL] Loading MegaPose inference model after camera selection...",
+                flush=True,
+            )
+            model_start = time.perf_counter()
+            pose_estimator = load_named_model(
+                MODEL_NAME,
+                object_dataset,
+                n_workers=1,
+                bsz_images=16,
+                device=device,
+            )
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            model_load_time = time.perf_counter() - model_start
+            print(
+                f"[MODEL] MegaPose model ready in {model_load_time:.2f}s.",
+                flush=True,
+            )
+
         while not stop_event.is_set():
             if (replay_eof.is_set() and sift_finished.is_set()
                     and last_sequence >= replay_final_sequence):
