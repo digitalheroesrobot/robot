@@ -535,6 +535,10 @@ class PaintingWorkPage(QFrame):
                 raise ValueError(f"MegaPose result is stale ({pose_age:.2f} seconds old).")
             if pose.get("sequence") is None:
                 raise ValueError("MegaPose sequence number is missing.")
+            if pose.get("velocity_valid") is not True:
+                raise ValueError(
+                    "MegaPose velocity estimate is not initialized yet."
+                )
 
             target_position = [float(pose[key]) for key in ("x", "y", "z")]
             target_quaternion = [float(value) for value in pose["quaternion"]]
