@@ -69,25 +69,17 @@ class MegaPoseCameraWidget(QWidget):
         if not script.is_file():
             self._fail("MegaPose entry point not found: " + str(script))
             return
-        command = (
-            "unset PYTHONPATH PYTHONHOME AMENT_PREFIX_PATH CMAKE_PREFIX_PATH "
-            "COLCON_PREFIX_PATH ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION "
-            "RMW_IMPLEMENTATION CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL "
-            "CONDA_PROMPT_MODIFIER LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH "
-            "QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QT_QPA_FONTDIR GTK_PATH; "
-            "if ! command -v conda >/dev/null 2>&1; then "
-            "for conda_base in \"${OPENARMX_CONDA_BASE:-}\" "
-            "\"$HOME/miniconda3\" \"$HOME/anaconda3\" "
-            "\"$HOME/miniforge3\" \"$HOME/mambaforge\" "
-            "\"$HOME/.miniconda3\" \"$HOME/.miniforge3\" \"/opt/conda\"; do "
-            "if [ -n \"$conda_base\" ] "
-            "&& [ -f \"$conda_base/etc/profile.d/conda.sh\" ]; then "
-            ". \"$conda_base/etc/profile.d/conda.sh\"; break; fi; done; fi; "
-            "if ! command -v conda >/dev/null 2>&1; then "
-            "echo '[ERROR] Conda was not found; set OPENARMX_CONDA_BASE.' >&2; exit 127; fi; "
-            "conda run -n " + self.CONDA_ENV + " --no-capture-output python -u \"" +
-            str(script) + "\" --source live --control-station"
-        )
+        python_path = Path(os.environ.get(
+            "OPENARMX_MEGAPOSE_PYTHON",
+            str(Path.home() / "miniconda3" / "envs" / self.CONDA_ENV / "bin" / "python"),
+        )).expanduser()
+        if not python_path.is_file() or not os.access(python_path, os.X_OK):
+            self._fail(
+                "MegaPose Python interpreter not found or not executable: "
+                + str(python_path)
+                + ". Set OPENARMX_MEGAPOSE_PYTHON to the environment interpreter."
+            )
+            return
         try:
             self.FRAME_PATH.unlink(missing_ok=True)
             self._mtime = 0
@@ -96,9 +88,15 @@ class MegaPoseCameraWidget(QWidget):
             self._stop_stage = 0
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
             self._process = subprocess.Popen(
-                ["/bin/bash", "-lc", command], cwd=str(self.camera_root),
-                stdin=subprocess.PIPE, stdout=self._log_file,
-                stderr=subprocess.STDOUT, start_new_session=True,
+                [
+                    str(python_path), "-u", str(script),
+                    "--source", "live", "--control-station",
+                ],
+                cwd=str(self.camera_root),
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         except OSError as exc:
             self._close_log()
