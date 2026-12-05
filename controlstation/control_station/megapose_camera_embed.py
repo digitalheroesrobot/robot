@@ -207,7 +207,7 @@ class MegaPoseCameraWidget(QWidget):
 
         command = (
             "if ! command -v conda >/dev/null 2>&1; then "
-            "for conda_base in \"\${OPENARMX_CONDA_BASE:-}\" "
+            "for conda_base in \"${OPENARMX_CONDA_BASE:-}\" "
             "\"$HOME/miniconda3\" \"$HOME/anaconda3\" "
             "\"$HOME/miniforge3\" \"$HOME/mambaforge\" "
             "\"$HOME/.miniconda3\" \"$HOME/.miniforge3\" \"/opt/conda\"; do "
