@@ -63,6 +63,8 @@ class PaintingWorkPage(QFrame):
         super().__init__()
         self.setObjectName("Panel")
 
+        self._translation_bindings = []
+        self._combo_translation_bindings = []
         self.csv_path = None
         self._source_csv_path = None
         self._product_wait_armed = False
@@ -172,6 +174,22 @@ class PaintingWorkPage(QFrame):
             application.aboutToQuit.connect(self.megapose_camera_widget.stop)
         # MegaPose starts from the camera widget's showEvent, after the CAMERA VIEW tab is visible.
 
+    def _bind_translation(self, widget, source):
+        self._translation_bindings.append((widget, source))
+        widget.setText(translate(source))
+        return widget
+
+    def _bind_panel_translation(self, panel, source):
+        self._translation_bindings.append((panel.heading, source))
+        panel.heading.setText(translate(source))
+        return panel
+
+    def _bind_combo_translation(self, combo, entries):
+        self._combo_translation_bindings.append((combo, tuple(entries)))
+        for index, (source, _data) in enumerate(entries):
+            combo.setItemText(index, translate(source))
+        return combo
+
     @staticmethod
     def _sidebar_scroll_area(panel):
         """Keep sidebar controls reachable on short or low-resolution screens."""
@@ -188,28 +206,29 @@ class PaintingWorkPage(QFrame):
         return scroll
 
     def _build_left_sidebar(self, root):
-        panel = HUDPanel("WORKFLOW CONTROL")
+        panel = self._bind_panel_translation(HUDPanel("WORKFLOW CONTROL"), "WORKFLOW CONTROL")
 
-        panel.add_widget(QLabel("ARM MODE"))
+        panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
         self.arm_selector = QComboBox()
         self.arm_selector.addItem("LEFT ARM", "left")
         self.arm_selector.addItem("RIGHT ARM", "right")
         self.arm_selector.addItem("BOTH ARMS", "both")
+        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"), ("RIGHT ARM", "right"), ("BOTH ARMS", "both")))
         panel.add_widget(self.arm_selector)
 
-        self.csv_button = QPushButton("LOAD CSV PATH")
+        self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
 
-        self.csv_status = QLabel("NO CSV LOADED")
+        self.csv_status = self._bind_translation(QLabel(), "NO CSV LOADED")
         self.csv_status.setObjectName("Dim")
         self.csv_status.setWordWrap(True)
         panel.add_widget(self.csv_status)
 
         from PySide6.QtWidgets import QLCDNumber
 
-        product_count_panel = HUDPanel("PRODUCTS PAINTED")
+        product_count_panel = self._bind_panel_translation(HUDPanel("PRODUCTS PAINTED"), "PRODUCTS PAINTED")
         self.product_count_display = QLCDNumber()
         self.product_count_display.setDigitCount(7)
         self.product_count_display.setSegmentStyle(
@@ -225,13 +244,13 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         product_count_panel.add_widget(self.product_count_display)
-        count_caption = QLabel("COMPLETED PRODUCTS THIS SESSION")
+        count_caption = self._bind_translation(QLabel(), "COMPLETED PRODUCTS THIS SESSION")
         count_caption.setObjectName("Dim")
         count_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         product_count_panel.add_widget(count_caption)
         panel.add_widget(product_count_panel)
 
-        failed_count_panel = HUDPanel("FAILED / STOPPED")
+        failed_count_panel = self._bind_panel_translation(HUDPanel("FAILED / STOPPED"), "FAILED / STOPPED")
         self.failed_count_display = QLCDNumber()
         self.failed_count_display.setDigitCount(7)
         self.failed_count_display.setSegmentStyle(
@@ -247,14 +266,14 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         failed_count_panel.add_widget(self.failed_count_display)
-        failed_caption = QLabel("INCOMPLETE PAINTING CYCLES THIS SESSION")
+        failed_caption = self._bind_translation(QLabel(), "INCOMPLETE PAINTING CYCLES THIS SESSION")
         failed_caption.setObjectName("Dim")
         failed_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         failed_count_panel.add_widget(failed_caption)
         panel.add_widget(failed_count_panel)
 
-        speed_panel = HUDPanel("LEFT TCP SPEED")
-        speed_panel.add_widget(QLabel("LIVE LINEAR SPEED"))
+        speed_panel = self._bind_panel_translation(HUDPanel("LEFT TCP SPEED"), "LEFT TCP SPEED")
+        speed_panel.add_widget(self._bind_translation(QLabel(), "LIVE LINEAR SPEED"))
         self.tcp_speed_label = QLabel("--.- mm/s")
         self.tcp_speed_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tcp_speed_label.setStyleSheet(
@@ -262,7 +281,7 @@ class PaintingWorkPage(QFrame):
             "font-family:monospace; padding:8px 2px;"
         )
         speed_panel.add_widget(self.tcp_speed_label)
-        self.tcp_speed_status = QLabel("WAITING FOR TCP TELEMETRY")
+        self.tcp_speed_status = self._bind_translation(QLabel(), "WAITING FOR TCP TELEMETRY")
         self.tcp_speed_status.setObjectName("Dim")
         self._tcp_speed_blink_visible = True
         self._tcp_speed_last_blink = 0.0
@@ -275,24 +294,24 @@ class PaintingWorkPage(QFrame):
         mode_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(mode_separator)
 
-        panel.add_widget(QLabel("ROBOT MODE"))
-        self.simulation_button = QPushButton("SIMULATION")
+        panel.add_widget(self._bind_translation(QLabel(), "ROBOT MODE"))
+        self.simulation_button = self._bind_translation(QPushButton(), "SIMULATION")
         self.simulation_button.setMinimumHeight(48)
         self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
         panel.add_widget(self.simulation_button)
 
-        self.real_robot_button = QPushButton("REAL ROBOT")
+        self.real_robot_button = self._bind_translation(QPushButton(), "REAL ROBOT")
         self.real_robot_button.setMinimumHeight(48)
         self.real_robot_button.clicked.connect(lambda: self._toggle_environment("real"))
         panel.add_widget(self.real_robot_button)
 
-        self.environment_status = QLabel("STATUS: WAITING FOR STARTUP CALIBRATION")
+        self.environment_status = self._bind_translation(QLabel(), "STATUS: WAITING FOR STARTUP CALIBRATION")
         self.environment_status.setObjectName("Dim")
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
 
         panel.layout.addStretch(1)
-        self.environment_status = QLabel("STATUS: STANDBY")
+        self.environment_status = self._bind_translation(QLabel(), "STATUS: STANDBY")
         self.environment_status.setObjectName("Dim")
         self.environment_status.setWordWrap(True)
         panel.add_widget(self.environment_status)
@@ -321,10 +340,10 @@ class PaintingWorkPage(QFrame):
         view3d_layout.setContentsMargins(8, 8, 8, 8)
         rviz_toolbar = QHBoxLayout()
         rviz_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.rviz_status_label = QLabel("RVIZ  /  ENVIRONMENT CONTROLLED")
+        self.rviz_status_label = self._bind_translation(QLabel(), "RVIZ  /  ENVIRONMENT CONTROLLED")
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
-        self.terminal_toggle_button = QPushButton("EXPAND TERMINALS")
+        self.terminal_toggle_button = self._bind_translation(QPushButton(), "EXPAND TERMINALS")
         self.terminal_toggle_button.setMinimumHeight(30)
         self.terminal_toggle_button.setStyleSheet(
             "QPushButton { color:#00E5FF; background:#0B1820; "
@@ -333,7 +352,7 @@ class PaintingWorkPage(QFrame):
         self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
         rviz_toolbar.addWidget(self.terminal_toggle_button)
 
-        self.sidebar_toggle_button = QPushButton("COLLAPSE JOINT MONITOR")
+        self.sidebar_toggle_button = self._bind_translation(QPushButton(), "COLLAPSE JOINT MONITOR")
         self.sidebar_toggle_button.setMinimumHeight(30)
         self.sidebar_toggle_button.setStyleSheet(
             "QPushButton { color:#00E5FF; background:#0B1820; "
@@ -343,7 +362,7 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(self.sidebar_toggle_button)
         rviz_toolbar.addStretch(1)
 
-        self.restart_rviz_button = QPushButton("STOP RVIZ")
+        self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
         self.restart_rviz_button.setMinimumHeight(36)
         self.restart_rviz_button.setStyleSheet(
             f"color:{COLORS['cyan']}; background:#0B1820; "
@@ -376,26 +395,24 @@ class PaintingWorkPage(QFrame):
         )
         rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 1)
         view3d_layout.addWidget(rviz_frame, 1)
-        self.view_tabs.addTab(view3d_page, "3D PATH VIEW")
+        self.view_tabs.addTab(view3d_page, translate("3D PATH VIEW"))
 
         camera_page = QFrame()
         camera_layout = QVBoxLayout(camera_page)
         camera_layout.setContentsMargins(8, 8, 8, 8)
         camera_toolbar = QHBoxLayout()
         camera_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.megapose_camera_status = QLabel(
-            "MEGAPOSE CAMERA  /  INITIALIZING IN THE ISOLATED CONDA ENVIRONMENT"
-        )
+        self.megapose_camera_status = self._bind_translation(QLabel(), "MEGAPOSE CAMERA  /  INITIALIZING IN THE ISOLATED CONDA ENVIRONMENT")
         self.megapose_camera_status.setObjectName("Dim")
         camera_toolbar.addWidget(self.megapose_camera_status, 1)
-        self.megapose_camera_restart_button = QPushButton("RESTART CAMERA")
+        self.megapose_camera_restart_button = self._bind_translation(QPushButton(), "RESTART CAMERA")
         self.megapose_camera_restart_button.setMinimumHeight(30)
         self.megapose_camera_restart_button.setEnabled(False)
         self.megapose_camera_restart_button.clicked.connect(
             self._restart_megapose_camera
         )
         camera_toolbar.addWidget(self.megapose_camera_restart_button)
-        self.product_arrived_button = QPushButton("PRODUCT ARRIVED")
+        self.product_arrived_button = self._bind_translation(QPushButton(), "PRODUCT ARRIVED")
         self.product_arrived_button.setMinimumHeight(30)
         self.product_arrived_button.setEnabled(False)
         self.product_arrived_button.clicked.connect(self.product_arrived)
@@ -424,22 +441,22 @@ class PaintingWorkPage(QFrame):
             self._on_megapose_camera_stopped
         )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
-        self.view_tabs.addTab(camera_page, "CAMERA VIEW")
+        self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
         center.addWidget(self.view_tabs, 1)
 
-        terminal_panel = HUDPanel("PROCESS TERMINALS")
+        terminal_panel = self._bind_panel_translation(HUDPanel("PROCESS TERMINALS"), "PROCESS TERMINALS")
         self.terminal_panel = terminal_panel
         self.terminal_panel.setMinimumHeight(260)
         self.terminal_panel.setMaximumHeight(380)
         terminal_actions = QHBoxLayout()
         terminal_actions.setSpacing(6)
 
-        self.copy_terminal_button = QPushButton("COPY OUTPUT")
+        self.copy_terminal_button = self._bind_translation(QPushButton(), "COPY OUTPUT")
         self.copy_terminal_button.setMinimumHeight(32)
         self.copy_terminal_button.clicked.connect(self.copy_terminal_output)
         terminal_actions.addWidget(self.copy_terminal_button)
 
-        self.clear_terminal_button = QPushButton("CLEAR")
+        self.clear_terminal_button = self._bind_translation(QPushButton(), "CLEAR")
         self.clear_terminal_button.setMinimumHeight(32)
         self.clear_terminal_button.clicked.connect(self.clear_terminal_output)
         terminal_actions.addWidget(self.clear_terminal_button)
@@ -461,10 +478,10 @@ class PaintingWorkPage(QFrame):
             terminal.setMinimumHeight(90)
             terminal.setMaximumHeight(130)
         self.terminal_tabs.addTab(
-            self.environment_terminal, "SIMULATION / REAL ROBOT"
+            self.environment_terminal, translate("SIMULATION / REAL ROBOT")
         )
         self.terminal_tabs.addTab(
-            self.control_terminal, "CONTROL SCRIPTS"
+            self.control_terminal, translate("CONTROL SCRIPTS")
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
@@ -710,7 +727,7 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.start()
 
     def _build_right_sidebar(self, root):
-        panel = HUDPanel("JOINT MONITOR")
+        panel = self._bind_panel_translation(HUDPanel("JOINT MONITOR"), "JOINT MONITOR")
 
         # Compact elapsed-time display: icon + full HH:MM:SS value.
         painting_time_frame = QFrame()
@@ -747,12 +764,12 @@ class PaintingWorkPage(QFrame):
         telemetry_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(telemetry_separator)
 
-        self.telemetry_status = QLabel("JOINT FEEDBACK: WAITING FOR ROS 2")
+        self.telemetry_status = self._bind_translation(QLabel(), "JOINT FEEDBACK: WAITING FOR ROS 2")
         self.telemetry_status.setObjectName("Dim")
         self.telemetry_status.setWordWrap(True)
         panel.add_widget(self.telemetry_status)
 
-        arm_panel = HUDPanel("LEFT ARM  /  TORQUE LOAD")
+        arm_panel = self._bind_panel_translation(HUDPanel("LEFT ARM  /  TORQUE LOAD"), "LEFT ARM  /  TORQUE LOAD")
         for joint_index in range(1, 8):
             joint_name = f"openarmx_left_joint{joint_index}"
             joint_frame = QFrame()
@@ -806,17 +823,17 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = QPushButton("ARM / WAIT FOR PRODUCT")
+        self.paint_button = self._bind_translation(QPushButton(), "ARM / WAIT FOR PRODUCT")
         self.paint_button.setMinimumHeight(52)
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
 
-        self.stop_paint_button = QPushButton("STOP PAINTING")
+        self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
         self.stop_paint_button.clicked.connect(self.stop_painting)
         panel.add_widget(self.stop_paint_button)
 
-        self.home_button = QPushButton("⌂ RETURN TO HOME")
+        self.home_button = self._bind_translation(QPushButton(), "⌂ RETURN TO HOME")
         self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
         panel.add_widget(self.home_button)
@@ -1417,11 +1434,21 @@ class PaintingWorkPage(QFrame):
         )
 
     def retranslate(self):
+        for widget, source in self._translation_bindings:
+            try:
+                widget.setText(translate(source))
+            except RuntimeError:
+                continue
+        for combo, entries in self._combo_translation_bindings:
+            for index, (source, _data) in enumerate(entries):
+                combo.setItemText(index, translate(source))
+        self.view_tabs.setTabText(0, translate("3D PATH VIEW"))
+        self.view_tabs.setTabText(1, translate("CAMERA VIEW"))
         self.terminal_tabs.setTabText(
-            0, "SIMULATION / REAL ROBOT"
+            0, translate("SIMULATION / REAL ROBOT")
         )
         self.terminal_tabs.setTabText(
-            1, "CONTROL SCRIPTS"
+            1, translate("CONTROL SCRIPTS")
         )
         self._update_csv_status()
         self._refresh_controls()
@@ -1460,7 +1487,7 @@ class PaintingWorkPage(QFrame):
         layout = QVBoxLayout(self._startup_overlay)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.addStretch(1)
-        title = QLabel("INITIALIZING CAN COMMUNICATION")
+        title = self._bind_translation(QLabel(), "INITIALIZING CAN COMMUNICATION")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("color:#E6F1F7; font-size:20px; font-weight:700; border:none;")
         layout.addWidget(title)
@@ -1471,9 +1498,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = QLabel(
-            "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero..."
-        )
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
