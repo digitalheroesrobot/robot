@@ -5084,9 +5084,19 @@ def main():
     finally:
         stop_event.set()
 
-        # Wait for an in-flight MegaPose call to finish before taking the final snapshot.
+        # Preserve the final snapshot when inference is active, but do not
+        # block camera shutdown indefinitely while the model is still loading.
         if inference_thread is not None:
-            inference_thread.join()
+            if pose_estimator is None:
+                inference_thread.join(timeout=5.0)
+                if inference_thread.is_alive():
+                    print(
+                        "[WARNING] Model initialization is still running; "
+                        "stopping the camera process without waiting for it.",
+                        flush=True,
+                    )
+            else:
+                inference_thread.join()
         for thread in (tracker_thread, capture_thread):
             if thread is not None:
                 thread.join(timeout=3.0)
