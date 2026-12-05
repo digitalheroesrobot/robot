@@ -181,10 +181,9 @@ def wait_for_control_station_roi(frame, prompt):
     control_station_roi_event.clear()
     print(f"[CONTROL STATION] {prompt}", flush=True)
     while not stop_event.is_set():
-        preview = get_latest_frame()
-        if preview is not None:
+        if frame is not None:
             publish_control_station_frame(
-                cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
+                cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
             )
         if control_station_roi_event.wait(0.02):
             bbox = control_station_roi
@@ -5035,17 +5034,28 @@ def main():
                 if capture_error:
                     raise RuntimeError(capture_error)
                 if CONTROL_STATION_MODE:
-                    if control_station_roi_event.wait(0.02):
-                        first_frame = get_latest_frame()
-                        if first_frame is not None:
-                            break
                     try:
                         command = control_station_commands.get_nowait()
                     except queue.Empty:
                         command = None
-                    if command is not None and command.get("action") == "quit":
-                        stop_event.set()
-                        break
+                    if command is not None:
+                        action = command.get("action")
+                        if action == "quit":
+                            stop_event.set()
+                            break
+                        if action == "begin_select":
+                            first_frame = get_latest_frame()
+                            if first_frame is None:
+                                continue
+                            initial_bbox = wait_for_control_station_roi(
+                                first_frame,
+                                "Drag the target in the Control Station view and press ENTER to confirm.",
+                            )
+                            if initial_bbox is None:
+                                first_frame = None
+                                continue
+                            control_station_roi = initial_bbox
+                            break
                 else:
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
