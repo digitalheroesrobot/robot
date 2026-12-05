@@ -188,7 +188,7 @@ class MegaPoseCameraWidget(QWidget):
                 panel_width = min(pix.width() - 20, 470)
                 panel = QRect(
                     ox + pix.width() - panel_width - 10,
-                    oy + pix.height() - 82,
+                    oy + pix.height() - 122,
                     panel_width,
                     72,
                 )
@@ -199,7 +199,12 @@ class MegaPoseCameraWidget(QWidget):
                     "XYZ (m):  {x:+.4f}  {y:+.4f}  {z:+.4f}\n"
                     "RPY (deg): {roll:+.2f}  {pitch:+.2f}  {yaw:+.2f}".format(**self._pose))
             if self._message:
-                banner = QRect(ox + 8, oy + 8, max(0, pix.width() - 16), 34)
+                banner = QRect(
+                    ox + 8,
+                    oy + pix.height() - 42,
+                    max(0, pix.width() - 16),
+                    34,
+                )
                 painter.fillRect(banner, Qt.GlobalColor.black)
                 painter.setPen(Qt.GlobalColor.cyan)
                 painter.drawText(banner.adjusted(8, 0, -8, 0),
