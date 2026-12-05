@@ -298,7 +298,8 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.environment_status)
 
         left_sidebar = self._sidebar_scroll_area(panel)
-        left_sidebar.setFixedWidth(440)
+        left_sidebar.setMinimumWidth(320)
+        left_sidebar.setMaximumWidth(390)
         root.addWidget(left_sidebar)
 
     def _build_center_workspace(self, root):
