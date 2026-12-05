@@ -1828,6 +1828,36 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def toggle_painting(self):
+        if not self._product_arrival_pending:
+            if self._product_wait_armed:
+                self._product_wait_armed = False
+                self._log("PRODUCT WAITING MODE CANCELLED.")
+                self._refresh_controls()
+                return
+            if self.csv_path is None or not self.csv_path.is_file():
+                QMessageBox.warning(
+                    self, "CSV PATH REQUIRED",
+                    "Load the original painting CSV before arming the product cycle.",
+                )
+                return
+            if not self._process_active("environment_process"):
+                QMessageBox.warning(
+                    self, "ROBOT ENVIRONMENT REQUIRED",
+                    "Start the simulation or real robot environment first.",
+                )
+                return
+            if not self._zero_calibration_completed:
+                QMessageBox.warning(
+                    self, "ZERO CALIBRATION REQUIRED",
+                    "Wait until automatic ZERO POSITION has completed and all "
+                    "seven left-arm joint positions have been verified.",
+                )
+                return
+            self._product_wait_armed = True
+            self._log("ARMED: WAITING FOR PRODUCT ARRIVAL. NO ROBOT MOTION STARTED.")
+            self._refresh_controls()
+            return
+        self._product_arrival_pending = False
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
@@ -2025,6 +2055,8 @@ class PaintingWorkPage(QFrame):
         self._log("PAINTING CYCLE RECORDED AS FAILED / STOPPED.")
 
     def stop_painting(self):
+        self._product_wait_armed = False
+        self._refresh_controls()
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
         ):
