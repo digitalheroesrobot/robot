@@ -64,6 +64,11 @@ class PaintingWorkPage(QFrame):
         self.setObjectName("Panel")
 
         self.csv_path = None
+        self._source_csv_path = None
+        self._product_wait_armed = False
+        self._product_arrival_pending = False
+        self._live_trajectory_process = None
+        self._live_trajectory_output = None
         self.csv_waypoints = 0
         self.csv_groups = 0
         self.csv_estimated_seconds = 0.0
@@ -385,6 +390,11 @@ class PaintingWorkPage(QFrame):
             self._restart_megapose_camera
         )
         camera_toolbar.addWidget(self.megapose_camera_restart_button)
+        self.product_arrived_button = QPushButton("PRODUCT ARRIVED")
+        self.product_arrived_button.setMinimumHeight(30)
+        self.product_arrived_button.setEnabled(False)
+        self.product_arrived_button.clicked.connect(self.product_arrived)
+        camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
         camera_controls_hint = QLabel(
@@ -586,7 +596,7 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = QPushButton("START PAINTING")
+        self.paint_button = QPushButton("ARM / WAIT FOR PRODUCT")
         self.paint_button.setMinimumHeight(52)
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
@@ -1116,6 +1126,8 @@ class PaintingWorkPage(QFrame):
             return
 
         self.csv_path = path
+        self._source_csv_path = path
+        self._product_wait_armed = False
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
@@ -2492,7 +2504,8 @@ class PaintingWorkPage(QFrame):
         )
 
         self.paint_button.setText(
-            "▶ START PAINTING"
+            "CANCEL PRODUCT WAIT" if self._product_wait_armed
+            else "ARM / WAIT FOR PRODUCT"
         )
         self.stop_paint_button.setText(
             "🛑 STOPPING..." if paint_stopping
@@ -2509,6 +2522,14 @@ class PaintingWorkPage(QFrame):
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
+            and self._live_trajectory_process is None
+        )
+        self.product_arrived_button.setEnabled(
+            self._product_wait_armed
+            and self.megapose_camera_widget.is_running
+            and not paint_active and not paint_stopping and not home_active
+            and self._live_trajectory_process is None
+            and not self._closing
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
@@ -2527,10 +2548,12 @@ class PaintingWorkPage(QFrame):
             )
         )
         self.arm_selector.setEnabled(
-            not paint_active and not paint_stopping and not home_active
+            not self._product_wait_armed
+            and not paint_active and not paint_stopping and not home_active
         )
         self.csv_button.setEnabled(
-            not paint_active and not paint_stopping and not home_active
+            not self._product_wait_armed
+            and not paint_active and not paint_stopping and not home_active
         )
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
