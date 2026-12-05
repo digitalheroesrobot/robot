@@ -161,10 +161,10 @@ class MegaPoseCameraWidget(QWidget):
         import re
 
         parent = re.search(
-            r"Parent window id:\\s*(0x[0-9a-fA-F]+)", result.stdout
+            r"Parent window id:\s*(0x[0-9a-fA-F]+)", result.stdout
         )
-        width = re.search(r"Width:\\s*(\\d+)", result.stdout)
-        height = re.search(r"Height:\\s*(\\d+)", result.stdout)
+        width = re.search(r"Width:\s*(\d+)", result.stdout)
+        height = re.search(r"Height:\s*(\d+)", result.stdout)
         mapped = "Map State: IsViewable" in result.stdout
         if parent is None or width is None or height is None:
             return None
@@ -226,7 +226,7 @@ class MegaPoseCameraWidget(QWidget):
         self._verified_embedded = False
         self._deadline = time.monotonic() + 300.0
         self._set_placeholder(
-            "STARTING MEGAPOSE IN THE 'megapose' CONDA ENVIRONMENT...\\n"
+            "STARTING MEGAPOSE IN THE 'megapose' CONDA ENVIRONMENT...\n"
             "The camera window will appear here when initialization is complete."
         )
         self._poll_timer.start()
@@ -238,9 +238,9 @@ class MegaPoseCameraWidget(QWidget):
     def _fail(self, message):
         self._poll_timer.stop()
         self._set_placeholder(
-            "MEGAPOSE CAMERA UNAVAILABLE\\n"
+            "MEGAPOSE CAMERA UNAVAILABLE\n"
             + message
-            + f"\\nLog: {self.LOG_PATH}"
+            + f"\nLog: {self.LOG_PATH}"
         )
         self.failed.emit(message)
 
