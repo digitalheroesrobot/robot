@@ -195,8 +195,11 @@ def wait_for_control_station_roi(frame, prompt):
             command = control_station_commands.get_nowait()
         except queue.Empty:
             continue
-        if command.get("action") == "quit":
+        action = command.get("action")
+        if action == "quit":
             stop_event.set()
+            return None
+        if action == "cancel_select":
             return None
     return None
 
