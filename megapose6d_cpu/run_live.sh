@@ -1,0 +1,1 @@
+python3 megapose_realsense_integrated.py

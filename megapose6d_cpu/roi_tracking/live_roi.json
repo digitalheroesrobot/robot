@@ -1,0 +1,92 @@
+{
+  "timestamp": 1796441614.9096217,
+  "sequence": 1964,
+  "camera_frame_number": 1995,
+  "status": "TRACKING",
+  "bbox": {
+    "x": 15,
+    "y": 192,
+    "width": 191,
+    "height": 156
+  },
+  "polygon": [
+    [
+      15.837776184082031,
+      192.88275146484375
+    ],
+    [
+      205.8379364013672,
+      192.88275146484375
+    ],
+    [
+      205.8379364013672,
+      347.88299560546875
+    ],
+    [
+      15.837776184082031,
+      347.88299560546875
+    ]
+  ],
+  "tracking": {
+    "reason": "OK",
+    "good_matches": 67,
+    "inliers": 67,
+    "inlier_ratio": 1.0,
+    "lk_points": 67,
+    "lk_inliers": 67,
+    "fb_median_error": 0.0008202929748222232,
+    "median_reprojection_error": 0.02252063385413844,
+    "step_dx_px": 0.013763427734375,
+    "step_dy_px": 0.0465850830078125,
+    "affine_rotation_deg": 0.005726779116923887,
+    "affine_scale": 0.9999262560039679,
+    "mode": "LK"
+  },
+  "motion": {
+    "valid": true,
+    "source": "LK",
+    "step_dx_px": 0.013763427734375,
+    "step_dy_px": 0.0465850830078125,
+    "anchor_dx_px": -0.16222381591796875,
+    "anchor_dy_px": -0.11716461181640625
+  },
+  "selection_id": 1,
+  "selection_bbox": {
+    "x": 16,
+    "y": 193,
+    "width": 190,
+    "height": 155
+  },
+  "depth": {
+    "valid": true,
+    "median_mm": 1064.0,
+    "mean_mm": 1372.720863363083,
+    "min_mm": 973,
+    "max_mm": 3056,
+    "valid_pixels": 26779
+  },
+  "camera": {
+    "model": "Intel RealSense D435",
+    "width": 640,
+    "height": 480,
+    "K": [
+      [
+        604.3021240234375,
+        0.0,
+        317.52130126953125
+      ],
+      [
+        0.0,
+        603.0388793945312,
+        251.9996795654297
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "sensor_depth_scale": 0.0010000000474974513,
+    "depth_unit": "millimeter"
+  }
+}
