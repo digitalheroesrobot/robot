@@ -474,23 +474,23 @@ class PaintingWorkPage(QFrame):
         root.addLayout(center, 1)
 
     def _on_megapose_camera_embedded(self):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  UNAVAILABLE")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self._log(f"MegaPose camera startup failed: {message}")
 
     def _on_megapose_camera_stopped(self):
         if self._megapose_camera_restart_pending:
             self._megapose_camera_restart_pending = False
-            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+            self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
             self.megapose_camera_restart_button.setEnabled(False)
             QTimer.singleShot(300, self.megapose_camera_widget.start)
             return
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STOPPED")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STOPPED"))
         self.megapose_camera_restart_button.setEnabled(True)
 
     def product_arrived(self):
@@ -702,11 +702,11 @@ class PaintingWorkPage(QFrame):
         if self.megapose_camera_widget.is_running:
             self._megapose_camera_restart_pending = True
             self.megapose_camera_restart_button.setEnabled(False)
-            self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  RESTARTING...")
+            self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  RESTARTING..."))
             self.megapose_camera_widget.stop_async()
             return
         self.megapose_camera_restart_button.setEnabled(False)
-        self.megapose_camera_status.setText("MEGAPOSE CAMERA  /  STARTING...")
+        self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
         self.megapose_camera_widget.start()
 
     def _build_right_sidebar(self, root):
@@ -833,17 +833,17 @@ class PaintingWorkPage(QFrame):
             self.terminal_panel.setMinimumHeight(260)
             self.terminal_panel.setMaximumHeight(380)
             self.terminal_panel.show()
-            self.terminal_toggle_button.setText("COLLAPSE TERMINALS")
+            self.terminal_toggle_button.setText(translate("COLLAPSE TERMINALS"))
         else:
             self.terminal_panel.hide()
-            self.terminal_toggle_button.setText("EXPAND TERMINALS")
+            self.terminal_toggle_button.setText(translate("EXPAND TERMINALS"))
         self._resize_rviz_viewport()
 
     def _toggle_joint_monitor(self):
         expanded = not self.right_sidebar_scroll.isVisible()
         self.right_sidebar_scroll.setVisible(expanded)
         self.sidebar_toggle_button.setText(
-            "COLLAPSE JOINT MONITOR" if expanded else "EXPAND JOINT MONITOR"
+            translate("COLLAPSE JOINT MONITOR") if expanded else translate("EXPAND JOINT MONITOR")
         )
         self._resize_rviz_viewport()
 
@@ -1081,10 +1081,10 @@ class PaintingWorkPage(QFrame):
             average = snapshot["painting_average_speed_mm_s"]
             if average is None:
                 self.tcp_speed_label.setText("--.- mm/s")
-                self.tcp_speed_status.setText("AVERAGE SPEED  /  NO VALID SAMPLES")
+                self.tcp_speed_status.setText(translate("AVERAGE SPEED  /  NO VALID SAMPLES"))
             else:
                 self.tcp_speed_label.setText(f"{average:.1f} mm/s")
-                self.tcp_speed_status.setText("PAINTING COMPLETE  /  AVERAGE SPEED")
+                self.tcp_speed_status.setText(translate("PAINTING COMPLETE  /  AVERAGE SPEED"))
             now = time.monotonic()
             if now - self._tcp_speed_last_blink >= 0.5:
                 self._tcp_speed_blink_visible = not self._tcp_speed_blink_visible
@@ -1097,14 +1097,14 @@ class PaintingWorkPage(QFrame):
         elif speed_update is not None and time.monotonic() - speed_update < 1.0:
             speed_value = snapshot["tcp_speed_mm_s"]
             self.tcp_speed_label.setText(f"{speed_value:.1f} mm/s")
-            self.tcp_speed_status.setText("LIVE  /  READ-ONLY TELEMETRY")
+            self.tcp_speed_status.setText(translate("LIVE  /  READ-ONLY TELEMETRY"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
                 "font-family:monospace; padding:8px 2px;"
             )
         else:
             self.tcp_speed_label.setText("--.- mm/s")
-            self.tcp_speed_status.setText("TCP SPEED: WAITING / STALE")
+            self.tcp_speed_status.setText(translate("TCP SPEED: WAITING / STALE"))
             self.tcp_speed_label.setStyleSheet(
                 "color:#42C7F5; font-size:25px; font-weight:700; "
                 "font-family:monospace; padding:8px 2px;"
@@ -1112,11 +1112,11 @@ class PaintingWorkPage(QFrame):
 
         last_update = snapshot["last_update"]
         if last_update is not None and time.monotonic() - last_update < 1.5:
-            self.telemetry_status.setText("MOTOR LOAD  /  LIVE")
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  LIVE"))
         elif last_update is not None:
-            self.telemetry_status.setText("MOTOR LOAD  /  STALE")
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  STALE"))
         else:
-            self.telemetry_status.setText("MOTOR LOAD  /  " + snapshot["status"])
+            self.telemetry_status.setText(translate("MOTOR LOAD  /  ") + translate(snapshot["status"]))
 
         for name, torque_label in self.joint_torque_labels.items():
             effort = snapshot["efforts"].get(name)
@@ -1435,7 +1435,7 @@ class PaintingWorkPage(QFrame):
         self._startup_calibration_message = str(message or "")
         if success:
             self._startup_overlay.hide()
-            self.environment_status.setText("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE")
+            self.environment_status.setText(translate("STARTUP CALIBRATION COMPLETE — SELECT A ROBOT MODE"))
         else:
             self._startup_message_label.setText(
                 "STARTUP CALIBRATION FAILED — Painting Work remains locked. "
@@ -1488,7 +1488,7 @@ class PaintingWorkPage(QFrame):
     def _show_mode_initialization_overlay(self, mode, message):
         """Block Painting Work controls until environment startup and zero verification finish."""
         mode_label = "SIMULATION" if mode == "simulation" else "REAL ROBOT"
-        self._startup_title_label.setText(f"INITIALIZING {mode_label}")
+        self._startup_title_label.setText(translate("INITIALIZING") + " " + translate(mode_label))
         self._startup_message_label.setText(message)
         self._startup_overlay.setGeometry(self.rect())
         self._startup_overlay.show()
@@ -1714,7 +1714,7 @@ class PaintingWorkPage(QFrame):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
             self._stop_environment_rviz_process()
-            self.rviz_status_label.setText("RVIZ  /  EMBEDDED")
+            self.rviz_status_label.setText(translate("RVIZ  /  EMBEDDED"))
         except Exception as exc:
             self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
@@ -1826,12 +1826,12 @@ class PaintingWorkPage(QFrame):
             return
 
         if self._rviz_is_running():
-            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPING..."))
             self.restart_rviz_button.setEnabled(False)
             try:
                 self._stop_rviz_processes()
             except Exception as exc:
-                self.rviz_status_label.setText("RVIZ  /  STOP FAILED")
+                self.rviz_status_label.setText(translate("RVIZ  /  STOP FAILED"))
                 self._log(f"RViz stop failed: {exc}")
                 QMessageBox.critical(self, "RVIZ STOP FAILED", str(exc))
             self._refresh_controls()
@@ -1852,12 +1852,12 @@ class PaintingWorkPage(QFrame):
             return
 
         self.restart_rviz_button.setEnabled(False)
-        self.rviz_status_label.setText("RVIZ  /  STARTING...")
+        self.rviz_status_label.setText(translate("RVIZ  /  STARTING..."))
         try:
             self._start_standalone_rviz()
         except Exception as exc:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
             self._log(f"RViz start failed: {exc}")
             QMessageBox.critical(self, "RVIZ START FAILED", str(exc))
             self._refresh_controls()
@@ -1984,7 +1984,7 @@ class PaintingWorkPage(QFrame):
         self._launch_managed_process(
             "rviz_process", command, self.MOVEIT_DIR, "RVIZ"
         )
-        self.rviz_status_label.setText("RVIZ  /  STARTING...")
+        self.rviz_status_label.setText(translate("RVIZ  /  STARTING..."))
         self._log(
             "RViz launch requested with Snap library paths removed; "
             "MoveIt and motor nodes were not restarted."
@@ -1998,11 +1998,11 @@ class PaintingWorkPage(QFrame):
             return
         if self._process_active("rviz_process"):
             self._rviz_launch_failed = False
-            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+            self.rviz_status_label.setText(translate("RVIZ  /  RUNNING"))
             self._log("RViz process is alive after startup verification.")
         else:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
             self._log("RViz exited before startup verification completed.")
         self._refresh_controls()
 
@@ -2490,7 +2490,7 @@ class PaintingWorkPage(QFrame):
                 self._hide_mode_initialization_overlay()
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         if attribute == "painting_process":
             self._painting_cycle_completed = (
                 self._painting_completion_signal_received
@@ -2643,7 +2643,7 @@ class PaintingWorkPage(QFrame):
                     0, lambda path=pending_csv: self._start_csv_visualization(path)
                 )
         if attribute == "rviz_process":
-            self.rviz_status_label.setText("RVIZ  /  STOPPED")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
 
         self._refresh_controls()
 
@@ -2723,12 +2723,12 @@ class PaintingWorkPage(QFrame):
         mode_active = self._environment_mode
         mode_stopping = "environment_process" in self._stopping
         self.simulation_button.setText(
-            "SIMULATION STARTING..." if mode_active == "simulation" and not self._zero_calibration_completed
-            else ("STOP SIMULATION" if mode_active == "simulation" else "SIMULATION")
+            translate("SIMULATION STARTING...") if mode_active == "simulation" and not self._zero_calibration_completed
+            else (translate("STOP SIMULATION") if mode_active == "simulation" else translate("SIMULATION"))
         )
         self.real_robot_button.setText(
-            "REAL ROBOT STARTING..." if mode_active == "real" and not self._zero_calibration_completed
-            else ("STOP REAL ROBOT" if mode_active == "real" else "REAL ROBOT")
+            translate("REAL ROBOT STARTING...") if mode_active == "real" and not self._zero_calibration_completed
+            else (translate("STOP REAL ROBOT") if mode_active == "real" else translate("REAL ROBOT"))
         )
         self._apply_state_button_style(self.simulation_button, COLORS["cyan"], mode_active == "simulation")
         self._apply_state_button_style(self.real_robot_button, COLORS["orange"], mode_active == "real")
@@ -2746,12 +2746,12 @@ class PaintingWorkPage(QFrame):
         )
 
         self.paint_button.setText(
-            "CANCEL PRODUCT WAIT" if self._product_wait_armed
-            else "ARM / WAIT FOR PRODUCT"
+            translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
+            else translate("ARM / WAIT FOR PRODUCT")
         )
         self.stop_paint_button.setText(
-            "🛑 STOPPING..." if paint_stopping
-            else "🛑 STOP PAINTING"
+            translate("🛑 STOPPING...") if paint_stopping
+            else translate("🛑 STOP PAINTING")
         )
         calibration_active = (
             self._process_active("zero_calibration_process")
@@ -2779,8 +2779,8 @@ class PaintingWorkPage(QFrame):
             paint_active and not paint_stopping
         )
         self.home_button.setText(
-            "⌂ RETURNING HOME..." if home_active
-            else "⌂ RETURN TO HOME"
+            translate("⌂ RETURNING HOME...") if home_active
+            else translate("⌂ RETURN TO HOME")
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
@@ -2802,25 +2802,25 @@ class PaintingWorkPage(QFrame):
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
         self.restart_rviz_button.setText(
-            "STOP RVIZ" if rviz_running or rviz_stopping else "START RVIZ"
+            translate("STOP RVIZ") if rviz_running or rviz_stopping else translate("START RVIZ")
         )
         self.restart_rviz_button.setEnabled(
             (rviz_running or env_active) and not rviz_stopping
         )
         if rviz_stopping:
-            self.rviz_status_label.setText("RVIZ  /  STOPPING...")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPING..."))
         elif self._rviz_launch_failed:
-            self.rviz_status_label.setText("RVIZ  /  START FAILED")
+            self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         elif rviz_running:
-            self.rviz_status_label.setText("RVIZ  /  RUNNING")
+            self.rviz_status_label.setText(translate("RVIZ  /  RUNNING"))
         elif env_active:
-            self.rviz_status_label.setText("RVIZ  /  STOPPED")
+            self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
         else:
-            self.rviz_status_label.setText("RVIZ  /  OFFLINE")
+            self.rviz_status_label.setText(translate("RVIZ  /  OFFLINE"))
         self._update_csv_status()
 
         if env_stopping:
-            self.environment_status.setText("STOPPING...")
+            self.environment_status.setText(translate("STOPPING..."))
             button = (
                 self.simulation_button
                 if self._environment_mode == "simulation"
@@ -2844,11 +2844,11 @@ class PaintingWorkPage(QFrame):
             )
         elif env_active:
             self.environment_status.setText(
-                ("SIMULATION" if self._environment_mode == "simulation"
-                 else "REAL ROBOT") + " — ZERO VERIFIED"
+                (translate("SIMULATION") if self._environment_mode == "simulation"
+                 else translate("REAL ROBOT")) + " — " + translate("ZERO VERIFIED")
             )
         else:
-            self.environment_status.setText("MODE NOT SELECTED")
+            self.environment_status.setText(translate("MODE NOT SELECTED"))
 
 
     def motor_calibration_block_reason(self):
