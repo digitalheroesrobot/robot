@@ -149,7 +149,7 @@ class PaintingWorkPage(QFrame):
             self._startup_overlay.hide()
             self.real_robot_button.setEnabled(False)
             self.environment_status.setText(
-                "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY"
+                translate("DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY")
             )
 
         self._joint_telemetry_timer = QTimer(self)
