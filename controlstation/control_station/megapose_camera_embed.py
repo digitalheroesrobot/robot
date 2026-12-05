@@ -19,7 +19,7 @@ class MegaPoseCameraWidget(QWidget):
     failed = Signal(str)
     stopped = Signal()
 
-    WINDOW_TITLE = "MegaPose Live 6D Pose"
+    WINDOW_TITLE = "RealSense D435 - SIFT + MegaPose"
     LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
     CONDA_ENV = os.environ.get("OPENARMX_MEGAPOSE_CONDA_ENV", "megapose")
 
