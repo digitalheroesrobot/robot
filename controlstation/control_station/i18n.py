@@ -1296,6 +1296,16 @@ EN.update({
     "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY": "DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY"
 })
 
+
+ZH.update({
+    "Move": "移动",
+    "to the home position?": "到原点位置吗？"
+})
+EN.update({
+    "Move": "Move",
+    "to the home position?": "to the home position?"
+})
+
 def register_widget(widget):
     _WIDGETS.append(weakref.ref(widget))
 
