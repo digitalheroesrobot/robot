@@ -1072,13 +1072,13 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
     try:
         diagnostic = match_result.get("_diagnostic")
         if diagnostic is None:
-            print("[SIFT DIAGNOSTIC] 매칭 상세정보가 없습니다.", flush=True)
+            print("[SIFT DIAGNOSTIC] No matching details are available.", flush=True)
             return False
 
         anchor_image = cv2.imread(str(ANCHOR_PATH), cv2.IMREAD_COLOR)
         if anchor_image is None:
             print(
-                f"[SIFT DIAGNOSTIC] 기준 이미지 읽기 실패: {ANCHOR_PATH}",
+                f"[SIFT DIAGNOSTIC] Failed to read anchor image: {ANCHOR_PATH}",
                 flush=True,
             )
             return False
@@ -1174,7 +1174,7 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
 
     except Exception as exc:
         print(
-            f"[SIFT DIAGNOSTIC] 오류: {exc}",
+            f"[SIFT DIAGNOSTIC] Error: {exc}",
             flush=True,
         )
         return False
@@ -2695,21 +2695,21 @@ def save_restart_pose_state(output, pose, center_u, depth_m, K, anchor):
         }
         torch.save(state, temp_path)
         os.replace(temp_path, RESTART_STATE_PATH)
-        print(f"[RESTART STATE]  BoundBox보관성공: {RESTART_STATE_PATH}", flush=True)
+        print(f"[RESTART STATE]  Bounding box saved: {RESTART_STATE_PATH}", flush=True)
         return True
     except Exception as exc:
         try:
             temp_path.unlink(missing_ok=True)
         except Exception:
             pass
-        print(f"[RESTART STATE] BoundingBox보관실패: {exc}", flush=True)
+        print(f"[RESTART STATE] Failed to save bounding box: {exc}", flush=True)
         return False
 
 
 def load_restart_pose_state(current_K, sift):
     """Restore pose and SIFT anchor when camera/model calibration matches."""
     if not RESTART_STATE_PATH.is_file():
-        print("[RESTART STATE] 보관된 자세 없음: 처음 실행은 Full Pipeline", flush=True)
+        print("[RESTART STATE] No saved pose found: starting the full pipeline.", flush=True)
         return None
     try:
         state = torch.load(
@@ -2749,8 +2749,8 @@ def load_restart_pose_state(current_K, sift):
             "depth_m": depth_m, "anchor": anchor,
         }
     except Exception as exc:
-        print(f"[RESTART STATE] 복원 불가능: {exc}", flush=True)
-        print("[RESTART STATE] 안전하게 처음 Full Pipeline으로 전환합니다.", flush=True)
+        print(f"[RESTART STATE] Unable to restore saved state: {exc}", flush=True)
+        print("[RESTART STATE] Safely switching to the initial full pipeline.", flush=True)
         return None
 
 
@@ -3106,7 +3106,7 @@ def draw_clean_tracking_overlay(
         cv2.LINE_AA,
     )
 
-    # 마지막 정상 승인 자세: 왼쪽 아래 흰색
+    # Last accepted valid pose: bottom-left, white.
     if pose_display is not None:
         xyz_text = (
             f"XYZ: "
@@ -3137,7 +3137,7 @@ def draw_clean_tracking_overlay(
                 text_color, 1, cv2.LINE_AA,
             )
 
-    # 마지막 비정상 자세: 오른쪽 위 빨간색
+    # Last rejected pose: top-right, red.
     if abnormal_pose_display is not None:
         abnormal_lines = [
             "ABNORMAL POSE (>= 12 deg)",
@@ -3413,17 +3413,17 @@ pose_overlay_lock = threading.Lock()
 latest_pose_overlay = None
 latest_sift_overlay = None
 
-# 최신 승인 MegaPose 결과
+# Latest accepted MegaPose result.
 latest_pose_display = None
 
-# 마지막 MegaPose 비정상 자세 표시값
+# Display state for the last rejected MegaPose pose.
 latest_abnormal_pose_display = None
 
-# 추론 성공 시 한 번 표시할 청색 화면
+# Blue overlay shown once after successful inference.
 pose_success_overlay = None
 pose_success_pending = False
 
-# SIFT 화면 갱신 번호
+# SIFT display update counter.
 tracking_display_version = 0
 
 control_queue = queue.Queue()
@@ -3971,7 +3971,7 @@ def sift_worker(sift, initial_anchor):
             frame, bbox, polygon, status, tracking_info, depth_info,
             motion_info, selection_id, selection_bbox,
         )
-        # 최신 승인 MegaPose 결과를 읽는다.
+        # Read the latest accepted MegaPose result.
         with pose_overlay_lock:
             pose_snapshot = (
                 None if latest_pose_display is None
@@ -3982,7 +3982,7 @@ def sift_worker(sift, initial_anchor):
                 else dict(latest_abnormal_pose_display)
             )
 
-        # 새로운 SIFT 프레임은 항상 초록색 바운딩박스로 표시한다.
+        # Always display new SIFT frames with a green bounding box.
         overlay = draw_clean_tracking_overlay(
             frame["rgb"],
             bbox,
@@ -4040,8 +4040,8 @@ def megapose_worker():
     accepted_selection_depth_m = restart_accepted_depth_m
     if previous_data_TCO is not None:
         print(
-            "[RESTART] 이전 자세 복원. "
-            "첫 추론부터 Refiner만 5번 실행합니다.",
+            "[RESTART] Previous pose restored. "
+            "Run the refiner five times, starting with the first inference.",
             flush=True,
         )
     try:
@@ -4178,8 +4178,8 @@ def megapose_worker():
                                 or initial_selection_depth_m is None
                             ):
                                 print(
-                                    "[SIFT RECOVERY] 최초 승인 자세가 없어 "
-                                    "복구 Refiner를 실행할 수 없습니다.",
+                                    "[SIFT RECOVERY] No initially accepted pose is available; "
+                                    "the recovery refiner cannot run.",
                                     flush=True,
                                 )
                                 rejected_poses += 1
@@ -4315,7 +4315,7 @@ def megapose_worker():
 
                 if abnormal_rotation:
                     print(
-                        "[POSE ABNORMAL] 최초 승인 자세 대비 회전 차이 초과 "
+                        "[POSE ABNORMAL] Rotation difference exceeds the threshold relative to the initial accepted pose "
                         f"({final_rotation_change:.3f} deg >= "
                         f"{MAX_POST_ICP_ROTATION_DEG:.1f} deg)",
                         flush=True,
@@ -4334,8 +4334,8 @@ def megapose_worker():
                 rejected_poses += 1
                 continue
 
-            # 12도 이상인 프레임은 승인하지 않는다.
-            # 비정상 자세 표시값만 갱신하고 정상 승인 자세는 유지한다.
+            # Reject frames with a rotation difference of 12 degrees or more.
+            # Update only the rejected-pose display state and preserve the last accepted pose.
             if abnormal_rotation:
                 abnormal_pose_display = {
                     "x": float(x),
@@ -4358,7 +4358,7 @@ def megapose_worker():
                     ay2 - ay1,
                 )
 
-                # 정상 승인 자세는 그대로 보존한다.
+                # Preserve the last accepted pose unchanged.
                 with pose_overlay_lock:
                     latest_abnormal_pose_display = dict(
                         abnormal_pose_display
@@ -4368,7 +4368,7 @@ def megapose_worker():
                         else dict(latest_pose_display)
                     )
 
-                # 실제 추론에 사용된 RGB 프레임을 표시한다.
+                # Display the RGB frame used for inference.
                 abnormal_overlay = draw_clean_tracking_overlay(
                     rgb,
                     abnormal_bbox_xywh,
@@ -4420,7 +4420,7 @@ def megapose_worker():
                 initial_selection_depth_m = current_depth_m
                 initial_K = np.asarray(K, dtype=np.float64).copy()
                 print(
-                    "[INITIAL POSE] 최초 승인 자세 확정 완료",
+                    "[INITIAL POSE] Initial accepted pose confirmed.",
                     flush=True,
                 )
 
@@ -4428,7 +4428,7 @@ def megapose_worker():
             if not initial_checkpoint_saved:
                 if initial_anchor_for_checkpoint is None:
                     print(
-                        "[RESTART STATE] 최초 SIFT 앵커가 없습니다. 다음 승인 프레임에서 재시도합니다.",
+                        "[RESTART STATE] No initial SIFT anchor is available. Retrying on the next accepted frame.",
                         flush=True,
                     )
                 else:
@@ -4442,12 +4442,12 @@ def megapose_worker():
                     )
                     if initial_checkpoint_saved:
                         print(
-                            "[INITIAL POSE] 최초 자세 체크포인트 저장 완료",
+                            "[INITIAL POSE] Initial pose checkpoint saved.",
                             flush=True,
                         )
                     else:
                         print(
-                            "[INITIAL POSE] 체크포인트 저장 실패. 다음 승인 프레임에서 재시도합니다.",
+                            "[INITIAL POSE] Failed to save checkpoint. Retrying on the next accepted frame.",
                             flush=True,
                         )
 
@@ -4459,7 +4459,7 @@ def megapose_worker():
             restart_accepted_center_u = current_center_u
             restart_accepted_depth_m = current_depth_m
             restart_accepted_K = np.asarray(K, dtype=np.float64).copy()
-            # MegaPose가 최종 승인한 위치와 자세
+            # Position and orientation finally accepted by MegaPose.
             pose_display = {
                 "x": float(x),
                 "y": float(y),
@@ -4469,7 +4469,7 @@ def megapose_worker():
                 "yaw": float(yaw),
             }
 
-            # Detection bbox는 xyxy 형식이다.
+            # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
                 int(round(v)) for v in detection["bbox"]
             ]
@@ -4480,7 +4480,7 @@ def megapose_worker():
                 y2 - y1,
             )
 
-            # 실제 MegaPose 추론에 사용된 RGB 프레임을 청색으로 표시한다.
+            # Display the RGB frame used for MegaPose inference in blue.
             blue_overlay = draw_clean_tracking_overlay(
                 rgb,
                 pose_bbox_xywh,
@@ -4564,7 +4564,7 @@ def main():
     inference_thread = None
     active_anchor = None
 
-    # 청색 화면은 메인 GUI에서 다음 SIFT 프레임까지 유지한다.
+    # Keep the blue overlay in the main GUI until the next SIFT frame.
     blue_display_active = False
     blue_display_version = -1
     blue_display_image = None
@@ -4654,22 +4654,22 @@ def main():
             initial_checkpoint_saved = True
 
             print(
-                "[RESTART] 이전 자세 복원. "
-                "현재 영상에서 SIFT 자동 탐색을 시작합니다.",
+                "[RESTART] Previous pose restored. "
+                "Starting automatic SIFT reacquisition in the current video.",
                 flush=True,
             )
 
             restart_resolved = False
 
-            # 자동 탐색과 수동 BBox 선택을 반복한다.
-            # 성공하거나 종료 요청이 들어올 때까지 계속한다.
+            # Repeat automatic reacquisition and manual bounding-box selection.
+            # Continue until reacquisition succeeds or a stop is requested.
             while not stop_event.is_set() and not restart_resolved:
 
                 # -------------------------------------------------
-                # 1) 기존 저장 SIFT 기준으로 30초 자동 재탐색
+                # 1) Retry automatic reacquisition for 30 seconds using the saved SIFT anchor.
                 # -------------------------------------------------
                 print(
-                    "[RESTART] 저장된 SIFT 기준으로 30초 자동 탐색합니다.",
+                    "[RESTART] Searching automatically for 30 seconds using the saved SIFT anchor.",
                     flush=True,
                 )
 
@@ -4712,7 +4712,7 @@ def main():
                         info = match_result.get("info", {})
 
                         print(
-                            "[RESTART] 자동 BBox 설정 성공: "
+                            "[RESTART] Automatic bounding-box selection succeeded: "
                             f"bbox={active_anchor['bbox']}, "
                             f"SIFT matches={info.get('good_matches', 0)}, "
                             f"inliers={info.get('inliers', 0)}",
@@ -4728,7 +4728,7 @@ def main():
 
                     if last_tested_sequence % 30 == 0:
                         print(
-                            "[RESTART] SIFT 진단: "
+                            "[RESTART] SIFT diagnostics: "
                             f"{match_result.get('info', {})}",
                             flush=True,
                         )
@@ -4737,11 +4737,11 @@ def main():
                     break
 
                 # -------------------------------------------------
-                # 2) 30초 자동 탐색 실패: 수동 BBox 선택
+                # 2) Automatic search failed after 30 seconds; switch to manual bounding-box selection.
                 # -------------------------------------------------
                 print(
-                    "[RESTART] 30초 동안 자동 탐색에 실패했습니다. "
-                    "수동으로 물체 BBox를 선택하십시오.",
+                    "[RESTART] Automatic search failed for 30 seconds. "
+                    "Select the object bounding box manually.",
                     flush=True,
                 )
 
@@ -4753,7 +4753,7 @@ def main():
                     and not restart_resolved
                 ):
                     try:
-                        # Replay 입력이면 선택 중 프레임을 정지한다.
+                        # Pause replay frames during selection.
                         if (
                             args.source == "replay"
                             and not replay_eof.is_set()
@@ -4775,7 +4775,7 @@ def main():
                             time.sleep(0.05)
                             continue
 
-                        # BBox 선택에 사용할 RGB-D 프레임을 고정한다.
+                        # Freeze the RGB-D frame used for bounding-box selection.
                         selected_frame = {
                             "rgb": source_frame["rgb"].copy(),
                             "depth_mm": source_frame["depth_mm"].copy(),
@@ -4804,8 +4804,8 @@ def main():
                             )
 
                             print(
-                                "[RESTART] 물체를 드래그하여 선택하십시오. "
-                                "ENTER/SPACE=확인, C/ESC=취소",
+                                "[RESTART] Drag to select the object. "
+                                "ENTER/SPACE=confirm, C/ESC=cancel",
                                 flush=True,
                             )
 
@@ -4818,18 +4818,18 @@ def main():
 
                             x, y, w, h = [int(v) for v in roi]
 
-                            # 취소하면 기존 저장 기준점을 유지하고
-                            # 바깥쪽 30초 자동 탐색으로 돌아간다.
+                            # If selection is canceled, keep the existing saved anchor
+                            # and return to the outer 30-second automatic search.
                             if w <= 0 or h <= 0:
                                 print(
-                                    "[RESTART] 수동 BBox 선택을 취소했습니다. "
-                                    "자동 탐색을 다시 시작합니다.",
+                                    "[RESTART] Manual bounding-box selection canceled. "
+                                    "Restarting automatic search.",
                                     flush=True,
                                 )
                                 manual_selection_done = True
                                 continue
 
-                            # 새 BBox에서 SIFT 기준점을 생성한다.
+                            # Create a SIFT anchor from the new bounding box.
                             try:
                                 new_anchor = build_anchor_from_bbox(
                                     selected_frame,
@@ -4838,19 +4838,19 @@ def main():
                                 )
                             except Exception as exc:
                                 print(
-                                    "[RESTART] 선택한 BBox에서 SIFT 기준점을 "
-                                    f"생성하지 못했습니다: {exc}",
+                                    "[RESTART] Failed to create a SIFT anchor from the selected bounding box: "
+                                    f"{exc}",
                                     flush=True,
                                 )
                                 print(
-                                    "[RESTART] 더 크거나 특징점이 충분한 "
-                                    "영역을 다시 선택하십시오.",
+                                    "[RESTART] Select a larger region with more features."
+                                    "",
                                     flush=True,
                                 )
                                 continue
 
-                            # 수동 선택 성공.
-                            # 이전 MegaPose 자세 및 기준 위치 값은 유지한다.
+                            # Manual selection succeeded.
+                            # Keep the previous MegaPose pose and reference position values.
                             first_frame = selected_frame
                             active_anchor = new_anchor
                             restart_resolved = True
@@ -4863,7 +4863,7 @@ def main():
                                 pass
 
                             print(
-                                "[RESTART] 수동 BBox 설정 성공: "
+                                "[RESTART] Manual bounding-box selection succeeded: "
                                 f"bbox={active_anchor['bbox']}, "
                                 f"features={active_anchor.get('feature_count', 0)}",
                                 flush=True,
@@ -4877,8 +4877,8 @@ def main():
 
                     except Exception as exc:
                         print(
-                            "[RESTART] 수동 BBox 선택 과정에서 오류가 "
-                            f"발생했습니다: {exc}",
+                            "[RESTART] Error during manual bounding-box selection: "
+                            f"{exc}",
                             flush=True,
                         )
                         manual_selection_done = True
@@ -4904,7 +4904,7 @@ def main():
             restart_accepted_K = None
 
             print(
-                "[SELECT] 첫 실행입니다. 영상에서 SPACE를 눌러 물체 BBox를 선택하십시오.",
+                "[SELECT] First run. Press SPACE in the video window to select the object bounding box.",
                 flush=True,
             )
             while not stop_event.is_set():
@@ -4995,8 +4995,8 @@ def main():
                         }
 
                         print(
-                            "[SELECT] 새 BBox를 설정하십시오. "
-                            "선택창에서 ENTER/SPACE=확인, ESC=취소",
+                            "[SELECT] Set a new bounding box. "
+                            "In the selection window, ENTER/SPACE=confirm, ESC=cancel",
                             flush=True,
                         )
 
@@ -5012,7 +5012,7 @@ def main():
                         ))
 
                         print(
-                            f"[SELECT] 새 BBox 설정: "
+                            f"[SELECT] New bounding box set: "
                             f"{new_anchor['bbox']}, "
                             f"frame={selected_frame['sequence']}",
                             flush=True,
@@ -5020,7 +5020,7 @@ def main():
 
                     except Exception as exc:
                         print(
-                            f"[SELECT] BBox 재설정 취소/실패: {exc}",
+                            f"[SELECT] Bounding-box reset canceled or failed: {exc}",
                             flush=True,
                         )
                     finally:
@@ -5031,7 +5031,7 @@ def main():
 
             with pose_overlay_lock:
 
-                # 새 MegaPose 승인 결과가 도착하면 청색 화면을 예약한다.
+                # Schedule the blue overlay when a new accepted MegaPose result arrives.
                 if (
                     pose_success_pending
                     and pose_success_overlay is not None
@@ -5048,7 +5048,7 @@ def main():
                     else latest_sift_overlay.copy()
                 )
 
-            # 청색 화면은 다음 SIFT 프레임 갱신 전까지만 유지한다.
+            # Keep the blue overlay only until the next SIFT frame update.
             if (
                 blue_display_active
                 and current_display_version == blue_display_version
@@ -5058,7 +5058,7 @@ def main():
                 blue_display_active = False
                 display_view = sift_view
 
-            # 카메라 창 하나만 표시한다.
+            # Display only one camera window.
             if display_view is not None:
                 cv2.imshow(
                     "RealSense D435 - SIFT + MegaPose",
