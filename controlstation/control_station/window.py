@@ -5,6 +5,7 @@ import os
 from math import cos, pi, sin
 
 from PySide6.QtGui import QPainter, QPen, QFont, QColor
+from PySide6.QtCore import QDate, QLocale
 
 from .common import (
     shutil,
@@ -95,10 +96,11 @@ class HUDClockWidget(QWidget):
         painter.setPen(QColor("#718895"))
         detail_font = QFont("DejaVu Sans", 8, QFont.Weight.Bold)
         painter.setFont(detail_font)
-        painter.drawText(96, 57, now.strftime("%a  %d %b %Y").upper())
-
-        painter.setPen(QColor("#258BFF"))
-        painter.drawText(96, 74, "LOCAL SYSTEM TIME  //  LIVE")
+        locale_name = "zh_CN" if current_language() == "zh" else "en_US"
+        clock_locale = QLocale(locale_name)
+        date_value = QDate(now.year, now.month, now.day)
+        date_text = clock_locale.toString(date_value, "ddd  dd MMM yyyy")
+        painter.drawText(96, 57, date_text.upper() if current_language() == "en" else date_text)
 
         painter.end()
 
