@@ -1,4 +1,5 @@
 """Native Qt camera view for the isolated MegaPose processing process."""
+import fcntl
 import json
 import os
 import signal
@@ -19,6 +20,7 @@ class MegaPoseCameraWidget(QWidget):
     LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
     FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
     POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
+    LOCK_PATH = Path("/tmp/openarmx_megapose_camera.lock")
     CONDA_ENV = os.environ.get("OPENARMX_MEGAPOSE_CONDA_ENV", "megapose")
 
     def __init__(self, camera_root, parent=None):
@@ -30,6 +32,7 @@ class MegaPoseCameraWidget(QWidget):
         self.setStyleSheet("QWidget#MegaPoseCameraWidget { background:#050A10; border:0; }")
         self._process = None
         self._log_file = None
+        self._camera_lock_file = None
         self._pixmap = QPixmap()
         self._mtime = 0
         self._pose = None
@@ -67,6 +70,39 @@ class MegaPoseCameraWidget(QWidget):
         except (BrokenPipeError, OSError):
             return False
 
+    def _acquire_camera_lock(self):
+        if self._camera_lock_file is not None:
+            return True
+        lock_file = None
+        try:
+            lock_file = self.LOCK_PATH.open("a+")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if lock_file is not None:
+                lock_file.close()
+            self._fail("Another Control Station instance already owns the MegaPose camera.")
+            return False
+        except OSError as exc:
+            if lock_file is not None:
+                lock_file.close()
+            self._fail("Could not acquire the MegaPose camera lock: " + str(exc))
+            return False
+        self._camera_lock_file = lock_file
+        return True
+
+    def _release_camera_lock(self):
+        lock_file = self._camera_lock_file
+        self._camera_lock_file = None
+        if lock_file is not None:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_file.close()
+            except OSError:
+                pass
+
     def start(self):
         if self.is_running or not self.isVisible() or self.width() <= 100 or self.height() <= 60:
             return
@@ -84,6 +120,8 @@ class MegaPoseCameraWidget(QWidget):
                 + str(python_path)
                 + ". Set OPENARMX_MEGAPOSE_PYTHON to the environment interpreter."
             )
+            return
+        if not self._acquire_camera_lock():
             return
         try:
             self.FRAME_PATH.unlink(missing_ok=True)
@@ -105,9 +143,11 @@ class MegaPoseCameraWidget(QWidget):
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                pass_fds=(self._camera_lock_file.fileno(),),
             )
         except OSError as exc:
             self._close_log()
+            self._release_camera_lock()
             self._fail("Could not start MegaPose: " + str(exc))
             return
         self._message = "STARTING REALSENSE AND MEGAPOSE..."
@@ -350,6 +390,7 @@ class MegaPoseCameraWidget(QWidget):
         self._stop_deadline = 0.0
         self._stop_stage = 0
         self._close_log()
+        self._release_camera_lock()
         self._process = None
         self._announced = False
         self._drag_start = None
