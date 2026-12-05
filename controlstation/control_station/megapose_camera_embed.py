@@ -133,12 +133,18 @@ class MegaPoseCameraWidget(QWidget):
             self._stop_deadline = 0.0
             self._stop_stage = 0
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
+            # Panda3D requires an explicit CUDA device selection. Preserve an
+            # existing selection, and default to the first visible GPU.
+            megapose_env = os.environ.copy()
+            if not megapose_env.get("CUDA_VISIBLE_DEVICES"):
+                megapose_env["CUDA_VISIBLE_DEVICES"] = "0"
             self._process = subprocess.Popen(
                 [
                     str(python_path), "-u", str(script),
                     "--source", "live", "--control-station",
                 ],
                 cwd=str(self.camera_root),
+                env=megapose_env,
                 stdin=subprocess.PIPE,
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,
