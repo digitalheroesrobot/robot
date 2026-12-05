@@ -206,7 +206,17 @@ class MegaPoseCameraWidget(QWidget):
             return
 
         command = (
-            "source ~/.bashrc >/dev/null 2>&1 || true; "
+            "if ! command -v conda >/dev/null 2>&1; then "
+            "for conda_base in \"\${OPENARMX_CONDA_BASE:-}\" "
+            "\"$HOME/miniconda3\" \"$HOME/anaconda3\" "
+            "\"$HOME/miniforge3\" \"$HOME/mambaforge\" "
+            "\"$HOME/.miniconda3\" \"$HOME/.miniforge3\" \"/opt/conda\"; do "
+            "if [ -n \"$conda_base\" ] "
+            "&& [ -f \"$conda_base/etc/profile.d/conda.sh\" ]; then "
+            ". \"$conda_base/etc/profile.d/conda.sh\"; break; fi; done; fi; "
+            "if ! command -v conda >/dev/null 2>&1; then "
+            "echo '[ERROR] Conda was not found; set OPENARMX_CONDA_BASE.' >&2; "
+            "exit 127; fi; "
             f"conda run -n {shlex.quote(self.CONDA_ENV)} --no-capture-output "
             f"python -u {shlex.quote(str(script_path))} --source live"
         )
