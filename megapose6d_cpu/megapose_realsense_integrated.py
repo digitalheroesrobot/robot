@@ -16,6 +16,7 @@ import threading
 import traceback
 import queue
 import argparse
+import sys
 
 import numpy as np
 import pyrealsense2 as rs
@@ -123,6 +124,78 @@ MAX_VALID_DEPTH_MM = 10000
 # ============================================================
 
 stop_event = threading.Event()
+
+# Control Station headless display and input bridge.
+CONTROL_STATION_MODE = False
+CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
+CONTROL_STATION_FRAME_TEMP = Path("/tmp/openarmx_megapose_frame.tmp.jpg")
+control_station_commands = queue.Queue()
+control_station_roi_event = threading.Event()
+control_station_roi = None
+
+
+def publish_control_station_frame(image):
+    """Publish the latest annotated BGR frame for the Qt host without HighGUI."""
+    if not CONTROL_STATION_MODE or image is None:
+        return
+    try:
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 82])
+        if not ok:
+            return
+        with open(CONTROL_STATION_FRAME_TEMP, "wb") as stream:
+            stream.write(encoded.tobytes())
+        os.replace(CONTROL_STATION_FRAME_TEMP, CONTROL_STATION_FRAME_PATH)
+    except Exception as exc:
+        print(f"[CONTROL STATION] Frame publish failed: {exc}", flush=True)
+
+
+def control_station_input_worker():
+    """Read JSON control commands from the parent Qt process."""
+    global control_station_roi
+    for line in sys.stdin:
+        try:
+            command = json.loads(line)
+            if not isinstance(command, dict):
+                continue
+            if command.get("action") == "select":
+                bbox = command.get("bbox")
+                if isinstance(bbox, list) and len(bbox) == 4:
+                    control_station_roi = tuple(int(value) for value in bbox)
+                    control_station_roi_event.set()
+            else:
+                control_station_commands.put(command)
+        except Exception as exc:
+            print(f"[CONTROL STATION] Invalid input command: {exc}", flush=True)
+
+
+def wait_for_control_station_roi(frame, prompt):
+    """Wait for a Qt-selected ROI while continuously publishing camera preview."""
+    global control_station_roi
+    control_station_roi = None
+    control_station_roi_event.clear()
+    print(f"[CONTROL STATION] {prompt}", flush=True)
+    while not stop_event.is_set():
+        preview = get_latest_frame()
+        if preview is not None:
+            publish_control_station_frame(
+                cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
+            )
+        if control_station_roi_event.wait(0.02):
+            bbox = control_station_roi
+            control_station_roi = None
+            control_station_roi_event.clear()
+            if bbox is not None and bbox[2] > 0 and bbox[3] > 0:
+                return bbox
+        try:
+            command = control_station_commands.get_nowait()
+        except queue.Empty:
+            continue
+        if command.get("action") == "quit":
+            stop_event.set()
+            return None
+    return None
+
+
 
 frame_lock = threading.Lock()
 
@@ -634,13 +707,18 @@ def build_anchor_from_bbox(frame, bbox, sift):
 
 
 def initialize_anchor(frame, sift):
-    """Select the first ROI manually and create its fixed SIFT anchor."""
+    """Select the first ROI through the Control Station or local HighGUI."""
+    if CONTROL_STATION_MODE:
+        bbox = wait_for_control_station_roi(
+            frame, "Drag a bounding box in the Control Station camera view."
+        )
+        if bbox is None:
+            raise RuntimeError("ROI selection was canceled.")
+        return build_anchor_from_bbox(frame, bbox, sift)
     bgr = cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(WINDOW_NAME, CAMERA_WIDTH, CAMERA_HEIGHT)
-    roi = cv2.selectROI(
-        WINDOW_NAME, bgr, showCrosshair=True, fromCenter=False
-    )
+    roi = cv2.selectROI(WINDOW_NAME, bgr, showCrosshair=True, fromCenter=False)
     x, y, w, h = [int(v) for v in roi]
     if w <= 0 or h <= 0:
         raise RuntimeError("No valid ROI selected.")
@@ -1978,6 +2056,9 @@ def wait_for_first_frame():
         if capture_error:
             raise RuntimeError(capture_error)
 
+        if CONTROL_STATION_MODE:
+            time.sleep(0.01)
+            continue
         key = cv2.waitKey(10) & 0xFF
 
         if key == ord("q"):
@@ -4566,7 +4647,15 @@ def main():
         "--replay-speed", type=float, default=1.0,
         help="Replay speed multiplier (default: 1.0)"
     )
+    parser.add_argument(
+        "--control-station", action="store_true",
+        help="Use the Control Station frame and ROI bridge instead of OpenCV windows"
+    )
     args = parser.parse_args()
+    global CONTROL_STATION_MODE
+    CONTROL_STATION_MODE = bool(args.control_station)
+    if CONTROL_STATION_MODE:
+        threading.Thread(target=control_station_input_worker, daemon=True).start()
 
     if args.replay_speed <= 0:
         parser.error("--replay-speed must be greater than zero")
@@ -4820,14 +4909,23 @@ def main():
                                 flush=True,
                             )
 
-                            roi = cv2.selectROI(
-                                window_name,
-                                selected_bgr,
-                                showCrosshair=True,
-                                fromCenter=False,
-                            )
-
-                            x, y, w, h = [int(v) for v in roi]
+                            if CONTROL_STATION_MODE:
+                                selected_bbox = wait_for_control_station_roi(
+                                    selected_frame,
+                                    "Drag a new bounding box in the Control Station camera view.",
+                                )
+                                if selected_bbox is None:
+                                    manual_selection_done = True
+                                    continue
+                                x, y, w, h = selected_bbox
+                            else:
+                                roi = cv2.selectROI(
+                                    window_name,
+                                    selected_bgr,
+                                    showCrosshair=True,
+                                    fromCenter=False,
+                                )
+                                x, y, w, h = [int(v) for v in roi]
 
                             # If selection is canceled, keep the existing saved anchor
                             # and return to the outer 30-second automatic search.
@@ -4913,29 +5011,45 @@ def main():
             restart_accepted_K = None
 
             print(
-                "[SELECT] First run. Press SPACE in the video window to select the object bounding box.",
+                "[SELECT] First run. Waiting for the initial object bounding box.",
                 flush=True,
             )
             while not stop_event.is_set():
                 preview = get_latest_frame()
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
-                    cv2.imshow("Replay - SPACE to select object", preview_bgr)
+                    if CONTROL_STATION_MODE:
+                        publish_control_station_frame(preview_bgr)
+                    else:
+                        cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
                     raise RuntimeError(capture_error)
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord("q"):
-                    stop_event.set()
-                    break
-                if key == 32:
-                    if args.source == "replay" and not replay_eof.is_set():
-                        replay_pause_event.set()
-                        while not replay_paused_event.wait(timeout=0.01):
-                            if stop_event.is_set():
-                                break
-                    first_frame = get_latest_frame()
-                    break
-                time.sleep(0.002)
+                if CONTROL_STATION_MODE:
+                    try:
+                        command = control_station_commands.get(timeout=0.02)
+                    except queue.Empty:
+                        continue
+                    if command.get("action") == "quit":
+                        stop_event.set()
+                        break
+                    if command.get("action") == "select":
+                        first_frame = get_latest_frame()
+                        if first_frame is not None:
+                            break
+                else:
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord("q"):
+                        stop_event.set()
+                        break
+                    if key == 32:
+                        if args.source == "replay" and not replay_eof.is_set():
+                            replay_pause_event.set()
+                            while not replay_paused_event.wait(timeout=0.01):
+                                if stop_event.is_set():
+                                    break
+                        first_frame = get_latest_frame()
+                        break
+                    time.sleep(0.002)
 
             if first_frame is None or stop_event.is_set():
                 return
@@ -4968,7 +5082,23 @@ def main():
         inference_thread.start()
 
         while inference_thread.is_alive() and not stop_event.is_set():
-            key = cv2.waitKey(1) & 0xFF
+            key = -1
+            if CONTROL_STATION_MODE:
+                try:
+                    command = control_station_commands.get_nowait()
+                except queue.Empty:
+                    command = None
+                if command is not None:
+                    action = command.get("action")
+                    if action == "quit":
+                        stop_event.set()
+                        break
+                    if action == "reselect":
+                        key = ord("r")
+                    elif action == "pause":
+                        key = ord("p")
+            else:
+                key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 stop_event.set()
                 break
@@ -5011,7 +5141,16 @@ def main():
 
                         # initialize_anchor() and all OpenCV GUI calls stay
                         # in this main GUI thread.
-                        new_anchor = initialize_anchor(selected_frame, sift)
+                        if CONTROL_STATION_MODE:
+                            new_bbox = wait_for_control_station_roi(
+                                selected_frame,
+                                "Drag a new bounding box in the Control Station camera view.",
+                            )
+                            if new_bbox is None:
+                                raise RuntimeError("ROI selection was canceled.")
+                            new_anchor = build_anchor_from_bbox(selected_frame, new_bbox, sift)
+                        else:
+                            new_anchor = initialize_anchor(selected_frame, sift)
                         active_anchor = new_anchor
 
                         control_queue.put((
@@ -5069,7 +5208,10 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
-                cv2.imshow(WINDOW_NAME, display_view)
+                if CONTROL_STATION_MODE:
+                    publish_control_station_frame(display_view)
+                else:
+                    cv2.imshow(WINDOW_NAME, display_view)
 
             time.sleep(0.005)
 
