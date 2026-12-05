@@ -21,7 +21,16 @@ class MegaPoseCameraWidget(QWidget):
 
     WINDOW_TITLE = "RealSense D435 - SIFT + MegaPose"
     LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
+    EMBED_DEBUG_PATH = Path("/tmp/openarmx_megapose_embed_debug.log")
     CONDA_ENV = os.environ.get("OPENARMX_MEGAPOSE_CONDA_ENV", "megapose")
+
+    @classmethod
+    def _debug(cls, message):
+        try:
+            with cls.EMBED_DEBUG_PATH.open("a", encoding="utf-8") as stream:
+                stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\\n")
+        except OSError:
+            pass
 
     def __init__(self, camera_root, parent=None):
         super().__init__(parent)
@@ -218,6 +227,26 @@ class MegaPoseCameraWidget(QWidget):
             return
 
         self._viewport_window_id = int(self.winId())
+        self._debug(
+            f"START viewport={hex(self._viewport_window_id)} "
+            f"visible={self.isVisible()} size={self.width()}x{self.height()} "
+            f"dpr={self.devicePixelRatioF():.2f}"
+        )
+        viewport_info = self._run_x11_command([
+            "xwininfo", "-id", hex(self._viewport_window_id),
+        ])
+        if viewport_info is None or viewport_info.returncode != 0:
+            self._debug(
+                "VIEWPORT_INVALID "
+                + (viewport_info.stderr.strip() if viewport_info else "xwininfo unavailable")
+            )
+        else:
+            self._debug("VIEWPORT_INFO " + " | ".join(
+                line.strip() for line in viewport_info.stdout.splitlines()
+                if any(key in line for key in (
+                    "Window id:", "Parent window id:", "Width:", "Height:",
+                ))
+            ))
         self._window_id = None
         self._verified_embedded = False
         self._deadline = time.monotonic() + 300.0
@@ -296,15 +325,45 @@ class MegaPoseCameraWidget(QWidget):
                 # Reparent on every poll until the X11 parent is verified. This
                 # mirrors the proven RViz embedding sequence and recovers from
                 # transient window-manager reparenting during HighGUI startup.
+                current_viewport = int(self.winId())
+                if current_viewport != self._viewport_window_id:
+                    self._debug(
+                        f"VIEWPORT_CHANGED old={hex(self._viewport_window_id)} "
+                        f"new={hex(current_viewport)}"
+                    )
+                    self._viewport_window_id = current_viewport
+
                 if info["parent"] != self._viewport_window_id:
-                    result = self._run_x11_command([
+                    # Unmap before reparenting so the window manager cannot keep
+                    # the HighGUI top-level window inside its decoration frame.
+                    unmap = self._run_x11_command([
+                        "xdotool", "windowunmap", hex(self._window_id),
+                    ])
+                    reparent = self._run_x11_command([
                         "xdotool", "windowreparent",
                         hex(self._window_id), hex(self._viewport_window_id),
                     ])
-                    if result is not None and result.returncode == 0:
-                        self._run_x11_command([
-                            "xdotool", "windowmap", hex(self._window_id),
-                        ])
+                    mapped = self._run_x11_command([
+                        "xdotool", "windowmap", hex(self._window_id),
+                    ])
+                    if (
+                        unmap is None or unmap.returncode != 0
+                        or reparent is None or reparent.returncode != 0
+                        or mapped is None or mapped.returncode != 0
+                    ):
+                        self._debug(
+                            f"REPARENT_FAILED window={hex(self._window_id)} "
+                            f"viewport={hex(self._viewport_window_id)} "
+                            f"unmap={None if unmap is None else (unmap.returncode, unmap.stderr.strip())} "
+                            f"reparent={None if reparent is None else (reparent.returncode, reparent.stderr.strip())} "
+                            f"map={None if mapped is None else (mapped.returncode, mapped.stderr.strip())}"
+                        )
+                    else:
+                        self._debug(
+                            f"REPARENT_SENT window={hex(self._window_id)} "
+                            f"viewport={hex(self._viewport_window_id)} "
+                            f"previous_parent={hex(info['parent'])}"
+                        )
 
                 self._fit_camera_window()
                 info = self._window_info(self._window_id)
@@ -320,6 +379,11 @@ class MegaPoseCameraWidget(QWidget):
                     and info["width"] >= expected_width
                     and info["height"] >= expected_height
                 ):
+                    self._debug(
+                        f"EMBED_VERIFIED window={hex(self._window_id)} "
+                        f"parent={hex(info['parent'])} "
+                        f"size={info['width']}x{info['height']}"
+                    )
                     self._verified_embedded = True
                     self._poll_timer.stop()
                     if self._placeholder is not None:
@@ -352,6 +416,7 @@ class MegaPoseCameraWidget(QWidget):
                 if info is not None and self._window_id is not None
                 else "the titled MegaPose X11 window was not found"
             )
+            self._debug(f"EMBED_TIMEOUT {detail}")
             self._fail(
                 "The MegaPose OpenCV window could not be embedded in the "
                 f"Control Station camera view ({detail})."
