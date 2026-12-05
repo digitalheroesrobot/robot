@@ -1192,6 +1192,69 @@ EN.update({
     "INITIALIZING REAL ROBOT": "INITIALIZING REAL ROBOT"
 })
 
+
+# Additional Painting Work dialog fragments.
+ZH.update({
+    "Product arrival is blocked until the robot environment is active and zero calibration is verified.": "只有机器人运行环境已启动且零位校准通过后，才能确认产品到位。",
+    "Wait until the current robot motion has finished.": "请等待当前机器人运动完成。",
+    "The product-specific CSV could not be generated. ": "无法生成当前产品专用 CSV。",
+    "The robot was not started. Check the Control Scripts terminal.": "机器人未启动。请检查控制脚本终端。",
+    "The generated CSV failed validation: {exc}. ": "生成的 CSV 验证失败：{exc}。",
+    "The robot was not started.": "机器人未启动。",
+    "Automatic CAN / motor zero calibration did not complete. ": "自动 CAN / 电机零位校准未完成。",
+    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\\n\\\\n",
+    "The MoveIt environment process group is not verified; ": "无法验证 MoveIt 运行环境的进程组；",
+    "refusing to stop an unverified RViz process.": "拒绝停止未经验证的 RViz 进程。",
+    "Wait until automatic ZERO POSITION has completed and all ": "请等待自动零位校准完成，并确认",
+    "seven left-arm joint positions have been verified.": "左臂全部七个关节的位置均已验证。",
+    "The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ": "保存的速度比例 ({raw_velocity_scale!r}) 不是数字。",
+    "Open PARAMETERS → PAINTING MOTION SCALE and save a value ": "请打开“参数 → 喷涂运动比例”，并保存一个",
+    "greater than 0 and no more than 1.00. Painting was not started.": "大于 0 且不超过 1.00 的数值。喷涂未启动。",
+    "The saved velocity scale is {velocity_scale:.3f}. ": "保存的速度比例为 {velocity_scale:.3f}。",
+    "MoveIt2 requires a value greater than 0 and no more than 1.00. ": "MoveIt2 要求数值大于 0 且不超过 1.00。",
+    "The saved value was not changed. Open PARAMETERS → ": "原保存值未更改。请打开“参数 → ”",
+    "PAINTING MOTION SCALE, choose a valid value, and save it. ": "喷涂运动比例”，选择有效数值并保存。",
+    "Painting was not started.": "喷涂未启动。",
+    "The saved acceleration scale is not numeric. ": "保存的加速度比例不是数字。",
+    "Correct it in PARAMETERS before starting painting.": "开始喷涂前，请在“参数”页面修正。",
+    "TCP verification settings are invalid. Open PARAMETERS → ": "TCP 验证设置无效。请打开“参数 → ”",
+    "TCP POSE VERIFICATION and correct the values. Painting was not started.": "TCP 位姿验证”并修正数值。喷涂未启动。",
+    "Move {' and '.join(arms)} arm(s) to the home position? ": "将机械臂 { '和'.join(arms) } 移动到原点位置吗？",
+    "Automatic calibration did not complete and verify all seven ": "自动校准未能完成并验证左臂全部七个",
+    "left-arm joints. Painting is disabled. Check the process terminal ": "关节。喷涂功能已禁用。请检查进程终端",
+    "and robot environment before retrying.": "和机器人运行环境，然后重试。"
+})
+EN.update({
+    "Product arrival is blocked until the robot environment is active and zero calibration is verified.": "Product arrival is blocked until the robot environment is active and zero calibration is verified.",
+    "Wait until the current robot motion has finished.": "Wait until the current robot motion has finished.",
+    "The product-specific CSV could not be generated. ": "The product-specific CSV could not be generated. ",
+    "The robot was not started. Check the Control Scripts terminal.": "The robot was not started. Check the Control Scripts terminal.",
+    "The generated CSV failed validation: {exc}. ": "The generated CSV failed validation: {exc}. ",
+    "The robot was not started.": "The robot was not started.",
+    "Automatic CAN / motor zero calibration did not complete. ": "Automatic CAN / motor zero calibration did not complete. ",
+    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n",
+    "The MoveIt environment process group is not verified; ": "The MoveIt environment process group is not verified; ",
+    "refusing to stop an unverified RViz process.": "refusing to stop an unverified RViz process.",
+    "Wait until automatic ZERO POSITION has completed and all ": "Wait until automatic ZERO POSITION has completed and all ",
+    "seven left-arm joint positions have been verified.": "seven left-arm joint positions have been verified.",
+    "The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ": "The saved velocity scale ({raw_velocity_scale!r}) is not numeric. ",
+    "Open PARAMETERS → PAINTING MOTION SCALE and save a value ": "Open PARAMETERS → PAINTING MOTION SCALE and save a value ",
+    "greater than 0 and no more than 1.00. Painting was not started.": "greater than 0 and no more than 1.00. Painting was not started.",
+    "The saved velocity scale is {velocity_scale:.3f}. ": "The saved velocity scale is {velocity_scale:.3f}. ",
+    "MoveIt2 requires a value greater than 0 and no more than 1.00. ": "MoveIt2 requires a value greater than 0 and no more than 1.00. ",
+    "The saved value was not changed. Open PARAMETERS → ": "The saved value was not changed. Open PARAMETERS → ",
+    "PAINTING MOTION SCALE, choose a valid value, and save it. ": "PAINTING MOTION SCALE, choose a valid value, and save it. ",
+    "Painting was not started.": "Painting was not started.",
+    "The saved acceleration scale is not numeric. ": "The saved acceleration scale is not numeric. ",
+    "Correct it in PARAMETERS before starting painting.": "Correct it in PARAMETERS before starting painting.",
+    "TCP verification settings are invalid. Open PARAMETERS → ": "TCP verification settings are invalid. Open PARAMETERS → ",
+    "TCP POSE VERIFICATION and correct the values. Painting was not started.": "TCP POSE VERIFICATION and correct the values. Painting was not started.",
+    "Move {' and '.join(arms)} arm(s) to the home position? ": "Move {' and '.join(arms)} arm(s) to the home position? ",
+    "Automatic calibration did not complete and verify all seven ": "Automatic calibration did not complete and verify all seven ",
+    "left-arm joints. Painting is disabled. Check the process terminal ": "left-arm joints. Painting is disabled. Check the process terminal ",
+    "and robot environment before retrying.": "and robot environment before retrying."
+})
+
 def register_widget(widget):
     _WIDGETS.append(weakref.ref(widget))
 
