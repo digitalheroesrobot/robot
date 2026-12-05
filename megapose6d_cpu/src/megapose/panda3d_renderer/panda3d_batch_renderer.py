@@ -95,12 +95,23 @@ def worker_loop(
     out_queue: torch.multiprocessing.Queue,
     object_dataset: RigidObjectDataset,
     preload_labels: Set[str] = set(),
+    startup_queue: Optional[torch.multiprocessing.Queue] = None,
 ) -> None:
 
-    renderer = Panda3dSceneRenderer(
-        asset_dataset=object_dataset,
-        preload_labels=preload_labels,
-    )
+    try:
+        renderer = Panda3dSceneRenderer(
+            asset_dataset=object_dataset,
+            preload_labels=preload_labels,
+        )
+    except BaseException as exc:
+        if startup_queue is not None:
+            startup_queue.put(
+                ("error", worker_id, f"{type(exc).__name__}: {exc}")
+            )
+        raise
+
+    if startup_queue is not None:
+        startup_queue.put(("ready", worker_id, os.getpid()))
     print(f"[RENDER WORKER READY] worker={worker_id} pid={os.getpid()}", flush=True)
 
     while True:
@@ -348,9 +359,15 @@ class Panda3dBatchRenderer:
         object_labels = [obj.label for obj in self._object_dataset.list_objects]
 
         self._renderers: List[torch.multiprocessing.Process] = []
+        # CUDA is initialized by MegaPose before the first render request.
+        # Forking a Panda3D/OpenGL worker from that process can inherit unsafe
+        # CUDA and graphics runtime state. Spawn each renderer in a clean process.
+        mp_context = torch.multiprocessing.get_context("spawn")
+        startup_queue = mp_context.Queue()
+
         if self._split_objects:
             self._in_queues: List[torch.multiprocessing.Queue] = [
-                torch.multiprocessing.Queue() for _ in range(self._n_workers)
+                mp_context.Queue() for _ in range(self._n_workers)
             ]
             self._worker_id_to_queue = {n: self._in_queues[n] for n in range(self._n_workers)}
             object_labels_split = np.array_split(object_labels, self._n_workers)
@@ -360,18 +377,18 @@ class Panda3dBatchRenderer:
                     self._object_label_to_queue[label] = self._in_queues[n]
         else:
             object_labels_split = [object_labels for _ in range(self._n_workers)]
-            self._in_queues = [torch.multiprocessing.Queue()]
+            self._in_queues = [mp_context.Queue()]
             self._object_label_to_queue = {k: self._in_queues[0] for k in object_labels}
             self._worker_id_to_queue = {n: self._in_queues[0] for n in range(self._n_workers)}
 
-        self._out_queue: torch.multiprocessing.Queue = torch.multiprocessing.Queue()
+        self._out_queue: torch.multiprocessing.Queue = mp_context.Queue()
 
         for n in range(self._n_workers):
             if preload_cache:
                 preload_labels = set(object_labels_split[n].tolist())
             else:
                 preload_labels = set()
-            renderer_process = torch.multiprocessing.Process(
+            renderer_process = mp_context.Process(
                 target=worker_loop,
                 kwargs=dict(
                     worker_id=n,
@@ -379,10 +396,53 @@ class Panda3dBatchRenderer:
                     out_queue=self._out_queue,
                     object_dataset=self._object_dataset,
                     preload_labels=preload_labels,
+                    startup_queue=startup_queue,
                 ),
             )
             renderer_process.start()
             self._renderers.append(renderer_process)
+            print(
+                f"[RENDER WORKER SPAWN] worker={n} pid={renderer_process.pid} "
+                "start_method=spawn",
+                flush=True,
+            )
+
+        # Do not allow inference to enter a 90-second render wait when a worker
+        # failed during Panda3D/OpenGL initialization. Confirm every worker first.
+        ready_workers = set()
+        try:
+            while len(ready_workers) < self._n_workers:
+                try:
+                    status = startup_queue.get(timeout=90.0)
+                except queue.Empty as exc:
+                    worker_states = [
+                        f"worker={n}, pid={worker.pid}, alive={worker.is_alive()}, "
+                        f"exitcode={worker.exitcode}"
+                        for n, worker in enumerate(self._renderers)
+                    ]
+                    raise RuntimeError(
+                        "Timed out waiting for Panda3D worker startup; "
+                        + "; ".join(worker_states)
+                    ) from exc
+
+                state, worker_id, detail = status
+                if state == "error":
+                    raise RuntimeError(
+                        f"Panda3D worker {worker_id} failed during startup: {detail}"
+                    )
+                if state != "ready":
+                    raise RuntimeError(
+                        f"Unexpected Panda3D worker startup status: {status!r}"
+                    )
+                ready_workers.add(worker_id)
+        except Exception:
+            for worker in self._renderers:
+                if worker.is_alive():
+                    worker.terminate()
+                worker.join(timeout=2.0)
+            raise
+        finally:
+            startup_queue.close()
 
     def stop(self) -> None:
         # Make shutdown idempotent, including calls from __del__.
