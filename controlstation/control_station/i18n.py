@@ -559,6 +559,23 @@ def get_language():
 ZH.update({"USB inspection error:":"USB 检查错误：","USB connection error:":"USB 连接错误：","CAN communication error:":"CAN 通信错误：","CAN connection setup error:":"CAN 连接配置错误：","Administrator authorization was cancelled or failed.":"管理员授权已取消或失败。","Administrator authorization was cancelled or the authorization service is unavailable.":"管理员授权已取消，或授权服务不可用。","Check the authorization setup, then press RETRY CONNECTION.":"请检查授权设置，然后点击“重新连接”。","Device status is being checked. Please try again shortly.":"正在检查设备状态，请稍后重试。","Checking USB devices. Please wait.":"正在检查 USB 设备，请稍候。","Reconnect the USB adapter; recovery will resume automatically.":"重新连接 USB 适配器后，系统将自动恢复。","Automatically connecting CAN...":"正在自动连接 CAN...","Retrying CAN connection...":"正在重新连接 CAN...","Automatic reconnection will be attempted.":"系统将尝试自动重新连接。","CAN configuration commands completed. Verifying actual link state.":"CAN 配置命令已完成，正在验证实际链路状态。","CAN connection process error:":"CAN 连接进程错误：","Preparing automatic retry.":"正在准备自动重试。"})
 EN.update({"USB inspection error:":"USB inspection error:","USB connection error:":"USB connection error:","CAN communication error:":"CAN communication error:","CAN connection setup error:":"CAN connection setup error:","Administrator authorization was cancelled or failed.":"Administrator authorization was cancelled or failed.","Administrator authorization was cancelled or the authorization service is unavailable.":"Administrator authorization was cancelled or the authorization service is unavailable.","Check the authorization setup, then press RETRY CONNECTION.":"Check the authorization setup, then press RETRY CONNECTION.","Device status is being checked. Please try again shortly.":"Device status is being checked. Please try again shortly.","Checking USB devices. Please wait.":"Checking USB devices. Please wait.","Reconnect the USB adapter; recovery will resume automatically.":"Reconnect the USB adapter; recovery will resume automatically.","Automatically connecting CAN...":"Automatically connecting CAN...","Retrying CAN connection...":"Retrying CAN connection...","Automatic reconnection will be attempted.":"Automatic reconnection will be attempted.","CAN configuration commands completed. Verifying actual link state.":"CAN configuration commands completed. Verifying actual link state.","CAN connection process error:":"CAN connection process error:","Preparing automatic retry.":"Preparing automatic retry."})
 
+ZH.update({
+    "RESET TRACKING STATE": "重置跟踪状态",
+    "MEGAPOSE CAMERA  /  RESETTING...": "MegaPose 相机 / 正在重置...",
+    "MEGAPOSE CAMERA  /  RESET FAILED": "MegaPose 相机 / 重置失败",
+    "MEGAPOSE RESET FAILED": "MegaPose 重置失败",
+    "Could not remove MegaPose state files:": "无法删除 MegaPose 状态文件：",
+    "Stop painting and wait for trajectory generation to finish before resetting MegaPose.": "请先停止喷涂并等待轨迹生成完成，然后再重置 MegaPose。",
+})
+EN.update({
+    "RESET TRACKING STATE": "RESET",
+    "MEGAPOSE CAMERA  /  RESETTING...": "MEGAPOSE CAMERA  /  RESETTING...",
+    "MEGAPOSE CAMERA  /  RESET FAILED": "MEGAPOSE CAMERA  /  RESET FAILED",
+    "MEGAPOSE RESET FAILED": "MEGAPOSE RESET FAILED",
+    "Could not remove MegaPose state files:": "Could not remove MegaPose state files:",
+    "Stop painting and wait for trajectory generation to finish before resetting MegaPose.": "Stop painting and wait for trajectory generation to finish before resetting MegaPose.",
+})
+
 def current_language():
     return _LANGUAGE
 

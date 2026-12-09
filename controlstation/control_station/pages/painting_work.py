@@ -170,6 +170,7 @@ class PaintingWorkPage(QFrame):
         self._log("PAINTING WORK PAGE READY")
 
         self._megapose_camera_restart_pending = False
+        self._megapose_camera_reset_pending = False
         application = QApplication.instance()
         if application is not None:
             application.aboutToQuit.connect(self.megapose_camera_widget.stop)
@@ -474,6 +475,15 @@ class PaintingWorkPage(QFrame):
             self._restart_megapose_camera
         )
         camera_toolbar.addWidget(self.megapose_camera_restart_button)
+        self.megapose_camera_reset_button = self._bind_translation(
+            QPushButton(), "RESET TRACKING STATE"
+        )
+        self.megapose_camera_reset_button.setMinimumHeight(30)
+        self.megapose_camera_reset_button.setEnabled(False)
+        self.megapose_camera_reset_button.clicked.connect(
+            self._reset_megapose_camera_state
+        )
+        camera_toolbar.addWidget(self.megapose_camera_reset_button)
         self.product_arrived_button = self._bind_translation(QPushButton(), "PRODUCT ARRIVED")
         self.product_arrived_button.setMinimumHeight(30)
         self.product_arrived_button.setEnabled(False)
@@ -555,14 +565,32 @@ class PaintingWorkPage(QFrame):
     def _on_megapose_camera_embedded(self):
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  NATIVE QT VIEW ACTIVE"))
         self.megapose_camera_restart_button.setEnabled(True)
+        self.megapose_camera_reset_button.setEnabled(True)
         self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
+        self.megapose_camera_reset_button.setEnabled(True)
         self._log(f"MegaPose camera startup failed: {message}")
 
     def _on_megapose_camera_stopped(self):
+        if self._megapose_camera_reset_pending:
+            self._megapose_camera_reset_pending = False
+            if not self._clear_megapose_tracking_state_files():
+                self.megapose_camera_status.setText(
+                    translate("MEGAPOSE CAMERA  /  RESET FAILED")
+                )
+                self.megapose_camera_restart_button.setEnabled(True)
+                self.megapose_camera_reset_button.setEnabled(True)
+                return
+            self.megapose_camera_status.setText(
+                translate("MEGAPOSE CAMERA  /  STARTING...")
+            )
+            self.megapose_camera_restart_button.setEnabled(False)
+            self.megapose_camera_reset_button.setEnabled(False)
+            QTimer.singleShot(300, self.megapose_camera_widget.start)
+            return
         if self._megapose_camera_restart_pending:
             self._megapose_camera_restart_pending = False
             self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
@@ -571,6 +599,7 @@ class PaintingWorkPage(QFrame):
             return
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STOPPED"))
         self.megapose_camera_restart_button.setEnabled(True)
+        self.megapose_camera_reset_button.setEnabled(True)
 
     def product_arrived(self):
         """Generate a product-specific trajectory from one fresh MegaPose snapshot."""
@@ -797,6 +826,59 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_restart_button.setEnabled(False)
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STARTING..."))
         self.megapose_camera_widget.start()
+
+    def _clear_megapose_tracking_state_files(self):
+        live_dir = self.megapose_camera_widget.camera_root / "live_data"
+        state_files = (
+            live_dir / "restart_pose_state.pt",
+            live_dir / "live_velocity_log.csv",
+            live_dir / "live_pose_log.csv",
+        )
+        try:
+            for path in state_files:
+                path.unlink(missing_ok=True)
+                self._log(f"MEGAPOSE RESET: removed {path.name}")
+        except OSError as exc:
+            self._log(f"MEGAPOSE RESET FAILED: {exc}")
+            QMessageBox.warning(
+                self,
+                translate("MEGAPOSE RESET FAILED"),
+                translate(f"Could not remove MegaPose state files: {exc}"),
+            )
+            return False
+        return True
+
+    def _reset_megapose_camera_state(self):
+        if (
+            self._process_active("painting_process")
+            or self._process_active("home_process")
+            or self._live_trajectory_process is not None
+        ):
+            QMessageBox.warning(
+                self,
+                translate("ROBOT MOTION IN PROGRESS"),
+                translate("Stop painting and wait for trajectory generation to finish before resetting MegaPose."),
+            )
+            return
+
+        self.megapose_camera_reset_button.setEnabled(False)
+        self.megapose_camera_restart_button.setEnabled(False)
+        if self.megapose_camera_widget.is_running:
+            self._megapose_camera_reset_pending = True
+            self.megapose_camera_status.setText(
+                translate("MEGAPOSE CAMERA  /  RESETTING...")
+            )
+            self.megapose_camera_widget.stop_async()
+            return
+
+        if not self._clear_megapose_tracking_state_files():
+            self.megapose_camera_reset_button.setEnabled(True)
+            self.megapose_camera_restart_button.setEnabled(True)
+            return
+        self.megapose_camera_status.setText(
+            translate("MEGAPOSE CAMERA  /  STARTING...")
+        )
+        QTimer.singleShot(300, self.megapose_camera_widget.start)
 
     def _build_right_sidebar(self, root):
         panel = self._bind_panel_translation(HUDPanel("PAINTING TIME"), "PAINTING TIME")
