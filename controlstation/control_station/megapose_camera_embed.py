@@ -210,16 +210,24 @@ class MegaPoseCameraWidget(QWidget):
                     now = time.monotonic()
                     position = [float(pose[key]) for key in ("x", "y", "z")]
                     quaternion = [float(value) for value in pose["quaternion"]]
-                    velocity = [float(value) for value in pose["velocity"]]
-                    if len(quaternion) == 4 and len(velocity) == 3:
-                        self._pose["velocity"] = velocity
-                        self._pose["velocity_valid"] = pose.get("velocity_valid") is True
+                    if len(quaternion) == 4:
                         self._pose["timestamp"] = float(pose["timestamp"])
                         self._pose["monotonic_timestamp"] = float(
                             pose["monotonic_timestamp"]
                         )
+                        velocity = pose.get("velocity")
+                        if isinstance(velocity, (list, tuple)) and len(velocity) == 3:
+                            velocity = [float(value) for value in velocity]
+                            self._pose["velocity"] = velocity
+                            self._pose["velocity_valid"] = (
+                                pose.get("velocity_valid") is True
+                            )
                         self.pose_updated.emit(dict(self._pose))
-                        if now - self._last_pose_terminal_time >= 0.5:
+                        if (
+                            isinstance(velocity, (list, tuple))
+                            and len(velocity) == 3
+                            and now - self._last_pose_terminal_time >= 0.5
+                        ):
                             self.log_output.emit(
                                 "POSE "
                                 f"sequence={pose.get('sequence')} "

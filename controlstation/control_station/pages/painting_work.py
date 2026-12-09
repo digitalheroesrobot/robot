@@ -72,6 +72,7 @@ class PaintingWorkPage(QFrame):
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
+        self._last_megapose_x = None
         self._product_arrival_pending = False
         self._live_trajectory_process = None
         self._live_trajectory_output = None
@@ -647,7 +648,7 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_reset_button.setEnabled(True)
 
     def _on_megapose_pose_updated(self, pose):
-        """Trigger the existing product-arrival workflow when live X reaches the saved target."""
+        """Trigger product arrival when consecutive live X samples cross the saved target."""
         if (
             not self._product_wait_armed
             or self._product_arrival_auto_triggered
@@ -660,21 +661,17 @@ class PaintingWorkPage(QFrame):
             return
         self._last_megapose_sequence = sequence
 
-        if pose.get("velocity_valid") is not True:
-            return
-
         try:
             object_x = float(pose["x"])
-            velocity_x = float(pose["velocity"][0])
             sample_time = float(pose["monotonic_timestamp"])
             target_x = float(QSettings(
                 "DigitalHeroesRobot", "OpenArmXControlStation"
             ).value("pump_paint_sim/product_pose/x", 0.12))
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return
 
         if not all(math.isfinite(value) for value in (
-            object_x, velocity_x, sample_time, target_x
+            object_x, sample_time, target_x
         )):
             return
 
@@ -682,16 +679,20 @@ class PaintingWorkPage(QFrame):
         sample_age = now - sample_time
         if sample_age < -0.05 or sample_age > 1.0:
             return
-        if abs(velocity_x) < 1e-4:
+
+        previous_x = self._last_megapose_x
+        self._last_megapose_x = object_x
+        if previous_x is None:
             return
 
-        # Estimate the target-plane crossing from the measured X position,
-        # signed X velocity, and the measurement's monotonic timestamp.
-        time_to_target = (target_x - object_x) / velocity_x
-        crossing_time = sample_time + time_to_target
-        if not (
-            self._product_wait_armed_at <= crossing_time <= now
-        ):
+        crossed_target = (
+            object_x == target_x
+            or previous_x < target_x < object_x
+            or previous_x > target_x > object_x
+            or previous_x < target_x == object_x
+            or previous_x > target_x == object_x
+        )
+        if not crossed_target:
             return
 
         self._product_arrival_auto_triggered = True
@@ -699,9 +700,8 @@ class PaintingWorkPage(QFrame):
         self._product_wait_armed_at = None
         self._log(
             "AUTOMATIC PRODUCT ARRIVAL: "
-            f"target_x={target_x:.6f} m, measured_x={object_x:.6f} m, "
-            f"velocity_x={velocity_x:+.6f} m/s, "
-            f"estimated_crossing_time={crossing_time:.6f}."
+            f"target_x={target_x:.6f} m, "
+            f"previous_x={previous_x:.6f} m, measured_x={object_x:.6f} m."
         )
         self.product_arrived(automatic=True)
         self._refresh_controls()
@@ -1643,6 +1643,7 @@ class PaintingWorkPage(QFrame):
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
+        self._last_megapose_x = None
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
@@ -2460,6 +2461,7 @@ class PaintingWorkPage(QFrame):
                 self._product_wait_armed_at = None
                 self._product_arrival_auto_triggered = False
                 self._last_megapose_sequence = None
+                self._last_megapose_x = None
                 self._log("PRODUCT WAITING MODE CANCELLED.")
                 self._refresh_controls()
                 return
@@ -2486,9 +2488,9 @@ class PaintingWorkPage(QFrame):
             self._product_wait_armed_at = time.monotonic()
             self._product_arrival_auto_triggered = False
             self._last_megapose_sequence = None
+            self._last_megapose_x = None
             self._log(
-                "ARMED: WAITING FOR PRODUCT X-CROSSING. "
-                "Live MegaPose X position and signed X velocity are monitored."
+                "ARMED: WAITING FOR PRODUCT X POSITION TO CROSS THE TARGET."
             )
             self._refresh_controls()
             return
@@ -2694,6 +2696,7 @@ class PaintingWorkPage(QFrame):
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
+        self._last_megapose_x = None
         self._refresh_controls()
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
