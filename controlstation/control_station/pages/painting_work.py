@@ -760,10 +760,45 @@ class PaintingWorkPage(QFrame):
                 )
 
             target_position = [float(pose[key]) for key in ("x", "y", "z")]
-            target_quaternion = [float(value) for value in pose["quaternion"]]
+            filtered_motion_csv = (
+                self.megapose_camera_widget.camera_root
+                / "local_data" / "examples" / "industrial-part"
+                / "outputs" / "live_filtered_motion_log.csv"
+            )
+            quaternion_columns = (
+                "filtered_qx", "filtered_qy", "filtered_qz", "filtered_qw"
+            )
+            latest_filtered_row = None
+            with filtered_motion_csv.open(
+                "r", encoding="utf-8", newline=""
+            ) as stream:
+                for row in csv.DictReader(stream):
+                    if row and all(
+                        row.get(column) not in (None, "")
+                        for column in (*quaternion_columns, "monotonic_timestamp")
+                    ):
+                        latest_filtered_row = row
+            if latest_filtered_row is None:
+                raise ValueError(
+                    "No complete filtered MegaPose quaternion is available in "
+                    f"{filtered_motion_csv}."
+                )
+            filtered_timestamp = float(
+                latest_filtered_row["monotonic_timestamp"]
+            )
+            filtered_pose_age = time.monotonic() - filtered_timestamp
+            if not 0.0 <= filtered_pose_age <= 1.0:
+                raise ValueError(
+                    "Filtered MegaPose quaternion is stale "
+                    f"({filtered_pose_age:.2f} seconds old)."
+                )
+            target_quaternion = [
+                float(latest_filtered_row[column])
+                for column in quaternion_columns
+            ]
             measured_object_velocity = [float(value) for value in pose["velocity"]]
             if len(target_quaternion) != 4 or len(measured_object_velocity) != 3:
-                raise ValueError("MegaPose quaternion or velocity has an invalid size.")
+                raise ValueError("Filtered MegaPose quaternion or velocity has an invalid size.")
             # Temporary stationary-object test: preserve MegaPose pose input but disable translation.
             object_velocity = [0.0, 0.0, 0.0]
             numeric_values = target_position + target_quaternion + measured_object_velocity
@@ -772,7 +807,7 @@ class PaintingWorkPage(QFrame):
             quaternion_norm = math.sqrt(sum(value * value for value in target_quaternion))
             if quaternion_norm < 1e-8:
                 raise ValueError("MegaPose quaternion norm is zero.")
-            # Use the normalized live MegaPose orientation as the target pose.
+            # Use the normalized robot-frame filtered orientation as the target pose.
             target_quaternion = [value / quaternion_norm for value in target_quaternion]
             measured_target_quaternion = list(target_quaternion)
 
@@ -845,13 +880,15 @@ class PaintingWorkPage(QFrame):
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
                 f"pose_age={pose_age:.3f}s, "
+                f"filtered_quaternion_age={filtered_pose_age:.3f}s, "
+                f"filtered_frame_sequence={latest_filtered_row.get('frame_sequence', 'unknown')}, "
                 f"position_received_not_applied=({target_position[0]:.5f}, "
                 f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
                 f"measured_orientation=({measured_target_quaternion[0]:.6f}, "
                 f"{measured_target_quaternion[1]:.6f}, "
                 f"{measured_target_quaternion[2]:.6f}, "
                 f"{measured_target_quaternion[3]:.6f}), "
-                f"applied_orientation=live_megapose_orientation, "
+                f"applied_orientation=robot_frame_filtered_csv_quaternion, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
                 f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
                 f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
