@@ -51,6 +51,9 @@ class MegaPoseCameraWidget(QWidget):
         self._health.timeout.connect(self._check_process)
         self._stop_deadline = 0.0
         self._stop_stage = 0
+        self._log_start_offset = 0
+        self.last_stop_was_camera_disconnect = False
+        self._stop_requested = False
 
     @property
     def is_embedded(self):
@@ -133,6 +136,9 @@ class MegaPoseCameraWidget(QWidget):
             self._stop_deadline = 0.0
             self._stop_stage = 0
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
+            self._log_start_offset = self._log_file.tell()
+            self.last_stop_was_camera_disconnect = False
+            self._stop_requested = False
             # Panda3D requires an explicit CUDA device selection. Preserve an
             # existing selection, and default to the first visible GPU.
             megapose_env = os.environ.copy()
@@ -200,8 +206,13 @@ class MegaPoseCameraWidget(QWidget):
             self._health.stop()
             return
         if process.poll() is not None:
+            self.last_stop_was_camera_disconnect = self._detect_camera_disconnect()
             self._finish_stop()
-            self._message = "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
+            self._message = (
+                "CAMERA DISCONNECTED. CHECK USB CONNECTION AND RESTART CAMERA."
+                if self.last_stop_was_camera_disconnect
+                else "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
+            )
             self._pixmap = QPixmap()
             self.update()
             return
@@ -216,6 +227,25 @@ class MegaPoseCameraWidget(QWidget):
                     self._stop_deadline = 0.0
             except ProcessLookupError:
                 self._stop_deadline = time.monotonic() + 0.1
+
+    def _detect_camera_disconnect(self):
+        if self._stop_requested:
+            return False
+        try:
+            with self.LOG_PATH.open("rb") as stream:
+                stream.seek(self._log_start_offset)
+                recent_log = stream.read().decode("utf-8", errors="replace").lower()
+        except OSError:
+            return False
+        camera_errors = (
+            "frame didn't arrive",
+            "no device connected",
+            "uvc control",
+            "uvcioc_ctrl_query",
+            "failed to set uvc",
+            "failed to query (set_cur) uvc",
+        )
+        return any(error in recent_log for error in camera_errors)
 
     def _fail(self, message):
         self._message = "MEGAPOSE CAMERA UNAVAILABLE\n" + message
@@ -384,6 +414,7 @@ class MegaPoseCameraWidget(QWidget):
             return
         if self._stop_deadline:
             return
+        self._stop_requested = True
         self._send("quit")
         self._stop_stage = 0
         self._stop_deadline = time.monotonic() + 6.0
