@@ -1255,24 +1255,44 @@ class OpenArmXCSVCircle(Node):
                     f'Recovery MoveGroup group {group_id} final waypoint',
                     use_measured_start_state=True,
                 )
-                if correction is None or not self.execute_trajectory(
+                if correction is None:
+                    if self.get_stable_joint_state() is None:
+                        self._emit_status(
+                            'RECOVERY_ABORT',
+                            f'Group {group_id}: current joint state is not safe; stopping.',
+                        )
+                        return False
+                    self._recovery_skipped_waypoints += 1
+                    self._emit_status(
+                        'RECOVERY_POINT_SKIPPED',
+                        f'Group {group_id}: final waypoint could not be reached '
+                        'by MoveGroup; continuing to the next group.',
+                    )
+                elif not self.execute_trajectory(
                     correction,
                     f'Recovery MoveGroup group {group_id} final waypoint',
                 ):
                     self._emit_status(
                         'RECOVERY_ABORT',
-                        f'Group {group_id}: final TCP correction failed; stopping.',
+                        f'Group {group_id}: MoveGroup correction execution failed; stopping.',
                     )
                     return False
-                if not self.verify_pose(
+                elif not self.verify_pose(
                     waypoints[-1],
                     f'Recovery MoveGroup group {group_id} final waypoint',
                 ):
+                    if self.get_current_tcp_pose() is None:
+                        self._emit_status(
+                            'RECOVERY_ABORT',
+                            f'Group {group_id}: corrected TCP state cannot be confirmed; stopping.',
+                        )
+                        return False
+                    self._recovery_skipped_waypoints += 1
                     self._emit_status(
-                        'RECOVERY_ABORT',
-                        f'Group {group_id}: corrected TCP pose still failed verification.',
+                        'RECOVERY_POINT_SKIPPED',
+                        f'Group {group_id}: final waypoint remained outside tolerance; '
+                        'continuing to the next group.',
                     )
-                    return False
 
             self._emit_status('GROUP_END', f'Group {group_id} completed')
             self.get_logger().info(f'Group {group_id} completed.')
