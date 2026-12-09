@@ -295,6 +295,77 @@ def gravity_comp_node_launcher(
     ]
 
 
+def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
+    """Apply the selected planning acceleration limit before starting real MoveIt."""
+    fake_hardware = context.perform_substitution(
+        LaunchConfiguration("use_fake_hardware")
+    ).strip().lower()
+    if fake_hardware in ("true", "1"):
+        raise RuntimeError(
+            "The real-hardware acceleration launch requires use_fake_hardware:=false."
+        )
+
+    acceleration_text = context.perform_substitution(
+        LaunchConfiguration("joint_acceleration_limit")
+    ).strip()
+    try:
+        acceleration_limit = int(acceleration_text)
+    except ValueError as error:
+        raise RuntimeError(
+            "joint_acceleration_limit must be an integer from 1 to 10."
+        ) from error
+    if not 1 <= acceleration_limit <= 10:
+        raise RuntimeError(
+            "joint_acceleration_limit must be an integer from 1 to 10 rad/s^2."
+        )
+
+    parameters = dict(moveit_params)
+    planning_parameters = dict(
+        parameters.get("robot_description_planning", {})
+    )
+    joint_limits = dict(planning_parameters.get("joint_limits", {}))
+
+    for side in ("left", "right"):
+        for joint_index in range(1, 8):
+            joint_name = f"openarmx_{side}_joint{joint_index}"
+            if joint_name not in joint_limits:
+                raise RuntimeError(
+                    f"MoveIt joint limits are missing {joint_name}."
+                )
+            joint_limit = dict(joint_limits[joint_name])
+            joint_limit["has_acceleration_limits"] = True
+            joint_limit["max_acceleration"] = float(acceleration_limit)
+            joint_limits[joint_name] = joint_limit
+
+    planning_parameters["joint_limits"] = joint_limits
+    parameters["robot_description_planning"] = planning_parameters
+    print(
+        "[REAL_ROBOT_ACCELERATION] Applied MoveIt planning acceleration "
+        f"limit: {acceleration_limit:.2f} rad/s^2 to all 14 arm joints. "
+        "The motor driver does not receive a direct acceleration command."
+    )
+
+    move_group_node = Node(
+        package="moveit_ros_move_group",
+        executable="move_group",
+        output="screen",
+        parameters=[
+            parameters,
+            {"capabilities": "move_group/ExecuteTaskSolutionCapability"},
+        ],
+    )
+    rviz_node = Node(
+        package="rviz2",
+        executable="rviz2",
+        name="rviz2",
+        output="log",
+        condition=IfCondition(LaunchConfiguration("start_rviz")),
+        arguments=["-d", rviz_config],
+        parameters=[parameters],
+    )
+    return [move_group_node, rviz_node]
+
+
 def generate_launch_description():
     check_motor_status()
     declared_arguments = [
@@ -312,6 +383,11 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument("arm_type", default_value="v10"),
         DeclareLaunchArgument("use_fake_hardware", default_value="false"),
+        DeclareLaunchArgument(
+            "joint_acceleration_limit",
+            default_value="1",
+            description="Real-hardware MoveIt joint acceleration limit in rad/s^2 (integer 1 to 10).",
+        ),
         DeclareLaunchArgument(
             "robot_controller",
             default_value="joint_trajectory_controller",
@@ -445,32 +521,14 @@ def generate_launch_description():
 
     moveit_params = moveit_config.to_dict()
 
-    run_move_group_node = Node(
-        package="moveit_ros_move_group",
-        executable="move_group",
-        output="screen",
-        parameters=[
-            moveit_params,
-            {
-                "capabilities":
-                    "move_group/ExecuteTaskSolutionCapability"
-            },
-        ],
-    )
-
     rviz_cfg = os.path.join(
         get_package_share_directory(
             "openarmx_bimanual_moveit_config"), "config", "moveit.rviz"
     )
 
-    rviz_node = Node(
-        package="rviz2",
-        executable="rviz2",
-        name="rviz2",
-        output="log",
-        condition=IfCondition(LaunchConfiguration("start_rviz")),
-        arguments=["-d", rviz_cfg],
-        parameters=[moveit_params],
+    moveit_nodes_func = OpaqueFunction(
+        function=real_hardware_moveit_nodes,
+        args=[moveit_params, rviz_cfg],
     )
 
     return LaunchDescription(
@@ -481,7 +539,6 @@ def generate_launch_description():
             delayed_arm_ctrl,
             delayed_gripper,
             forward_effort_group,
-            run_move_group_node,
-            rviz_node,
+            moveit_nodes_func,
         ]
     )
