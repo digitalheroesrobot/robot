@@ -51,7 +51,7 @@ else
 fi
 
 echo ""
-SIMULATION_ACCELERATION_LIMIT="${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-1}"
+SIMULATION_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-1}}"
 if [[ ! "${SIMULATION_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
     echo "ERROR: Simulation joint acceleration limit must be an integer from 1 to 10." >&2
     exit 1
@@ -61,7 +61,7 @@ echo "Starting MoveIt demo in SIMULATION mode..."
 echo "  - No hardware required"
 echo "  - No CAN interfaces needed"
 echo "  - Fake hardware controllers will be used"
-echo "  - Joint acceleration limit: ${SIMULATION_ACCELERATION_LIMIT} rad/s^2"
+echo "  - MoveIt joint acceleration limit: ${SIMULATION_ACCELERATION_LIMIT} rad/s^2 (all 14 arm joints)"
 echo ""
 echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=${SIMULATION_ACCELERATION_LIMIT}"
 echo ""

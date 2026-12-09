@@ -45,6 +45,13 @@ else
     exit 1
 fi
 
+JOINT_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-1}"
+if [[ ! "${JOINT_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
+    echo "Error: Joint acceleration limit must be an integer from 1 to 10." >&2
+    exit 1
+fi
+echo "MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all 14 arm joints)"
+
 echo "Setting up CAN interfaces for OpenArmX Bimanual MoveIt Demo..."
 
 # Store sudo password
@@ -91,7 +98,7 @@ fi
 
 echo ""
 echo "CAN interfaces configured. Starting MoveIt demo with CAN 2.0 (non-FD)..."
-echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false"
+echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
 echo ""
 
 # Check if launch file exists
@@ -99,9 +106,9 @@ if ros2 pkg list 2>/dev/null | grep -q "openarmx_bimanual_moveit_config"; then
     echo "Package openarmx_bimanual_moveit_config found"
     # Launch MoveIt demo with CAN 2.0 configuration
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
-        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false start_rviz:=false
+        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
     else
-        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false
+        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
     fi
 else
     echo "Error: Package 'openarmx_bimanual_moveit_config' not found"

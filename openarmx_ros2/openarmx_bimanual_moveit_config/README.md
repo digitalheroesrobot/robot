@@ -82,26 +82,36 @@ For testing without real hardware:
 ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
 ```
 
-#### Simulation Acceleration Setting
+#### Joint Acceleration Limit (Simulation and Real Hardware)
 
-The Control Station PARAMETERS page provides a simulation-only joint acceleration
-limit selector from 1 to 10 rad/s^2. The default is 1 rad/s^2. The selected value
-is saved automatically and applied when the next simulation environment starts.
-The real-robot launch path does not receive this setting.
+The Control Station PARAMETERS page provides a joint acceleration limit selector
+from 1 to 10 rad/s^2, defaulting to 1 rad/s^2. The value is saved automatically
+and applied when the next MoveIt environment starts. The selected limit is assigned
+uniformly to all 14 arm joints (seven per arm); grippers are excluded.
 
-For direct terminal launches, the parameter can also be selected explicitly:
+For direct terminal launches:
 
 ```bash
 ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=1
 ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=4
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=10
+ros2 launch openarmx_bimanual_moveit_config demo.launch.py joint_acceleration_limit:=1
+ros2 launch openarmx_bimanual_moveit_config demo.launch.py joint_acceleration_limit:=4
 ```
 
-Only integer values from 1 to 10 rad/s^2 are accepted. MoveIt applies the
-trajectory request's acceleration scaling factor on top of this limit. The launch
-refuses to apply the override unless `use_fake_hardware:=true`. These values are
-test settings, not manufacturer-approved limits, and must not be copied to a
-real-robot configuration without separate hardware validation.
+MoveIt uses this value as a joint-space trajectory-planning acceleration limit.
+The painting request's `ACCELERATION SCALE` is applied on top of it; for example,
+a 4 rad/s^2 limit with a 0.80 scale gives a planned limit of 3.2 rad/s^2.
+The real hardware controller uses position command interfaces, so this parameter
+does not write the motor firmware's `acc_rad` or `acc_set` registers and is not
+a motor-side safety limiter. Actual acceleration must be measured from joint
+feedback during a controlled, low-risk test. The same numeric value on all joints
+is a planning convenience, not evidence that all joints have equal mechanical
+capability. Start at 1 rad/s^2 and increase only after reviewing measured motion,
+tracking error, current/torque, temperature, and stopping behavior. Keep the
+workspace clear and have an operator ready to stop the robot.
+
+The real-hardware launch rejects fake-hardware mode and validates the selected
+integer from 1 to 10 before applying the limit to MoveIt.
 
 #### Real Hardware Mode
 **Important**: Before launching with real hardware, ensure:

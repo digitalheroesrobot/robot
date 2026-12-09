@@ -1814,42 +1814,60 @@ class PaintingWorkPage(QFrame):
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
-        simulation_acceleration_export = ""
-        if mode == "simulation":
-            simulation_settings = QSettings(
-                "DigitalHeroesRobot", "OpenArmXControlStation"
+        acceleration_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        raw_acceleration_limit = acceleration_settings.value(
+            "motion/joint_acceleration_limit",
+            acceleration_settings.value("simulation/joint_acceleration_limit", 1),
+        )
+        try:
+            joint_acceleration_limit = int(str(raw_acceleration_limit).strip())
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self,
+                translate("INVALID JOINT ACCELERATION LIMIT"),
+                translate(
+                    "The saved joint acceleration limit is invalid. "
+                    "Open PARAMETERS and select a value from 1 to 10."
+                ),
             )
-            raw_acceleration_limit = simulation_settings.value(
-                "simulation/joint_acceleration_limit", 1
+            return
+        if not 1 <= joint_acceleration_limit <= 10:
+            QMessageBox.warning(
+                self,
+                translate("INVALID JOINT ACCELERATION LIMIT"),
+                translate(
+                    "The joint acceleration limit must be from 1 to 10. "
+                    "Open PARAMETERS and select a valid value."
+                ),
             )
-            try:
-                simulation_acceleration_limit = int(
-                    str(raw_acceleration_limit).strip()
+            return
+
+        if mode == "real" and joint_acceleration_limit > 1:
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT ACCELERATION TEST"),
+                translate(
+                    "The selected MoveIt joint acceleration limit is "
                 )
-            except (TypeError, ValueError):
-                QMessageBox.warning(
-                    self,
-                    translate("INVALID SIMULATION ACCELERATION LIMIT"),
-                    translate(
-                        "The saved simulation joint acceleration limit is invalid. "
-                        "Open PARAMETERS and select a value from 1 to 10."
-                    ),
-                )
+                + f"{joint_acceleration_limit} rad/s². "
+                + translate(
+                    "This value will be assigned to all 14 arm joints in trajectory planning. "
+                    "It is not a motor-side safety limit. Keep the workspace clear, "
+                    "use a low-risk test motion, and verify measured joint acceleration. "
+                    "Do you want to start the real robot environment?"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
                 return
-            if not 1 <= simulation_acceleration_limit <= 10:
-                QMessageBox.warning(
-                    self,
-                    translate("INVALID SIMULATION ACCELERATION LIMIT"),
-                    translate(
-                        "The simulation joint acceleration limit must be from 1 to 10. "
-                        "Open PARAMETERS and select a valid value."
-                    ),
-                )
-                return
-            simulation_acceleration_export = (
-                "export OPENARMX_SIMULATION_ACCELERATION_LIMIT="
-                f"{simulation_acceleration_limit} && "
-            )
+
+        joint_acceleration_export = (
+            "export OPENARMX_JOINT_ACCELERATION_LIMIT="
+            f"{joint_acceleration_limit} && "
+        )
 
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -1857,7 +1875,7 @@ class PaintingWorkPage(QFrame):
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
             "unset GTK_PATH && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
-            f"{simulation_acceleration_export}"
+            f"{joint_acceleration_export}"
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
