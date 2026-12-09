@@ -321,8 +321,7 @@ class PaintingWorkPage(QFrame):
         failed_count_panel.add_widget(self.failed_count_display)
         panel.add_widget(failed_count_panel)
 
-        speed_panel = self._bind_panel_translation(HUDPanel("LEFT TCP SPEED"), "LEFT TCP SPEED")
-        speed_panel.add_widget(self._bind_translation(QLabel(), "LIVE LINEAR SPEED"))
+        speed_panel = HUDPanel("도장속도")
         self.tcp_speed_label = QLabel("--.- mm/s")
         self.tcp_speed_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tcp_speed_label.setStyleSheet(
