@@ -580,6 +580,9 @@ class PaintingWorkPage(QFrame):
         self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
+        self.megapose_terminal.append_output(
+            f"MEGAPOSE STARTUP FAILED: {message}\\n"
+        )
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self.megapose_camera_reset_button.setEnabled(True)
