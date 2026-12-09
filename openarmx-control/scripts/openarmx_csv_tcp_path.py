@@ -356,7 +356,7 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info('==========================================')
 
     # ------------------------------------------------------------------
-    # Trajectory diagnostics
+    # Trajectory validation
     # ------------------------------------------------------------------
     def validate_trajectory(self, trajectory, label):
         jt = trajectory.joint_trajectory
