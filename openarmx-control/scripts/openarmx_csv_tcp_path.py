@@ -12,7 +12,7 @@ from collections import OrderedDict
 import rclpy
 import tf2_ros
 
-from geometry_msgs.msg import Pose
+from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (
     BoundingVolume,
@@ -22,12 +22,13 @@ from moveit_msgs.msg import (
     RobotState,
     RobotTrajectory,
 )
-from moveit_msgs.srv import GetCartesianPath
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
+from rclpy.duration import Duration
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 from sensor_msgs.msg import JointState
@@ -109,6 +110,7 @@ class OpenArmXCSVCircle(Node):
         self.cartesian_client = self.create_client(
             GetCartesianPath, '/compute_cartesian_path'
         )
+        self.ik_client = self.create_client(GetPositionIK, '/compute_ik')
         self.execute_client = ActionClient(
             self, ExecuteTrajectory, '/execute_trajectory'
         )
@@ -395,6 +397,193 @@ class OpenArmXCSVCircle(Node):
         return None
 
     # ------------------------------------------------------------------
+    # Permanent initial-approach failure diagnostics
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _moveit_error_name(code):
+        names = {
+            1: 'SUCCESS', -1: 'PLANNING_FAILED',
+            -2: 'INVALID_MOTION_PLAN',
+            -3: 'MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE',
+            -4: 'CONTROL_FAILED', -5: 'UNABLE_TO_ACQUIRE_SENSOR_DATA',
+            -6: 'TIMED_OUT', -7: 'PREEMPTED',
+            -10: 'START_STATE_IN_COLLISION',
+            -11: 'START_STATE_VIOLATES_PATH_CONSTRAINTS',
+            -12: 'GOAL_IN_COLLISION',
+            -13: 'GOAL_VIOLATES_PATH_CONSTRAINTS',
+            -14: 'GOAL_CONSTRAINTS_VIOLATED',
+            -15: 'INVALID_GROUP_NAME', -16: 'INVALID_GOAL_CONSTRAINTS',
+            -17: 'INVALID_ROBOT_STATE', -18: 'INVALID_LINK_NAME',
+            -19: 'INVALID_OBJECT_NAME', -21: 'FRAME_TRANSFORM_FAILURE',
+            -22: 'COLLISION_CHECKING_UNAVAILABLE',
+            -23: 'ROBOT_STATE_STALE', -24: 'SENSOR_INFO_STALE',
+            -31: 'NO_IK_SOLUTION', 99999: 'FAILURE_GENERIC',
+        }
+        return names.get(int(code), 'UNKNOWN_MOVEIT_ERROR')
+
+    def _diagnose_initial_approach_failure(
+        self, label, target_pose, failure_stage, moveit_result=None,
+        action_status=None,
+    ):
+        """Capture permanent, read-only diagnostics after initial approach failure."""
+        details = {
+            'diagnostic': 'permanent_initial_approach_failure',
+            'timestamp_unix_sec': time.time(),
+            'failure_stage': failure_stage,
+            'group_name': self.group_name,
+            'tcp_link': self.tcp_link,
+            'reference_frame': self.base_frame,
+            'planning_time_limit_sec': self.planning_time,
+            'planning_attempts': self.planning_attempts,
+            'position_tolerance_m': self.approach_position_tolerance,
+            'orientation_tolerance_rad': self.approach_orientation_tolerance,
+            'velocity_scaling': self.velocity_scale,
+            'acceleration_scaling': self.acceleration_scale,
+            'planning_start_state': 'MoveIt current planning-scene state (is_diff=True)',
+            'action_status': action_status,
+            'target_pose': {
+                'position_m': [target_pose.position.x, target_pose.position.y, target_pose.position.z],
+                'orientation_xyzw': [
+                    target_pose.orientation.x, target_pose.orientation.y,
+                    target_pose.orientation.z, target_pose.orientation.w,
+                ],
+            },
+            'moveit_error_code': None,
+            'moveit_error_name': None,
+            'moveit_planning_time_sec': None,
+            'measured_joint_state': None,
+            'measured_tcp_pose': None,
+            'tcp_to_target_distance_mm': None,
+            'tcp_to_target_orientation_error_deg': None,
+            'ik_with_collision_check': 'not_run',
+            'ik_without_collision_check': 'not_run',
+        }
+        if moveit_result is not None:
+            code = int(moveit_result.error_code.val)
+            details['moveit_error_code'] = code
+            details['moveit_error_name'] = self._moveit_error_name(code)
+            value = getattr(moveit_result, 'planning_time', None)
+            if value is not None:
+                details['moveit_planning_time_sec'] = float(value)
+
+        message = self._joint_state
+        received_at = self._joint_state_received_at
+        if message is not None and received_at is not None:
+            age = max(0.0, time.monotonic() - received_at)
+            positions = dict(zip(message.name, message.position))
+            velocities = dict(zip(message.name, message.velocity))
+            details['measured_joint_state'] = {
+                'feedback_age_sec': age,
+                'fresh_within_0_5_sec': age <= 0.5,
+                'joint_positions_rad': {
+                    n: float(positions[n]) for n in self.expected_joint_names if n in positions
+                },
+                'missing_joints': [n for n in self.expected_joint_names if n not in positions],
+                'joint_velocities_rad_s': {
+                    n: float(velocities[n]) for n in self.expected_joint_names if n in velocities
+                },
+            }
+        else:
+            details['measured_joint_state'] = {'available': False}
+
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, self.tcp_link, Time())
+            current = self.transform_to_pose(tf)
+            dx = target_pose.position.x - current.position.x
+            dy = target_pose.position.y - current.position.y
+            dz = target_pose.position.z - current.position.z
+            details['measured_tcp_pose'] = {
+                'position_m': [current.position.x, current.position.y, current.position.z],
+                'orientation_xyzw': [
+                    current.orientation.x, current.orientation.y,
+                    current.orientation.z, current.orientation.w,
+                ],
+            }
+            details['tcp_to_target_distance_mm'] = math.sqrt(dx*dx + dy*dy + dz*dz) * 1000.0
+            details['tcp_to_target_orientation_error_deg'] = math.degrees(
+                self.quaternion_difference(current.orientation, target_pose.orientation)
+            )
+        except (
+            tf2_ros.LookupException, tf2_ros.ConnectivityException,
+            tf2_ros.ExtrapolationException,
+        ) as error:
+            details['measured_tcp_pose'] = {'available': False, 'reason': str(error)}
+
+        if not self.ik_client.wait_for_service(timeout_sec=1.0):
+            details['ik_with_collision_check'] = 'service_unavailable'
+            details['ik_without_collision_check'] = 'service_unavailable'
+        else:
+            for avoid in (True, False):
+                key = 'ik_with_collision_check' if avoid else 'ik_without_collision_check'
+                request = GetPositionIK.Request()
+                ik = request.ik_request
+                ik.group_name = self.group_name
+                ik.ik_link_name = self.tcp_link
+                ik.pose_stamped = PoseStamped()
+                ik.pose_stamped.header.frame_id = self.base_frame
+                ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+                ik.pose_stamped.pose = self.copy_pose(target_pose)
+                ik.avoid_collisions = avoid
+                ik.timeout = Duration(seconds=1.0).to_msg()
+                state = RobotState()
+                state.is_diff = True
+                if message is not None:
+                    positions = dict(zip(message.name, message.position))
+                    available = [n for n in self.expected_joint_names if n in positions]
+                    state.joint_state.name = available
+                    state.joint_state.position = [float(positions[n]) for n in available]
+                ik.robot_state = state
+                try:
+                    future = self.ik_client.call_async(request)
+                    rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+                    if not future.done():
+                        details[key] = 'service_call_timeout'
+                    else:
+                        response = future.result()
+                        if response is None:
+                            details[key] = 'empty_service_response'
+                        else:
+                            code = int(response.error_code.val)
+                            details[key] = {
+                                'error_code': code,
+                                'error_name': self._moveit_error_name(code),
+                                'success': code == 1,
+                            }
+                except Exception as error:
+                    details[key] = {'diagnostic_error': str(error)}
+
+        with_collision = details['ik_with_collision_check']
+        without_collision = details['ik_without_collision_check']
+        if isinstance(with_collision, dict) and isinstance(without_collision, dict):
+            if not with_collision.get('success') and without_collision.get('success'):
+                details['interpretation'] = (
+                    'IK works only with collision checking disabled: likely collision-scene blockage.'
+                )
+            elif not without_collision.get('success'):
+                details['interpretation'] = (
+                    'IK fails even without collision checking: investigate reachability, '
+                    'target orientation, robot model, or IK solver.'
+                )
+            elif with_collision.get('success'):
+                details['interpretation'] = (
+                    'Collision-free IK exists; investigate path planning, constraints, '
+                    'planning-scene state, or planner timeout.'
+                )
+        details['note'] = (
+            'IK probes are read-only diagnostics; they do not command motion or change '
+            'the original MoveGroup planning request.'
+        )
+        payload = json.dumps(details, sort_keys=True)
+        self._emit_status(
+            'APPROACH_DIAGNOSTICS',
+            f'{label}: permanent failure diagnostics captured.',
+            extra=payload,
+        )
+        self.get_logger().error(
+            f'{label}: PERMANENT APPROACH FAILURE DIAGNOSTICS: {payload}'
+        )
+
+    # ------------------------------------------------------------------
     # CSV loading
     # ------------------------------------------------------------------
     @staticmethod
@@ -569,6 +758,10 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f'Planning TCP pose goal: {label}')
 
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
+            if label.startswith('Initial approach'):
+                self._diagnose_initial_approach_failure(
+                    label, target_pose, 'move_action_server_unavailable'
+                )
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: /move_action server unavailable.'
@@ -646,6 +839,10 @@ class OpenArmXCSVCircle(Node):
 
         rclpy.spin_until_future_complete(self, send_future, timeout_sec=30.0)
         if not send_future.done():
+            if label.startswith('Initial approach'):
+                self._diagnose_initial_approach_failure(
+                    label, target_pose, 'goal_submission_timeout'
+                )
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: goal submission timed out (30s).'
@@ -655,6 +852,10 @@ class OpenArmXCSVCircle(Node):
 
         goal_handle = send_future.result()
         if goal_handle is None or not goal_handle.accepted:
+            if label.startswith('Initial approach'):
+                self._diagnose_initial_approach_failure(
+                    label, target_pose, 'move_group_goal_rejected'
+                )
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: MoveGroup goal rejected by server.'
@@ -665,6 +866,11 @@ class OpenArmXCSVCircle(Node):
         result_future = goal_handle.get_result_async()
         rclpy.spin_until_future_complete(self, result_future, timeout_sec=60.0)
         if not result_future.done():
+            if label.startswith('Initial approach'):
+                self._diagnose_initial_approach_failure(
+                    label, target_pose, 'planning_result_timeout',
+                    action_status=getattr(goal_handle, 'status', None),
+                )
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: planning timed out (60s).'
@@ -676,6 +882,12 @@ class OpenArmXCSVCircle(Node):
         moveit_result = result.result
 
         if moveit_result.error_code.val != 1:
+            if label.startswith('Initial approach'):
+                self._diagnose_initial_approach_failure(
+                    label, target_pose, 'move_group_planning_failed',
+                    moveit_result=moveit_result,
+                    action_status=getattr(result, 'status', None),
+                )
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: MoveGroup planning failed with '
