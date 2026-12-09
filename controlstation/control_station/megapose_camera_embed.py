@@ -210,16 +210,23 @@ class MegaPoseCameraWidget(QWidget):
                     now = time.monotonic()
                     position = [float(pose[key]) for key in ("x", "y", "z")]
                     quaternion = [float(value) for value in pose["quaternion"]]
-                    velocity = [float(value) for value in pose["velocity"]]
-                    if len(quaternion) == 4 and len(velocity) == 3:
-                        self._pose["velocity"] = velocity
-                        self._pose["velocity_valid"] = pose.get("velocity_valid") is True
+                    if len(quaternion) == 4:
                         self._pose["timestamp"] = float(pose["timestamp"])
                         self._pose["monotonic_timestamp"] = float(
                             pose["monotonic_timestamp"]
                         )
                         self.pose_updated.emit(dict(self._pose))
-                        if now - self._last_pose_terminal_time >= 0.5:
+                        velocity = pose.get("velocity")
+                        if (
+                            isinstance(velocity, (list, tuple))
+                            and len(velocity) == 3
+                            and now - self._last_pose_terminal_time >= 0.5
+                        ):
+                            velocity = [float(value) for value in velocity]
+                            self._pose["velocity"] = velocity
+                            self._pose["velocity_valid"] = (
+                                pose.get("velocity_valid") is True
+                            )
                             self.log_output.emit(
                                 "POSE "
                                 f"sequence={pose.get('sequence')} "
@@ -228,7 +235,7 @@ class MegaPoseCameraWidget(QWidget):
                                 f"{quaternion[2]:+.6f}, {quaternion[3]:+.6f}) "
                                 f"velocity_mps=({velocity[0]:+.5f}, {velocity[1]:+.5f}, "
                                 f"{velocity[2]:+.5f}) "
-                                f"velocity_valid={bool(pose.get('velocity_valid'))}\n"
+                                f"velocity_valid={bool(pose.get('velocity_valid'))}\\n"
                             )
                             self._last_pose_terminal_time = now
                     self.update()
