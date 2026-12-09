@@ -282,7 +282,7 @@ class ParametersPage(QWidget):
         try:
             saved_acceleration_limit = int(str(raw_acceleration_limit).strip())
         except (TypeError, ValueError):
-            saved_acceleration_limit = 1
+            saved_acceleration_limit = 0
         self.simulation_acceleration_invalid_value = not (
             1 <= saved_acceleration_limit <= 10
         )
