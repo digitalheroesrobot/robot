@@ -2933,6 +2933,40 @@ def quaternion_to_rotation_vector_xyzw(quaternion):
     angle = 2.0 * np.arctan2(vector_norm, np.clip(q[3], -1.0, 1.0))
     return q[:3] * (angle / vector_norm)
 
+def quaternion_to_rotation_matrix_xyzw(quaternion):
+    qx, qy, qz, qw = quaternion_normalize_xyzw(quaternion)
+    return np.array([
+        [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+        [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+        [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+    ], dtype=np.float64)
+
+
+def relative_euler_xyz_from_initial_pose(initial_camera_pose, current_world_quaternion):
+    """Return current orientation relative to the immutable initial pose in world coordinates."""
+    if initial_camera_pose is None:
+        return np.zeros(3, dtype=np.float64)
+
+    T_CW = np.asarray(load_calibration(), dtype=np.float64)
+    initial_rotation_world = T_CW[:3, :3].T @ np.asarray(
+        initial_camera_pose[:3, :3], dtype=np.float64
+    )
+    current_rotation_world = quaternion_to_rotation_matrix_xyzw(
+        current_world_quaternion
+    )
+    relative_rotation = initial_rotation_world.T @ current_rotation_world
+
+    sin_pitch = np.clip(-relative_rotation[2, 0], -1.0, 1.0)
+    pitch = np.arcsin(sin_pitch)
+    if abs(np.cos(pitch)) > 1e-8:
+        roll = np.arctan2(relative_rotation[2, 1], relative_rotation[2, 2])
+        yaw = np.arctan2(relative_rotation[1, 0], relative_rotation[0, 0])
+    else:
+        roll = np.arctan2(-relative_rotation[1, 2], relative_rotation[1, 1])
+        yaw = 0.0
+
+    return np.degrees([roll, pitch, yaw])
+
 
 class QuaternionAngularVelocityKalman:
     """Error-state Kalman filter for world-frame orientation and angular velocity."""
@@ -3250,7 +3284,7 @@ def draw_clean_tracking_overlay(
         )
 
         rpy_text = (
-            f"RPY: "
+            f"dRPY from initial: "
             f"{pose_display['roll']:+.2f}, "
             f"{pose_display['pitch']:+.2f}, "
             f"{pose_display['yaw']:+.2f} deg"
@@ -4502,14 +4536,26 @@ def megapose_worker():
             # Do not accept frames with a rotation difference of 12 degrees or more.
             # Update only the abnormal-pose display data and retain the last accepted valid pose.
             if abnormal_rotation:
+                abnormal_delta_rpy = relative_euler_xyz_from_initial_pose(
+                    initial_pose_matrix, [qx, qy, qz, qw]
+                )
+
                 abnormal_pose_display = {
                     "x": float(x),
                     "y": float(y),
                     "z": float(z),
-                    "roll": float(roll),
-                    "pitch": float(pitch),
-                    "yaw": float(yaw),
+                    "roll": float(abnormal_delta_rpy[0]),
+                    "pitch": float(abnormal_delta_rpy[1]),
+                    "yaw": float(abnormal_delta_rpy[2]),
                 }
+                # abnormal_pose_display = {
+                #     "x": float(x),
+                #     "y": float(y),
+                #     "z": float(z),
+                #     "roll": float(roll),
+                #     "pitch": float(pitch),
+                #     "yaw": float(yaw),
+                # }
 
                 # Detection bbox: xyxy -> xywh
                 ax1, ay1, ax2, ay2 = [
@@ -4644,14 +4690,25 @@ def megapose_worker():
             restart_accepted_depth_m = current_depth_m
             restart_accepted_K = np.asarray(K, dtype=np.float64).copy()
             # Position and orientation finally accepted by MegaPose.
+            display_delta_rpy = relative_euler_xyz_from_initial_pose(
+                initial_pose_matrix, estimated_quaternion
+            )
             pose_display = {
                 "x": float(estimated_position[0]),
                 "y": float(estimated_position[1]),
                 "z": float(estimated_position[2]),
-                "roll": float(estimated_roll),
-                "pitch": float(estimated_pitch),
-                "yaw": float(estimated_yaw),
+                "roll": float(display_delta_rpy[0]),
+                "pitch": float(display_delta_rpy[1]),
+                "yaw": float(display_delta_rpy[2]),
             }
+            # pose_display = {
+            #     "x": float(estimated_position[0]),
+            #     "y": float(estimated_position[1]),
+            #     "z": float(estimated_position[2]),
+            #     "roll": float(estimated_roll),
+            #     "pitch": float(estimated_pitch),
+            #     "yaw": float(estimated_yaw),
+            # }
 
             # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
