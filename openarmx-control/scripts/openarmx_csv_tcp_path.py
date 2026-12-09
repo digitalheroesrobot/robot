@@ -1193,6 +1193,7 @@ class OpenArmXCSVCircle(Node):
             )
             group_end_idx = group_start_idx + len(waypoints) - 1
 
+            group_skipped_before = self._recovery_skipped_waypoints
             self._current_group_id = group_id
             self._current_group_waypoints = waypoints
             self._current_group_start_wp = group_start_idx
@@ -1294,8 +1295,19 @@ class OpenArmXCSVCircle(Node):
                         'continuing to the next group.',
                     )
 
-            self._emit_status('GROUP_END', f'Group {group_id} completed')
-            self.get_logger().info(f'Group {group_id} completed.')
+            if self._recovery_skipped_waypoints > group_skipped_before:
+                self._emit_status(
+                    'GROUP_PARTIAL',
+                    f'Group {group_id} finished with '
+                    f'{self._recovery_skipped_waypoints - group_skipped_before} '
+                    'skipped waypoint(s).',
+                )
+                self.get_logger().warning(
+                    f'Group {group_id} finished with skipped waypoints.'
+                )
+            else:
+                self._emit_status('GROUP_END', f'Group {group_id} completed')
+                self.get_logger().info(f'Group {group_id} completed.')
 
             if group_index < len(group_items) - 1:
                 next_group_id, next_waypoints = group_items[group_index + 1]
@@ -1305,10 +1317,21 @@ class OpenArmXCSVCircle(Node):
                     f'Moving from group {group_id} to '
                     f'group {next_group_id} using MoveGroup.'
                 )
-                if not self.move_to_pose(
-                    next_start,
-                    f'TCP transition {group_id} -> {next_group_id}',
-                ):
+                transition_label = f'TCP transition {group_id} -> {next_group_id}'
+                if self._recovery_skipped_waypoints > group_skipped_before:
+                    transition = self.compute_pose_goal_plan(
+                        next_start,
+                        transition_label,
+                        use_measured_start_state=True,
+                    )
+                    transition_ok = (
+                        transition is not None
+                        and self.execute_trajectory(transition, transition_label)
+                    )
+                else:
+                    transition_ok = self.move_to_pose(next_start, transition_label)
+
+                if not transition_ok:
                     self._emit_status(
                         'EXEC_FAIL',
                         f'Transition {group_id} -> {next_group_id} failed.'
