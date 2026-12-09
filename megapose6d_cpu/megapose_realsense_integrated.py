@@ -30,7 +30,13 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 # 1. CONFIGURATION
 # ============================================================
 
-ROOT = Path.home() / "megapose6d_cpu"
+ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
+
+# Control Station file bridge. The estimator and filtering pipeline remain unchanged.
+CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
+CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
+CONTROL_STATION_COMMAND_QUEUE = queue.Queue()
+CONTROL_STATION_ENABLED = False
 
 LIVE_DIR = ROOT / "live_data"
 ROI_OUTPUT_DIR = ROOT / "roi_tracking"
@@ -3541,6 +3547,23 @@ def save_filtered_motion_json(
         json.dump(record, f, indent=4)
     os.replace(temp_path, FILTERED_MOTION_JSON)
 
+    if CONTROL_STATION_ENABLED:
+        bridge_record = {
+            "x": float(position[0]), "y": float(position[1]), "z": float(position[2]),
+            "roll": float(roll), "pitch": float(pitch), "yaw": float(yaw),
+            "sequence": int(sequence),
+            "timestamp": float(timestamp),
+            "quaternion": [float(v) for v in quaternion],
+            "velocity": [float(v) for v in velocity],
+            "velocity_valid": bool(np.all(np.isfinite(velocity))),
+        }
+        bridge_temp = CONTROL_STATION_POSE_PATH.with_suffix(".tmp")
+        with open(bridge_temp, "w", encoding="utf-8") as stream:
+            json.dump(bridge_record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(bridge_temp, CONTROL_STATION_POSE_PATH)
+
 
 
 # ================================================================
@@ -4714,7 +4737,16 @@ def main():
         "--replay-speed", type=float, default=1.0,
         help="Replay speed multiplier (default: 1.0)"
     )
+    parser.add_argument(
+        "--control-station", action="store_true",
+        help="Publish camera frames and accepted world poses for Control Station."
+    )
     args = parser.parse_args()
+    global CONTROL_STATION_ENABLED
+    CONTROL_STATION_ENABLED = bool(args.control_station and args.source == "live")
+    if CONTROL_STATION_ENABLED:
+        CONTROL_STATION_FRAME_PATH.unlink(missing_ok=True)
+        CONTROL_STATION_POSE_PATH.unlink(missing_ok=True)
 
     if args.replay_speed <= 0:
         parser.error("--replay-speed must be greater than zero")
@@ -5221,6 +5253,13 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
+                if CONTROL_STATION_ENABLED:
+                    try:
+                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
+                        if cv2.imwrite(str(frame_temp), display_view):
+                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
+                    except OSError as exc:
+                        print("[CONTROL_STATION] Frame publish failed:", exc, flush=True)
                 cv2.imshow(
                     "RealSense D435 - SIFT + MegaPose",
                     display_view,
