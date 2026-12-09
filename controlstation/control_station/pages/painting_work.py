@@ -799,7 +799,7 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.start()
 
     def _build_right_sidebar(self, root):
-        panel = self._bind_panel_translation(HUDPanel("JOINT MONITOR"), "JOINT MONITOR")
+        panel = self._bind_panel_translation(HUDPanel("PAINTING TIME"), "PAINTING TIME")
 
         # Compact elapsed-time display: icon + full HH:MM:SS value.
         painting_time_frame = QFrame()
