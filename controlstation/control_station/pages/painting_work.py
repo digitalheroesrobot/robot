@@ -862,8 +862,7 @@ class PaintingWorkPage(QFrame):
         )
         state_files = (
             output_dir / "restart_pose_state.pt",
-            output_dir / "live_velocity_log.csv",
-            output_dir / "live_pose_log.csv",
+            output_dir / "live_filtered_motion_log.csv",
         )
         try:
             for path in state_files:
