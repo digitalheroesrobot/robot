@@ -37,6 +37,33 @@ CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
 CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
 CONTROL_STATION_COMMAND_QUEUE = queue.Queue()
 CONTROL_STATION_ENABLED = False
+CONTROL_STATION_FRAME_LAST_PUBLISH = 0.0
+CONTROL_STATION_FRAME_PUBLISH_INTERVAL = 1.0 / 15.0
+
+
+def _publish_control_station_frame(frame_bgr, force=False):
+    """Publish a camera/overlay frame for the Qt view at a bounded rate."""
+    global CONTROL_STATION_FRAME_LAST_PUBLISH
+    if not CONTROL_STATION_ENABLED or frame_bgr is None:
+        return False
+    now = time.monotonic()
+    if not force and now - CONTROL_STATION_FRAME_LAST_PUBLISH < CONTROL_STATION_FRAME_PUBLISH_INTERVAL:
+        return False
+    temporary_path = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
+    try:
+        if not cv2.imwrite(str(temporary_path), frame_bgr, [cv2.IMWRITE_JPEG_QUALITY, 82]):
+            print("[CONTROL_STATION] Frame encoding failed.", flush=True)
+            return False
+        os.replace(temporary_path, CONTROL_STATION_FRAME_PATH)
+        CONTROL_STATION_FRAME_LAST_PUBLISH = now
+        return True
+    except (OSError, cv2.error) as exc:
+        print("[CONTROL_STATION] Frame publish failed:", exc, flush=True)
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
 
 
 def _control_station_stdin_worker():
@@ -4734,6 +4761,7 @@ def main():
     global pose_success_pending, tracking_display_version
     global latest_frame, latest_tracking, capture_error
     global replay_final_sequence
+    global CONTROL_STATION_FRAME_LAST_PUBLISH
     global previous_pose_matrix, previous_data_TCO
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
@@ -4765,6 +4793,7 @@ def main():
     if CONTROL_STATION_ENABLED:
         CONTROL_STATION_FRAME_PATH.unlink(missing_ok=True)
         CONTROL_STATION_POSE_PATH.unlink(missing_ok=True)
+        CONTROL_STATION_FRAME_LAST_PUBLISH = 0.0
         threading.Thread(
             target=_control_station_stdin_worker,
             name="control-station-command-reader",
@@ -4847,6 +4876,11 @@ def main():
 
         if first_frame is None or stop_event.is_set():
             return
+        if CONTROL_STATION_ENABLED:
+            _publish_control_station_frame(
+                cv2.cvtColor(first_frame["rgb"], cv2.COLOR_RGB2BGR), force=True
+            )
+            print("[CONTROL_STATION] Initial RealSense frame published.", flush=True)
 
         restored_state = load_restart_pose_state(first_frame["K"], sift)
         if restored_state is not None:
@@ -4906,6 +4940,10 @@ def main():
                         continue
 
                     last_tested_sequence = int(candidate["sequence"])
+                    if CONTROL_STATION_ENABLED:
+                        _publish_control_station_frame(
+                            cv2.cvtColor(candidate["rgb"], cv2.COLOR_RGB2BGR)
+                        )
 
                     match_result = reacquire_sift_translation(
                         candidate, saved_anchor, sift
@@ -4936,11 +4974,12 @@ def main():
                         )
                         break
 
-                    show_sift_restart_diagnostic(
-                        candidate,
-                        saved_anchor,
-                        match_result,
-                    )
+                    if not CONTROL_STATION_ENABLED:
+                        show_sift_restart_diagnostic(
+                            candidate,
+                            saved_anchor,
+                            match_result,
+                        )
 
                     if last_tested_sequence % 30 == 0:
                         print(
@@ -5011,86 +5050,108 @@ def main():
                             ),
                         }
 
-                        window_name = "Restart - Select Target ROI"
-
-                        try:
-                            selected_bgr = cv2.cvtColor(
-                                selected_frame["rgb"],
-                                cv2.COLOR_RGB2BGR,
-                            )
-
+                        if CONTROL_STATION_ENABLED:
                             print(
-                                "[RESTART] Drag to select the object. "
-                                "ENTER/SPACE=confirm, C/ESC=cancel",
+                                "[CONTROL_STATION] Waiting for ROI selection in the embedded camera view.",
                                 flush=True,
                             )
-
-                            roi = cv2.selectROI(
-                                window_name,
-                                selected_bgr,
-                                showCrosshair=True,
-                                fromCenter=False,
-                            )
-
-                            x, y, w, h = [int(v) for v in roi]
-
-                            # If canceled, retain the previously saved anchor and
-                            # return to the outer 30-second automatic search.
-                            if w <= 0 or h <= 0:
+                            while not stop_event.is_set() and not manual_selection_done:
+                                source_frame = get_latest_frame()
+                                if source_frame is not None:
+                                    _publish_control_station_frame(
+                                        cv2.cvtColor(source_frame["rgb"], cv2.COLOR_RGB2BGR)
+                                    )
+                                command = _next_control_station_command()
+                                if command:
+                                    action = command.get("action")
+                                    if action == "quit":
+                                        stop_event.set()
+                                        break
+                                    if action == "select":
+                                        bbox = command.get("bbox")
+                                        if source_frame is None or not isinstance(bbox, list) or len(bbox) != 4:
+                                            print(
+                                                "[CONTROL_STATION] ROI selection ignored: no current frame or invalid bounding box.",
+                                                flush=True,
+                                            )
+                                            continue
+                                        try:
+                                            x, y, w, h = [int(round(float(v))) for v in bbox]
+                                            new_anchor = build_anchor_from_bbox(
+                                                source_frame, (x, y, w, h), sift
+                                            )
+                                        except Exception as exc:
+                                            print(
+                                                "[CONTROL_STATION] ROI update failed: " + str(exc),
+                                                flush=True,
+                                            )
+                                            continue
+                                        first_frame = source_frame
+                                        active_anchor = new_anchor
+                                        restart_resolved = True
+                                        manual_selection_done = True
+                                        print(
+                                            "[RESTART] Embedded manual bounding-box selection succeeded: "
+                                            f"bbox={active_anchor['bbox']}, "
+                                            f"features={active_anchor.get('feature_count', 0)}",
+                                            flush=True,
+                                        )
+                                time.sleep(0.01)
+                        else:
+                            window_name = "Restart - Select Target ROI"
+                            try:
+                                selected_bgr = cv2.cvtColor(
+                                    selected_frame["rgb"], cv2.COLOR_RGB2BGR
+                                )
                                 print(
-                                    "[RESTART] Manual bounding-box selection was canceled. "
-                                    "Restarting automatic search.",
+                                    "[RESTART] Drag to select the object. "
+                                    "ENTER/SPACE=confirm, C/ESC=cancel",
                                     flush=True,
                                 )
+                                roi = cv2.selectROI(
+                                    window_name, selected_bgr,
+                                    showCrosshair=True, fromCenter=False,
+                                )
+                                x, y, w, h = [int(v) for v in roi]
+                                if w <= 0 or h <= 0:
+                                    print(
+                                        "[RESTART] Manual bounding-box selection was canceled. "
+                                        "Restarting automatic search.",
+                                        flush=True,
+                                    )
+                                    manual_selection_done = True
+                                    continue
+                                try:
+                                    new_anchor = build_anchor_from_bbox(
+                                        selected_frame, (x, y, w, h), sift
+                                    )
+                                except Exception as exc:
+                                    print(
+                                        "[RESTART] Failed to create a SIFT anchor from the selected bounding box: "
+                                        + str(exc),
+                                        flush=True,
+                                    )
+                                    print(
+                                        "[RESTART] Select a larger region or one with more features. "
+                                        "Select the region again.",
+                                        flush=True,
+                                    )
+                                    continue
+                                first_frame = selected_frame
+                                active_anchor = new_anchor
+                                restart_resolved = True
                                 manual_selection_done = True
-                                continue
-
-                            # Create a SIFT anchor from the new bounding box.
-                            try:
-                                new_anchor = build_anchor_from_bbox(
-                                    selected_frame,
-                                    (x, y, w, h),
-                                    sift,
-                                )
-                            except Exception as exc:
                                 print(
-                                    "[RESTART] Failed to create a SIFT anchor from the selected bounding box: "
-                                    f"Failed to create: {exc}",
+                                    "[RESTART] Manual bounding-box selection succeeded: "
+                                    f"bbox={active_anchor['bbox']}, "
+                                    f"features={active_anchor.get('feature_count', 0)}",
                                     flush=True,
                                 )
-                                print(
-                                    "[RESTART] Select a larger region or one with more features."
-                                    "Select the region again.",
-                                    flush=True,
-                                )
-                                continue
-
-                            # Manual selection succeeded.
-                            # Keep the previous MegaPose pose and reference position unchanged.
-                            first_frame = selected_frame
-                            active_anchor = new_anchor
-                            restart_resolved = True
-                            manual_selection_done = True
-
-                            try:
-                                cv2.destroyWindow("SIFT Restart Diagnostic")
-                                cv2.waitKey(1)
-                            except cv2.error:
-                                pass
-
-                            print(
-                                "[RESTART] Manual bounding-box selection succeeded: "
-                                f"bbox={active_anchor['bbox']}, "
-                                f"features={active_anchor.get('feature_count', 0)}",
-                                flush=True,
-                            )
-
-                        finally:
-                            try:
-                                cv2.destroyWindow(window_name)
-                            except Exception:
-                                pass
-
+                            finally:
+                                try:
+                                    cv2.destroyWindow(window_name)
+                                except Exception:
+                                    pass
                     except Exception as exc:
                         print(
                             "[RESTART] An error occurred during manual bounding-box selection: "
@@ -5128,9 +5189,7 @@ def main():
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
                     if CONTROL_STATION_ENABLED:
-                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
-                        if cv2.imwrite(str(frame_temp), preview_bgr):
-                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
+                        _publish_control_station_frame(preview_bgr)
                     else:
                         cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
@@ -5317,12 +5376,7 @@ def main():
             # Display only one camera window.
             if display_view is not None:
                 if CONTROL_STATION_ENABLED:
-                    try:
-                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
-                        if cv2.imwrite(str(frame_temp), display_view):
-                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
-                    except OSError as exc:
-                        print("[CONTROL_STATION] Frame publish failed:", exc, flush=True)
+                    _publish_control_station_frame(display_view)
                 else:
                     cv2.imshow(
                         "RealSense D435 - SIFT + MegaPose",
