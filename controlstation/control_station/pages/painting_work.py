@@ -270,9 +270,11 @@ class PaintingWorkPage(QFrame):
             caption_label = QLabel(translate(caption))
             caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             caption_label.setStyleSheet(
-                "color:#8199A5; font-size:9px; font-weight:600; "
-                "letter-spacing:1px; background:transparent; border:none;"
+                "color:#8199A5; font-size:7px; font-weight:600; "
+                "letter-spacing:0px; background:transparent; border:none;"
             )
+            caption_label.setMinimumWidth(0)
+            caption_label.setWordWrap(False)
             metric_layout.addWidget(value_label)
             metric_layout.addWidget(caption_label)
             csv_metrics_layout.addWidget(metric, 1)
