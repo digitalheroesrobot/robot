@@ -922,16 +922,19 @@ class PaintingWorkPage(QFrame):
             self.terminal_panel.setMinimumHeight(260)
             self.terminal_panel.setMaximumHeight(380)
             self.terminal_panel.show()
-            self.terminal_toggle_button.setText(translate("COLLAPSE TERMINALS"))
+            self.terminal_toggle_button.setText("⌃")
+            self.terminal_toggle_button.setToolTip(translate("COLLAPSE TERMINALS"))
         else:
             self.terminal_panel.hide()
-            self.terminal_toggle_button.setText(translate("EXPAND TERMINALS"))
+            self.terminal_toggle_button.setText("⌄")
+            self.terminal_toggle_button.setToolTip(translate("EXPAND TERMINALS"))
         self._resize_rviz_viewport()
 
     def _toggle_joint_monitor(self):
         expanded = not self.right_sidebar_scroll.isVisible()
         self.right_sidebar_scroll.setVisible(expanded)
-        self.sidebar_toggle_button.setText(
+        self.sidebar_toggle_button.setText("›" if expanded else "‹")
+        self.sidebar_toggle_button.setToolTip(
             translate("COLLAPSE JOINT MONITOR") if expanded else translate("EXPAND JOINT MONITOR")
         )
         self._resize_rviz_viewport()
