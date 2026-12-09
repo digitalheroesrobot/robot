@@ -30,7 +30,33 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 # 1. CONFIGURATION
 # ============================================================
 
-ROOT = Path.home() / "megapose6d_cpu"
+ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
+
+# Control Station file bridge. The estimator and filtering pipeline remain unchanged.
+CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
+CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
+CONTROL_STATION_COMMAND_QUEUE = queue.Queue()
+CONTROL_STATION_ENABLED = False
+
+
+def _control_station_stdin_worker():
+    while not stop_event.is_set():
+        line = __import__("sys").stdin.readline()
+        if not line:
+            return
+        try:
+            command = json.loads(line)
+            if isinstance(command, dict):
+                CONTROL_STATION_COMMAND_QUEUE.put(command)
+        except (ValueError, TypeError):
+            print("[CONTROL_STATION] Ignored malformed command.", flush=True)
+
+
+def _next_control_station_command():
+    try:
+        return CONTROL_STATION_COMMAND_QUEUE.get_nowait()
+    except queue.Empty:
+        return None
 
 LIVE_DIR = ROOT / "live_data"
 ROI_OUTPUT_DIR = ROOT / "roi_tracking"
@@ -3541,6 +3567,23 @@ def save_filtered_motion_json(
         json.dump(record, f, indent=4)
     os.replace(temp_path, FILTERED_MOTION_JSON)
 
+    if CONTROL_STATION_ENABLED:
+        bridge_record = {
+            "x": float(position[0]), "y": float(position[1]), "z": float(position[2]),
+            "roll": float(roll), "pitch": float(pitch), "yaw": float(yaw),
+            "sequence": int(sequence),
+            "timestamp": float(timestamp),
+            "quaternion": [float(v) for v in quaternion],
+            "velocity": [float(v) for v in velocity],
+            "velocity_valid": bool(np.all(np.isfinite(velocity))),
+        }
+        bridge_temp = CONTROL_STATION_POSE_PATH.with_suffix(".tmp")
+        with open(bridge_temp, "w", encoding="utf-8") as stream:
+            json.dump(bridge_record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(bridge_temp, CONTROL_STATION_POSE_PATH)
+
 
 
 # ================================================================
@@ -4714,7 +4757,21 @@ def main():
         "--replay-speed", type=float, default=1.0,
         help="Replay speed multiplier (default: 1.0)"
     )
+    parser.add_argument(
+        "--control-station", action="store_true",
+        help="Publish camera frames and accepted world poses for Control Station."
+    )
     args = parser.parse_args()
+    global CONTROL_STATION_ENABLED
+    CONTROL_STATION_ENABLED = bool(args.control_station and args.source == "live")
+    if CONTROL_STATION_ENABLED:
+        CONTROL_STATION_FRAME_PATH.unlink(missing_ok=True)
+        CONTROL_STATION_POSE_PATH.unlink(missing_ok=True)
+        threading.Thread(
+            target=_control_station_stdin_worker,
+            name="control-station-command-reader",
+            daemon=True,
+        ).start()
 
     if args.replay_speed <= 0:
         parser.error("--replay-speed must be greater than zero")
@@ -5072,14 +5129,30 @@ def main():
                 preview = get_latest_frame()
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
-                    cv2.imshow("Replay - SPACE to select object", preview_bgr)
+                    if CONTROL_STATION_ENABLED:
+                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
+                        if cv2.imwrite(str(frame_temp), preview_bgr):
+                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
+                    else:
+                        cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
                     raise RuntimeError(capture_error)
-                key = cv2.waitKey(1) & 0xFF
+                control_command = _next_control_station_command() if CONTROL_STATION_ENABLED else None
+                if control_command and control_command.get("action") == "quit":
+                    stop_event.set()
+                    break
+                if control_command and control_command.get("action") == "select":
+                    first_frame = get_latest_frame()
+                    bbox = control_command.get("bbox")
+                    if first_frame is not None and isinstance(bbox, list) and len(bbox) == 4:
+                        x, y, w, h = [int(round(float(v))) for v in bbox]
+                        active_anchor = build_anchor_from_bbox(first_frame, (x, y, w, h), sift)
+                        break
+                key = (cv2.waitKey(1) & 0xFF) if not CONTROL_STATION_ENABLED else 255
                 if key == ord("q"):
                     stop_event.set()
                     break
-                if key == 32:
+                if key == 32 and not CONTROL_STATION_ENABLED:
                     if args.source == "replay" and not replay_eof.is_set():
                         replay_pause_event.set()
                         while not replay_paused_event.wait(timeout=0.01):
@@ -5091,11 +5164,14 @@ def main():
 
             if first_frame is None or stop_event.is_set():
                 return
-            try:
-                cv2.destroyWindow("Replay - SPACE to select object")
-            except cv2.error:
-                pass
-            active_anchor = initialize_anchor(first_frame, sift)
+            if not CONTROL_STATION_ENABLED:
+                try:
+                    cv2.destroyWindow("Replay - SPACE to select object")
+                except cv2.error:
+                    pass
+                active_anchor = initialize_anchor(first_frame, sift)
+            elif active_anchor is None:
+                raise RuntimeError("Control Station did not provide a valid target ROI.")
             initial_anchor_for_checkpoint = _restore_restart_anchor(
                 _serialize_restart_anchor(active_anchor), sift
             )
@@ -5120,7 +5196,28 @@ def main():
         inference_thread.start()
 
         while inference_thread.is_alive() and not stop_event.is_set():
-            key = cv2.waitKey(1) & 0xFF
+            control_command = _next_control_station_command() if CONTROL_STATION_ENABLED else None
+            if control_command:
+                action = control_command.get("action")
+                if action == "quit":
+                    stop_event.set()
+                    break
+                if action == "pause":
+                    control_queue.put("toggle_pause")
+                elif action == "reselect":
+                    control_command = {"action": "begin_select"}
+                elif action == "select":
+                    source_frame = get_latest_frame()
+                    bbox = control_command.get("bbox")
+                    if source_frame is not None and isinstance(bbox, list) and len(bbox) == 4:
+                        x, y, w, h = [int(round(float(v))) for v in bbox]
+                        try:
+                            new_anchor = build_anchor_from_bbox(source_frame, (x, y, w, h), sift)
+                            active_anchor = new_anchor
+                            control_queue.put(("reset", new_anchor, source_frame))
+                        except Exception as exc:
+                            print("[CONTROL_STATION] ROI update failed:", exc, flush=True)
+            key = (cv2.waitKey(1) & 0xFF) if not CONTROL_STATION_ENABLED else 255
             if key == ord("q"):
                 stop_event.set()
                 break
@@ -5221,10 +5318,18 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
-                cv2.imshow(
-                    "RealSense D435 - SIFT + MegaPose",
-                    display_view,
-                )
+                if CONTROL_STATION_ENABLED:
+                    try:
+                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
+                        if cv2.imwrite(str(frame_temp), display_view):
+                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
+                    except OSError as exc:
+                        print("[CONTROL_STATION] Frame publish failed:", exc, flush=True)
+                else:
+                    cv2.imshow(
+                        "RealSense D435 - SIFT + MegaPose",
+                        display_view,
+                    )
 
             time.sleep(0.005)
 
