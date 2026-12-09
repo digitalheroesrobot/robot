@@ -828,11 +828,17 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.start()
 
     def _clear_megapose_tracking_state_files(self):
-        live_dir = self.megapose_camera_widget.camera_root / "live_data"
+        output_dir = (
+            self.megapose_camera_widget.camera_root
+            / "local_data"
+            / "examples"
+            / "industrial-part"
+            / "outputs"
+        )
         state_files = (
-            live_dir / "restart_pose_state.pt",
-            live_dir / "live_velocity_log.csv",
-            live_dir / "live_pose_log.csv",
+            output_dir / "restart_pose_state.pt",
+            output_dir / "live_velocity_log.csv",
+            output_dir / "live_pose_log.csv",
         )
         try:
             for path in state_files:
