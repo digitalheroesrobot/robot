@@ -402,6 +402,92 @@ class OpenArmXCSVCircle(Node):
         return True
 
     # ------------------------------------------------------------------
+    # Read-only speed diagnostics
+    # ------------------------------------------------------------------
+    def print_group_speed_diagnostics(self, trajectory, waypoints, label):
+        """Log path and planned joint-speed metrics without changing motion."""
+        jt = trajectory.joint_trajectory
+        if not jt.points:
+            self.get_logger().warning(
+                f'[SPEED_DIAGNOSTIC] {label}: no trajectory points available.'
+            )
+            return
+
+        durations = [
+            point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
+            for point in jt.points
+        ]
+        planned_duration = durations[-1] if durations else 0.0
+
+        path_length = 0.0
+        max_segment = 0.0
+        for previous, current in zip(waypoints, waypoints[1:]):
+            dx = current.position.x - previous.position.x
+            dy = current.position.y - previous.position.y
+            dz = current.position.z - previous.position.z
+            segment = math.sqrt(dx * dx + dy * dy + dz * dz)
+            path_length += segment
+            max_segment = max(max_segment, segment)
+
+        first = waypoints[0].position
+        last = waypoints[-1].position
+        dx = last.x - first.x
+        dy = last.y - first.y
+        dz = last.z - first.z
+        net_distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        average_tcp_speed = (
+            path_length / planned_duration if planned_duration > 0.0 else 0.0
+        )
+
+        self.get_logger().info(
+            f'[SPEED_DIAGNOSTIC] {label}: '
+            f'waypoints={len(waypoints)}, trajectory_points={len(jt.points)}, '
+            f'path_length={path_length * 1000.0:.1f} mm, '
+            f'net_distance={net_distance * 1000.0:.1f} mm, '
+            f'max_segment={max_segment * 1000.0:.1f} mm, '
+            f'planned_duration={planned_duration:.3f} s, '
+            f'path_average_tcp_speed={average_tcp_speed * 1000.0:.1f} mm/s.'
+        )
+
+        max_joint_speeds = [0.0] * len(jt.joint_names)
+        velocity_samples = [0] * len(jt.joint_names)
+        max_joint_accelerations = [0.0] * len(jt.joint_names)
+        acceleration_samples = [0] * len(jt.joint_names)
+
+        for point in jt.points:
+            if len(point.velocities) == len(jt.joint_names):
+                for index, value in enumerate(point.velocities):
+                    max_joint_speeds[index] = max(
+                        max_joint_speeds[index], abs(value)
+                    )
+                    velocity_samples[index] += 1
+            if len(point.accelerations) == len(jt.joint_names):
+                for index, value in enumerate(point.accelerations):
+                    max_joint_accelerations[index] = max(
+                        max_joint_accelerations[index], abs(value)
+                    )
+                    acceleration_samples[index] += 1
+
+        for index, joint_name in enumerate(jt.joint_names):
+            if velocity_samples[index]:
+                speed_text = (
+                    f'max_abs_velocity={max_joint_speeds[index]:.4f} rad/s'
+                )
+            else:
+                speed_text = 'velocity_samples=unavailable'
+            if acceleration_samples[index]:
+                acceleration_text = (
+                    f'max_abs_acceleration='
+                    f'{max_joint_accelerations[index]:.4f} rad/s^2'
+                )
+            else:
+                acceleration_text = 'acceleration_samples=unavailable'
+            self.get_logger().info(
+                f'[SPEED_DIAGNOSTIC] {label}: {joint_name}: '
+                f'{speed_text}, {acceleration_text}.'
+            )
+
+    # ------------------------------------------------------------------
     # MoveGroup pose-goal planning
     # ------------------------------------------------------------------
     def compute_pose_goal_plan(self, target_pose, label):
@@ -774,6 +860,7 @@ class OpenArmXCSVCircle(Node):
                 "First painting trajectory execution accepted by MoveIt."
             )
 
+        execution_started_monotonic = time.monotonic()
         result_future = goal_handle.get_result_async()
         try:
             rclpy.spin_until_future_complete(
@@ -792,6 +879,27 @@ class OpenArmXCSVCircle(Node):
             )
             self.get_logger().error(f'{label}: execution timed out.')
             return False
+
+        actual_execution_seconds = time.monotonic() - execution_started_monotonic
+        planned_execution_seconds = 0.0
+        trajectory_points = trajectory.joint_trajectory.points
+        if trajectory_points:
+            last_point = trajectory_points[-1]
+            planned_execution_seconds = (
+                last_point.time_from_start.sec
+                + last_point.time_from_start.nanosec * 1e-9
+            )
+        self.get_logger().info(
+            f'[SPEED_DIAGNOSTIC] {label}: '
+            f'planned_duration={planned_execution_seconds:.3f} s, '
+            f'actual_execution_duration={actual_execution_seconds:.3f} s, '
+            f'actual_to_planned_ratio='
+            f'{actual_execution_seconds / planned_execution_seconds:.3f}.'
+            if planned_execution_seconds > 0.0 else
+            f'[SPEED_DIAGNOSTIC] {label}: '
+            f'actual_execution_duration={actual_execution_seconds:.3f} s; '
+            'planned duration unavailable.'
+        )
 
         result = result_future.result().result
         if result.error_code.val != 1:
@@ -1064,6 +1172,10 @@ class OpenArmXCSVCircle(Node):
                     f'See previous logs for exact error code / fraction.'
                 )
                 return False
+
+            self.print_group_speed_diagnostics(
+                trajectory, waypoints, f'Cartesian TCP group {group_id}'
+            )
 
             if not self.execute_trajectory(
                 trajectory, f'Cartesian TCP group {group_id}'
