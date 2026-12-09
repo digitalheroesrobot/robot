@@ -132,7 +132,7 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
                 )
             joint_limit = dict(joint_limits[joint_name])
             joint_limit["has_acceleration_limits"] = True
-            joint_limit["max_acceleration"] = acceleration_limit
+            joint_limit["max_acceleration"] = float(acceleration_limit)
             joint_limits[joint_name] = joint_limit
 
     planning_parameters["joint_limits"] = joint_limits
