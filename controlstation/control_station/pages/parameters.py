@@ -266,7 +266,7 @@ class ParametersPage(QWidget):
         motion_scale_panel.add_widget(self.painting_scale_status)
         outer.addWidget(motion_scale_panel)
 
-        simulation_acceleration_panel = HUDPanel("SIMULATION JOINT ACCELERATION")
+        simulation_acceleration_panel = HUDPanel("JOINT ACCELERATION LIMIT")
         simulation_acceleration_row = QHBoxLayout()
         simulation_acceleration_label = QLabel("JOINT ACCELERATION LIMIT")
         simulation_acceleration_label.setObjectName("Dim")
@@ -277,7 +277,8 @@ class ParametersPage(QWidget):
                 f"{acceleration_value} rad/s²", acceleration_value
             )
         raw_acceleration_limit = self.calibration_settings.value(
-            "simulation/joint_acceleration_limit", 1
+            "motion/joint_acceleration_limit",
+            self.calibration_settings.value("simulation/joint_acceleration_limit", 1)
         )
         try:
             saved_acceleration_limit = int(str(raw_acceleration_limit).strip())
@@ -305,8 +306,9 @@ class ParametersPage(QWidget):
         simulation_acceleration_row.addWidget(self.simulation_acceleration_status)
         simulation_acceleration_panel.add_layout(simulation_acceleration_row)
         simulation_acceleration_note = QLabel(
-            "Simulation only. Applied when the next fake-hardware environment starts. "
-            "This setting is never passed to real-robot launch."
+            "Applied to MoveIt trajectory planning for both simulation and the real robot. "
+            "The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. "
+            "This is not a direct motor-driver acceleration command. Start low and verify measured motion."
         )
         simulation_acceleration_note.setObjectName("Dim")
         simulation_acceleration_note.setWordWrap(True)
@@ -414,7 +416,7 @@ class ParametersPage(QWidget):
                 )
 
             self.calibration_settings.setValue(
-                "simulation/joint_acceleration_limit",
+                "motion/joint_acceleration_limit",
                 int(self.simulation_acceleration_combo.currentData()),
             )
 
@@ -498,12 +500,12 @@ class ParametersPage(QWidget):
         if acceleration_limit is None:
             return
         self.calibration_settings.setValue(
-            "simulation/joint_acceleration_limit", int(acceleration_limit)
+            "motion/joint_acceleration_limit", int(acceleration_limit)
         )
         self.simulation_acceleration_invalid_value = False
         self.simulation_acceleration_status.setText("SAVED AUTOMATICALLY")
         self._log(
-            "Simulation joint acceleration limit saved: "
+            "Joint acceleration limit saved for simulation and real robot: "
             f"{int(acceleration_limit)} rad/s^2."
         )
 
