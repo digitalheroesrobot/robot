@@ -221,9 +221,64 @@ class PaintingWorkPage(QFrame):
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
 
-        self.csv_status = self._bind_translation(QLabel(), "NO CSV LOADED")
-        self.csv_status.setObjectName("Dim")
-        self.csv_status.setWordWrap(True)
+        self.csv_status = QFrame()
+        self.csv_status.setObjectName("CsvStatusPanel")
+        self.csv_status.setStyleSheet(
+            "QFrame#CsvStatusPanel { background:#07121A; border:1px solid #24404C; "
+            "border-left:2px solid #36D9D0; border-radius:5px; }"
+        )
+        csv_status_layout = QVBoxLayout(self.csv_status)
+        csv_status_layout.setContentsMargins(10, 8, 10, 8)
+        csv_status_layout.setSpacing(7)
+
+        self.csv_filename_label = QLabel(translate("NO CSV LOADED"))
+        self.csv_filename_label.setObjectName("CsvFilename")
+        self.csv_filename_label.setStyleSheet(
+            "QLabel#CsvFilename { color:#E5F7FA; font-size:15px; "
+            "font-weight:700; background:transparent; border:none; }"
+        )
+        self.csv_filename_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        csv_status_layout.addWidget(self.csv_filename_label)
+
+        csv_metrics_layout = QHBoxLayout()
+        csv_metrics_layout.setContentsMargins(0, 0, 0, 0)
+        csv_metrics_layout.setSpacing(6)
+        self.csv_metric_values = {}
+        self.csv_metric_captions = {}
+        for key, caption in (
+            ("waypoints", "WAYPOINTS"),
+            ("groups", "GROUPS"),
+            ("duration", "ESTIMATED TIME"),
+        ):
+            metric = QFrame()
+            metric.setObjectName("CsvMetric")
+            metric.setStyleSheet(
+                "QFrame#CsvMetric { background:#0B1C26; border:1px solid #1D3945; "
+                "border-radius:3px; }"
+            )
+            metric_layout = QVBoxLayout(metric)
+            metric_layout.setContentsMargins(7, 5, 7, 5)
+            metric_layout.setSpacing(1)
+            value_label = QLabel("--")
+            value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            value_label.setStyleSheet(
+                "color:#55E6D2; font-size:17px; font-weight:700; "
+                "background:transparent; border:none;"
+            )
+            caption_label = QLabel(translate(caption))
+            caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            caption_label.setStyleSheet(
+                "color:#8199A5; font-size:9px; font-weight:600; "
+                "letter-spacing:1px; background:transparent; border:none;"
+            )
+            metric_layout.addWidget(value_label)
+            metric_layout.addWidget(caption_label)
+            csv_metrics_layout.addWidget(metric, 1)
+            self.csv_metric_values[key] = value_label
+            self.csv_metric_captions[key] = (caption_label, caption)
+        csv_status_layout.addLayout(csv_metrics_layout)
         panel.add_widget(self.csv_status)
 
         from PySide6.QtWidgets import QLCDNumber
@@ -1427,13 +1482,18 @@ class PaintingWorkPage(QFrame):
 
     def _update_csv_status(self):
         if self.csv_path is None:
-            self.csv_status.setText(translate("NO CSV LOADED"))
-            return
-        self.csv_status.setText(
-            f"{self.csv_path.name}  |  {self.csv_waypoints} "
-            f"{translate('WAYPOINTS')}  |  {self.csv_groups} "
-            f"{translate('GROUPS')}  |  {self._format_duration(self.csv_estimated_seconds)}"
-        )
+            self.csv_filename_label.setText(translate("NO CSV LOADED"))
+            for value_label in self.csv_metric_values.values():
+                value_label.setText("--")
+        else:
+            self.csv_filename_label.setText(self.csv_path.name)
+            self.csv_metric_values["waypoints"].setText(str(self.csv_waypoints))
+            self.csv_metric_values["groups"].setText(str(self.csv_groups))
+            self.csv_metric_values["duration"].setText(
+                self._format_duration(self.csv_estimated_seconds)
+            )
+        for caption_label, source in self.csv_metric_captions.values():
+            caption_label.setText(translate(source))
 
     def retranslate(self):
         for widget, source in self._translation_bindings:
