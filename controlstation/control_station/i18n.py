@@ -1356,3 +1356,20 @@ def set_language(language, persist=True):
         except RuntimeError:
             continue
     _WIDGETS[:] = alive
+
+
+EN.update({
+    "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED": "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED",
+    "REALSENSE CAMERA DISCONNECTED": "REALSENSE CAMERA DISCONNECTED",
+    "MEGAPOSE STOPPED": "MEGAPOSE STOPPED",
+    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.",
+    "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored."
+})
+
+ZH.update({
+    "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED": "MEGAPOSE 相机 / 相机连接已断开",
+    "REALSENSE CAMERA DISCONNECTED": "REAL SENSE 相机连接已断开",
+    "MEGAPOSE STOPPED": "MEGAPOSE 已停止",
+    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "RealSense 相机已停止发送图像，或相机连接已断开。由于无法继续获取实时图像，MegaPose 已退出。\\n\\n请检查 USB 3.x 数据线和接口，重新连接相机，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。",
+    "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "MegaPose 意外停止。请检查相机和 MegaPose 日志，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。"
+})
