@@ -1400,3 +1400,24 @@ ZH.update({
     "The saved simulation joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.": "已保存的仿真关节加速度限制无效。请打开 PARAMETERS 页面并选择 1 到 10 之间的数值。",
     "The simulation joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.": "仿真关节加速度限制必须为 1 到 10。请打开 PARAMETERS 页面并选择有效数值。"
 })
+
+
+EN.update({
+    "JOINT ACCELERATION LIMIT": "JOINT ACCELERATION LIMIT",
+    "Applied to MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.": "Applied to MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.",
+    "INVALID JOINT ACCELERATION LIMIT": "INVALID JOINT ACCELERATION LIMIT",
+    "The saved joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.": "The saved joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.",
+    "The joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.": "The joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.",
+    "REAL ROBOT ACCELERATION TEST": "REAL ROBOT ACCELERATION TEST",
+    "This value will be assigned to all 14 arm joints in trajectory planning. It is not a motor-side safety limit. Keep the workspace clear, use a low-risk test motion, and verify measured joint acceleration. Do you want to start the real robot environment?": "This value will be assigned to all 14 arm joints in trajectory planning. It is not a motor-side safety limit. Keep the workspace clear, use a low-risk test motion, and verify measured joint acceleration. Do you want to start the real robot environment?"
+})
+
+ZH.update({
+    "JOINT ACCELERATION LIMIT": "关节加速度限制",
+    "Applied to MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.": "此设置同时用于仿真和真实机器人的 MoveIt 轨迹规划。相同限制应用于全部 14 个机械臂关节。ACCELERATION SCALE 会进一步缩放此限制。这不是直接发送给电机驱动器的加速度指令。请从较低数值开始，并检查实际运动。",
+    "INVALID JOINT ACCELERATION LIMIT": "关节加速度限制无效",
+    "The saved joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.": "已保存的关节加速度限制无效。请打开 PARAMETERS 页面并选择 1 到 10 之间的数值。",
+    "The joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.": "关节加速度限制必须为 1 到 10。请打开 PARAMETERS 页面并选择有效数值。",
+    "REAL ROBOT ACCELERATION TEST": "真实机器人加速度测试",
+    "This value will be assigned to all 14 arm joints in trajectory planning. It is not a motor-side safety limit. Keep the workspace clear, use a low-risk test motion, and verify measured joint acceleration. Do you want to start the real robot environment?": "此数值将用于轨迹规划，并应用于全部 14 个机械臂关节。这不是电机侧安全限制。请清空工作区域，使用低风险测试动作，并检查实测关节加速度。是否启动真实机器人环境？"
+})
