@@ -82,8 +82,30 @@ For testing without real hardware:
 ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
 ```
 
-#### Real Hardware Mode
+#### Simulation Acceleration Sweep
 
+The simulation launch accepts a fake-hardware-only acceleration override for testing
+MoveIt trajectory timing. It does not change the shared joint limits or the real
+hardware launch configuration.
+
+```bash
+# Start with a moderate simulation limit.
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=2.0
+
+# Repeat the same CSV simulation at progressively higher limits.
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=4.0
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=6.0
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=8.0
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=10.0
+```
+
+The accepted simulation-only range is 0.1 to 10.0 rad/s^2. MoveIt applies the
+trajectory request's acceleration scaling factor on top of this limit. The launch
+refuses to apply the override unless `use_fake_hardware:=true`. These values are
+test settings, not manufacturer-approved limits, and must not be copied to a
+real-robot configuration without separate hardware validation.
+
+#### Real Hardware Mode
 **Important**: Before launching with real hardware, ensure:
 1. CAN interfaces (can0, can1) are properly configured
 2. Robot arms are powered on and positioned near zero position (within 30 degrees)
