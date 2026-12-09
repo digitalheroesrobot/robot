@@ -546,7 +546,15 @@ class PaintingWorkPage(QFrame):
         )
         self.environment_terminal = EmbeddedTerminal(self)
         self.control_terminal = EmbeddedTerminal(self)
-        for terminal in (self.environment_terminal, self.control_terminal):
+        self.megapose_terminal = EmbeddedTerminal(self)
+        self.megapose_camera_widget.log_output.connect(
+            self.megapose_terminal.append_output
+        )
+        for terminal in (
+            self.environment_terminal,
+            self.control_terminal,
+            self.megapose_terminal,
+        ):
             terminal.setMinimumHeight(90)
             terminal.setMaximumHeight(130)
         self.terminal_tabs.addTab(
@@ -554,6 +562,9 @@ class PaintingWorkPage(QFrame):
         )
         self.terminal_tabs.addTab(
             self.control_terminal, translate("CONTROL SCRIPTS")
+        )
+        self.terminal_tabs.addTab(
+            self.megapose_terminal, translate("MEGAPOSE")
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
@@ -569,6 +580,9 @@ class PaintingWorkPage(QFrame):
         self._log("MegaPose frames are rendered directly by the Control Station Qt camera view.")
 
     def _on_megapose_camera_failed(self, message):
+        self.megapose_terminal.append_output(
+            f"MEGAPOSE STARTUP FAILED: {message}\n"
+        )
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
         self.megapose_camera_reset_button.setEnabled(True)
@@ -770,7 +784,7 @@ class PaintingWorkPage(QFrame):
                 f"{measured_target_quaternion[1]:.6f}, "
                 f"{measured_target_quaternion[2]:.6f}, "
                 f"{measured_target_quaternion[3]:.6f}), "
-                f"applied_orientation=initial_product_pose, "
+                f"applied_orientation=live_megapose_orientation, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
                 f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
                 f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
