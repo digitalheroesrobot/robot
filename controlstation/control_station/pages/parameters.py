@@ -266,14 +266,14 @@ class ParametersPage(QWidget):
         motion_scale_panel.add_widget(self.painting_scale_status)
         outer.addWidget(motion_scale_panel)
 
-        simulation_acceleration_panel = HUDPanel("JOINT ACCELERATION LIMIT")
-        simulation_acceleration_row = QHBoxLayout()
-        simulation_acceleration_label = QLabel("JOINT ACCELERATION LIMIT")
-        simulation_acceleration_label.setObjectName("Dim")
-        self.simulation_acceleration_combo = QComboBox()
-        self.simulation_acceleration_combo.setMinimumWidth(132)
+        joint_acceleration_panel = HUDPanel("JOINT ACCELERATION LIMIT")
+        joint_acceleration_row = QHBoxLayout()
+        joint_acceleration_label = QLabel("JOINT ACCELERATION LIMIT")
+        joint_acceleration_label.setObjectName("Dim")
+        self.joint_acceleration_combo = QComboBox()
+        self.joint_acceleration_combo.setMinimumWidth(132)
         for acceleration_value in range(1, 11):
-            self.simulation_acceleration_combo.addItem(
+            self.joint_acceleration_combo.addItem(
                 f"{acceleration_value} rad/s²", acceleration_value
             )
         raw_acceleration_limit = self.calibration_settings.value(
@@ -284,36 +284,36 @@ class ParametersPage(QWidget):
             saved_acceleration_limit = int(str(raw_acceleration_limit).strip())
         except (TypeError, ValueError):
             saved_acceleration_limit = 0
-        self.simulation_acceleration_invalid_value = not (
+        self.joint_acceleration_invalid_value = not (
             1 <= saved_acceleration_limit <= 10
         )
-        if self.simulation_acceleration_invalid_value:
+        if self.joint_acceleration_invalid_value:
             saved_acceleration_limit = 1
-        self.simulation_acceleration_combo.setCurrentIndex(
+        self.joint_acceleration_combo.setCurrentIndex(
             saved_acceleration_limit - 1
         )
-        self.simulation_acceleration_combo.currentIndexChanged.connect(
-            self._save_simulation_acceleration_limit
+        self.joint_acceleration_combo.currentIndexChanged.connect(
+            self._save_joint_acceleration_limit
         )
-        self.simulation_acceleration_status = QLabel(
+        self.joint_acceleration_status = QLabel(
             "INVALID SAVED VALUE — DEFAULTING TO 1" 
-            if self.simulation_acceleration_invalid_value
+            if self.joint_acceleration_invalid_value
             else "SAVED AUTOMATICALLY"
         )
-        self.simulation_acceleration_status.setObjectName("Dim")
-        simulation_acceleration_row.addWidget(simulation_acceleration_label, 1)
-        simulation_acceleration_row.addWidget(self.simulation_acceleration_combo)
-        simulation_acceleration_row.addWidget(self.simulation_acceleration_status)
-        simulation_acceleration_panel.add_layout(simulation_acceleration_row)
-        simulation_acceleration_note = QLabel(
+        self.joint_acceleration_status.setObjectName("Dim")
+        joint_acceleration_row.addWidget(joint_acceleration_label, 1)
+        joint_acceleration_row.addWidget(self.joint_acceleration_combo)
+        joint_acceleration_row.addWidget(self.joint_acceleration_status)
+        joint_acceleration_panel.add_layout(joint_acceleration_row)
+        joint_acceleration_note = QLabel(
             "Applied to MoveIt trajectory planning for both simulation and the real robot. "
             "The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. "
             "This is not a direct motor-driver acceleration command. Start low and verify measured motion."
         )
-        simulation_acceleration_note.setObjectName("Dim")
-        simulation_acceleration_note.setWordWrap(True)
-        simulation_acceleration_panel.add_widget(simulation_acceleration_note)
-        outer.addWidget(simulation_acceleration_panel)
+        joint_acceleration_note.setObjectName("Dim")
+        joint_acceleration_note.setWordWrap(True)
+        joint_acceleration_panel.add_widget(joint_acceleration_note)
+        outer.addWidget(joint_acceleration_panel)
 
         verification_panel = HUDPanel("TCP POSE VERIFICATION")
         self.tcp_verification_widgets = {}
@@ -417,7 +417,7 @@ class ParametersPage(QWidget):
 
             self.calibration_settings.setValue(
                 "motion/joint_acceleration_limit",
-                int(self.simulation_acceleration_combo.currentData()),
+                int(self.joint_acceleration_combo.currentData()),
             )
 
             for key, widget in self.tcp_verification_widgets.items():
@@ -435,8 +435,8 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setText("SAVED")
             self.painting_scale_status.setStyleSheet("")
             self.painting_scale_invalid_values.clear()
-            self.simulation_acceleration_status.setText("SAVED")
-            self.simulation_acceleration_invalid_value = False
+            self.joint_acceleration_status.setText("SAVED")
+            self.joint_acceleration_invalid_value = False
             self.tcp_verification_status.setText("SAVED")
             self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
             self._log(
@@ -495,15 +495,15 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setStyleSheet("")
         self._log(f"Painting {key} scale saved: {value:.2f}")
 
-    def _save_simulation_acceleration_limit(self, index):
-        acceleration_limit = self.simulation_acceleration_combo.itemData(index)
+    def _save_joint_acceleration_limit(self, index):
+        acceleration_limit = self.joint_acceleration_combo.itemData(index)
         if acceleration_limit is None:
             return
         self.calibration_settings.setValue(
             "motion/joint_acceleration_limit", int(acceleration_limit)
         )
-        self.simulation_acceleration_invalid_value = False
-        self.simulation_acceleration_status.setText("SAVED AUTOMATICALLY")
+        self.joint_acceleration_invalid_value = False
+        self.joint_acceleration_status.setText("SAVED AUTOMATICALLY")
         self._log(
             "Joint acceleration limit saved for simulation and real robot: "
             f"{int(acceleration_limit)} rad/s^2."
