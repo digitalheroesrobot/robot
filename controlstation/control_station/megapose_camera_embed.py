@@ -219,11 +219,11 @@ class MegaPoseCameraWidget(QWidget):
                                 f"{quaternion[2]:+.6f}, {quaternion[3]:+.6f}) "
                                 f"velocity_mps=({velocity[0]:+.5f}, {velocity[1]:+.5f}, "
                                 f"{velocity[2]:+.5f}) "
-                                f"velocity_valid={bool(pose.get('velocity_valid'))}\\n"
+                                f"velocity_valid={bool(pose.get('velocity_valid'))}\n"
                             )
                             self._last_pose_terminal_time = now
                     self.update()
-        except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (FileNotFoundError, OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             pass
 
     def _forward_log_output(self):
