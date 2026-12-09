@@ -512,6 +512,9 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.stopped.connect(
             self._on_megapose_camera_stopped
         )
+        self.megapose_camera_widget.log_output.connect(
+            self.megapose_terminal.append_output
+        )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
         center.addWidget(self.view_tabs, 1)
@@ -546,7 +549,12 @@ class PaintingWorkPage(QFrame):
         )
         self.environment_terminal = EmbeddedTerminal(self)
         self.control_terminal = EmbeddedTerminal(self)
-        for terminal in (self.environment_terminal, self.control_terminal):
+        self.megapose_terminal = EmbeddedTerminal(self)
+        for terminal in (
+            self.environment_terminal,
+            self.control_terminal,
+            self.megapose_terminal,
+        ):
             terminal.setMinimumHeight(90)
             terminal.setMaximumHeight(130)
         self.terminal_tabs.addTab(
@@ -554,6 +562,9 @@ class PaintingWorkPage(QFrame):
         )
         self.terminal_tabs.addTab(
             self.control_terminal, translate("CONTROL SCRIPTS")
+        )
+        self.terminal_tabs.addTab(
+            self.megapose_terminal, translate("MEGAPOSE")
         )
         self.terminal = self.control_terminal
         terminal_panel.add_widget(self.terminal_tabs)
@@ -770,7 +781,7 @@ class PaintingWorkPage(QFrame):
                 f"{measured_target_quaternion[1]:.6f}, "
                 f"{measured_target_quaternion[2]:.6f}, "
                 f"{measured_target_quaternion[3]:.6f}), "
-                f"applied_orientation=initial_product_pose, "
+                f"applied_orientation=live_megapose_orientation, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
                 f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
                 f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
