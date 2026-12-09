@@ -266,6 +266,53 @@ class ParametersPage(QWidget):
         motion_scale_panel.add_widget(self.painting_scale_status)
         outer.addWidget(motion_scale_panel)
 
+        simulation_acceleration_panel = HUDPanel("SIMULATION JOINT ACCELERATION")
+        simulation_acceleration_row = QHBoxLayout()
+        simulation_acceleration_label = QLabel("JOINT ACCELERATION LIMIT")
+        simulation_acceleration_label.setObjectName("Dim")
+        self.simulation_acceleration_combo = QComboBox()
+        self.simulation_acceleration_combo.setMinimumWidth(132)
+        for acceleration_value in range(1, 11):
+            self.simulation_acceleration_combo.addItem(
+                f"{acceleration_value} rad/s²", acceleration_value
+            )
+        raw_acceleration_limit = self.calibration_settings.value(
+            "simulation/joint_acceleration_limit", 1
+        )
+        try:
+            saved_acceleration_limit = int(str(raw_acceleration_limit).strip())
+        except (TypeError, ValueError):
+            saved_acceleration_limit = 1
+        self.simulation_acceleration_invalid_value = not (
+            1 <= saved_acceleration_limit <= 10
+        )
+        if self.simulation_acceleration_invalid_value:
+            saved_acceleration_limit = 1
+        self.simulation_acceleration_combo.setCurrentIndex(
+            saved_acceleration_limit - 1
+        )
+        self.simulation_acceleration_combo.currentIndexChanged.connect(
+            self._save_simulation_acceleration_limit
+        )
+        self.simulation_acceleration_status = QLabel(
+            "INVALID SAVED VALUE — DEFAULTING TO 1" 
+            if self.simulation_acceleration_invalid_value
+            else "SAVED AUTOMATICALLY"
+        )
+        self.simulation_acceleration_status.setObjectName("Dim")
+        simulation_acceleration_row.addWidget(simulation_acceleration_label, 1)
+        simulation_acceleration_row.addWidget(self.simulation_acceleration_combo)
+        simulation_acceleration_row.addWidget(self.simulation_acceleration_status)
+        simulation_acceleration_panel.add_layout(simulation_acceleration_row)
+        simulation_acceleration_note = QLabel(
+            "Simulation only. Applied when the next fake-hardware environment starts. "
+            "This setting is never passed to real-robot launch."
+        )
+        simulation_acceleration_note.setObjectName("Dim")
+        simulation_acceleration_note.setWordWrap(True)
+        simulation_acceleration_panel.add_widget(simulation_acceleration_note)
+        outer.addWidget(simulation_acceleration_panel)
+
         verification_panel = HUDPanel("TCP POSE VERIFICATION")
         self.tcp_verification_widgets = {}
         verification_defaults = {
@@ -366,6 +413,11 @@ class ParametersPage(QWidget):
                     float(widget.value()),
                 )
 
+            self.calibration_settings.setValue(
+                "simulation/joint_acceleration_limit",
+                int(self.simulation_acceleration_combo.currentData()),
+            )
+
             for key, widget in self.tcp_verification_widgets.items():
                 self.calibration_settings.setValue(
                     f"tcp_verification/{key}", float(widget.value())
@@ -381,6 +433,8 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setText("SAVED")
             self.painting_scale_status.setStyleSheet("")
             self.painting_scale_invalid_values.clear()
+            self.simulation_acceleration_status.setText("SAVED")
+            self.simulation_acceleration_invalid_value = False
             self.tcp_verification_status.setText("SAVED")
             self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
             self._log(
@@ -438,6 +492,20 @@ class ParametersPage(QWidget):
             self.painting_scale_status.setText("SAVED AUTOMATICALLY")
             self.painting_scale_status.setStyleSheet("")
         self._log(f"Painting {key} scale saved: {value:.2f}")
+
+    def _save_simulation_acceleration_limit(self, index):
+        acceleration_limit = self.simulation_acceleration_combo.itemData(index)
+        if acceleration_limit is None:
+            return
+        self.calibration_settings.setValue(
+            "simulation/joint_acceleration_limit", int(acceleration_limit)
+        )
+        self.simulation_acceleration_invalid_value = False
+        self.simulation_acceleration_status.setText("SAVED AUTOMATICALLY")
+        self._log(
+            "Simulation joint acceleration limit saved: "
+            f"{int(acceleration_limit)} rad/s^2."
+        )
 
     def _save_tcp_verification_setting(self, key, value):
         self.calibration_settings.setValue(f"tcp_verification/{key}", float(value))
