@@ -244,10 +244,6 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         product_count_panel.add_widget(self.product_count_display)
-        count_caption = self._bind_translation(QLabel(), "COMPLETED PRODUCTS THIS SESSION")
-        count_caption.setObjectName("Dim")
-        count_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        product_count_panel.add_widget(count_caption)
         panel.add_widget(product_count_panel)
 
         failed_count_panel = self._bind_panel_translation(HUDPanel("FAILED / STOPPED"), "FAILED / STOPPED")
@@ -266,10 +262,6 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:2px; }"
         )
         failed_count_panel.add_widget(self.failed_count_display)
-        failed_caption = self._bind_translation(QLabel(), "INCOMPLETE PAINTING CYCLES THIS SESSION")
-        failed_caption.setObjectName("Dim")
-        failed_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        failed_count_panel.add_widget(failed_caption)
         panel.add_widget(failed_count_panel)
 
         speed_panel = self._bind_panel_translation(HUDPanel("LEFT TCP SPEED"), "LEFT TCP SPEED")
