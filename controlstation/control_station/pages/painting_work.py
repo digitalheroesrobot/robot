@@ -608,7 +608,7 @@ class PaintingWorkPage(QFrame):
                 translate("REALSENSE CAMERA DISCONNECTED"),
                 translate(
                     "The RealSense camera stopped sending frames or was disconnected. "
-                    "MegaPose exited because it cannot continue without live camera frames.\\n\\n"
+                    "MegaPose exited because it cannot continue without live camera frames.\n\n"
                     "Check the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. "
                     "Do not continue painting until live pose tracking is restored."
                 ),
@@ -1664,7 +1664,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("STARTUP CALIBRATION FAILED"),
                 translate("Automatic CAN / motor zero calibration did not complete. ")
-                + translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
+                + translate("Painting Work remains locked until startup calibration succeeds.\n\n")
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
