@@ -1287,7 +1287,7 @@ def reacquire_sift_translation(frame, anchor, sift):
     # verified correspondences, including the third-ranked candidate.
     MAX_DESCRIPTOR_DISTANCE = 450.0
     TRANSLATION_TOLERANCE_PX = 8.0
-    MIN_TRANSLATION_INLIERS = 6
+    MIN_TRANSLATION_INLIERS = 10
 
     candidates = []
 
