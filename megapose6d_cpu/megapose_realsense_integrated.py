@@ -5129,7 +5129,11 @@ def main():
                 preview = get_latest_frame()
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
-                    if not CONTROL_STATION_ENABLED:
+                    if CONTROL_STATION_ENABLED:
+                        frame_temp = CONTROL_STATION_FRAME_PATH.with_suffix(".tmp.jpg")
+                        if cv2.imwrite(str(frame_temp), preview_bgr):
+                            os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
+                    else:
                         cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
                     raise RuntimeError(capture_error)
@@ -5321,10 +5325,11 @@ def main():
                             os.replace(frame_temp, CONTROL_STATION_FRAME_PATH)
                     except OSError as exc:
                         print("[CONTROL_STATION] Frame publish failed:", exc, flush=True)
-                cv2.imshow(
-                    "RealSense D435 - SIFT + MegaPose",
-                    display_view,
-                )
+                else:
+                    cv2.imshow(
+                        "RealSense D435 - SIFT + MegaPose",
+                        display_view,
+                    )
 
             time.sleep(0.005)
 
