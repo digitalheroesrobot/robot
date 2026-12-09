@@ -428,6 +428,7 @@ class OpenArmXCSVCircle(Node):
         """Capture permanent, read-only diagnostics after initial approach failure."""
         details = {
             'diagnostic': 'permanent_initial_approach_failure',
+            'timestamp_unix_sec': time.time(),
             'failure_stage': failure_stage,
             'group_name': self.group_name,
             'tcp_link': self.tcp_link,
