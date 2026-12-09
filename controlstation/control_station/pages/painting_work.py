@@ -575,6 +575,7 @@ class PaintingWorkPage(QFrame):
             quaternion_norm = math.sqrt(sum(value * value for value in target_quaternion))
             if quaternion_norm < 1e-8:
                 raise ValueError("MegaPose quaternion norm is zero.")
+            # Use the normalized live MegaPose orientation as the target pose.
             target_quaternion = [value / quaternion_norm for value in target_quaternion]
             measured_target_quaternion = list(target_quaternion)
 
@@ -601,8 +602,6 @@ class PaintingWorkPage(QFrame):
                 cr * cp * sy - sr * sp * cy,
                 cr * cp * cy + sr * sp * sy,
             )
-            # Temporary orientation test: use the initial CSV product orientation.
-            target_quaternion = list(base_quaternion)
 
             output_dir = self.PAINT_DIR / "live_data"
             output_dir.mkdir(parents=True, exist_ok=True)
