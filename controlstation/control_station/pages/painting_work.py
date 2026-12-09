@@ -851,6 +851,7 @@ class PaintingWorkPage(QFrame):
     def _reset_megapose_camera_state(self):
         if (
             self._process_active("painting_process")
+            or self._process_active("home_process")
             or self._live_trajectory_process is not None
         ):
             QMessageBox.warning(
