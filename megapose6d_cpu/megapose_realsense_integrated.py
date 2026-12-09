@@ -38,6 +38,26 @@ CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
 CONTROL_STATION_COMMAND_QUEUE = queue.Queue()
 CONTROL_STATION_ENABLED = False
 
+
+def _control_station_stdin_worker():
+    while not stop_event.is_set():
+        line = __import__("sys").stdin.readline()
+        if not line:
+            return
+        try:
+            command = json.loads(line)
+            if isinstance(command, dict):
+                CONTROL_STATION_COMMAND_QUEUE.put(command)
+        except (ValueError, TypeError):
+            print("[CONTROL_STATION] Ignored malformed command.", flush=True)
+
+
+def _next_control_station_command():
+    try:
+        return CONTROL_STATION_COMMAND_QUEUE.get_nowait()
+    except queue.Empty:
+        return None
+
 LIVE_DIR = ROOT / "live_data"
 ROI_OUTPUT_DIR = ROOT / "roi_tracking"
 
@@ -4747,6 +4767,11 @@ def main():
     if CONTROL_STATION_ENABLED:
         CONTROL_STATION_FRAME_PATH.unlink(missing_ok=True)
         CONTROL_STATION_POSE_PATH.unlink(missing_ok=True)
+        threading.Thread(
+            target=_control_station_stdin_worker,
+            name="control-station-command-reader",
+            daemon=True,
+        ).start()
 
     if args.replay_speed <= 0:
         parser.error("--replay-speed must be greater than zero")
@@ -5104,14 +5129,26 @@ def main():
                 preview = get_latest_frame()
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
-                    cv2.imshow("Replay - SPACE to select object", preview_bgr)
+                    if not CONTROL_STATION_ENABLED:
+                        cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
                     raise RuntimeError(capture_error)
-                key = cv2.waitKey(1) & 0xFF
+                control_command = _next_control_station_command() if CONTROL_STATION_ENABLED else None
+                if control_command and control_command.get("action") == "quit":
+                    stop_event.set()
+                    break
+                if control_command and control_command.get("action") == "select":
+                    first_frame = get_latest_frame()
+                    bbox = control_command.get("bbox")
+                    if first_frame is not None and isinstance(bbox, list) and len(bbox) == 4:
+                        x, y, w, h = [int(round(float(v))) for v in bbox]
+                        active_anchor = build_anchor_from_bbox(first_frame, (x, y, w, h), sift)
+                        break
+                key = (cv2.waitKey(1) & 0xFF) if not CONTROL_STATION_ENABLED else 255
                 if key == ord("q"):
                     stop_event.set()
                     break
-                if key == 32:
+                if key == 32 and not CONTROL_STATION_ENABLED:
                     if args.source == "replay" and not replay_eof.is_set():
                         replay_pause_event.set()
                         while not replay_paused_event.wait(timeout=0.01):
@@ -5123,11 +5160,14 @@ def main():
 
             if first_frame is None or stop_event.is_set():
                 return
-            try:
-                cv2.destroyWindow("Replay - SPACE to select object")
-            except cv2.error:
-                pass
-            active_anchor = initialize_anchor(first_frame, sift)
+            if not CONTROL_STATION_ENABLED:
+                try:
+                    cv2.destroyWindow("Replay - SPACE to select object")
+                except cv2.error:
+                    pass
+                active_anchor = initialize_anchor(first_frame, sift)
+            elif active_anchor is None:
+                raise RuntimeError("Control Station did not provide a valid target ROI.")
             initial_anchor_for_checkpoint = _restore_restart_anchor(
                 _serialize_restart_anchor(active_anchor), sift
             )
