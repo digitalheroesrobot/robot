@@ -10,6 +10,13 @@ _SETTINGS = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
 
 ZH = {
 "PAINTING SPEED":"喷涂速度",
+"WAIT FOR PRODUCT / LIVE PATH":"等待产品 / 实时轨迹",
+"RUN ORIGINAL CSV":"直接运行原始 CSV",
+"Execute the loaded source CSV without MegaPose pose transformation.":"不使用 MegaPose 姿态变换，直接执行已加载的原始 CSV。",
+"PAINTING MODE BUSY":"喷涂模式忙碌",
+"Cancel the live product wait or finish the current trajectory before selecting the original CSV mode.":"选择原始 CSV 模式前，请先取消实时产品等待或等待当前轨迹结束。",
+"Load a valid original painting CSV before starting the original CSV mode.":"启动原始 CSV 模式前，请先加载有效的原始喷涂 CSV。",
+"The original CSV failed validation:":"原始 CSV 验证失败：",
 "PAINTING ROBOT CONTROL SYSTEM":"喷涂机器人控制系统",
 "ROBOT CONTROL STATION":"机器人控制站","SYSTEM STANDBY":"系统待机","LANGUAGE":"语言",
 "01  DEVICE CONNECTION":"01  设备连接","02  ROBOT CONTROL":"02  机器人控制","03  PARAMETERS":"03  参数设置",
@@ -123,6 +130,13 @@ ZH = {
 }
 EN = {
 "PAINTING SPEED":"PAINTING SPEED",
+"WAIT FOR PRODUCT / LIVE PATH":"WAIT FOR PRODUCT / LIVE PATH",
+"RUN ORIGINAL CSV":"RUN ORIGINAL CSV",
+"Execute the loaded source CSV without MegaPose pose transformation.":"Execute the loaded source CSV without MegaPose pose transformation.",
+"PAINTING MODE BUSY":"PAINTING MODE BUSY",
+"Cancel the live product wait or finish the current trajectory before selecting the original CSV mode.":"Cancel the live product wait or finish the current trajectory before selecting the original CSV mode.",
+"Load a valid original painting CSV before starting the original CSV mode.":"Load a valid original painting CSV before starting the original CSV mode.",
+"The original CSV failed validation:":"The original CSV failed validation:",
 "LANGUAGE":"LANGUAGE","01  DEVICE CONNECTION":"01  DEVICE CONNECTION","02  ROBOT CONTROL":"02  ROBOT CONTROL","03  PARAMETERS":"03  PARAMETERS",
 "OPEN MOTOR CALIBRATION":"OPEN MOTOR CALIBRATION","MOTOR MANAGER":"MOTOR MANAGER","RETRY CONNECTION":"RETRY CONNECTION",
 "RECONNECTING...":"RECONNECTING...","CHECKING USB ADAPTERS AND CAN INTERFACES...":"CHECKING USB ADAPTERS AND CAN INTERFACES...",
