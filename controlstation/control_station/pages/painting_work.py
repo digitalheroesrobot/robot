@@ -250,7 +250,7 @@ class PaintingWorkPage(QFrame):
         for key, caption in (
             ("waypoints", "WAYPOINTS"),
             ("groups", "GROUPS"),
-            ("duration", "DURATION"),
+            ("duration", "ESTIMATED TIME"),
         ):
             metric = QFrame()
             metric.setObjectName("CsvMetric")
