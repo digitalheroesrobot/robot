@@ -1360,49 +1360,20 @@ class OpenArmXCSVCircle(Node):
                 next_group_id, next_waypoints = group_items[group_index + 1]
                 next_start = next_waypoints[0]
 
-                self.get_logger().info(
-                    f'Moving from group {group_id} to '
-                    f'group {next_group_id} using MoveGroup.'
-                )
                 transition_label = f'TCP transition {group_id} -> {next_group_id}'
-                if self._recovery_skipped_waypoints > group_skipped_before:
-                    transition = self.compute_pose_goal_plan(
-                        next_start,
-                        transition_label,
-                        use_measured_start_state=True,
-                    )
-                    transition_ok = (
-                        transition is not None
-                        and self.execute_trajectory(transition, transition_label)
-                    )
-                else:
-                    transition_ok = self.move_to_pose(next_start, transition_label)
-
-                if not transition_ok:
+                self._emit_status(
+                    'RECOVERY_START',
+                    f'Transition {group_id} -> {next_group_id}: planning from '
+                    'the measured robot state using Cartesian first and '
+                    'MoveGroup fallback.',
+                )
+                if not self.recover_single_pose(next_start, transition_label):
                     self._emit_status(
-                        'EXEC_FAIL',
-                        f'Transition {group_id} -> {next_group_id} failed.'
+                        'ROBOT_STOP',
+                        f'Transition {group_id} -> {next_group_id} could not '
+                        'be planned or safely completed.',
                     )
                     return False
-                if not self.verify_pose(
-                    next_start, f'Group {next_group_id} start TCP pose'
-                ):
-                    self._emit_status(
-                        'RECOVERY_TRIGGERED',
-                        f'Group {next_group_id} start pose is outside the '
-                        'configured verification tolerance; replanning from '
-                        'the measured robot state.',
-                    )
-                    if not self.recover_single_pose(
-                        next_start,
-                        f'Group {next_group_id} start TCP pose',
-                    ):
-                        self._emit_status(
-                            'ROBOT_STOP',
-                            f'Group {next_group_id} start pose recovery failed; '
-                            'robot state or motion could not be confirmed.',
-                        )
-                        return False
 
         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
         if self._recovery_skipped_waypoints:
