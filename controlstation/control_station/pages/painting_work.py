@@ -686,8 +686,11 @@ class PaintingWorkPage(QFrame):
             return
 
         crossed_target = (
-            previous_x < target_x <= object_x
-            or previous_x > target_x >= object_x
+            object_x == target_x
+            or previous_x < target_x < object_x
+            or previous_x > target_x > object_x
+            or previous_x < target_x == object_x
+            or previous_x > target_x == object_x
         )
         if not crossed_target:
             return
@@ -1640,6 +1643,7 @@ class PaintingWorkPage(QFrame):
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
+        self._last_megapose_x = None
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
