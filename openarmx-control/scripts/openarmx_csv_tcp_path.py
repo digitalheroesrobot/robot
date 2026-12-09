@@ -99,6 +99,7 @@ class OpenArmXCSVCircle(Node):
         self._joint_state = None
         self._joint_state_received_at = None
         self._joint_state_sequence = 0
+        self._last_stationary_diagnostics = {}
         self.joint_state_sub = self.create_subscription(
             JointState, '/joint_states', self._joint_state_callback,
             qos_profile_sensor_data
@@ -201,59 +202,124 @@ class OpenArmXCSVCircle(Node):
         previous = None
         stable_samples = 0
         last_sequence = -1
+        diagnostics = {
+            'reason': 'waiting_for_joint_state',
+            'timeout_sec': float(timeout_sec),
+            'samples_received': 0,
+            'stable_samples': 0,
+            'required_stable_samples': 4,
+            'joint_names_expected': list(self.expected_joint_names),
+            'missing_position_joints': [],
+            'position_sample_count': 0,
+            'velocity_sample_count': 0,
+            'velocity_check': 'not_available',
+            'max_joint_velocity_rad_s': None,
+            'max_joint_delta_rad': None,
+            'feedback_age_sec': None,
+        }
 
         while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.05)
             message = self._joint_state
             received_at = self._joint_state_received_at
+            age = (
+                None if received_at is None
+                else max(0.0, time.monotonic() - received_at)
+            )
+            diagnostics['feedback_age_sec'] = age
 
-            if (
-                message is None
-                or received_at is None
-                or time.monotonic() - received_at > 0.5
-                or self._joint_state_sequence == last_sequence
-            ):
+            if message is None or received_at is None:
+                diagnostics['reason'] = 'joint_state_not_received'
+                continue
+            if age > 0.5:
+                diagnostics['reason'] = 'joint_state_stale'
+                continue
+            if self._joint_state_sequence == last_sequence:
                 continue
 
             last_sequence = self._joint_state_sequence
+            diagnostics['samples_received'] += 1
             positions = dict(zip(message.name, message.position))
-            if not all(name in positions for name in self.expected_joint_names):
+            missing = [
+                name for name in self.expected_joint_names
+                if name not in positions
+            ]
+            diagnostics['missing_position_joints'] = missing
+            diagnostics['position_sample_count'] = len(message.position)
+            if missing:
                 previous = None
                 stable_samples = 0
+                diagnostics['stable_samples'] = 0
+                diagnostics['reason'] = 'missing_joint_position_feedback'
                 continue
 
             current = [float(positions[name]) for name in self.expected_joint_names]
             if not all(math.isfinite(value) for value in current):
                 previous = None
                 stable_samples = 0
+                diagnostics['stable_samples'] = 0
+                diagnostics['reason'] = 'non_finite_joint_position'
                 continue
 
             velocities = dict(zip(message.name, message.velocity))
             if all(name in velocities for name in self.expected_joint_names):
-                if any(
-                    not math.isfinite(float(velocities[name]))
-                    or abs(float(velocities[name])) > 0.03
-                    for name in self.expected_joint_names
-                ):
+                current_velocities = [
+                    float(velocities[name]) for name in self.expected_joint_names
+                ]
+                if not all(math.isfinite(value) for value in current_velocities):
                     previous = None
                     stable_samples = 0
+                    diagnostics['stable_samples'] = 0
+                    diagnostics['velocity_check'] = 'invalid'
+                    diagnostics['reason'] = 'non_finite_joint_velocity'
                     continue
+                max_velocity = max(abs(value) for value in current_velocities)
+                diagnostics['velocity_sample_count'] = len(message.velocity)
+                diagnostics['max_joint_velocity_rad_s'] = max_velocity
+                diagnostics['velocity_check'] = 'passed'
+                if max_velocity > 0.03:
+                    previous = None
+                    stable_samples = 0
+                    diagnostics['stable_samples'] = 0
+                    diagnostics['velocity_check'] = 'exceeded_limit'
+                    diagnostics['reason'] = 'joint_velocity_above_0.03_rad_s'
+                    continue
+            else:
+                diagnostics['velocity_sample_count'] = len(message.velocity)
+                diagnostics['velocity_check'] = 'missing_or_incomplete'
 
-            if previous is not None and all(
-                abs(current[index] - previous[index]) <= 0.005
-                for index in range(len(current))
-            ):
-                stable_samples += 1
+            if previous is not None:
+                max_delta = max(
+                    abs(current[index] - previous[index])
+                    for index in range(len(current))
+                )
+                diagnostics['max_joint_delta_rad'] = max_delta
+                if max_delta <= 0.005:
+                    stable_samples += 1
+                    diagnostics['reason'] = 'collecting_stationary_samples'
+                else:
+                    stable_samples = 0
+                    diagnostics['reason'] = 'joint_position_change_above_0.005_rad'
             else:
                 stable_samples = 0
+                diagnostics['reason'] = 'collecting_initial_position_samples'
 
             previous = current
+            diagnostics['stable_samples'] = stable_samples
             if stable_samples >= 4:
+                diagnostics['reason'] = 'stationary_feedback_confirmed'
+                self._last_stationary_diagnostics = diagnostics
                 return message
 
+        diagnostics['stable_samples'] = stable_samples
+        diagnostics['reason'] = (
+            'ros_shutdown_before_stationary_confirmation'
+            if not rclpy.ok() else diagnostics['reason']
+        )
+        self._last_stationary_diagnostics = diagnostics
         self.get_logger().error(
-            'Recovery blocked: fresh, stationary feedback for all seven '
-            'left-arm joints was not confirmed.'
+            'Recovery blocked by stationary-state check: '
+            + json.dumps(diagnostics, sort_keys=True)
         )
         return None
 
@@ -1043,9 +1109,11 @@ class OpenArmXCSVCircle(Node):
         """Replan one failed TCP target from fresh measured robot state."""
         measured_state = self.build_measured_start_state()
         if measured_state is None:
+            detail = dict(self._last_stationary_diagnostics)
             self._emit_status(
                 'RECOVERY_ABORT',
                 f'{label}: robot is not confirmed stationary; recovery stopped.',
+                extra=json.dumps(detail, sort_keys=True),
             )
             return False
 
@@ -1120,10 +1188,12 @@ class OpenArmXCSVCircle(Node):
         for index, target_pose in enumerate(waypoints):
             measured_state = self.build_measured_start_state()
             if measured_state is None:
+                detail = dict(self._last_stationary_diagnostics)
                 self._emit_status(
                     'RECOVERY_ABORT',
                     f'Group {group_id}, waypoint {index + 1}: '
-                    'robot state is not confirmed stationary.'
+                    'robot state is not confirmed stationary.',
+                    extra=json.dumps(detail, sort_keys=True),
                 )
                 return False
 
