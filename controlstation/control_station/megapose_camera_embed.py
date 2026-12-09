@@ -38,6 +38,7 @@ class MegaPoseCameraWidget(QWidget):
         self._mtime = 0
         self._pose = None
         self._pose_mtime = 0
+        self._last_pose_terminal_time = 0.0
         self._announced = False
         self._drag_start = None
         self._drag_end = None
@@ -134,6 +135,7 @@ class MegaPoseCameraWidget(QWidget):
             self.POSE_PATH.unlink(missing_ok=True)
             self._pose = None
             self._pose_mtime = 0
+            self._last_pose_terminal_time = 0.0
             self._mtime = 0
             self._pixmap = QPixmap()
             self._stop_deadline = 0.0
@@ -203,6 +205,23 @@ class MegaPoseCameraWidget(QWidget):
                     self._pose["sequence"] = pose.get("sequence")
                     self._pose["quaternion"] = pose.get("quaternion")
                     self._pose_mtime = pose_stat.st_mtime_ns
+                    now = time.monotonic()
+                    if now - self._last_pose_terminal_time >= 0.5:
+                        position = [float(pose[key]) for key in ("x", "y", "z")]
+                        quaternion = [float(value) for value in pose["quaternion"]]
+                        velocity = [float(value) for value in pose["velocity"]]
+                        if len(quaternion) == 4 and len(velocity) == 3:
+                            self.log_output.emit(
+                                "POSE "
+                                f"sequence={pose.get('sequence')} "
+                                f"position_m=({position[0]:+.5f}, {position[1]:+.5f}, {position[2]:+.5f}) "
+                                f"quaternion_xyzw=({quaternion[0]:+.6f}, {quaternion[1]:+.6f}, "
+                                f"{quaternion[2]:+.6f}, {quaternion[3]:+.6f}) "
+                                f"velocity_mps=({velocity[0]:+.5f}, {velocity[1]:+.5f}, "
+                                f"{velocity[2]:+.5f}) "
+                                f"velocity_valid={bool(pose.get('velocity_valid'))}\\n"
+                            )
+                            self._last_pose_terminal_time = now
                     self.update()
         except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
             pass
