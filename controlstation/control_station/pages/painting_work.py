@@ -512,9 +512,6 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.stopped.connect(
             self._on_megapose_camera_stopped
         )
-        self.megapose_camera_widget.log_output.connect(
-            self.megapose_terminal.append_output
-        )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
         center.addWidget(self.view_tabs, 1)
@@ -550,6 +547,9 @@ class PaintingWorkPage(QFrame):
         self.environment_terminal = EmbeddedTerminal(self)
         self.control_terminal = EmbeddedTerminal(self)
         self.megapose_terminal = EmbeddedTerminal(self)
+        self.megapose_camera_widget.log_output.connect(
+            self.megapose_terminal.append_output
+        )
         for terminal in (
             self.environment_terminal,
             self.control_terminal,
