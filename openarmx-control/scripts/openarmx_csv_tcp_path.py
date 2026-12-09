@@ -129,6 +129,7 @@ class OpenArmXCSVCircle(Node):
         self._current_group_waypoints = []
         self._current_group_start_wp = 0
         self._painting_started = False
+        self._recovery_skipped_waypoints = 0
 
         self.get_logger().info(
             f'Initialized. CSV target link: {self.tcp_link}'
@@ -1076,6 +1077,7 @@ class OpenArmXCSVCircle(Node):
 
             if trajectory is None:
                 skipped_indices.append(index)
+                self._recovery_skipped_waypoints += 1
                 self._emit_status(
                     'RECOVERY_POINT_SKIPPED',
                     f'Group {group_id}, waypoint {index + 1}: '
@@ -1098,7 +1100,15 @@ class OpenArmXCSVCircle(Node):
                 target_pose,
                 f'Recovery group {group_id} waypoint {index + 1}',
             ):
+                if self.get_current_tcp_pose() is None:
+                    self._emit_status(
+                        'RECOVERY_ABORT',
+                        f'Group {group_id}, waypoint {index + 1}: '
+                        'current TCP pose could not be confirmed.',
+                    )
+                    return False
                 skipped_indices.append(index)
+                self._recovery_skipped_waypoints += 1
                 self._emit_status(
                     'RECOVERY_POINT_SKIPPED',
                     f'Group {group_id}, waypoint {index + 1}: '
@@ -1119,7 +1129,7 @@ class OpenArmXCSVCircle(Node):
                 'skipped_indices': skipped_indices,
             }),
         )
-        return reached_count > 0
+        return True
 
     # ------------------------------------------------------------------
     # Main workflow
@@ -1290,6 +1300,16 @@ class OpenArmXCSVCircle(Node):
                     return False
 
         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+        if self._recovery_skipped_waypoints:
+            message = (
+                'CSV TCP PATH FINISHED WITH '
+                f'{self._recovery_skipped_waypoints} SKIPPED WAYPOINT(S); '
+                'PAINTING RESULT IS INCOMPLETE.'
+            )
+            self._emit_status('PROGRAM_END', message)
+            self.get_logger().error(message)
+            return False
+
         self._emit_status('PROGRAM_END', 'CSV TCP PATH COMPLETED')
 
         self.get_logger().info('==========================================')
