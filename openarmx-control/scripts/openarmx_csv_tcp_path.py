@@ -30,6 +30,7 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
+from sensor_msgs.msg import JointState
 
 
 class OpenArmXCSVCircle(Node):
@@ -94,6 +95,13 @@ class OpenArmXCSVCircle(Node):
 
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+        self._joint_state = None
+        self._joint_state_received_at = None
+        self._joint_state_sequence = 0
+        self.joint_state_sub = self.create_subscription(
+            JointState, '/joint_states', self._joint_state_callback, 10
+        )
 
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
         self.cartesian_client = self.create_client(
@@ -179,6 +187,87 @@ class OpenArmXCSVCircle(Node):
         pose.orientation.z = transform.transform.rotation.z
         pose.orientation.w = transform.transform.rotation.w
         return pose
+
+    def _joint_state_callback(self, message):
+        self._joint_state = message
+        self._joint_state_received_at = time.monotonic()
+        self._joint_state_sequence += 1
+
+    def get_stable_joint_state(self, timeout_sec=5.0):
+        """Return fresh, stationary feedback for all seven left-arm joints."""
+        deadline = time.monotonic() + timeout_sec
+        previous = None
+        stable_samples = 0
+        last_sequence = -1
+
+        while rclpy.ok() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            message = self._joint_state
+            received_at = self._joint_state_received_at
+
+            if (
+                message is None
+                or received_at is None
+                or time.monotonic() - received_at > 0.5
+                or self._joint_state_sequence == last_sequence
+            ):
+                continue
+
+            last_sequence = self._joint_state_sequence
+            positions = dict(zip(message.name, message.position))
+            if not all(name in positions for name in self.expected_joint_names):
+                previous = None
+                stable_samples = 0
+                continue
+
+            current = [float(positions[name]) for name in self.expected_joint_names]
+            if not all(math.isfinite(value) for value in current):
+                previous = None
+                stable_samples = 0
+                continue
+
+            velocities = dict(zip(message.name, message.velocity))
+            if all(name in velocities for name in self.expected_joint_names):
+                if any(
+                    not math.isfinite(float(velocities[name]))
+                    or abs(float(velocities[name])) > 0.03
+                    for name in self.expected_joint_names
+                ):
+                    previous = None
+                    stable_samples = 0
+                    continue
+
+            if previous is not None and all(
+                abs(current[index] - previous[index]) <= 0.005
+                for index in range(len(current))
+            ):
+                stable_samples += 1
+            else:
+                stable_samples = 0
+
+            previous = current
+            if stable_samples >= 4:
+                return message
+
+        self.get_logger().error(
+            'Recovery blocked: fresh, stationary feedback for all seven '
+            'left-arm joints was not confirmed.'
+        )
+        return None
+
+    def build_measured_start_state(self):
+        message = self.get_stable_joint_state()
+        if message is None:
+            return None
+
+        state = RobotState()
+        state.joint_state.name = list(self.expected_joint_names)
+        positions = dict(zip(message.name, message.position))
+        state.joint_state.position = [
+            float(positions[name]) for name in self.expected_joint_names
+        ]
+        state.is_diff = True
+        return state
 
     # ------------------------------------------------------------------
     # TF: stable current TCP pose
@@ -404,7 +493,9 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # MoveGroup pose-goal planning
     # ------------------------------------------------------------------
-    def compute_pose_goal_plan(self, target_pose, label):
+    def compute_pose_goal_plan(
+        self, target_pose, label, use_measured_start_state=False
+    ):
         self.get_logger().info(f'Planning TCP pose goal: {label}')
 
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
@@ -421,8 +512,18 @@ class OpenArmXCSVCircle(Node):
         goal.request.allowed_planning_time = self.planning_time
         goal.request.max_velocity_scaling_factor = self.velocity_scale
         goal.request.max_acceleration_scaling_factor = self.acceleration_scale
-        goal.request.start_state = RobotState()
-        goal.request.start_state.is_diff = True
+        if use_measured_start_state:
+            measured_state = self.build_measured_start_state()
+            if measured_state is None:
+                self._emit_status(
+                    'RECOVERY_ABORT',
+                    f'{label}: measured start state is not safe or current.'
+                )
+                return None
+            goal.request.start_state = measured_state
+        else:
+            goal.request.start_state = RobotState()
+            goal.request.start_state.is_diff = True
 
         constraints = Constraints()
 
@@ -520,7 +621,9 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # Cartesian path planning
     # ------------------------------------------------------------------
-    def compute_cartesian_path(self, waypoints, label):
+    def compute_cartesian_path(
+        self, waypoints, label, use_measured_start_state=False
+    ):
         self.get_logger().info(f'Computing Cartesian TCP path: {label}')
 
         if not self.cartesian_client.wait_for_service(timeout_sec=10.0):
@@ -536,8 +639,18 @@ class OpenArmXCSVCircle(Node):
         request = GetCartesianPath.Request()
         request.header.frame_id = self.base_frame
         request.header.stamp = self.get_clock().now().to_msg()
-        request.start_state = RobotState()
-        request.start_state.is_diff = True
+        if use_measured_start_state:
+            measured_state = self.build_measured_start_state()
+            if measured_state is None:
+                self._emit_status(
+                    'RECOVERY_ABORT',
+                    f'{label}: measured start state is not safe or current.'
+                )
+                return None
+            request.start_state = measured_state
+        else:
+            request.start_state = RobotState()
+            request.start_state.is_diff = True
         request.group_name = self.group_name
         request.link_name = self.tcp_link
         request.waypoints = [self.copy_pose(p) for p in waypoints]
@@ -924,6 +1037,89 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f'{label}: pose verification passed.')
         return True
 
+    def recover_group_waypoints(self, group_id, waypoints):
+        """Recover a failed group one waypoint at a time from measured state."""
+        self._emit_status(
+            'RECOVERY_START',
+            f'Group {group_id}: starting waypoint-by-waypoint recovery.'
+        )
+        reached_count = 0
+        skipped_indices = []
+
+        for index, target_pose in enumerate(waypoints):
+            measured_state = self.build_measured_start_state()
+            if measured_state is None:
+                self._emit_status(
+                    'RECOVERY_ABORT',
+                    f'Group {group_id}, waypoint {index + 1}: '
+                    'robot state is not confirmed stationary.'
+                )
+                return False
+
+            label = f'Recovery Cartesian group {group_id} waypoint {index + 1}'
+            trajectory = self.compute_cartesian_path(
+                [target_pose], label, use_measured_start_state=True
+            )
+
+            if trajectory is None:
+                self._emit_status(
+                    'RECOVERY_MOVEGROUP',
+                    f'Group {group_id}, waypoint {index + 1}: '
+                    'Cartesian path unavailable; trying MoveGroup.'
+                )
+                trajectory = self.compute_pose_goal_plan(
+                    target_pose,
+                    f'Recovery MoveGroup group {group_id} waypoint {index + 1}',
+                    use_measured_start_state=True,
+                )
+
+            if trajectory is None:
+                skipped_indices.append(index)
+                self._emit_status(
+                    'RECOVERY_POINT_SKIPPED',
+                    f'Group {group_id}, waypoint {index + 1}: '
+                    'no validated Cartesian or MoveGroup path was found.',
+                )
+                continue
+
+            if not self.execute_trajectory(
+                trajectory,
+                f'Recovery group {group_id} waypoint {index + 1}',
+            ):
+                self._emit_status(
+                    'RECOVERY_ABORT',
+                    f'Group {group_id}, waypoint {index + 1}: '
+                    'trajectory execution failed; no further motion will be issued.',
+                )
+                return False
+
+            if not self.verify_pose(
+                target_pose,
+                f'Recovery group {group_id} waypoint {index + 1}',
+            ):
+                skipped_indices.append(index)
+                self._emit_status(
+                    'RECOVERY_POINT_SKIPPED',
+                    f'Group {group_id}, waypoint {index + 1}: '
+                    'TCP verification failed after execution.',
+                )
+                continue
+
+            reached_count += 1
+
+        self._emit_status(
+            'RECOVERY_END',
+            f'Group {group_id}: reached {reached_count}/{len(waypoints)} '
+            f'waypoints; skipped {len(skipped_indices)}.',
+            extra=json.dumps({
+                'group_id': str(group_id),
+                'reached': reached_count,
+                'total': len(waypoints),
+                'skipped_indices': skipped_indices,
+            }),
+        )
+        return reached_count > 0
+
     # ------------------------------------------------------------------
     # Main workflow
     # ------------------------------------------------------------------
@@ -1020,24 +1216,52 @@ class OpenArmXCSVCircle(Node):
                 self._emit_status(
                     'PLAN_FAIL',
                     f'Group {group_id}: Cartesian planning failed. '
-                    f'See previous logs for exact error code / fraction.'
+                    'Starting measured-state waypoint recovery.'
                 )
-                return False
-
-            if not self.execute_trajectory(
+                if not self.recover_group_waypoints(group_id, waypoints):
+                    return False
+            elif not self.execute_trajectory(
                 trajectory, f'Cartesian TCP group {group_id}'
             ):
                 self._emit_status(
                     'EXEC_FAIL',
                     f'Group {group_id}: execution failed. '
-                    f'See previous logs for exact error code.'
+                    'Automatic recovery is blocked because the controller '
+                    'did not report successful completion.'
                 )
                 return False
 
-            if not self.verify_pose(
+            if trajectory is not None and not self.verify_pose(
                 waypoints[-1], f'Group {group_id} final TCP pose'
             ):
-                return False
+                self._emit_status(
+                    'RECOVERY_TRIGGERED',
+                    f'Group {group_id}: final TCP pose deviated; '
+                    'attempting a measured-state MoveGroup correction.'
+                )
+                correction = self.compute_pose_goal_plan(
+                    waypoints[-1],
+                    f'Recovery MoveGroup group {group_id} final waypoint',
+                    use_measured_start_state=True,
+                )
+                if correction is None or not self.execute_trajectory(
+                    correction,
+                    f'Recovery MoveGroup group {group_id} final waypoint',
+                ):
+                    self._emit_status(
+                        'RECOVERY_ABORT',
+                        f'Group {group_id}: final TCP correction failed; stopping.',
+                    )
+                    return False
+                if not self.verify_pose(
+                    waypoints[-1],
+                    f'Recovery MoveGroup group {group_id} final waypoint',
+                ):
+                    self._emit_status(
+                        'RECOVERY_ABORT',
+                        f'Group {group_id}: corrected TCP pose still failed verification.',
+                    )
+                    return False
 
             self._emit_status('GROUP_END', f'Group {group_id} completed')
             self.get_logger().info(f'Group {group_id} completed.')
