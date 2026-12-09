@@ -601,8 +601,7 @@ class PaintingWorkPage(QFrame):
                 cr * cp * sy - sr * sp * cy,
                 cr * cp * cy + sr * sp * sy,
             )
-            # Temporary orientation test: use the initial CSV product orientation.
-            target_quaternion = list(base_quaternion)
+            # Apply the normalized orientation measured by MegaPose.
 
             output_dir = self.PAINT_DIR / "live_data"
             output_dir.mkdir(parents=True, exist_ok=True)
