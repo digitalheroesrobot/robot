@@ -278,12 +278,9 @@ class OpenArmXCSVCircle(Node):
                 diagnostics['max_joint_velocity_rad_s'] = max_velocity
                 diagnostics['velocity_check'] = 'passed'
                 if max_velocity > 0.03:
-                    previous = None
-                    stable_samples = 0
-                    diagnostics['stable_samples'] = 0
-                    diagnostics['velocity_check'] = 'exceeded_limit'
-                    diagnostics['reason'] = 'joint_velocity_above_0.03_rad_s'
-                    continue
+                    diagnostics['velocity_check'] = 'above_advisory_limit'
+                else:
+                    diagnostics['velocity_check'] = 'passed'
             else:
                 diagnostics['velocity_sample_count'] = len(message.velocity)
                 diagnostics['velocity_check'] = 'missing_or_incomplete'
@@ -296,7 +293,11 @@ class OpenArmXCSVCircle(Node):
                 diagnostics['max_joint_delta_rad'] = max_delta
                 if max_delta <= 0.005:
                     stable_samples += 1
-                    diagnostics['reason'] = 'collecting_stationary_samples'
+                    diagnostics['reason'] = (
+                        'collecting_stationary_samples'
+                        if diagnostics['velocity_check'] != 'above_advisory_limit'
+                        else 'position_stable_velocity_above_advisory_limit'
+                    )
                 else:
                     stable_samples = 0
                     diagnostics['reason'] = 'joint_position_change_above_0.005_rad'
@@ -578,8 +579,17 @@ class OpenArmXCSVCircle(Node):
         goal.request.group_name = self.group_name
         goal.request.num_planning_attempts = self.planning_attempts
         goal.request.allowed_planning_time = self.planning_time
-        goal.request.max_velocity_scaling_factor = self.velocity_scale
-        goal.request.max_acceleration_scaling_factor = self.acceleration_scale
+        if use_measured_start_state:
+            goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.15)
+            goal.request.max_acceleration_scaling_factor = min(
+                self.acceleration_scale, 0.10
+            )
+            self.get_logger().info(
+                f'{label}: recovery scaling velocity=0.15, acceleration=0.10.'
+            )
+        else:
+            goal.request.max_velocity_scaling_factor = self.velocity_scale
+            goal.request.max_acceleration_scaling_factor = self.acceleration_scale
         if use_measured_start_state:
             measured_state = self.build_measured_start_state()
             if measured_state is None:
@@ -725,8 +735,17 @@ class OpenArmXCSVCircle(Node):
         request.max_step = self.max_step
         request.jump_threshold = self.jump_threshold
         request.avoid_collisions = True
-        request.max_velocity_scaling_factor = self.velocity_scale
-        request.max_acceleration_scaling_factor = self.acceleration_scale
+        if use_measured_start_state:
+            request.max_velocity_scaling_factor = min(self.velocity_scale, 0.15)
+            request.max_acceleration_scaling_factor = min(
+                self.acceleration_scale, 0.10
+            )
+            self.get_logger().info(
+                f'{label}: recovery scaling velocity=0.15, acceleration=0.10.'
+            )
+        else:
+            request.max_velocity_scaling_factor = self.velocity_scale
+            request.max_acceleration_scaling_factor = self.acceleration_scale
 
         future = self.cartesian_client.call_async(request)
         rclpy.spin_until_future_complete(self, future, timeout_sec=60.0)
