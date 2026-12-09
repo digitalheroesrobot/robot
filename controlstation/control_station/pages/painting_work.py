@@ -688,8 +688,6 @@ class PaintingWorkPage(QFrame):
         # Estimate the target-plane crossing from the measured X position,
         # signed X velocity, and the measurement's monotonic timestamp.
         time_to_target = (target_x - object_x) / velocity_x
-        if time_to_target < 0.0:
-            return
         crossing_time = sample_time + time_to_target
         if not (
             self._product_wait_armed_at <= crossing_time <= now
@@ -697,6 +695,8 @@ class PaintingWorkPage(QFrame):
             return
 
         self._product_arrival_auto_triggered = True
+        self._product_wait_armed = False
+        self._product_wait_armed_at = None
         self._log(
             "AUTOMATIC PRODUCT ARRIVAL: "
             f"target_x={target_x:.6f} m, measured_x={object_x:.6f} m, "
@@ -704,6 +704,7 @@ class PaintingWorkPage(QFrame):
             f"estimated_crossing_time={crossing_time:.6f}."
         )
         self.product_arrived(automatic=True)
+        self._refresh_controls()
 
     def product_arrived(self, automatic=False):
 
