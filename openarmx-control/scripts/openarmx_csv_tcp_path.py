@@ -299,13 +299,14 @@ class OpenArmXCSVCircle(Node):
                         else 'position_stable_velocity_above_advisory_limit'
                     )
                 else:
+                    previous = current
                     stable_samples = 0
                     diagnostics['reason'] = 'joint_position_change_above_0.005_rad'
             else:
+                previous = current
                 stable_samples = 0
                 diagnostics['reason'] = 'collecting_initial_position_samples'
 
-            previous = current
             diagnostics['stable_samples'] = stable_samples
             if stable_samples >= 4:
                 diagnostics['reason'] = 'stationary_feedback_confirmed'
