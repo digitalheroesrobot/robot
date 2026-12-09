@@ -17,6 +17,7 @@ class MegaPoseCameraWidget(QWidget):
     embedded = Signal()
     failed = Signal(str)
     stopped = Signal()
+    log_output = Signal(str)
     LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
     FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
     POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
@@ -52,6 +53,7 @@ class MegaPoseCameraWidget(QWidget):
         self._stop_deadline = 0.0
         self._stop_stage = 0
         self._log_start_offset = 0
+        self._log_read_offset = 0
         self.last_stop_was_camera_disconnect = False
         self.last_stop_was_unexpected = False
         self._stop_requested = False
@@ -138,6 +140,7 @@ class MegaPoseCameraWidget(QWidget):
             self._stop_stage = 0
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
             self._log_start_offset = self._log_file.tell()
+            self._log_read_offset = self._log_start_offset
             self.last_stop_was_camera_disconnect = False
             self.last_stop_was_unexpected = False
             self._stop_requested = False
@@ -164,6 +167,9 @@ class MegaPoseCameraWidget(QWidget):
             self._release_camera_lock()
             self._fail("Could not start MegaPose: " + str(exc))
             return
+        self.log_output.emit(
+            f"===== MEGAPOSE STARTED (PID {self._process.pid}) =====\n"
+        )
         self._message = "STARTING REALSENSE AND MEGAPOSE..."
         self._announced = False
         self._poll.start()
@@ -201,7 +207,23 @@ class MegaPoseCameraWidget(QWidget):
         except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):
             pass
 
+    def _forward_log_output(self):
+        """Forward newly written MegaPose log bytes to the dedicated UI terminal."""
+        if self._log_read_offset is None:
+            return
+        try:
+            with self.LOG_PATH.open("rb") as stream:
+                stream.seek(self._log_read_offset)
+                chunk = stream.read(65536)
+                if not chunk:
+                    return
+                self._log_read_offset += len(chunk)
+            self.log_output.emit(chunk.decode("utf-8", errors="replace"))
+        except OSError:
+            return
+
     def _check_process(self):
+        self._forward_log_output()
         process = self._process
         if process is None:
             self._poll.stop()
@@ -425,6 +447,8 @@ class MegaPoseCameraWidget(QWidget):
             self._health.start()
 
     def _finish_stop(self):
+        self._forward_log_output()
+        self.log_output.emit("===== MEGAPOSE PROCESS STOPPED =====\n")
         self._poll.stop()
         self._health.stop()
         self._stop_deadline = 0.0
