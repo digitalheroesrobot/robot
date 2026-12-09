@@ -11,6 +11,7 @@ from ..common import (
     Path,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -390,23 +391,6 @@ class PaintingWorkPage(QFrame):
         self.rviz_status_label = self._bind_translation(QLabel(), "RVIZ  /  ENVIRONMENT CONTROLLED")
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
-        self.terminal_toggle_button = self._bind_translation(QPushButton(), "EXPAND TERMINALS")
-        self.terminal_toggle_button.setMinimumHeight(30)
-        self.terminal_toggle_button.setStyleSheet(
-            "QPushButton { color:#00E5FF; background:#0B1820; "
-            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
-        )
-        self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
-        rviz_toolbar.addWidget(self.terminal_toggle_button)
-
-        self.sidebar_toggle_button = self._bind_translation(QPushButton(), "COLLAPSE JOINT MONITOR")
-        self.sidebar_toggle_button.setMinimumHeight(30)
-        self.sidebar_toggle_button.setStyleSheet(
-            "QPushButton { color:#00E5FF; background:#0B1820; "
-            "border:1px solid #245064; padding:5px 12px; font-weight:600; }"
-        )
-        self.sidebar_toggle_button.clicked.connect(self._toggle_joint_monitor)
-        rviz_toolbar.addWidget(self.sidebar_toggle_button)
         rviz_toolbar.addStretch(1)
 
         self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
@@ -429,9 +413,10 @@ class PaintingWorkPage(QFrame):
             "QFrame#RVizHUDFrame { background:#050A10; "
             "border:1px solid #00AFC8; border-radius:3px; }"
         )
-        rviz_frame_layout = QVBoxLayout(rviz_frame)
+        rviz_frame_layout = QGridLayout(rviz_frame)
         rviz_frame_layout.setContentsMargins(2, 2, 2, 2)
-        rviz_frame_layout.setSpacing(0)
+        rviz_frame_layout.setHorizontalSpacing(0)
+        rviz_frame_layout.setVerticalSpacing(0)
 
         self.rviz_renderpanel_widget = RvizRenderPanelWidget(rviz_frame)
         self.rviz_renderpanel_widget.embedded.connect(
@@ -440,7 +425,37 @@ class PaintingWorkPage(QFrame):
         self.rviz_renderpanel_widget.failed.connect(
             lambda message: self._log(f"RViz RenderPanel embedding failed: {message}")
         )
-        rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 1)
+        rviz_frame_layout.addWidget(self.rviz_renderpanel_widget, 0, 0)
+
+        arrow_style = (
+            "QPushButton { color:#55E6D2; background:#0B1C26; "
+            "border:1px solid #286071; border-radius:4px; "
+            "font-size:18px; font-weight:700; padding:0px; }"
+            "QPushButton:hover { color:#FFFFFF; background:#123442; "
+            "border:1px solid #55E6D2; }"
+            "QPushButton:pressed { background:#1B5360; }"
+        )
+        self.terminal_toggle_button = QPushButton("⌄", rviz_frame)
+        self.terminal_toggle_button.setToolTip(translate("EXPAND TERMINALS"))
+        self.terminal_toggle_button.setFixedSize(42, 24)
+        self.terminal_toggle_button.setStyleSheet(arrow_style)
+        self.terminal_toggle_button.clicked.connect(self._toggle_terminal_panel)
+        rviz_frame_layout.addWidget(
+            self.terminal_toggle_button, 1, 0,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom
+        )
+
+        self.sidebar_toggle_button = QPushButton("›", rviz_frame)
+        self.sidebar_toggle_button.setToolTip(translate("COLLAPSE JOINT MONITOR"))
+        self.sidebar_toggle_button.setFixedSize(24, 42)
+        self.sidebar_toggle_button.setStyleSheet(arrow_style)
+        self.sidebar_toggle_button.clicked.connect(self._toggle_joint_monitor)
+        rviz_frame_layout.addWidget(
+            self.sidebar_toggle_button, 0, 1,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        rviz_frame_layout.setRowStretch(0, 1)
+        rviz_frame_layout.setColumnStretch(0, 1)
         view3d_layout.addWidget(rviz_frame, 1)
         self.view_tabs.addTab(view3d_page, translate("3D PATH VIEW"))
 
@@ -907,16 +922,19 @@ class PaintingWorkPage(QFrame):
             self.terminal_panel.setMinimumHeight(260)
             self.terminal_panel.setMaximumHeight(380)
             self.terminal_panel.show()
-            self.terminal_toggle_button.setText(translate("COLLAPSE TERMINALS"))
+            self.terminal_toggle_button.setText("⌃")
+            self.terminal_toggle_button.setToolTip(translate("COLLAPSE TERMINALS"))
         else:
             self.terminal_panel.hide()
-            self.terminal_toggle_button.setText(translate("EXPAND TERMINALS"))
+            self.terminal_toggle_button.setText("⌄")
+            self.terminal_toggle_button.setToolTip(translate("EXPAND TERMINALS"))
         self._resize_rviz_viewport()
 
     def _toggle_joint_monitor(self):
         expanded = not self.right_sidebar_scroll.isVisible()
         self.right_sidebar_scroll.setVisible(expanded)
-        self.sidebar_toggle_button.setText(
+        self.sidebar_toggle_button.setText("›" if expanded else "‹")
+        self.sidebar_toggle_button.setToolTip(
             translate("COLLAPSE JOINT MONITOR") if expanded else translate("EXPAND JOINT MONITOR")
         )
         self._resize_rviz_viewport()
