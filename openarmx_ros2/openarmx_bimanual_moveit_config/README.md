@@ -82,24 +82,22 @@ For testing without real hardware:
 ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
 ```
 
-#### Simulation Acceleration Sweep
+#### Simulation Acceleration Setting
 
-The simulation launch accepts a fake-hardware-only acceleration override for testing
-MoveIt trajectory timing. It does not change the shared joint limits or the real
-hardware launch configuration.
+The Control Station PARAMETERS page provides a simulation-only joint acceleration
+limit selector from 1 to 10 rad/s^2. The default is 1 rad/s^2. The selected value
+is saved automatically and applied when the next simulation environment starts.
+The real-robot launch path does not receive this setting.
+
+For direct terminal launches, the parameter can also be selected explicitly:
 
 ```bash
-# Start with a moderate simulation limit.
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=2.0
-
-# Repeat the same CSV simulation at progressively higher limits.
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=4.0
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=6.0
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=8.0
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=10.0
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=1
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=4
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=10
 ```
 
-The accepted simulation-only range is 0.1 to 10.0 rad/s^2. MoveIt applies the
+Only integer values from 1 to 10 rad/s^2 are accepted. MoveIt applies the
 trajectory request's acceleration scaling factor on top of this limit. The launch
 refuses to apply the override unless `use_fake_hardware:=true`. These values are
 test settings, not manufacturer-approved limits, and must not be copied to a
