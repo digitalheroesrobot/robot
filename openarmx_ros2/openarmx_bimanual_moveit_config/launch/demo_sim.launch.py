@@ -132,6 +132,10 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
 
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
+    print(
+        "[SIMULATION_ACCELERATION] Applied fake-hardware joint acceleration "
+        f"limit: {acceleration_limit:.2f} rad/s^2 to 14 arm joints."
+    )
 
     move_group_node = Node(
         package="moveit_ros_move_group",
