@@ -25,7 +25,7 @@ from moveit_msgs.msg import (
 from moveit_msgs.srv import GetCartesianPath
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from shape_msgs.msg import SolidPrimitive
@@ -100,7 +100,8 @@ class OpenArmXCSVCircle(Node):
         self._joint_state_received_at = None
         self._joint_state_sequence = 0
         self.joint_state_sub = self.create_subscription(
-            JointState, '/joint_states', self._joint_state_callback, 10
+            JointState, '/joint_states', self._joint_state_callback,
+            qos_profile_sensor_data
         )
 
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
