@@ -329,12 +329,11 @@ class PaintingWorkPage(QFrame):
             "font-family:monospace; padding:8px 2px;"
         )
         speed_panel.add_widget(self.tcp_speed_label)
-        self.tcp_speed_status = self._bind_translation(QLabel(), "WAITING FOR TCP TELEMETRY")
+        self.tcp_speed_status = self._bind_translation(QLabel(speed_panel), "WAITING FOR TCP TELEMETRY")
         self.tcp_speed_status.setObjectName("Dim")
+        self.tcp_speed_status.hide()
         self._tcp_speed_blink_visible = True
         self._tcp_speed_last_blink = 0.0
-        self.tcp_speed_status.setWordWrap(True)
-        speed_panel.add_widget(self.tcp_speed_status)
         panel.add_widget(speed_panel)
 
         mode_separator = QFrame()
