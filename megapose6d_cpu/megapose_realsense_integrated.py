@@ -5192,7 +5192,28 @@ def main():
         inference_thread.start()
 
         while inference_thread.is_alive() and not stop_event.is_set():
-            key = cv2.waitKey(1) & 0xFF
+            control_command = _next_control_station_command() if CONTROL_STATION_ENABLED else None
+            if control_command:
+                action = control_command.get("action")
+                if action == "quit":
+                    stop_event.set()
+                    break
+                if action == "pause":
+                    control_queue.put("toggle_pause")
+                elif action == "reselect":
+                    control_command = {"action": "begin_select"}
+                elif action == "select":
+                    source_frame = get_latest_frame()
+                    bbox = control_command.get("bbox")
+                    if source_frame is not None and isinstance(bbox, list) and len(bbox) == 4:
+                        x, y, w, h = [int(round(float(v))) for v in bbox]
+                        try:
+                            new_anchor = build_anchor_from_bbox(source_frame, (x, y, w, h), sift)
+                            active_anchor = new_anchor
+                            control_queue.put(("reset", new_anchor, source_frame))
+                        except Exception as exc:
+                            print("[CONTROL_STATION] ROI update failed:", exc, flush=True)
+            key = (cv2.waitKey(1) & 0xFF) if not CONTROL_STATION_ENABLED else 255
             if key == ord("q"):
                 stop_event.set()
                 break
