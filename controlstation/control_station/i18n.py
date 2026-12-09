@@ -1098,7 +1098,7 @@ ZH.update({
     "GENERATED TRAJECTORY INVALID": "生成的轨迹无效",
     "The generated CSV failed validation: {exc}. The robot was not started.": "生成的 CSV 未通过验证：{exc}。机器人未启动。",
     "Cannot find visualization script: {run_script}": "找不到可视化脚本：{run_script}",
-    "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\\n\\n": "自动 CAN / 电机零位校准未完成。启动校准成功前，喷涂作业页面将保持锁定。\\n\\n",
+    "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\n\n": "自动 CAN / 电机零位校准未完成。启动校准成功前，喷涂作业页面将保持锁定。\n\n",
     "Stop painting and wait for home motion to finish before stopping the environment.": "停止机器人运行环境前，请先停止喷涂并等待返回原点运动完成。",
     "The development entry point is simulation-only. Use the standard entry point for real robot operation.": "开发入口仅支持仿真。真实机器人操作请使用标准入口。",
     "MOTOR CALIBRATION PROGRAM NOT FOUND": "未找到电机校准程序",
@@ -1141,7 +1141,7 @@ EN.update({
     "GENERATED TRAJECTORY INVALID": "GENERATED TRAJECTORY INVALID",
     "The generated CSV failed validation: {exc}. The robot was not started.": "The generated CSV failed validation: {exc}. The robot was not started.",
     "Cannot find visualization script: {run_script}": "Cannot find visualization script: {run_script}",
-    "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\\n\\n": "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\\n\\n",
+    "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\n\n": "Automatic CAN / motor zero calibration did not complete. Painting Work remains locked until startup calibration succeeds.\n\n",
     "Stop painting and wait for home motion to finish before stopping the environment.": "Stop painting and wait for home motion to finish before stopping the environment.",
     "The development entry point is simulation-only. Use the standard entry point for real robot operation.": "The development entry point is simulation-only. Use the standard entry point for real robot operation.",
     "MOTOR CALIBRATION PROGRAM NOT FOUND": "MOTOR CALIBRATION PROGRAM NOT FOUND",
@@ -1221,7 +1221,7 @@ ZH.update({
     "The generated CSV failed validation: {exc}. ": "生成的 CSV 验证失败：{exc}。",
     "The robot was not started.": "机器人未启动。",
     "Automatic CAN / motor zero calibration did not complete. ": "自动 CAN / 电机零位校准未完成。",
-    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\\n\\\\n",
+    "Painting Work remains locked until startup calibration succeeds.\\\n\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\n\\\n",
     "The MoveIt environment process group is not verified; ": "无法验证 MoveIt 运行环境的进程组；",
     "refusing to stop an unverified RViz process.": "拒绝停止未经验证的 RViz 进程。",
     "Wait until automatic ZERO POSITION has completed and all ": "请等待自动零位校准完成，并确认",
@@ -1251,7 +1251,7 @@ EN.update({
     "The generated CSV failed validation: {exc}. ": "The generated CSV failed validation: {exc}. ",
     "The robot was not started.": "The robot was not started.",
     "Automatic CAN / motor zero calibration did not complete. ": "Automatic CAN / motor zero calibration did not complete. ",
-    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n",
+    "Painting Work remains locked until startup calibration succeeds.\\\n\\\n": "Painting Work remains locked until startup calibration succeeds.\\\n\\\n",
     "The MoveIt environment process group is not verified; ": "The MoveIt environment process group is not verified; ",
     "refusing to stop an unverified RViz process.": "refusing to stop an unverified RViz process.",
     "Wait until automatic ZERO POSITION has completed and all ": "Wait until automatic ZERO POSITION has completed and all ",
@@ -1329,12 +1329,12 @@ EN.update({
 ZH.update({
     "Product arrival is blocked until the robot environment is active ": "只有机器人运行环境已启动且",
     "and zero calibration is verified.": "零位校准通过后，才能确认产品到位。",
-    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\\n\\\\n"
+    "Painting Work remains locked until startup calibration succeeds.\\\n\\\n": "启动校准成功前，喷涂作业页面将保持锁定。\\\n\\\n"
 })
 EN.update({
     "Product arrival is blocked until the robot environment is active ": "Product arrival is blocked until the robot environment is active ",
     "and zero calibration is verified.": "and zero calibration is verified.",
-    "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n": "Painting Work remains locked until startup calibration succeeds.\\\\n\\\\n"
+    "Painting Work remains locked until startup calibration succeeds.\\\n\\\n": "Painting Work remains locked until startup calibration succeeds.\\\n\\\n"
 })
 
 def register_widget(widget):
@@ -1362,7 +1362,7 @@ EN.update({
     "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED": "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED",
     "REALSENSE CAMERA DISCONNECTED": "REALSENSE CAMERA DISCONNECTED",
     "MEGAPOSE STOPPED": "MEGAPOSE STOPPED",
-    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.",
+    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\n\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\n\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.",
     "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored."
 })
 
@@ -1370,6 +1370,6 @@ ZH.update({
     "MEGAPOSE CAMERA  /  CAMERA DISCONNECTED": "MEGAPOSE 相机 / 相机连接已断开",
     "REALSENSE CAMERA DISCONNECTED": "REAL SENSE 相机连接已断开",
     "MEGAPOSE STOPPED": "MEGAPOSE 已停止",
-    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\\n\\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "RealSense 相机已停止发送图像，或相机连接已断开。由于无法继续获取实时图像，MegaPose 已退出。\\n\\n请检查 USB 3.x 数据线和接口，重新连接相机，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。",
+    "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\n\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "RealSense 相机已停止发送图像，或相机连接已断开。由于无法继续获取实时图像，MegaPose 已退出。\n\n请检查 USB 3.x 数据线和接口，重新连接相机，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。",
     "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "MegaPose 意外停止。请检查相机和 MegaPose 日志，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。"
 })
