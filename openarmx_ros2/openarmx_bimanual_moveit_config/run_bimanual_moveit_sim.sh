@@ -51,12 +51,19 @@ else
 fi
 
 echo ""
+SIMULATION_ACCELERATION_LIMIT="${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-1}"
+if [[ ! "${SIMULATION_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
+    echo "ERROR: Simulation joint acceleration limit must be an integer from 1 to 10." >&2
+    exit 1
+fi
+
 echo "Starting MoveIt demo in SIMULATION mode..."
 echo "  - No hardware required"
 echo "  - No CAN interfaces needed"
 echo "  - Fake hardware controllers will be used"
+echo "  - Joint acceleration limit: ${SIMULATION_ACCELERATION_LIMIT} rad/s^2"
 echo ""
-echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py"
+echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=${SIMULATION_ACCELERATION_LIMIT}"
 echo ""
 
 # Check if package exists
@@ -64,9 +71,9 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     echo "✓ Package openarmx_bimanual_moveit_config found"
     # Launch MoveIt demo in simulation mode
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false simulation_acceleration_limit:="${SIMULATION_ACCELERATION_LIMIT}"
     else
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:="${SIMULATION_ACCELERATION_LIMIT}"
     fi
 else
     echo "✗ Error: Package 'openarmx_bimanual_moveit_config' not found"

@@ -1387,3 +1387,16 @@ ZH.update({
     "The RealSense camera stopped sending frames or was disconnected. MegaPose exited because it cannot continue without live camera frames.\n\nCheck the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "RealSense 相机已停止发送图像，或相机连接已断开。由于无法继续获取实时图像，MegaPose 已退出。\n\n请检查 USB 3.x 数据线和接口，重新连接相机，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。",
     "MegaPose has stopped unexpectedly. Check the camera and MegaPose log, then select RESTART CAMERA. Do not continue painting until live pose tracking is restored.": "MegaPose 意外停止。请检查相机和 MegaPose 日志，然后选择 RESTART CAMERA。实时姿态跟踪恢复前，请勿继续喷涂作业。"
 })
+
+
+EN.update({
+    "INVALID SIMULATION ACCELERATION LIMIT": "INVALID SIMULATION ACCELERATION LIMIT",
+    "The saved simulation joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.": "The saved simulation joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.",
+    "The simulation joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.": "The simulation joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value."
+})
+
+ZH.update({
+    "INVALID SIMULATION ACCELERATION LIMIT": "仿真关节加速度限制无效",
+    "The saved simulation joint acceleration limit is invalid. Open PARAMETERS and select a value from 1 to 10.": "已保存的仿真关节加速度限制无效。请打开 PARAMETERS 页面并选择 1 到 10 之间的数值。",
+    "The simulation joint acceleration limit must be from 1 to 10. Open PARAMETERS and select a valid value.": "仿真关节加速度限制必须为 1 到 10。请打开 PARAMETERS 页面并选择有效数值。"
+})

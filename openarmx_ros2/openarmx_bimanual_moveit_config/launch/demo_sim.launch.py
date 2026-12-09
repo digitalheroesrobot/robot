@@ -101,16 +101,21 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
         LaunchConfiguration("simulation_acceleration_limit")
     )
     try:
-        acceleration_limit = float(acceleration_text)
+        acceleration_value = float(acceleration_text)
     except ValueError as error:
         raise RuntimeError(
-            "simulation_acceleration_limit must be a number in rad/s^2."
+            "simulation_acceleration_limit must be an integer from 1 to 10."
         ) from error
 
-    if not math.isfinite(acceleration_limit) or not 0.1 <= acceleration_limit <= 10.0:
+    if (
+        not math.isfinite(acceleration_value)
+        or not acceleration_value.is_integer()
+        or not 1.0 <= acceleration_value <= 10.0
+    ):
         raise RuntimeError(
-            "simulation_acceleration_limit must be between 0.1 and 10.0 rad/s^2."
+            "simulation_acceleration_limit must be an integer from 1 to 10 rad/s^2."
         )
+    acceleration_limit = int(acceleration_value)
 
     parameters = dict(moveit_params)
     planning_parameters = dict(
@@ -257,10 +262,10 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "simulation_acceleration_limit",
-            default_value="4.0",
+            default_value="1",
             description=(
                 "Simulation-only joint acceleration limit in rad/s^2 "
-                "(0.1 to 10.0); requires fake hardware"
+                "(integer 1 to 10); requires fake hardware"
             ),
         ),
         DeclareLaunchArgument(
