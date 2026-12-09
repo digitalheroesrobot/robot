@@ -340,8 +340,8 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
     print(
-        "[REAL_ROBOT_ACCELERATION] Applied MoveIt planning acceleration "
-        f"limit: {acceleration_limit:.2f} rad/s^2 to all 14 arm joints. "
+        "[MOVEIT_ACCELERATION] Applied joint acceleration limit: "
+        f"{acceleration_limit:.2f} rad/s^2 to all 14 real-hardware arm joints. "
         "The motor driver does not receive a direct acceleration command."
     )
 

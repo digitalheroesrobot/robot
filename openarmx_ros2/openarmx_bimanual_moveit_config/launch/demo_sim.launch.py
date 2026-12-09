@@ -98,13 +98,18 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
         )
 
     acceleration_text = context.perform_substitution(
+        LaunchConfiguration("joint_acceleration_limit")
+    ).strip()
+    legacy_acceleration_text = context.perform_substitution(
         LaunchConfiguration("simulation_acceleration_limit")
-    )
+    ).strip()
+    if legacy_acceleration_text:
+        acceleration_text = legacy_acceleration_text
     try:
         acceleration_value = float(acceleration_text)
     except ValueError as error:
         raise RuntimeError(
-            "simulation_acceleration_limit must be an integer from 1 to 10."
+            "joint_acceleration_limit must be an integer from 1 to 10."
         ) from error
 
     if (
@@ -113,7 +118,7 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
         or not 1.0 <= acceleration_value <= 10.0
     ):
         raise RuntimeError(
-            "simulation_acceleration_limit must be an integer from 1 to 10 rad/s^2."
+            "joint_acceleration_limit must be an integer from 1 to 10 rad/s^2."
         )
     acceleration_limit = int(acceleration_value)
 
@@ -138,8 +143,8 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
     print(
-        "[SIMULATION_ACCELERATION] Applied fake-hardware joint acceleration "
-        f"limit: {acceleration_limit:.2f} rad/s^2 to 14 arm joints."
+        "[MOVEIT_ACCELERATION] Applied joint acceleration limit: "
+        f"{acceleration_limit:.2f} rad/s^2 to all 14 fake-hardware arm joints."
     )
 
     move_group_node = Node(
@@ -261,12 +266,14 @@ def generate_launch_description():
             description="Use fake hardware (simulation mode)",
         ),
         DeclareLaunchArgument(
-            "simulation_acceleration_limit",
+            "joint_acceleration_limit",
             default_value="1",
-            description=(
-                "Simulation-only joint acceleration limit in rad/s^2 "
-                "(integer 1 to 10); requires fake hardware"
-            ),
+            description="MoveIt joint acceleration limit in rad/s^2 (integer 1 to 10).",
+        ),
+        DeclareLaunchArgument(
+            "simulation_acceleration_limit",
+            default_value="",
+            description="Deprecated compatibility alias for joint_acceleration_limit.",
         ),
         DeclareLaunchArgument(
             "robot_controller",

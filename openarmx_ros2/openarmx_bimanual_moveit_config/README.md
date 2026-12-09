@@ -92,8 +92,8 @@ uniformly to all 14 arm joints (seven per arm); grippers are excluded.
 For direct terminal launches:
 
 ```bash
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=1
-ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py simulation_acceleration_limit:=4
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:=1
+ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:=4
 ros2 launch openarmx_bimanual_moveit_config demo.launch.py joint_acceleration_limit:=1
 ros2 launch openarmx_bimanual_moveit_config demo.launch.py joint_acceleration_limit:=4
 ```
@@ -110,8 +110,11 @@ capability. Start at 1 rad/s^2 and increase only after reviewing measured motion
 tracking error, current/torque, temperature, and stopping behavior. Keep the
 workspace clear and have an operator ready to stop the robot.
 
-The real-hardware launch rejects fake-hardware mode and validates the selected
-integer from 1 to 10 before applying the limit to MoveIt.
+Both launch modes use the same `joint_acceleration_limit` argument and validate
+the selected integer from 1 to 10 before applying the limit to MoveIt. The old
+simulation-only argument remains accepted as a compatibility alias. The same
+MoveIt environment is used by both WAIT FOR PRODUCT / LIVE PATH and RUN ORIGINAL
+CSV painting workflows; the selected limit is applied when that environment starts.
 
 #### Real Hardware Mode
 **Important**: Before launching with real hardware, ensure:
