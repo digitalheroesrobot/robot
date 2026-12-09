@@ -3022,6 +3022,13 @@ class PaintingWorkPage(QFrame):
             translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
             else translate("WAIT FOR PRODUCT / LIVE PATH")
         )
+        calibration_active = (
+            self._process_active("zero_calibration_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("zero_calibration_process")
+            )
+            or "zero_calibration_process" in self._stopping
+        )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
@@ -3036,13 +3043,6 @@ class PaintingWorkPage(QFrame):
         self.stop_paint_button.setText(
             translate("🛑 STOPPING...") if paint_stopping
             else translate("🛑 STOP PAINTING")
-        )
-        calibration_active = (
-            self._process_active("zero_calibration_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("zero_calibration_process")
-            )
-            or "zero_calibration_process" in self._stopping
         )
         self.paint_button.setEnabled(
             env_active and self._zero_calibration_completed
