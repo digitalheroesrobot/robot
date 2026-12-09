@@ -3284,15 +3284,22 @@ def draw_clean_tracking_overlay(
         )
 
         rpy_text = (
-            f"dRPY from initial: "
+            f"RPY: "
             f"{pose_display['roll']:+.2f}, "
             f"{pose_display['pitch']:+.2f}, "
             f"{pose_display['yaw']:+.2f} deg"
         )
+        delta_rpy_text = (
+            f"dRPY from initial: "
+            f"{pose_display['delta_roll']:+.2f}, "
+            f"{pose_display['delta_pitch']:+.2f}, "
+            f"{pose_display['delta_yaw']:+.2f} deg"
+        )
 
         for text, y in (
-            (xyz_text, height - 48),
-            (rpy_text, height - 18),
+            (xyz_text, height - 78),
+            (rpy_text, height - 48),
+            (delta_rpy_text, height - 18),
         ):
             cv2.putText(
                 image, text, (15, y),
@@ -4536,26 +4543,14 @@ def megapose_worker():
             # Do not accept frames with a rotation difference of 12 degrees or more.
             # Update only the abnormal-pose display data and retain the last accepted valid pose.
             if abnormal_rotation:
-                abnormal_delta_rpy = relative_euler_xyz_from_initial_pose(
-                    initial_pose_matrix, [qx, qy, qz, qw]
-                )
-
                 abnormal_pose_display = {
                     "x": float(x),
                     "y": float(y),
                     "z": float(z),
-                    "roll": float(abnormal_delta_rpy[0]),
-                    "pitch": float(abnormal_delta_rpy[1]),
-                    "yaw": float(abnormal_delta_rpy[2]),
+                    "roll": float(roll),
+                    "pitch": float(pitch),
+                    "yaw": float(yaw),
                 }
-                # abnormal_pose_display = {
-                #     "x": float(x),
-                #     "y": float(y),
-                #     "z": float(z),
-                #     "roll": float(roll),
-                #     "pitch": float(pitch),
-                #     "yaw": float(yaw),
-                # }
 
                 # Detection bbox: xyxy -> xywh
                 ax1, ay1, ax2, ay2 = [
@@ -4697,18 +4692,13 @@ def megapose_worker():
                 "x": float(estimated_position[0]),
                 "y": float(estimated_position[1]),
                 "z": float(estimated_position[2]),
-                "roll": float(display_delta_rpy[0]),
-                "pitch": float(display_delta_rpy[1]),
-                "yaw": float(display_delta_rpy[2]),
+                "roll": float(estimated_roll),
+                "pitch": float(estimated_pitch),
+                "yaw": float(estimated_yaw),
+                "delta_roll": float(display_delta_rpy[0]),
+                "delta_pitch": float(display_delta_rpy[1]),
+                "delta_yaw": float(display_delta_rpy[2]),
             }
-            # pose_display = {
-            #     "x": float(estimated_position[0]),
-            #     "y": float(estimated_position[1]),
-            #     "z": float(estimated_position[2]),
-            #     "roll": float(estimated_roll),
-            #     "pitch": float(estimated_pitch),
-            #     "yaw": float(estimated_yaw),
-            # }
 
             # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
