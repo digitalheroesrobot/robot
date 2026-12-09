@@ -581,7 +581,7 @@ class PaintingWorkPage(QFrame):
 
     def _on_megapose_camera_failed(self, message):
         self.megapose_terminal.append_output(
-            f"MEGAPOSE STARTUP FAILED: {message}\\n"
+            f"MEGAPOSE STARTUP FAILED: {message}\n"
         )
         self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  UNAVAILABLE"))
         self.megapose_camera_restart_button.setEnabled(True)
