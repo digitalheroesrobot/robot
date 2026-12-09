@@ -1008,10 +1008,20 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = self._bind_translation(QPushButton(), "ARM / WAIT FOR PRODUCT")
-        self.paint_button.setMinimumHeight(52)
+        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / LIVE PATH")
+        self.paint_button.setMinimumHeight(48)
         self.paint_button.clicked.connect(self.toggle_painting)
         panel.add_widget(self.paint_button)
+
+        self.original_csv_button = self._bind_translation(
+            QPushButton(), "RUN ORIGINAL CSV"
+        )
+        self.original_csv_button.setMinimumHeight(48)
+        self.original_csv_button.setToolTip(
+            translate("Execute the loaded source CSV without MegaPose pose transformation.")
+        )
+        self.original_csv_button.clicked.connect(self.run_original_csv)
+        panel.add_widget(self.original_csv_button)
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
@@ -2255,6 +2265,48 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
+    def run_original_csv(self):
+        """Run the loaded source CSV unchanged, without waiting for MegaPose."""
+        if self._product_wait_armed or self._product_arrival_pending:
+            QMessageBox.warning(
+                self,
+                translate("PAINTING MODE BUSY"),
+                translate("Cancel the live product wait or finish the current trajectory before selecting the original CSV mode."),
+            )
+            return
+        if self._live_trajectory_process is not None:
+            return
+        source_csv = self._source_csv_path or self.csv_path
+        if source_csv is None or not source_csv.is_file():
+            QMessageBox.warning(
+                self,
+                translate("CSV PATH REQUIRED"),
+                translate("Load a valid original painting CSV before starting the original CSV mode."),
+            )
+            return
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(source_csv)
+        except (OSError, ValueError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self,
+                translate("CSV FILE INVALID"),
+                translate(f"The original CSV failed validation: {exc}"),
+            )
+            return
+
+        self.csv_path = source_csv
+        self.csv_waypoints = total
+        self.csv_groups = group_count
+        self.csv_estimated_seconds = estimated_seconds
+        self._update_csv_status()
+        self._log(
+            f"ORIGINAL CSV MODE SELECTED: {source_csv}; "
+            f"{total} waypoints, {group_count} groups. "
+            "No MegaPose snapshot or trajectory transformation will be used."
+        )
+        self._product_arrival_pending = True
+        self.toggle_painting()
+
     def toggle_painting(self):
         if not self._product_arrival_pending:
             if self._product_wait_armed:
@@ -2968,7 +3020,18 @@ class PaintingWorkPage(QFrame):
 
         self.paint_button.setText(
             translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
-            else translate("ARM / WAIT FOR PRODUCT")
+            else translate("WAIT FOR PRODUCT / LIVE PATH")
+        )
+        self.original_csv_button.setEnabled(
+            env_active and self._zero_calibration_completed
+            and not calibration_active and not env_stopping
+            and not paint_active and not paint_stopping and not home_active
+            and self._live_trajectory_process is None
+            and not self._product_wait_armed
+            and not self._product_arrival_pending
+            and self._source_csv_path is not None
+            and self._source_csv_path.is_file()
+            and not self._closing
         )
         self.stop_paint_button.setText(
             translate("🛑 STOPPING...") if paint_stopping
