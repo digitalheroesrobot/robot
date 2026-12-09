@@ -16,7 +16,6 @@ import threading
 import traceback
 import queue
 import argparse
-import sys
 
 import numpy as np
 import pyrealsense2 as rs
@@ -31,7 +30,7 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 # 1. CONFIGURATION
 # ============================================================
 
-ROOT = Path.home() / "openarmx_ws/megapose6d_cpu"
+ROOT = Path.home() / "megapose6d_cpu"
 
 LIVE_DIR = ROOT / "live_data"
 ROI_OUTPUT_DIR = ROOT / "roi_tracking"
@@ -53,9 +52,14 @@ PROCESS_HZ = 10.0
 # 3D constant-velocity Kalman filter (world coordinates, meters).
 # These noise values are initial tuning parameters; adjust from measured MegaPose
 # position jitter and actual conveyor acceleration during commissioning.
-KALMAN_POSITION_MEASUREMENT_STD_M = 0.010
-KALMAN_ACCELERATION_STD_MPS2 = 0.10
+KALMAN_POSITION_MEASUREMENT_STD_M = 0.10
+KALMAN_ACCELERATION_STD_MPS2 = 0.010
 KALMAN_INITIAL_VELOCITY_STD_MPS = 0.20
+
+# Quaternion orientation and angular-velocity filter noise parameters.
+KALMAN_ORIENTATION_MEASUREMENT_STD_DEG = 10.0
+KALMAN_ANGULAR_ACCELERATION_STD_DEGPS2 = 10.0
+KALMAN_INITIAL_ANGULAR_VELOCITY_STD_DEGPS = 90.0
 
 # RealSense warm-up frames
 WARMUP_FRAMES = 30
@@ -124,119 +128,6 @@ MAX_VALID_DEPTH_MM = 10000
 # ============================================================
 
 stop_event = threading.Event()
-
-# Control Station headless display and input bridge.
-CONTROL_STATION_MODE = False
-CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
-CONTROL_STATION_FRAME_TEMP = Path("/tmp/openarmx_megapose_frame.tmp.jpg")
-CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
-CONTROL_STATION_POSE_TEMP = Path("/tmp/openarmx_megapose_pose.tmp.json")
-CONTROL_STATION_LAST_PUBLISH = 0.0
-CONTROL_STATION_PUBLISH_INTERVAL = 1.0 / 15.0
-control_station_commands = queue.Queue()
-control_station_roi_event = threading.Event()
-control_station_roi = None
-
-
-def publish_control_station_frame(image):
-    """Publish the latest annotated BGR frame for the Qt host without HighGUI."""
-    global CONTROL_STATION_LAST_PUBLISH
-    if not CONTROL_STATION_MODE or image is None:
-        return
-    now = time.monotonic()
-    if now - CONTROL_STATION_LAST_PUBLISH < CONTROL_STATION_PUBLISH_INTERVAL:
-        return
-    CONTROL_STATION_LAST_PUBLISH = now
-    try:
-        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 82])
-        if not ok:
-            return
-        with open(CONTROL_STATION_FRAME_TEMP, "wb") as stream:
-            stream.write(encoded.tobytes())
-        os.replace(CONTROL_STATION_FRAME_TEMP, CONTROL_STATION_FRAME_PATH)
-    except Exception as exc:
-        print(f"[CONTROL STATION] Frame publish failed: {exc}", flush=True)
-
-
-def publish_control_station_pose(
-    pose_display, quaternion=None, sequence=None, velocity=None,
-    velocity_valid=False
-):
-    """Publish the already accepted MegaPose result for native Qt presentation."""
-    if not CONTROL_STATION_MODE or pose_display is None:
-        return
-    payload = {
-        "x": float(pose_display["x"]),
-        "y": float(pose_display["y"]),
-        "z": float(pose_display["z"]),
-        "roll": float(pose_display["roll"]),
-        "pitch": float(pose_display["pitch"]),
-        "yaw": float(pose_display["yaw"]),
-        "quaternion": [float(value) for value in quaternion] if quaternion is not None else None,
-        "sequence": int(sequence) if sequence is not None else None,
-        "vx": float(velocity[0]) if velocity is not None else None,
-        "vy": float(velocity[1]) if velocity is not None else None,
-        "vz": float(velocity[2]) if velocity is not None else None,
-        "velocity": [float(value) for value in velocity] if velocity is not None else None,
-        "velocity_valid": bool(velocity_valid),
-        "timestamp": time.time(),
-    }
-    try:
-        with open(CONTROL_STATION_POSE_TEMP, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream)
-        os.replace(CONTROL_STATION_POSE_TEMP, CONTROL_STATION_POSE_PATH)
-    except Exception as exc:
-        print(f"[CONTROL STATION] Pose publish failed: {exc}", flush=True)
-
-
-def control_station_input_worker():
-    """Read JSON control commands from the parent Qt process."""
-    global control_station_roi
-    for line in sys.stdin:
-        try:
-            command = json.loads(line)
-            if not isinstance(command, dict):
-                continue
-            if command.get("action") == "select":
-                bbox = command.get("bbox")
-                if isinstance(bbox, list) and len(bbox) == 4:
-                    control_station_roi = tuple(int(value) for value in bbox)
-                    control_station_roi_event.set()
-            control_station_commands.put(command)
-        except Exception as exc:
-            print(f"[CONTROL STATION] Invalid input command: {exc}", flush=True)
-
-
-def wait_for_control_station_roi(frame, prompt):
-    """Wait for a Qt-selected ROI while continuously publishing camera preview."""
-    global control_station_roi
-    control_station_roi = None
-    control_station_roi_event.clear()
-    print(f"[CONTROL STATION] {prompt}", flush=True)
-    while not stop_event.is_set():
-        if frame is not None:
-            publish_control_station_frame(
-                cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
-            )
-        if control_station_roi_event.wait(0.02):
-            bbox = control_station_roi
-            control_station_roi = None
-            control_station_roi_event.clear()
-            if bbox is not None and bbox[2] > 0 and bbox[3] > 0:
-                return bbox
-        try:
-            command = control_station_commands.get_nowait()
-        except queue.Empty:
-            continue
-        action = command.get("action")
-        if action == "quit":
-            stop_event.set()
-            return None
-        if action == "cancel_select":
-            return None
-    return None
-
-
 
 frame_lock = threading.Lock()
 
@@ -748,18 +639,12 @@ def build_anchor_from_bbox(frame, bbox, sift):
 
 
 def initialize_anchor(frame, sift):
-    """Select the first ROI through the Control Station or local HighGUI."""
-    if CONTROL_STATION_MODE:
-        bbox = wait_for_control_station_roi(
-            frame, "Drag a bounding box in the Control Station camera view."
-        )
-        if bbox is None:
-            raise RuntimeError("ROI selection was canceled.")
-        return build_anchor_from_bbox(frame, bbox, sift)
+    """Select the first ROI manually and create its fixed SIFT anchor."""
     bgr = cv2.cvtColor(frame["rgb"], cv2.COLOR_RGB2BGR)
-    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(WINDOW_NAME, CAMERA_WIDTH, CAMERA_HEIGHT)
-    roi = cv2.selectROI(WINDOW_NAME, bgr, showCrosshair=True, fromCenter=False)
+    roi = cv2.selectROI(
+        "Select Target ROI", bgr, showCrosshair=True, fromCenter=False
+    )
+    cv2.destroyWindow("Select Target ROI")
     x, y, w, h = [int(v) for v in roi]
     if w <= 0 or h <= 0:
         raise RuntimeError("No valid ROI selected.")
@@ -1288,11 +1173,8 @@ def show_sift_restart_diagnostic(frame, anchor, match_result):
 
         result = np.vstack([header, canvas])
 
-        if CONTROL_STATION_MODE:
-            publish_control_station_frame(result)
-        else:
-            cv2.imshow(WINDOW_NAME, result)
-            cv2.waitKey(1)
+        cv2.imshow("SIFT Restart Diagnostic", result)
+        cv2.waitKey(1)
         return True
 
     except Exception as exc:
@@ -2100,9 +1982,6 @@ def wait_for_first_frame():
         if capture_error:
             raise RuntimeError(capture_error)
 
-        if CONTROL_STATION_MODE:
-            time.sleep(0.01)
-            continue
         key = cv2.waitKey(10) & 0xFF
 
         if key == ord("q"):
@@ -2134,7 +2013,7 @@ torch.set_num_threads(8)
 # CONFIGURATION
 # ================================================================
 
-ROOT = Path.home() / "openarmx_ws/megapose6d_cpu"
+ROOT = Path.home() / "megapose6d_cpu"
 
 DATA = ROOT / "local_data/examples/industrial-part"
 
@@ -2152,8 +2031,8 @@ MESH_PATH = MESH_DIR / "model.ply"
 
 POSE_JSON = OUTPUT_DIR / "live_object_data.json"
 
-POSE_CSV = OUTPUT_DIR / "live_pose_log.csv"
-VELOCITY_CSV = OUTPUT_DIR / "live_velocity_log.csv"
+FILTERED_MOTION_CSV = OUTPUT_DIR / "live_filtered_motion_log.csv"
+FILTERED_MOTION_JSON = OUTPUT_DIR / "live_filtered_motion.json"
 
 # Last accepted MegaPose TensorCollection + ROI motion reference.
 RESTART_STATE_PATH = OUTPUT_DIR / "restart_pose_state.pt"
@@ -2176,7 +2055,7 @@ SHOW_WINDOW = True
 # 0 = continuous inference
 # 1 = stop after the first successfully processed pose
 
-WINDOW_NAME = "RealSense D435 - SIFT + MegaPose"
+WINDOW_NAME = "MegaPose Live 6D Pose"
 
 POLL_INTERVAL = 0.01
 
@@ -2270,10 +2149,22 @@ if MODEL_NAME not in NAMED_MODELS:
 
 model_info = NAMED_MODELS[MODEL_NAME]
 
-# Load the inference model only after the camera preview and ROI selection are ready.
-# This keeps camera startup responsive on CPU-only systems.
-pose_estimator = None
-model_load_time = None
+model_start = time.perf_counter()
+
+pose_estimator = load_named_model(
+    MODEL_NAME,
+    object_dataset,
+    n_workers=1,
+    bsz_images=16,
+    device=device,
+)
+
+if device.type == "cuda":
+    torch.cuda.synchronize()
+
+model_load_time = (
+    time.perf_counter() - model_start
+)
 
 
 
@@ -2823,7 +2714,7 @@ def save_restart_pose_state(output, pose, center_u, depth_m, K, anchor):
 def load_restart_pose_state(current_K, sift):
     """Restore pose and SIFT anchor when camera/model calibration matches."""
     if not RESTART_STATE_PATH.is_file():
-        print("[RESTART STATE] No saved pose found: starting the full pipeline.", flush=True)
+        print("[RESTART STATE] No saved pose found; using the full pipeline for the initial run.", flush=True)
         return None
     try:
         state = torch.load(
@@ -2863,62 +2754,10 @@ def load_restart_pose_state(current_K, sift):
             "depth_m": depth_m, "anchor": anchor,
         }
     except Exception as exc:
-        print(f"[RESTART STATE] Unable to restore saved state: {exc}", flush=True)
-        print("[RESTART STATE] Safely switching to the initial full pipeline.", flush=True)
+        print(f"[RESTART STATE] Failed to restore state: {exc}", flush=True)
+        print("[RESTART STATE] Safely switching to the full pipeline.", flush=True)
         return None
 
-
-# ================================================================
-# CSV INITIALIZATION
-# ================================================================
-
-if not POSE_CSV.exists():
-
-    with open(
-        POSE_CSV,
-        "w",
-        newline=""
-    ) as f:
-
-        writer = csv.writer(f)
-
-        writer.writerow([
-
-            "timestamp",
-
-            "frame_sequence",
-
-            "label",
-
-            "x_m",
-
-            "y_m",
-
-            "z_m",
-
-            "qx",
-
-            "qy",
-
-            "qz",
-
-            "qw",
-
-            "roll_deg",
-
-            "pitch_deg",
-
-            "yaw_deg",
-
-            "inference_time_s",
-
-            "roi_median_depth_m",
-
-            "roi_depth_valid_ratio",
-
-            "roi_area_pixels"
-
-        ])
 
 
 class ConstantVelocityKalman3D:
@@ -3036,6 +2875,182 @@ class ConstantVelocityKalman3D:
 
     def velocity(self):
         return np.zeros(3, dtype=np.float64) if not self.initialized else self.x[3:6, 0].copy()
+
+
+def quaternion_normalize_xyzw(quaternion):
+    q = np.asarray(quaternion, dtype=np.float64).reshape(4)
+    norm = float(np.linalg.norm(q))
+    if not np.isfinite(norm) or norm < 1e-12:
+        raise ValueError("Invalid quaternion.")
+    return q / norm
+
+
+def quaternion_multiply_xyzw(q_a, q_b):
+    ax, ay, az, aw = quaternion_normalize_xyzw(q_a)
+    bx, by, bz, bw = quaternion_normalize_xyzw(q_b)
+    return np.array([
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ], dtype=np.float64)
+
+
+def quaternion_conjugate_xyzw(quaternion):
+    q = quaternion_normalize_xyzw(quaternion)
+    return np.array([-q[0], -q[1], -q[2], q[3]], dtype=np.float64)
+
+
+def rotation_vector_to_quaternion_xyzw(rotation_vector):
+    vector = np.asarray(rotation_vector, dtype=np.float64).reshape(3)
+    angle = float(np.linalg.norm(vector))
+    if angle < 1e-12:
+        return quaternion_normalize_xyzw([
+            0.5 * vector[0], 0.5 * vector[1], 0.5 * vector[2], 1.0
+        ])
+    half_angle = 0.5 * angle
+    scale = np.sin(half_angle) / angle
+    return np.array([
+        vector[0] * scale,
+        vector[1] * scale,
+        vector[2] * scale,
+        np.cos(half_angle),
+    ], dtype=np.float64)
+
+
+def quaternion_to_rotation_vector_xyzw(quaternion):
+    q = quaternion_normalize_xyzw(quaternion)
+    if q[3] < 0.0:
+        q = -q
+    vector_norm = float(np.linalg.norm(q[:3]))
+    if vector_norm < 1e-12:
+        return 2.0 * q[:3]
+    angle = 2.0 * np.arctan2(vector_norm, np.clip(q[3], -1.0, 1.0))
+    return q[:3] * (angle / vector_norm)
+
+
+class QuaternionAngularVelocityKalman:
+    """Error-state Kalman filter for world-frame orientation and angular velocity."""
+
+    def __init__(self):
+        self.q = None
+        self.omega = np.zeros(3, dtype=np.float64)
+        self.P = None
+        self.last_timestamp = None
+        self.orientation_variance = np.deg2rad(
+            KALMAN_ORIENTATION_MEASUREMENT_STD_DEG
+        ) ** 2
+        self.angular_acceleration_variance = np.deg2rad(
+            KALMAN_ANGULAR_ACCELERATION_STD_DEGPS2
+        ) ** 2
+        self.initial_angular_velocity_variance = np.deg2rad(
+            KALMAN_INITIAL_ANGULAR_VELOCITY_STD_DEGPS
+        ) ** 2
+
+    @property
+    def initialized(self):
+        return self.q is not None
+
+    def predict_to(self, timestamp):
+        timestamp = float(timestamp)
+        if not np.isfinite(timestamp):
+            return
+        if self.last_timestamp is None:
+            self.last_timestamp = timestamp
+            return
+        dt = timestamp - self.last_timestamp
+        if dt <= 0.0:
+            return
+
+        remaining = dt
+        while remaining > 1e-9:
+            step = min(remaining, 0.25)
+            if self.initialized:
+                delta_q = rotation_vector_to_quaternion_xyzw(
+                    self.omega * step
+                )
+                # Angular velocity is expressed in the world frame.
+                self.q = quaternion_normalize_xyzw(
+                    quaternion_multiply_xyzw(delta_q, self.q)
+                )
+
+                F = np.eye(6, dtype=np.float64)
+                F[0:3, 3:6] = np.eye(3, dtype=np.float64) * step
+                q = self.angular_acceleration_variance
+                block = q * np.array([
+                    [step ** 4 / 4.0, step ** 3 / 2.0],
+                    [step ** 3 / 2.0, step ** 2],
+                ], dtype=np.float64)
+                Q = np.zeros((6, 6), dtype=np.float64)
+                Q[0:3, 0:3] = np.eye(3) * block[0, 0]
+                Q[0:3, 3:6] = np.eye(3) * block[0, 1]
+                Q[3:6, 0:3] = np.eye(3) * block[1, 0]
+                Q[3:6, 3:6] = np.eye(3) * block[1, 1]
+                self.P = F @ self.P @ F.T + Q
+            remaining -= step
+        self.last_timestamp = timestamp
+
+    def update(self, measured_quaternion, timestamp):
+        try:
+            measured_q = quaternion_normalize_xyzw(measured_quaternion)
+        except (TypeError, ValueError):
+            return False
+        if not np.all(np.isfinite(measured_q)):
+            return False
+
+        timestamp = float(timestamp)
+        if not np.isfinite(timestamp):
+            return False
+        self.predict_to(timestamp)
+
+        if not self.initialized:
+            self.q = measured_q
+            self.omega = np.zeros(3, dtype=np.float64)
+            self.P = np.diag([
+                self.orientation_variance,
+                self.orientation_variance,
+                self.orientation_variance,
+                self.initial_angular_velocity_variance,
+                self.initial_angular_velocity_variance,
+                self.initial_angular_velocity_variance,
+            ]).astype(np.float64)
+            self.last_timestamp = timestamp
+            return True
+
+        if float(np.dot(measured_q, self.q)) < 0.0:
+            measured_q = -measured_q
+
+        # Left-multiplication gives the world-frame orientation innovation.
+        innovation_q = quaternion_multiply_xyzw(
+            measured_q,
+            quaternion_conjugate_xyzw(self.q),
+        )
+        innovation = quaternion_to_rotation_vector_xyzw(innovation_q).reshape(3, 1)
+
+        H = np.zeros((3, 6), dtype=np.float64)
+        H[:, 0:3] = np.eye(3, dtype=np.float64)
+        R = np.eye(3, dtype=np.float64) * self.orientation_variance
+        S = H @ self.P @ H.T + R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        correction = K @ innovation
+
+        delta_q = rotation_vector_to_quaternion_xyzw(correction[0:3, 0])
+        self.q = quaternion_normalize_xyzw(
+            quaternion_multiply_xyzw(delta_q, self.q)
+        )
+        self.omega = self.omega + correction[3:6, 0]
+
+        I = np.eye(6, dtype=np.float64)
+        A = I - K @ H
+        self.P = A @ self.P @ A.T + K @ R @ K.T
+        self.P = 0.5 * (self.P + self.P.T)
+        return True
+
+    def orientation(self):
+        return None if not self.initialized else self.q.copy()
+
+    def angular_velocity(self):
+        return self.omega.copy()
 
 
 # ================================================================
@@ -3240,24 +3255,18 @@ def draw_clean_tracking_overlay(
             (xyz_text, height - 48),
             (rpy_text, height - 18),
         ):
-            text_x = 15
-            if CONTROL_STATION_MODE:
-                (text_width, _), _ = cv2.getTextSize(
-                    text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1
-                )
-                text_x = max(15, width - text_width - 15)
             cv2.putText(
-                image, text, (text_x, y),
+                image, text, (15, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 (0, 0, 0), 3, cv2.LINE_AA,
             )
             cv2.putText(
-                image, text, (text_x, y),
+                image, text, (15, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 text_color, 1, cv2.LINE_AA,
             )
 
-    # Last rejected pose: top-right, red.
+    # Last abnormal pose: top-right, red.
     if abnormal_pose_display is not None:
         abnormal_lines = [
             "ABNORMAL POSE (>= 12 deg)",
@@ -3448,78 +3457,89 @@ def create_overlay(
 # CSV OUTPUT
 # ================================================================
 
-def append_velocity_csv(sequence, timestamp, position_xyz, velocity_xyz,
-                        tracking_source, filter_action):
-    """Append filtered world-frame position and velocity to a dedicated CSV."""
-    VELOCITY_CSV.parent.mkdir(parents=True, exist_ok=True)
-    needs_header = not VELOCITY_CSV.exists() or VELOCITY_CSV.stat().st_size == 0
-    with open(VELOCITY_CSV, "a", newline="") as f:
+def append_filtered_motion_csv(
+    sequence,
+    timestamp,
+    raw_position,
+    raw_quaternion,
+    filtered_position,
+    filtered_velocity,
+    filtered_quaternion,
+    filtered_angular_velocity,
+    tracking_source,
+    filter_action,
+):
+    FILTERED_MOTION_CSV.parent.mkdir(parents=True, exist_ok=True)
+    needs_header = (
+        not FILTERED_MOTION_CSV.exists()
+        or FILTERED_MOTION_CSV.stat().st_size == 0
+    )
+    raw_p = np.asarray(raw_position, dtype=np.float64).reshape(3)
+    raw_q = quaternion_normalize_xyzw(raw_quaternion)
+    filtered_p = np.asarray(filtered_position, dtype=np.float64).reshape(3)
+    filtered_v = np.asarray(filtered_velocity, dtype=np.float64).reshape(3)
+    filtered_q = quaternion_normalize_xyzw(filtered_quaternion)
+    filtered_w = np.asarray(filtered_angular_velocity, dtype=np.float64).reshape(3)
+    filtered_rpy = quaternion_to_euler_xyz(*filtered_q)
+    with open(FILTERED_MOTION_CSV, "a", newline="") as f:
         writer = csv.writer(f)
         if needs_header:
             writer.writerow([
                 "frame_sequence", "monotonic_timestamp",
-                "x_world_m", "y_world_m", "z_world_m",
-                "vx_world_mps", "vy_world_mps", "vz_world_mps",
-                "vx_world_mmps", "vy_world_mmps", "vz_world_mmps",
+                "raw_x_world_m", "raw_y_world_m", "raw_z_world_m",
+                "raw_qx", "raw_qy", "raw_qz", "raw_qw",
+                "filtered_x_world_m", "filtered_y_world_m", "filtered_z_world_m",
+                "filtered_vx_world_mps", "filtered_vy_world_mps", "filtered_vz_world_mps",
+                "filtered_qx", "filtered_qy", "filtered_qz", "filtered_qw",
+                "filtered_roll_deg", "filtered_pitch_deg", "filtered_yaw_deg",
+                "filtered_wx_world_radps", "filtered_wy_world_radps", "filtered_wz_world_radps",
                 "tracking_source", "filter_action",
             ])
-        p = np.asarray(position_xyz, dtype=np.float64).reshape(3)
-        v = np.asarray(velocity_xyz, dtype=np.float64).reshape(3)
         writer.writerow([
             int(sequence), f"{float(timestamp):.9f}",
-            *[f"{value:.9f}" for value in p],
-            *[f"{value:.9f}" for value in v],
-            *[f"{value * 1000.0:.6f}" for value in v],
+            *[f"{value:.9f}" for value in raw_p],
+            *[f"{value:.9f}" for value in raw_q],
+            *[f"{value:.9f}" for value in filtered_p],
+            *[f"{value:.9f}" for value in filtered_v],
+            *[f"{value:.9f}" for value in filtered_q],
+            *[f"{value:.6f}" for value in filtered_rpy],
+            *[f"{value:.9f}" for value in filtered_w],
             str(tracking_source), str(filter_action),
         ])
 
 
-def append_pose_csv(
+def save_filtered_motion_json(
     sequence,
-    x,
-    y,
-    z,
-    roll,
-    pitch,
-    yaw,
-    qx,
-    qy,
-    qz,
-    qw,
-    inference_time,
-    detection
+    timestamp,
+    position_xyz,
+    velocity_xyz,
+    quaternion_xyzw,
+    angular_velocity_radps,
 ):
-    now_string = datetime.now().isoformat(
-        timespec="milliseconds"
-    )
-
-    with open(
-        POSE_CSV,
-        "a",
-        newline=""
-    ) as f:
-
-        writer = csv.writer(f)
-
-        writer.writerow([
-            now_string,
-            sequence,
-            LABEL,
-            f"{x:.3f}",
-            f"{y:.3f}",
-            f"{z:.3f}",
-            f"{roll:.3f}",
-            f"{pitch:.3f}",
-            f"{yaw:.3f}",
-            f"{qx:.3f}",
-            f"{qy:.3f}",
-            f"{qz:.3f}",
-            f"{qw:.3f}",
-            f"{inference_time:.3f}",
-            f"{detection['median_depth']:.3f}",
-            f"{detection['valid_depth_ratio']:.3f}",
-            f"{detection['area']:.3f}",
-        ])
+    position = np.asarray(position_xyz, dtype=np.float64).reshape(3)
+    velocity = np.asarray(velocity_xyz, dtype=np.float64).reshape(3)
+    quaternion = quaternion_normalize_xyzw(quaternion_xyzw)
+    angular_velocity = np.asarray(
+        angular_velocity_radps, dtype=np.float64
+    ).reshape(3)
+    roll, pitch, yaw = quaternion_to_euler_xyz(*quaternion)
+    record = {
+        "frame_sequence": int(sequence),
+        "monotonic_timestamp": float(timestamp),
+        "coordinate_frame": "world",
+        "position_m": [float(v) for v in position],
+        "linear_velocity_mps": [float(v) for v in velocity],
+        "orientation_quaternion_xyzw": [float(v) for v in quaternion],
+        "orientation_euler_xyz_deg": [
+            float(roll), float(pitch), float(yaw)
+        ],
+        "angular_velocity_radps": [float(v) for v in angular_velocity],
+    }
+    FILTERED_MOTION_JSON.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = FILTERED_MOTION_JSON.with_suffix(".tmp")
+    with open(temp_path, "w") as f:
+        json.dump(record, f, indent=4)
+    os.replace(temp_path, FILTERED_MOTION_JSON)
 
 
 
@@ -3536,14 +3556,14 @@ latest_sift_overlay = None
 # Latest accepted MegaPose result.
 latest_pose_display = None
 
-# Display state for the last rejected MegaPose pose.
+# Display data for the latest abnormal MegaPose pose.
 latest_abnormal_pose_display = None
 
-# Blue overlay shown once after successful inference.
+# Blue frame to display once after successful inference.
 pose_success_overlay = None
 pose_success_pending = False
 
-# SIFT display update counter.
+# SIFT display refresh counter.
 tracking_display_version = 0
 
 control_queue = queue.Queue()
@@ -4102,7 +4122,7 @@ def sift_worker(sift, initial_anchor):
                 else dict(latest_abnormal_pose_display)
             )
 
-        # Always display new SIFT frames with a green bounding box.
+        # Always display a new SIFT frame with a green bounding box.
         overlay = draw_clean_tracking_overlay(
             frame["rgb"],
             bbox,
@@ -4137,7 +4157,6 @@ def get_latest_tracking_after(last_sequence):
 
 
 def megapose_worker():
-    global pose_estimator, model_load_time
     global previous_pose_matrix, previous_data_TCO
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
@@ -4153,6 +4172,7 @@ def megapose_worker():
     last_sequence = -1
     last_status_time = time.monotonic()
     velocity_filter = ConstantVelocityKalman3D()
+    orientation_filter = QuaternionAngularVelocityKalman()
     last_velocity_report_time = 0.0
 
     # Image/depth reference belonging to the last accepted MegaPose result.
@@ -4162,33 +4182,10 @@ def megapose_worker():
     if previous_data_TCO is not None:
         print(
             "[RESTART] Previous pose restored. "
-            "Run the refiner five times, starting with the first inference.",
+            "Run the Refiner five times starting with the first inference.",
             flush=True,
         )
     try:
-        if pose_estimator is None:
-            if not MESH_PATH.exists():
-                raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
-            print(
-                "[MODEL] Loading MegaPose inference model after camera selection...",
-                flush=True,
-            )
-            model_start = time.perf_counter()
-            pose_estimator = load_named_model(
-                MODEL_NAME,
-                object_dataset,
-                n_workers=1,
-                bsz_images=16,
-                device=device,
-            )
-            if device.type == "cuda":
-                torch.cuda.synchronize()
-            model_load_time = time.perf_counter() - model_start
-            print(
-                f"[MODEL] MegaPose model ready in {model_load_time:.2f}s.",
-                flush=True,
-            )
-
         while not stop_event.is_set():
             if (replay_eof.is_set() and sift_finished.is_set()
                     and last_sequence >= replay_final_sequence):
@@ -4223,6 +4220,7 @@ def megapose_worker():
             # Prediction continues even when LK and SIFT cannot provide a usable ROI.
             # No position measurement is applied on these frames.
             velocity_filter.predict_to(measurement_timestamp)
+            orientation_filter.predict_to(measurement_timestamp)
             if velocity_filter.initialized:
                 report_now = time.monotonic()
                 if report_now - last_velocity_report_time >= 1.0:
@@ -4244,10 +4242,6 @@ def megapose_worker():
 
             valid_frame, frame_reason = validate_frame(frame)
             if not valid_frame:
-                now = time.monotonic()
-                if now - last_status_time >= 1.0:
-                    print(f"[INFERENCE WAIT] Frame validation rejected sequence={sequence}: {frame_reason}", flush=True)
-                    last_status_time = now
                 continue
             rgb = frame["rgb"]
             depth_mm = frame["depth_mm"]
@@ -4258,7 +4252,6 @@ def megapose_worker():
                 failed_detections += 1
                 now = time.monotonic()
                 if now - last_status_time >= 1.0:
-                    print(f"[INFERENCE WAIT] ROI validation rejected sequence={sequence}: {roi_reason}", flush=True)
                     last_status_time = now
                 continue
 
@@ -4287,21 +4280,9 @@ def megapose_worker():
 
             depth_m = depth_mm.astype(np.float32) / 1000.0
             observation_depth = depth_m if model_info["requires_depth"] else None
-            input_start = time.perf_counter()
-            print(
-                f"[INFERENCE INPUT] sequence={sequence}, ROI={detection['bbox']}, "
-                f"depth={current_depth_m * 1000.0:.1f}mm, "
-                f"motion={motion_info.get('source', 'UNKNOWN')}, device={device}",
-                flush=True,
-            )
             observation = ObservationTensor.from_numpy(rgb, observation_depth, K).to(device)
             object_data = ObjectData.from_json({"label": LABEL, "bbox_modal": detection["bbox"]})
             detections = make_detections_from_object_data([object_data]).to(device)
-            print(
-                f"[INFERENCE INPUT READY] sequence={sequence}, "
-                f"preparation={time.perf_counter() - input_start:.3f}s",
-                flush=True,
-            )
 
             inference_start = time.perf_counter()
             selected_pre_icp_pose = None
@@ -4309,13 +4290,11 @@ def megapose_worker():
                 with torch.inference_mode():
                     if previous_data_TCO is None:
                         # First accepted frame: full Coarse -> Refiner -> Scoring -> ICP.
-                        print(f"[INFERENCE START] sequence={sequence}, pipeline=COARSE_REFINER_SCORING_ICP", flush=True)
                         output, pipeline_data = pose_estimator.run_inference_pipeline(
                             observation, detections=detections, cuda_timer=True,
                             pose_selection_fn=select_temporally_consistent_pose,
                             **model_info["inference_parameters"]
                         )
-                        print(f"[INFERENCE PIPELINE COMPLETE] sequence={sequence}, elapsed={time.perf_counter() - inference_start:.3f}s", flush=True)
                     else:
                         # Normal LK: preserve the existing last-accepted-pose path.
                         # SIFT recovery: restart from the immutable first accepted pose.
@@ -4341,8 +4320,8 @@ def megapose_worker():
                                 or initial_selection_depth_m is None
                             ):
                                 print(
-                                    "[SIFT RECOVERY] No initially accepted pose is available; "
-                                    "the recovery refiner cannot run.",
+                                    "[SIFT RECOVERY] No initial accepted pose is available; "
+                                    "the recovery Refiner cannot be run.",
                                     flush=True,
                                 )
                                 rejected_poses += 1
@@ -4394,7 +4373,6 @@ def megapose_worker():
                             flush=True,
                         )
 
-                        print(f"[INFERENCE START] sequence={sequence}, pipeline=REFINER, reference={reference_name}", flush=True)
                         refiner_preds, pipeline_data = pose_estimator.forward_refiner(
                             observation,
                             refiner_init,
@@ -4402,27 +4380,22 @@ def megapose_worker():
                             cuda_timer=True,
                         )
                         output = refiner_preds["iteration=5"]
-                        print(f"[INFERENCE REFINER COMPLETE] sequence={sequence}, elapsed={time.perf_counter() - inference_start:.3f}s", flush=True)
             except PoseOutlierError as exc:
                 rejected_poses += 1
-                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=PoseOutlierError, detail={exc}", flush=True)
                 continue
 
             if device.type == "cuda":
                 torch.cuda.synchronize()
             inference_time = time.perf_counter() - inference_start
-            print(f"[INFERENCE COMPLETE] sequence={sequence}, elapsed={inference_time:.3f}s", flush=True)
 
             if len(output.poses) == 0:
                 rejected_poses += 1
-                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=EMPTY_POSE_OUTPUT", flush=True)
                 continue
             labels = output.infos["label"]
             poses = output.poses.detach().cpu().numpy()
             pose = poses[0]
             if pose.shape != (4, 4) or not np.all(np.isfinite(pose)):
                 rejected_poses += 1
-                print(f"[INFERENCE REJECTED] sequence={sequence}, reason=INVALID_POSE_MATRIX, shape={pose.shape}", flush=True)
                 continue
 
             # ------------------------------------------------
@@ -4484,7 +4457,7 @@ def megapose_worker():
 
                 if abnormal_rotation:
                     print(
-                        "[POSE ABNORMAL] Rotation difference exceeds the threshold relative to the initial accepted pose "
+                        "[POSE ABNORMAL] Rotation difference exceeds the limit relative to the initial accepted pose "
                         f"({final_rotation_change:.3f} deg >= "
                         f"{MAX_POST_ICP_ROTATION_DEG:.1f} deg)",
                         flush=True,
@@ -4503,8 +4476,8 @@ def megapose_worker():
                 rejected_poses += 1
                 continue
 
-            # Reject frames with a rotation difference of 12 degrees or more.
-            # Update only the rejected-pose display state and preserve the last accepted pose.
+            # Do not accept frames with a rotation difference of 12 degrees or more.
+            # Update only the abnormal-pose display data and retain the last accepted valid pose.
             if abnormal_rotation:
                 abnormal_pose_display = {
                     "x": float(x),
@@ -4527,7 +4500,7 @@ def megapose_worker():
                     ay2 - ay1,
                 )
 
-                # Preserve the last accepted pose unchanged.
+                # Preserve the last accepted valid pose unchanged.
                 with pose_overlay_lock:
                     latest_abnormal_pose_display = dict(
                         abnormal_pose_display
@@ -4567,19 +4540,38 @@ def megapose_worker():
             else:
                 velocity_filter.update(world_position, measurement_timestamp)
                 filter_action = "UPDATED"
+            orientation_filter.update(
+                [qx, qy, qz, qw], measurement_timestamp
+            )
             estimated_velocity = velocity_filter.velocity()
             estimated_position = velocity_filter.position()
-            append_velocity_csv(
+            estimated_quaternion = orientation_filter.orientation()
+            estimated_angular_velocity = orientation_filter.angular_velocity()
+            estimated_roll, estimated_pitch, estimated_yaw = quaternion_to_euler_xyz(
+                *estimated_quaternion
+            )
+            append_filtered_motion_csv(
+                sequence,
+                measurement_timestamp,
+                world_position,
+                [qx, qy, qz, qw],
+                estimated_position,
+                estimated_velocity,
+                estimated_quaternion,
+                estimated_angular_velocity,
+                motion_info.get("source", "UNKNOWN"),
+                filter_action,
+            )
+            save_filtered_motion_json(
                 sequence,
                 measurement_timestamp,
                 estimated_position,
                 estimated_velocity,
-                motion_info.get("source", "UNKNOWN"),
-                filter_action,
+                estimated_quaternion,
+                estimated_angular_velocity,
             )
 
             save_pose_json(labels[0], pose)
-            append_pose_csv(sequence, x, y, z, roll, pitch, yaw, qx, qy, qz, qw, inference_time, detection)
             # Capture the first accepted pose exactly once.
             # Never replace this reference with later Refiner results.
             if initial_data_TCO is None:
@@ -4597,7 +4589,7 @@ def megapose_worker():
             if not initial_checkpoint_saved:
                 if initial_anchor_for_checkpoint is None:
                     print(
-                        "[RESTART STATE] No initial SIFT anchor is available. Retrying on the next accepted frame.",
+                        "[RESTART STATE] No initial SIFT anchor is available. Retry on the next accepted frame.",
                         flush=True,
                     )
                 else:
@@ -4616,7 +4608,7 @@ def megapose_worker():
                         )
                     else:
                         print(
-                            "[INITIAL POSE] Failed to save checkpoint. Retrying on the next accepted frame.",
+                            "[INITIAL POSE] Failed to save checkpoint. Retry on the next accepted frame.",
                             flush=True,
                         )
 
@@ -4630,21 +4622,13 @@ def megapose_worker():
             restart_accepted_K = np.asarray(K, dtype=np.float64).copy()
             # Position and orientation finally accepted by MegaPose.
             pose_display = {
-                "x": float(x),
-                "y": float(y),
-                "z": float(z),
-                "roll": float(roll),
-                "pitch": float(pitch),
-                "yaw": float(yaw),
+                "x": float(estimated_position[0]),
+                "y": float(estimated_position[1]),
+                "z": float(estimated_position[2]),
+                "roll": float(estimated_roll),
+                "pitch": float(estimated_pitch),
+                "yaw": float(estimated_yaw),
             }
-            publish_control_station_pose(
-                pose_display,
-                quaternion=(qx, qy, qz, qw),
-                sequence=sequence,
-                velocity=estimated_velocity,
-                velocity_valid=processed_frames >= 3,
-            )
-            print(f"[POSE PUBLISHED] sequence={sequence}, XYZ=({x:.4f}, {y:.4f}, {z:.4f})m, RPY=({roll:.2f}, {pitch:.2f}, {yaw:.2f})deg", flush=True)
 
             # The detection bounding box uses the xyxy format.
             x1, y1, x2, y2 = [
@@ -4703,7 +4687,6 @@ def megapose_worker():
 
 
 def main():
-    global control_station_roi
     global latest_sift_overlay, latest_pose_overlay
     global latest_pose_display, latest_abnormal_pose_display
     global pose_success_overlay
@@ -4731,15 +4714,7 @@ def main():
         "--replay-speed", type=float, default=1.0,
         help="Replay speed multiplier (default: 1.0)"
     )
-    parser.add_argument(
-        "--control-station", action="store_true",
-        help="Use the Control Station frame and ROI bridge instead of OpenCV windows"
-    )
     args = parser.parse_args()
-    global CONTROL_STATION_MODE
-    CONTROL_STATION_MODE = bool(args.control_station)
-    if CONTROL_STATION_MODE:
-        threading.Thread(target=control_station_input_worker, daemon=True).start()
 
     if args.replay_speed <= 0:
         parser.error("--replay-speed must be greater than zero")
@@ -4750,7 +4725,7 @@ def main():
     inference_thread = None
     active_anchor = None
 
-    # Keep the blue overlay in the main GUI until the next SIFT frame.
+    # Keep the blue frame visible in the main GUI until the next SIFT frame.
     blue_display_active = False
     blue_display_version = -1
     blue_display_image = None
@@ -4778,6 +4753,8 @@ def main():
 
         create_directories()
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        if not MESH_PATH.exists():
+            raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
 
         if args.source == "live":
             print("[INPUT] Live RealSense camera", flush=True)
@@ -4839,18 +4816,18 @@ def main():
 
             print(
                 "[RESTART] Previous pose restored. "
-                "Starting automatic SIFT reacquisition in the current video.",
+                "Starting automatic SIFT search in the current video.",
                 flush=True,
             )
 
             restart_resolved = False
 
-            # Repeat automatic reacquisition and manual bounding-box selection.
-            # Continue until reacquisition succeeds or a stop is requested.
+            # Repeat automatic search and manual bounding-box selection.
+            # Continue until successful or an exit is requested.
             while not stop_event.is_set() and not restart_resolved:
 
                 # -------------------------------------------------
-                # 1) Retry automatic reacquisition for 30 seconds using the saved SIFT anchor.
+                # 1) Retry automatic search for 30 seconds using the saved SIFT anchor.
                 # -------------------------------------------------
                 print(
                     "[RESTART] Searching automatically for 30 seconds using the saved SIFT anchor.",
@@ -4921,7 +4898,7 @@ def main():
                     break
 
                 # -------------------------------------------------
-                # 2) Automatic search failed after 30 seconds; switch to manual bounding-box selection.
+                # 2) Automatic search failed for 30 seconds: manual bounding-box selection
                 # -------------------------------------------------
                 print(
                     "[RESTART] Automatic search failed for 30 seconds. "
@@ -4937,7 +4914,7 @@ def main():
                     and not restart_resolved
                 ):
                     try:
-                        # Pause replay frames during selection.
+                        # Pause the frame during selection when using replay input.
                         if (
                             args.source == "replay"
                             and not replay_eof.is_set()
@@ -4979,7 +4956,7 @@ def main():
                             ),
                         }
 
-                        window_name = WINDOW_NAME
+                        window_name = "Restart - Select Target ROI"
 
                         try:
                             selected_bgr = cv2.cvtColor(
@@ -4993,29 +4970,20 @@ def main():
                                 flush=True,
                             )
 
-                            if CONTROL_STATION_MODE:
-                                selected_bbox = wait_for_control_station_roi(
-                                    selected_frame,
-                                    "Drag a new bounding box in the Control Station camera view.",
-                                )
-                                if selected_bbox is None:
-                                    manual_selection_done = True
-                                    continue
-                                x, y, w, h = selected_bbox
-                            else:
-                                roi = cv2.selectROI(
-                                    window_name,
-                                    selected_bgr,
-                                    showCrosshair=True,
-                                    fromCenter=False,
-                                )
-                                x, y, w, h = [int(v) for v in roi]
+                            roi = cv2.selectROI(
+                                window_name,
+                                selected_bgr,
+                                showCrosshair=True,
+                                fromCenter=False,
+                            )
 
-                            # If selection is canceled, keep the existing saved anchor
-                            # and return to the outer 30-second automatic search.
+                            x, y, w, h = [int(v) for v in roi]
+
+                            # If canceled, retain the previously saved anchor and
+                            # return to the outer 30-second automatic search.
                             if w <= 0 or h <= 0:
                                 print(
-                                    "[RESTART] Manual bounding-box selection canceled. "
+                                    "[RESTART] Manual bounding-box selection was canceled. "
                                     "Restarting automatic search.",
                                     flush=True,
                                 )
@@ -5032,18 +5000,18 @@ def main():
                             except Exception as exc:
                                 print(
                                     "[RESTART] Failed to create a SIFT anchor from the selected bounding box: "
-                                    f"{exc}",
+                                    f"Failed to create: {exc}",
                                     flush=True,
                                 )
                                 print(
-                                    "[RESTART] Select a larger region with more features."
-                                    "",
+                                    "[RESTART] Select a larger region or one with more features."
+                                    "Select the region again.",
                                     flush=True,
                                 )
                                 continue
 
                             # Manual selection succeeded.
-                            # Keep the previous MegaPose pose and reference position values.
+                            # Keep the previous MegaPose pose and reference position unchanged.
                             first_frame = selected_frame
                             active_anchor = new_anchor
                             restart_resolved = True
@@ -5063,13 +5031,15 @@ def main():
                             )
 
                         finally:
-                            # Keep the shared camera window available for live preview.
-                            pass
+                            try:
+                                cv2.destroyWindow(window_name)
+                            except Exception:
+                                pass
 
                     except Exception as exc:
                         print(
-                            "[RESTART] Error during manual bounding-box selection: "
-                            f"{exc}",
+                            "[RESTART] An error occurred during manual bounding-box selection: "
+                            f"Error: {exc}",
                             flush=True,
                         )
                         manual_selection_done = True
@@ -5095,56 +5065,29 @@ def main():
             restart_accepted_K = None
 
             print(
-                "[SELECT] First run. Waiting for the initial object bounding box.",
+                "[SELECT] First run. Press SPACE in the video window to select the object bounding box.",
                 flush=True,
             )
             while not stop_event.is_set():
                 preview = get_latest_frame()
                 if preview is not None:
                     preview_bgr = cv2.cvtColor(preview["rgb"], cv2.COLOR_RGB2BGR)
-                    if CONTROL_STATION_MODE:
-                        publish_control_station_frame(preview_bgr)
-                    else:
-                        cv2.imshow("Replay - SPACE to select object", preview_bgr)
+                    cv2.imshow("Replay - SPACE to select object", preview_bgr)
                 if capture_error:
                     raise RuntimeError(capture_error)
-                if CONTROL_STATION_MODE:
-                    try:
-                        command = control_station_commands.get_nowait()
-                    except queue.Empty:
-                        command = None
-                    if command is not None:
-                        action = command.get("action")
-                        if action == "quit":
-                            stop_event.set()
-                            break
-                        if action == "begin_select":
-                            first_frame = get_latest_frame()
-                            if first_frame is None:
-                                continue
-                            initial_bbox = wait_for_control_station_roi(
-                                first_frame,
-                                "Drag the target in the Control Station view and press ENTER to confirm.",
-                            )
-                            if initial_bbox is None:
-                                first_frame = None
-                                continue
-                            control_station_roi = initial_bbox
-                            break
-                else:
-                    key = cv2.waitKey(1) & 0xFF
-                    if key == ord("q"):
-                        stop_event.set()
-                        break
-                    if key == 32:
-                        if args.source == "replay" and not replay_eof.is_set():
-                            replay_pause_event.set()
-                            while not replay_paused_event.wait(timeout=0.01):
-                                if stop_event.is_set():
-                                    break
-                        first_frame = get_latest_frame()
-                        break
-                    time.sleep(0.002)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    stop_event.set()
+                    break
+                if key == 32:
+                    if args.source == "replay" and not replay_eof.is_set():
+                        replay_pause_event.set()
+                        while not replay_paused_event.wait(timeout=0.01):
+                            if stop_event.is_set():
+                                break
+                    first_frame = get_latest_frame()
+                    break
+                time.sleep(0.002)
 
             if first_frame is None or stop_event.is_set():
                 return
@@ -5152,15 +5095,7 @@ def main():
                 cv2.destroyWindow("Replay - SPACE to select object")
             except cv2.error:
                 pass
-            if CONTROL_STATION_MODE:
-                initial_bbox = control_station_roi
-                control_station_roi = None
-                control_station_roi_event.clear()
-                if initial_bbox is None:
-                    raise RuntimeError("Initial Control Station ROI selection was not received.")
-                active_anchor = build_anchor_from_bbox(first_frame, initial_bbox, sift)
-            else:
-                active_anchor = initialize_anchor(first_frame, sift)
+            active_anchor = initialize_anchor(first_frame, sift)
             initial_anchor_for_checkpoint = _restore_restart_anchor(
                 _serialize_restart_anchor(active_anchor), sift
             )
@@ -5185,23 +5120,7 @@ def main():
         inference_thread.start()
 
         while inference_thread.is_alive() and not stop_event.is_set():
-            key = -1
-            if CONTROL_STATION_MODE:
-                try:
-                    command = control_station_commands.get_nowait()
-                except queue.Empty:
-                    command = None
-                if command is not None:
-                    action = command.get("action")
-                    if action == "quit":
-                        stop_event.set()
-                        break
-                    if action in ("reselect", "begin_select"):
-                        key = ord("r") if action == "reselect" else 32
-                    elif action == "pause":
-                        key = ord("p")
-            else:
-                key = cv2.waitKey(1) & 0xFF
+            key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 stop_event.set()
                 break
@@ -5244,16 +5163,7 @@ def main():
 
                         # initialize_anchor() and all OpenCV GUI calls stay
                         # in this main GUI thread.
-                        if CONTROL_STATION_MODE:
-                            new_bbox = wait_for_control_station_roi(
-                                selected_frame,
-                                "Drag a new bounding box in the Control Station camera view.",
-                            )
-                            if new_bbox is None:
-                                raise RuntimeError("ROI selection was canceled.")
-                            new_anchor = build_anchor_from_bbox(selected_frame, new_bbox, sift)
-                        else:
-                            new_anchor = initialize_anchor(selected_frame, sift)
+                        new_anchor = initialize_anchor(selected_frame, sift)
                         active_anchor = new_anchor
 
                         control_queue.put((
@@ -5263,7 +5173,7 @@ def main():
                         ))
 
                         print(
-                            f"[SELECT] New bounding box set: "
+                            f"[SELECT] New bounding box: "
                             f"{new_anchor['bbox']}, "
                             f"frame={selected_frame['sequence']}",
                             flush=True,
@@ -5271,7 +5181,7 @@ def main():
 
                     except Exception as exc:
                         print(
-                            f"[SELECT] Bounding-box reset canceled or failed: {exc}",
+                            f"[SELECT] Bounding-box reset canceled/failed: {exc}",
                             flush=True,
                         )
                     finally:
@@ -5282,7 +5192,7 @@ def main():
 
             with pose_overlay_lock:
 
-                # Schedule the blue overlay when a new accepted MegaPose result arrives.
+                # Schedule the blue frame when a new MegaPose-accepted result arrives.
                 if (
                     pose_success_pending
                     and pose_success_overlay is not None
@@ -5299,7 +5209,7 @@ def main():
                     else latest_sift_overlay.copy()
                 )
 
-            # Keep the blue overlay only until the next SIFT frame update.
+            # Keep the blue frame only until the next SIFT frame refresh.
             if (
                 blue_display_active
                 and current_display_version == blue_display_version
@@ -5311,10 +5221,10 @@ def main():
 
             # Display only one camera window.
             if display_view is not None:
-                if CONTROL_STATION_MODE:
-                    publish_control_station_frame(display_view)
-                else:
-                    cv2.imshow(WINDOW_NAME, display_view)
+                cv2.imshow(
+                    "RealSense D435 - SIFT + MegaPose",
+                    display_view,
+                )
 
             time.sleep(0.005)
 
@@ -5329,19 +5239,9 @@ def main():
     finally:
         stop_event.set()
 
-        # Preserve the final snapshot when inference is active, but do not
-        # block camera shutdown indefinitely while the model is still loading.
+        # Wait for an in-flight MegaPose call to finish before taking the final snapshot.
         if inference_thread is not None:
-            if pose_estimator is None:
-                inference_thread.join(timeout=5.0)
-                if inference_thread.is_alive():
-                    print(
-                        "[WARNING] Model initialization is still running; "
-                        "stopping the camera process without waiting for it.",
-                        flush=True,
-                    )
-            else:
-                inference_thread.join()
+            inference_thread.join()
         for thread in (tracker_thread, capture_thread):
             if thread is not None:
                 thread.join(timeout=3.0)
