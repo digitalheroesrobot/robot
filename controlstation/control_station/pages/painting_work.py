@@ -707,6 +707,7 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def product_arrived(self, automatic=False):
+        """Generate and execute the existing product-specific trajectory workflow."""
 
         if not self._product_wait_armed and not automatic:
             QMessageBox.warning(
@@ -856,10 +857,10 @@ class PaintingWorkPage(QFrame):
                 f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
             )
             process.start()
-            if automatic:
-                self._product_wait_armed = False
-                self._product_wait_armed_at = None
-                self._refresh_controls()
+            self._product_wait_armed = False
+            self._product_wait_armed_at = None
+            self._product_arrival_auto_triggered = True
+            self._refresh_controls()
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             if automatic:
                 self._product_wait_armed = False
