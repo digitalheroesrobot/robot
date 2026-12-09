@@ -1814,12 +1814,50 @@ class PaintingWorkPage(QFrame):
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
+        simulation_acceleration_export = ""
+        if mode == "simulation":
+            simulation_settings = QSettings(
+                "DigitalHeroesRobot", "OpenArmXControlStation"
+            )
+            raw_acceleration_limit = simulation_settings.value(
+                "simulation/joint_acceleration_limit", 1
+            )
+            try:
+                simulation_acceleration_limit = int(
+                    str(raw_acceleration_limit).strip()
+                )
+            except (TypeError, ValueError):
+                QMessageBox.warning(
+                    self,
+                    translate("INVALID SIMULATION ACCELERATION LIMIT"),
+                    translate(
+                        "The saved simulation joint acceleration limit is invalid. "
+                        "Open PARAMETERS and select a value from 1 to 10."
+                    ),
+                )
+                return
+            if not 1 <= simulation_acceleration_limit <= 10:
+                QMessageBox.warning(
+                    self,
+                    translate("INVALID SIMULATION ACCELERATION LIMIT"),
+                    translate(
+                        "The simulation joint acceleration limit must be from 1 to 10. "
+                        "Open PARAMETERS and select a valid value."
+                    ),
+                )
+                return
+            simulation_acceleration_export = (
+                "export OPENARMX_SIMULATION_ACCELERATION_LIMIT="
+                f"{simulation_acceleration_limit} && "
+            )
+
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
             "unset GTK_PATH && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
+            f"{simulation_acceleration_export}"
             f"exec bash {shlex.quote(str(script_path))}"
         )
         startup_message = (
