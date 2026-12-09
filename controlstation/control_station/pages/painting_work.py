@@ -1664,7 +1664,7 @@ class PaintingWorkPage(QFrame):
             QMessageBox.critical(
                 self, translate("STARTUP CALIBRATION FAILED"),
                 translate("Automatic CAN / motor zero calibration did not complete. ")
-                + translate("Painting Work remains locked until startup calibration succeeds.\n\n")
+                + translate("Painting Work remains locked until startup calibration succeeds.\\n\\n")
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
