@@ -597,7 +597,9 @@ class PaintingWorkPage(QFrame):
             self.megapose_camera_restart_button.setEnabled(False)
             QTimer.singleShot(300, self.megapose_camera_widget.start)
             return
-        if self.megapose_camera_widget.last_stop_was_camera_disconnect:
+        if not self.megapose_camera_widget.last_stop_was_unexpected:
+            self.megapose_camera_status.setText(translate("MEGAPOSE CAMERA  /  STOPPED"))
+        elif self.megapose_camera_widget.last_stop_was_camera_disconnect:
             self.megapose_camera_status.setText(
                 translate("MEGAPOSE CAMERA  /  CAMERA DISCONNECTED")
             )
@@ -606,7 +608,7 @@ class PaintingWorkPage(QFrame):
                 translate("REALSENSE CAMERA DISCONNECTED"),
                 translate(
                     "The RealSense camera stopped sending frames or was disconnected. "
-                    "MegaPose exited because it cannot continue without live camera frames.\n\n"
+                    "MegaPose exited because it cannot continue without live camera frames.\\n\\n"
                     "Check the USB 3.x cable and port, reconnect the camera, then select RESTART CAMERA. "
                     "Do not continue painting until live pose tracking is restored."
                 ),
