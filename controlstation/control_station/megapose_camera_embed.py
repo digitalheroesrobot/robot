@@ -54,7 +54,7 @@ class MegaPoseCameraWidget(QWidget):
         self._stop_deadline = 0.0
         self._stop_stage = 0
         self._log_start_offset = 0
-        self._log_read_offset = 0
+        self._log_read_offset = None
         self.last_stop_was_camera_disconnect = False
         self.last_stop_was_unexpected = False
         self._stop_requested = False
@@ -165,6 +165,7 @@ class MegaPoseCameraWidget(QWidget):
                 pass_fds=(self._camera_lock_file.fileno(),),
             )
         except OSError as exc:
+            self._log_read_offset = None
             self._close_log()
             self._release_camera_lock()
             self._fail("Could not start MegaPose: " + str(exc))
@@ -467,6 +468,7 @@ class MegaPoseCameraWidget(QWidget):
 
     def _finish_stop(self):
         self._forward_log_output()
+        self._log_read_offset = None
         self.log_output.emit("===== MEGAPOSE PROCESS STOPPED =====\n")
         self._poll.stop()
         self._health.stop()
