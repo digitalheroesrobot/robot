@@ -2039,8 +2039,6 @@ torch.set_num_threads(8)
 # CONFIGURATION
 # ================================================================
 
-ROOT = Path.home() / "megapose6d_cpu"
-
 DATA = ROOT / "local_data/examples/industrial-part"
 
 LIVE_DIR = ROOT / "live_data"
