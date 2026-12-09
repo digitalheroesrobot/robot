@@ -17,6 +17,7 @@ OpenArm Bimanual MoveIt Demo - Simulation Mode
 This launch file starts the bimanual OpenArm in simulation mode without hardware dependencies.
 """
 
+import math
 import os
 import xacro
 from ament_index_python.packages import (
@@ -83,6 +84,72 @@ def generate_robot_description(
     ).toprettyxml(indent="  ")
 
     return robot_description
+
+
+
+def simulation_moveit_nodes(context, moveit_params, rviz_config):
+    """Start MoveIt with explicit acceleration limits for fake-hardware tests."""
+    fake_hardware = context.perform_substitution(
+        LaunchConfiguration("use_fake_hardware")
+    ).strip().lower()
+    if fake_hardware not in ("true", "1"):
+        raise RuntimeError(
+            "Simulation acceleration overrides require use_fake_hardware:=true."
+        )
+
+    acceleration_text = context.perform_substitution(
+        LaunchConfiguration("simulation_acceleration_limit")
+    )
+    try:
+        acceleration_limit = float(acceleration_text)
+    except ValueError as error:
+        raise RuntimeError(
+            "simulation_acceleration_limit must be a number in rad/s^2."
+        ) from error
+
+    if not math.isfinite(acceleration_limit) or not 0.1 <= acceleration_limit <= 10.0:
+        raise RuntimeError(
+            "simulation_acceleration_limit must be between 0.1 and 10.0 rad/s^2."
+        )
+
+    parameters = dict(moveit_params)
+    planning_parameters = dict(
+        parameters.get("robot_description_planning", {})
+    )
+    joint_limits = dict(planning_parameters.get("joint_limits", {}))
+
+    for side in ("left", "right"):
+        for joint_index in range(1, 8):
+            joint_name = f"openarmx_{side}_joint{joint_index}"
+            if joint_name not in joint_limits:
+                raise RuntimeError(
+                    f"MoveIt joint limits are missing {joint_name}."
+                )
+            joint_limit = dict(joint_limits[joint_name])
+            joint_limit["has_acceleration_limits"] = True
+            joint_limit["max_acceleration"] = acceleration_limit
+            joint_limits[joint_name] = joint_limit
+
+    planning_parameters["joint_limits"] = joint_limits
+    parameters["robot_description_planning"] = planning_parameters
+
+    move_group_node = Node(
+        package="moveit_ros_move_group",
+        executable="move_group",
+        output="screen",
+        parameters=[parameters],
+    )
+
+    rviz_node = Node(
+        package="rviz2",
+        executable="rviz2",
+        name="rviz2",
+        output="log",
+        condition=IfCondition(LaunchConfiguration("start_rviz")),
+        arguments=["-d", rviz_config],
+        parameters=[parameters],
+    )
+    return [move_group_node, rviz_node]
 
 
 def robot_nodes_spawner(
@@ -183,6 +250,14 @@ def generate_launch_description():
             "use_fake_hardware",
             default_value="true",
             description="Use fake hardware (simulation mode)",
+        ),
+        DeclareLaunchArgument(
+            "simulation_acceleration_limit",
+            default_value="4.0",
+            description=(
+                "Simulation-only joint acceleration limit in rad/s^2 "
+                "(0.1 to 10.0); requires fake hardware"
+            ),
         ),
         DeclareLaunchArgument(
             "robot_controller",
@@ -295,14 +370,6 @@ def generate_launch_description():
     # empty tuple by launch_ros parameter handling on this ROS 2 setup.
     moveit_params.pop("sensors", None)
 
-    # Move group node
-    run_move_group_node = Node(
-        package="moveit_ros_move_group",
-        executable="move_group",
-        output="screen",
-        parameters=[moveit_params],
-    )
-
     # RViz configuration
     rviz_cfg = os.path.join(
         get_package_share_directory("openarmx_bimanual_moveit_config"),
@@ -310,14 +377,9 @@ def generate_launch_description():
         "moveit.rviz"
     )
 
-    rviz_node = Node(
-        package="rviz2",
-        executable="rviz2",
-        name="rviz2",
-        output="log",
-        condition=IfCondition(LaunchConfiguration("start_rviz")),
-        arguments=["-d", rviz_cfg],
-        parameters=[moveit_params],
+    moveit_nodes_func = OpaqueFunction(
+        function=simulation_moveit_nodes,
+        args=[moveit_params, rviz_cfg],
     )
 
     return LaunchDescription(
@@ -326,7 +388,6 @@ def generate_launch_description():
             robot_nodes_spawner_func,
             delayed_jsb,
             delayed_arm_ctrl,
-            run_move_group_node,
-            rviz_node,
+            moveit_nodes_func,
         ]
     )
