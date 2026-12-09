@@ -1328,52 +1328,19 @@ class OpenArmXCSVCircle(Node):
             ):
                 self._emit_status(
                     'RECOVERY_TRIGGERED',
-                    f'Group {group_id}: final TCP pose deviated; '
-                    'attempting a measured-state MoveGroup correction.'
+                    f'Group {group_id}: final TCP pose is outside the configured '
+                    'verification tolerance; attempting Cartesian replanning '
+                    'followed by MoveGroup fallback.',
                 )
-                correction = self.compute_pose_goal_plan(
+                if not self.recover_single_pose(
                     waypoints[-1],
-                    f'Recovery MoveGroup group {group_id} final waypoint',
-                    use_measured_start_state=True,
-                )
-                if correction is None:
-                    if self.get_stable_joint_state() is None:
-                        self._emit_status(
-                            'RECOVERY_ABORT',
-                            f'Group {group_id}: current joint state is not safe; stopping.',
-                        )
-                        return False
-                    self._recovery_skipped_waypoints += 1
-                    self._emit_status(
-                        'RECOVERY_POINT_SKIPPED',
-                        f'Group {group_id}: final waypoint could not be reached '
-                        'by MoveGroup; continuing to the next group.',
-                    )
-                elif not self.execute_trajectory(
-                    correction,
-                    f'Recovery MoveGroup group {group_id} final waypoint',
+                    f'Group {group_id} final TCP pose',
                 ):
                     self._emit_status(
                         'RECOVERY_ABORT',
-                        f'Group {group_id}: MoveGroup correction execution failed; stopping.',
+                        f'Group {group_id}: final TCP pose recovery failed.',
                     )
                     return False
-                elif not self.verify_pose(
-                    waypoints[-1],
-                    f'Recovery MoveGroup group {group_id} final waypoint',
-                ):
-                    if self.get_current_tcp_pose() is None:
-                        self._emit_status(
-                            'RECOVERY_ABORT',
-                            f'Group {group_id}: corrected TCP state cannot be confirmed; stopping.',
-                        )
-                        return False
-                    self._recovery_skipped_waypoints += 1
-                    self._emit_status(
-                        'RECOVERY_POINT_SKIPPED',
-                        f'Group {group_id}: final waypoint remained outside tolerance; '
-                        'continuing to the next group.',
-                    )
 
             if self._recovery_skipped_waypoints > group_skipped_before:
                 self._emit_status(
@@ -1476,21 +1443,21 @@ def main(args=None):
     )
     parser.add_argument(
         '--verify-position-tolerance-mm', type=float, default=10.0,
-        help='TCP position verification tolerance in millimeters (0.1 to 50.0).',
+        help='TCP position verification tolerance in millimeters (0 to 50; advisory after successful replanning).',
     )
     parser.add_argument(
         '--verify-orientation-tolerance-deg', type=float, default=3.0,
-        help='TCP orientation verification tolerance in degrees (0.1 to 180.0).',
+        help='TCP orientation verification tolerance in degrees (0 to 180; advisory after successful replanning).',
     )
     options, ros_args = parser.parse_known_args(args)
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
-    if not 0.1 <= options.verify_position_tolerance_mm <= 50.0:
-        parser.error("--verify-position-tolerance-mm must be between 0.1 and 50.0")
-    if not 0.1 <= options.verify_orientation_tolerance_deg <= 180.0:
-        parser.error("--verify-orientation-tolerance-deg must be between 0.1 and 180.0")
+    if not 0.0 <= options.verify_position_tolerance_mm <= 50.0:
+        parser.error("--verify-position-tolerance-mm must be between 0 and 50")
+    if not 0.0 <= options.verify_orientation_tolerance_deg <= 180.0:
+        parser.error("--verify-orientation-tolerance-deg must be between 0 and 180")
 
     rclpy.init(
         args=ros_args,
