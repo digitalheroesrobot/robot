@@ -1086,15 +1086,25 @@ class OpenArmXCSVCircle(Node):
             return False
 
         if not self.verify_pose(target_pose, f'{label} after recovery'):
+            if (
+                self.get_stable_joint_state() is None
+                or self.get_current_tcp_pose() is None
+            ):
+                self._emit_status(
+                    'RECOVERY_ABORT',
+                    f'{label}: robot state could not be confirmed after recovery.',
+                )
+                return False
             self._emit_status(
-                'RECOVERY_ABORT',
-                f'{label}: pose remains outside tolerance after recovery.',
+                'RECOVERY_TOLERANCE_WARNING',
+                f'{label}: execution completed and robot state is valid, but '
+                'the configured TCP verification tolerance was not met. '
+                'Continuing from the measured state.',
             )
-            return False
 
         self._emit_status(
             'RECOVERY_END',
-            f'{label}: target pose reached and verified.',
+            f'{label}: recovery motion completed; continuing from measured state.',
         )
         return True
 
@@ -1159,21 +1169,22 @@ class OpenArmXCSVCircle(Node):
                 target_pose,
                 f'Recovery group {group_id} waypoint {index + 1}',
             ):
-                if self.get_current_tcp_pose() is None:
+                if (
+                    self.get_stable_joint_state() is None
+                    or self.get_current_tcp_pose() is None
+                ):
                     self._emit_status(
                         'RECOVERY_ABORT',
                         f'Group {group_id}, waypoint {index + 1}: '
-                        'current TCP pose could not be confirmed.',
+                        'robot state could not be confirmed after execution.',
                     )
                     return False
-                skipped_indices.append(index)
-                self._recovery_skipped_waypoints += 1
                 self._emit_status(
-                    'RECOVERY_POINT_SKIPPED',
-                    f'Group {group_id}, waypoint {index + 1}: '
-                    'TCP verification failed after execution.',
+                    'RECOVERY_TOLERANCE_WARNING',
+                    f'Group {group_id}, waypoint {index + 1}: execution completed '
+                    'with TCP error outside the configured verification tolerance. '
+                    'Continuing from the measured state.',
                 )
-                continue
 
             reached_count += 1
 
@@ -1409,7 +1420,22 @@ class OpenArmXCSVCircle(Node):
                 if not self.verify_pose(
                     next_start, f'Group {next_group_id} start TCP pose'
                 ):
-                    return False
+                    self._emit_status(
+                        'RECOVERY_TRIGGERED',
+                        f'Group {next_group_id} start pose is outside the '
+                        'configured verification tolerance; replanning from '
+                        'the measured robot state.',
+                    )
+                    if not self.recover_single_pose(
+                        next_start,
+                        f'Group {next_group_id} start TCP pose',
+                    ):
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            f'Group {next_group_id} start pose recovery failed; '
+                            'robot state or motion could not be confirmed.',
+                        )
+                        return False
 
         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
         if self._recovery_skipped_waypoints:
