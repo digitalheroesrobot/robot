@@ -1039,6 +1039,65 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f'{label}: pose verification passed.')
         return True
 
+    def recover_single_pose(self, target_pose, label):
+        """Replan one failed TCP target from fresh measured robot state."""
+        measured_state = self.build_measured_start_state()
+        if measured_state is None:
+            self._emit_status(
+                'RECOVERY_ABORT',
+                f'{label}: robot is not confirmed stationary; recovery stopped.',
+            )
+            return False
+
+        self._emit_status(
+            'RECOVERY_START',
+            f'{label}: replanning from the measured robot state.',
+        )
+
+        trajectory = self.compute_cartesian_path(
+            [target_pose],
+            f'{label} Cartesian recovery',
+            use_measured_start_state=True,
+        )
+
+        if trajectory is None:
+            self._emit_status(
+                'RECOVERY_MOVEGROUP',
+                f'{label}: Cartesian recovery unavailable; trying MoveGroup.',
+            )
+            trajectory = self.compute_pose_goal_plan(
+                target_pose,
+                f'{label} MoveGroup recovery',
+                use_measured_start_state=True,
+            )
+
+        if trajectory is None:
+            self._emit_status(
+                'RECOVERY_ABORT',
+                f'{label}: neither Cartesian nor MoveGroup found a valid path.',
+            )
+            return False
+
+        if not self.execute_trajectory(trajectory, f'{label} recovery'):
+            self._emit_status(
+                'RECOVERY_ABORT',
+                f'{label}: recovery trajectory execution failed.',
+            )
+            return False
+
+        if not self.verify_pose(target_pose, f'{label} after recovery'):
+            self._emit_status(
+                'RECOVERY_ABORT',
+                f'{label}: pose remains outside tolerance after recovery.',
+            )
+            return False
+
+        self._emit_status(
+            'RECOVERY_END',
+            f'{label}: target pose reached and verified.',
+        )
+        return True
+
     def recover_group_waypoints(self, group_id, waypoints):
         """Recover a failed group one waypoint at a time from measured state."""
         self._emit_status(
@@ -1185,7 +1244,17 @@ class OpenArmXCSVCircle(Node):
             )
             return False
         if not self.verify_pose(first_pose, 'Initial TCP approach'):
-            return False
+            self._emit_status(
+                'RECOVERY_TRIGGERED',
+                'Initial TCP approach missed its target; attempting Cartesian '
+                'replanning followed by MoveGroup fallback.',
+            )
+            if not self.recover_single_pose(first_pose, 'Initial TCP approach'):
+                self._emit_status(
+                    'ROBOT_STOP',
+                    'Initial TCP approach recovery failed; program stopped.',
+                )
+                return False
 
         for group_index, (group_id, waypoints) in enumerate(group_items):
             group_start_idx = sum(
