@@ -53,6 +53,7 @@ class MegaPoseCameraWidget(QWidget):
         self._stop_stage = 0
         self._log_start_offset = 0
         self.last_stop_was_camera_disconnect = False
+        self.last_stop_was_unexpected = False
         self._stop_requested = False
 
     @property
@@ -138,6 +139,7 @@ class MegaPoseCameraWidget(QWidget):
             self._log_file = open(self.LOG_PATH, "ab", buffering=0)
             self._log_start_offset = self._log_file.tell()
             self.last_stop_was_camera_disconnect = False
+            self.last_stop_was_unexpected = False
             self._stop_requested = False
             # Panda3D requires an explicit CUDA device selection. Preserve an
             # existing selection, and default to the first visible GPU.
@@ -206,6 +208,7 @@ class MegaPoseCameraWidget(QWidget):
             self._health.stop()
             return
         if process.poll() is not None:
+            self.last_stop_was_unexpected = not self._stop_requested
             self.last_stop_was_camera_disconnect = self._detect_camera_disconnect()
             self._finish_stop()
             self._message = (
