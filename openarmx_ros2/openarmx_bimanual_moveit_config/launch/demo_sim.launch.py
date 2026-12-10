@@ -127,14 +127,14 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
 
     for joint_index in range(1, 8):
         joint_name = f"openarmx_left_joint{joint_index}"
-            if joint_name not in joint_limits:
-                raise RuntimeError(
-                    f"MoveIt joint limits are missing {joint_name}."
-                )
-            joint_limit = dict(joint_limits[joint_name])
-            joint_limit["has_acceleration_limits"] = True
-            joint_limit["max_acceleration"] = float(acceleration_limit)
-            joint_limits[joint_name] = joint_limit
+        if joint_name not in joint_limits:
+            raise RuntimeError(
+                f"MoveIt joint limits are missing {joint_name}."
+            )
+        joint_limit = dict(joint_limits[joint_name])
+        joint_limit["has_acceleration_limits"] = True
+        joint_limit["max_acceleration"] = float(acceleration_limit)
+        joint_limits[joint_name] = joint_limit
 
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
