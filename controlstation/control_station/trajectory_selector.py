@@ -26,8 +26,7 @@ def relative_rpy_xyz_degrees(reference_xyzw, current_xyzw):
     y = rw * cy + rx * cz - ry * cw - rz * cx
     z = rw * cz - rx * cy + ry * cx - rz * cw
     w = rw * cw + rx * cx + ry * cy + rz * cz
-    relative = normalized((x, y, z, w))
-    x, y, z, w = relative
+    x, y, z, w = normalized((x, y, z, w))
 
     sin_pitch = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
     roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
@@ -53,16 +52,40 @@ def select_nearest_trajectory(directory, prefix, relative_rpy, max_axis_error=3.
     if not all(math.isfinite(value) for value in target):
         raise ValueError("Relative RPY contains a non-finite value.")
 
-    number = r"(_?\\d+(?:\\.\\d+)?)"
     pattern = re.compile(
-        rf"^{re.escape(str(prefix))}_r{number}_p{number}_y{number}\\.csv$"
+        r"^(?P<prefix>.+?)"
+        r"_r(?P<roll>_?\d+(?:\.\d+)?)"
+        r"_p(?P<pitch>_?\d+(?:\.\d+)?)"
+        r"_y(?P<yaw>_?\d+(?:\.\d+)?)\.csv$"
     )
-    candidates = []
+    files = []
     for path in directory.glob("*.csv"):
         match = pattern.match(path.name)
-        if match is None:
-            continue
-        angles = tuple(_filename_angle(match.group(index)) for index in (1, 2, 3))
+        if match is not None:
+            files.append((path, match))
+
+    matching = [
+        item for item in files
+        if item[1].group("prefix") == str(prefix)
+    ]
+    if not matching:
+        available_prefixes = {item[1].group("prefix") for item in files}
+        if len(available_prefixes) == 1:
+            matching = files
+        elif not available_prefixes:
+            raise FileNotFoundError(f"No angle-encoded trajectory CSVs found in {directory}.")
+        else:
+            raise FileNotFoundError(
+                f"No trajectory family named {prefix!r}; available families: "
+                + ", ".join(sorted(available_prefixes))
+            )
+
+    candidates = []
+    for path, match in matching:
+        angles = tuple(
+            _filename_angle(match.group(axis))
+            for axis in ("roll", "pitch", "yaw")
+        )
         errors = tuple(_wrapped_error(target[i], angles[i]) for i in range(3))
         if all(error <= max_axis_error + 1e-9 for error in errors):
             score = sum(error * error for error in errors)
@@ -70,7 +93,7 @@ def select_nearest_trajectory(directory, prefix, relative_rpy, max_axis_error=3.
 
     if not candidates:
         raise FileNotFoundError(
-            f"No {prefix}_r*_p*_y*.csv is within {max_axis_error:.3f} degrees "
+            f"No trajectory is within {max_axis_error:.3f} degrees "
             f"of relative RPY ({target[0]:.3f}, {target[1]:.3f}, {target[2]:.3f})."
         )
 
