@@ -702,7 +702,7 @@ class DevicePage(QWidget):
             "border-radius: 6px; font-size: 18px; font-weight: bold;"
         )
 
-        for interface in ("can0", "can1"):
+        for interface in ("can1",):
             info = interfaces.get(interface, {})
             ready = usb_present and self.can_interface_ready(info)
             state = info.get("can_state") or "UNKNOWN"
