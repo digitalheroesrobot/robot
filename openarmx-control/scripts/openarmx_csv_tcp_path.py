@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import copy
 import csv
 import json
 import math
@@ -88,7 +89,7 @@ class OpenArmXCSVCircle(Node):
             float(verify_orientation_tolerance_degrees)
         )
 
-        self.max_step = 0.0025
+        self.max_step = 0.0010
         self.jump_threshold = 0.0
         self.minimum_fraction = 0.999
 
@@ -1912,59 +1913,133 @@ class OpenArmXCSVCircle(Node):
             )
             return None
 
-        request = GetPositionIK.Request()
-        ik = request.ik_request
-        ik.group_name = self.group_name
-        ik.ik_link_name = self.tcp_link
-        ik.pose_stamped = PoseStamped()
-        ik.pose_stamped.header.frame_id = self.base_frame
-        ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
-        ik.pose_stamped.pose = self.copy_pose(target_pose)
-        ik.avoid_collisions = True
-        # PositionIKRequest has no attempts field in ROS 2 Humble.
-        # Keep collision checking enabled and bound the single IK service request.
-        ik.timeout = Duration(seconds=2.0).to_msg()
-        ik.robot_state = start_state
+        start_positions = dict(zip(
+            start_state.joint_state.name,
+            start_state.joint_state.position,
+        ))
+        if any(name not in start_positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: detour start state is missing one or more left-arm joints.'
+            )
+            return None
+
+        # Explore nearby redundant configurations while preserving collision checks.
+        # The solver remains responsible for enforcing the robot model's joint limits.
+        seed_offsets = (
+            (0.00, 0.00),
+            (0.20, 0.00),
+            (-0.20, 0.00),
+            (0.40, 0.00),
+            (-0.40, 0.00),
+            (0.00, 0.20),
+            (0.00, -0.20),
+        )
+        best_state = None
+        best_score = float('inf')
+        successful_candidates = 0
+        failed_candidates = []
+
+        for candidate_index, (joint7_offset, joint5_offset) in enumerate(seed_offsets, 1):
+            seed = copy.deepcopy(start_state)
+            seed_positions = dict(zip(
+                seed.joint_state.name,
+                seed.joint_state.position,
+            ))
+            seed_positions[self.expected_joint_names[6]] = (
+                float(start_positions[self.expected_joint_names[6]]) + joint7_offset
+            )
+            seed_positions[self.expected_joint_names[4]] = (
+                float(start_positions[self.expected_joint_names[4]]) + joint5_offset
+            )
+            seed.joint_state.position = [
+                float(seed_positions[name]) for name in seed.joint_state.name
+            ]
+
+            request = GetPositionIK.Request()
+            ik = request.ik_request
+            ik.group_name = self.group_name
+            ik.ik_link_name = self.tcp_link
+            ik.pose_stamped = PoseStamped()
+            ik.pose_stamped.header.frame_id = self.base_frame
+            ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+            ik.pose_stamped.pose = self.copy_pose(target_pose)
+            ik.avoid_collisions = True
+            # PositionIKRequest has no attempts field in ROS 2 Humble.
+            ik.timeout = Duration(seconds=0.60).to_msg()
+            ik.robot_state = seed
+
+            future = self.ik_client.call_async(request)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
+            if not future.done():
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'reason': 'service_call_timeout',
+                })
+                continue
+
+            response = future.result()
+            if response is None or response.error_code.val != 1:
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'reason': (
+                        'empty_service_response' if response is None
+                        else self._moveit_error_name(response.error_code.val)
+                    ),
+                })
+                continue
+
+            solution_positions = dict(zip(
+                response.solution.joint_state.name,
+                response.solution.joint_state.position,
+            ))
+            if any(name not in solution_positions for name in self.expected_joint_names):
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'reason': 'incomplete_left_arm_solution',
+                })
+                continue
+
+            deltas = [
+                float(solution_positions[name]) - float(start_positions[name])
+                for name in self.expected_joint_names
+            ]
+            maximum_joint_delta = max(abs(value) for value in deltas)
+            score = sum(value * value for value in deltas) + 0.25 * maximum_joint_delta ** 2
+            successful_candidates += 1
+
+            if score < best_score:
+                best_score = score
+                state = RobotState()
+                state.joint_state.name = list(self.expected_joint_names)
+                state.joint_state.position = [
+                    float(solution_positions[name]) for name in self.expected_joint_names
+                ]
+                state.is_diff = True
+                best_state = state
+
+        self._emit_status(
+            'TCP_DETOUR_IK_SEED_SEARCH',
+            f'{label}: redundant IK seed search completed with collision checking enabled.',
+            extra=json.dumps({
+                'seed_candidates': len(seed_offsets),
+                'successful_candidates': successful_candidates,
+                'failed_candidates': failed_candidates,
+                'selected_objective': best_score if best_state is not None else None,
+                'collision_checking': True,
+                'joint_limit_enforcement': 'MoveIt robot model',
+            }),
+        )
+        if best_state is None:
+            self.get_logger().error(
+                f'{label}: all {len(seed_offsets)} collision-checked redundant IK seeds failed.'
+            )
+            return None
 
         self.get_logger().info(
-            f'{label}: solving the exact original endpoint pose with collision checking enabled.'
+            f'{label}: selected the smoothest of {successful_candidates} '
+            'collision-checked redundant IK solutions.'
         )
-        future = self.ik_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
-        if not future.done():
-            self.get_logger().error(
-                f'{label}: collision-checked goal IK timed out.'
-            )
-            return None
-
-        response = future.result()
-        if response is None or response.error_code.val != 1:
-            code = (
-                int(response.error_code.val)
-                if response is not None else None
-            )
-            self.get_logger().error(
-                f'{label}: collision-checked goal IK failed; error_code={code}.'
-            )
-            return None
-
-        solution = response.solution
-        positions = dict(zip(
-            solution.joint_state.name, solution.joint_state.position
-        ))
-        if any(name not in positions for name in self.expected_joint_names):
-            self.get_logger().error(
-                f'{label}: goal IK did not return all seven left-arm joints.'
-            )
-            return None
-
-        state = RobotState()
-        state.joint_state.name = list(self.expected_joint_names)
-        state.joint_state.position = [
-            float(positions[name]) for name in self.expected_joint_names
-        ]
-        state.is_diff = True
-        return state
+        return best_state
 
     def _get_tcp_fk(self, state, label):
         if not self.fk_client.wait_for_service(timeout_sec=5.0):
@@ -2383,9 +2458,9 @@ class OpenArmXCSVCircle(Node):
         best_score = float('inf')
         best_metrics = {}
         valid_candidate_count = 0
-        candidate_count = 3
-        goal.request.num_planning_attempts = 5
-        goal.request.allowed_planning_time = 12.0
+        candidate_count = 5
+        goal.request.num_planning_attempts = 8
+        goal.request.allowed_planning_time = 15.0
 
         for candidate_index in range(candidate_count):
             self._emit_status(
