@@ -4,3 +4,5 @@ log/
 install/
 .vscode/
 *.pyc
+live_data/
+roi_tracking/*
