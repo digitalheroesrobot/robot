@@ -1875,15 +1875,13 @@ class OpenArmXCSVCircle(Node):
         ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
         ik.pose_stamped.pose = self.copy_pose(target_pose)
         ik.avoid_collisions = True
-        # Allow the IK plugin to restart from alternative internal seeds.
-        # This is important near collision boundaries where one seed may fail.
-        ik.attempts = 20
+        # PositionIKRequest has no attempts field in ROS 2 Humble.
+        # Keep collision checking enabled and bound the single IK service request.
         ik.timeout = Duration(seconds=2.0).to_msg()
         ik.robot_state = start_state
 
         self.get_logger().info(
-            f'{label}: searching up to {ik.attempts} collision-checked IK attempts '
-            'for the exact original endpoint pose.'
+            f'{label}: solving the exact original endpoint pose with collision checking enabled.'
         )
         future = self.ik_client.call_async(request)
         rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
