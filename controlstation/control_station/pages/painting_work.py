@@ -94,7 +94,6 @@ class PaintingWorkPage(QFrame):
         self.visualization_process = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
-        self._pending_visualization_csv = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
         self._environment_mode = None
@@ -899,19 +898,6 @@ class PaintingWorkPage(QFrame):
             f"LIVE PRODUCT CSV READY: {output_csv} "
             f"({total} waypoints, {group_count} groups)."
         )
-        snapshot = self._accepted_product_snapshot
-        if snapshot is not None:
-            snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-            temporary_path = snapshot_path.with_suffix(".json.tmp")
-            try:
-                temporary_path.write_text(json.dumps(snapshot), encoding="utf-8")
-                temporary_path.replace(snapshot_path)
-                self._log(
-                    f"RVIZ DYNAMIC SNAPSHOT PUBLISHED: sequence={snapshot['sequence']}, "
-                    f"CSV={output_csv.name}; visualization only."
-                )
-            except OSError as error:
-                self._log(f"RVIZ SNAPSHOT UPDATE FAILED: {error}")
         self._product_arrival_pending = True
         self.toggle_painting()
 
@@ -1642,9 +1628,8 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(path)
         self._refresh_controls()
 
-    def _start_csv_visualization(self, csv_path):
-        """Show the selected product and painting path in RViz."""
-        csv_path = Path(csv_path).resolve()
+    def _start_csv_visualization(self, csv_path=None):
+        """Start the read-only actual TCP path observer independently of CSV content."""
         if self._closing:
             return
         if (
@@ -1654,8 +1639,6 @@ class PaintingWorkPage(QFrame):
             )
             or "visualization_process" in self._stopping
         ):
-            self._pending_visualization_csv = csv_path
-            self._request_stop("visualization_process")
             return
 
         run_script = self.PUMP_SIM_DIR / "run.sh"
@@ -1666,44 +1649,16 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-        try:
-            snapshot_path.unlink(missing_ok=True)
-            Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
-        except OSError as error:
-            self._log(f"RVIZ snapshot reset failed (robot control unaffected): {error}")
-
-        settings = QSettings(
-            "DigitalHeroesRobot", "OpenArmXControlStation"
-        )
-        pose_defaults = {
-            "x": 0.12, "y": 0.725, "z": 0.44,
-            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
-        }
-        pose_values = {
-            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
-            for key, default in pose_defaults.items()
-        }
-        pose_arguments = (
-            "--product-position "
-            + " ".join(shlex.quote(f"{pose_values[key]:.6f}") for key in ("x", "y", "z"))
-            + " --product-rpy "
-            + " ".join(
-                shlex.quote(f"{pose_values[key]:.6f}")
-                for key in ("roll", "pitch", "yaw")
-            )
-        )
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
-            f"exec bash {shlex.quote(str(run_script))} "
-            f"{shlex.quote(str(csv_path))} {pose_arguments}"
+            f"exec bash {shlex.quote(str(run_script))}"
         )
-        self._log(f"Starting RViz trajectory/product visualization: {csv_path}")
+        self._log("Starting read-only actual TCP path observer.")
         self._launch_managed_process(
             "visualization_process", command, self.PUMP_SIM_DIR,
-            "PAINT PATH VISUALIZATION",
+            "ACTUAL TCP PATH",
         )
 
     def _update_csv_status(self):
@@ -3058,13 +3013,6 @@ class PaintingWorkPage(QFrame):
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
                 "HOME VERIFIED result for measured-position confirmation."
             )
-        if attribute == "visualization_process" and self._pending_visualization_csv is not None:
-            pending_csv = self._pending_visualization_csv
-            self._pending_visualization_csv = None
-            if not self._closing:
-                QTimer.singleShot(
-                    0, lambda path=pending_csv: self._start_csv_visualization(path)
-                )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
 
