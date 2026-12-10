@@ -803,8 +803,6 @@ class PaintingWorkPage(QFrame):
             measured_object_velocity = [float(value) for value in pose["velocity"]]
             if len(target_quaternion) != 4 or len(measured_object_velocity) != 3:
                 raise ValueError("Filtered MegaPose quaternion or velocity has an invalid size.")
-            # Temporary stationary-object test: preserve MegaPose pose input but disable translation.
-            object_velocity = [0.0, 0.0, 0.0]
             numeric_values = target_position + target_quaternion + measured_object_velocity
             if not all(math.isfinite(value) for value in numeric_values):
                 raise ValueError("MegaPose pose contains a non-finite value.")
@@ -813,7 +811,6 @@ class PaintingWorkPage(QFrame):
                 raise ValueError("MegaPose quaternion norm is zero.")
             # Use the normalized robot-frame filtered orientation as the target pose.
             target_quaternion = [value / quaternion_norm for value in target_quaternion]
-            measured_target_quaternion = list(target_quaternion)
 
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             defaults = {
