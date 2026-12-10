@@ -2021,9 +2021,44 @@ class OpenArmXCSVCircle(Node):
         dz = point.z - nearest_z
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
+    def _closest_tcp_polyline_reference(self, point, waypoints):
+        """Return the nearest point and interpolated pose on an original TCP polyline."""
+        best_distance = float('inf')
+        best_pose = None
+        for index in range(len(waypoints) - 1):
+            first = waypoints[index]
+            second = waypoints[index + 1]
+            vx = second.position.x - first.position.x
+            vy = second.position.y - first.position.y
+            vz = second.position.z - first.position.z
+            length_squared = vx * vx + vy * vy + vz * vz
+            if length_squared <= 1e-18:
+                fraction = 0.0
+            else:
+                fraction = (
+                    (point.x - first.position.x) * vx
+                    + (point.y - first.position.y) * vy
+                    + (point.z - first.position.z) * vz
+                ) / length_squared
+                fraction = max(0.0, min(1.0, fraction))
+            reference = self.interpolate_pose(first, second, fraction)
+            dx = point.x - reference.position.x
+            dy = point.y - reference.position.y
+            dz = point.z - reference.position.z
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if distance < best_distance:
+                best_distance = distance
+                best_pose = reference
+        return best_distance, best_pose
+
     def _validate_detour_tcp_path(
-        self, trajectory, start_state, start_pose, end_pose, label,
+        self, trajectory, start_state, original_waypoints, label,
     ):
+        start_pose = original_waypoints[0]
+        end_pose = original_waypoints[-1]
+        if len(original_waypoints) < 2:
+            self.get_logger().error(f'{label}: original TCP polyline requires at least two poses.')
+            return False
         joint_trajectory = trajectory.joint_trajectory
         joint_names = list(joint_trajectory.joint_names)
         if joint_names != self.expected_joint_names:
@@ -2089,25 +2124,11 @@ class OpenArmXCSVCircle(Node):
                 if pose is None:
                     return False
 
-                deviation = self._point_to_segment_distance(
-                    pose.position, start_pose.position, end_pose.position
+                deviation, reference_pose = self._closest_tcp_polyline_reference(
+                    pose.position, original_waypoints
                 )
-                line_x = end_pose.position.x - start_pose.position.x
-                line_y = end_pose.position.y - start_pose.position.y
-                line_z = end_pose.position.z - start_pose.position.z
-                line_length_squared = (
-                    line_x * line_x + line_y * line_y + line_z * line_z
-                )
-                projection = 0.0
-                if line_length_squared > 1e-18:
-                    projection = (
-                        (pose.position.x - start_pose.position.x) * line_x
-                        + (pose.position.y - start_pose.position.y) * line_y
-                        + (pose.position.z - start_pose.position.z) * line_z
-                    ) / line_length_squared
-                reference_pose = self.interpolate_pose(
-                    start_pose, end_pose, max(0.0, min(1.0, projection))
-                )
+                if reference_pose is None:
+                    return False
                 orientation_deviation = self.quaternion_difference(
                     pose.orientation, reference_pose.orientation
                 )
@@ -2169,14 +2190,14 @@ class OpenArmXCSVCircle(Node):
     def plan_collision_aware_tcp_detour(
         self, waypoints, start_state, label,
     ):
-        """Plan a collision-free OMPL joint path inside a 10 mm TCP corridor."""
-        if len(waypoints) != 2 or start_state is None:
+        """Optimize a joint-space detour inside the original TCP polyline corridor."""
+        if len(waypoints) < 2 or start_state is None:
             self.get_logger().error(
-                f'{label}: detour requires exactly two TCP poses and a valid start state.'
+                f'{label}: detour requires at least two TCP poses and a valid start state.'
             )
             return None
 
-        start_pose, end_pose = waypoints
+        start_pose, end_pose = waypoints[0], waypoints[-1]
         goal_state = self._solve_detour_goal_ik(
             end_pose, start_state, label
         )
@@ -2201,32 +2222,42 @@ class OpenArmXCSVCircle(Node):
             joint_constraint.weight = 1.0
             constraints.joint_constraints.append(joint_constraint)
 
-        distance = math.sqrt(
-            (end_pose.position.x - start_pose.position.x) ** 2
-            + (end_pose.position.y - start_pose.position.y) ** 2
-            + (end_pose.position.z - start_pose.position.z) ** 2
-        )
-        corridor_samples = max(2, int(math.ceil(distance / 0.005)) + 1)
         corridor = PositionConstraint()
         corridor.header.frame_id = self.base_frame
         corridor.link_name = self.tcp_link
         corridor.weight = 1.0
-
-        for index in range(corridor_samples):
-            fraction = index / float(corridor_samples - 1)
-            center_pose = self.interpolate_pose(
-                start_pose, end_pose, fraction
+        corridor_spacing = 0.005
+        corridor_sample_count = 0
+        for segment_index in range(len(waypoints) - 1):
+            segment_start = waypoints[segment_index]
+            segment_end = waypoints[segment_index + 1]
+            segment_distance = math.sqrt(
+                (segment_end.position.x - segment_start.position.x) ** 2
+                + (segment_end.position.y - segment_start.position.y) ** 2
+                + (segment_end.position.z - segment_start.position.z) ** 2
             )
-            sphere = SolidPrimitive()
-            sphere.type = SolidPrimitive.SPHERE
-            sphere.dimensions = [0.010]
-            sphere_pose = Pose()
-            sphere_pose.position.x = center_pose.position.x
-            sphere_pose.position.y = center_pose.position.y
-            sphere_pose.position.z = center_pose.position.z
-            sphere_pose.orientation.w = 1.0
-            corridor.constraint_region.primitives.append(sphere)
-            corridor.constraint_region.primitive_poses.append(sphere_pose)
+            segment_samples = max(1, int(math.ceil(segment_distance / corridor_spacing)))
+            for sample_index in range(segment_samples + 1):
+                fraction = sample_index / float(segment_samples)
+                center_pose = self.interpolate_pose(
+                    segment_start, segment_end, fraction
+                )
+                sphere = SolidPrimitive()
+                sphere.type = SolidPrimitive.SPHERE
+                sphere.dimensions = [0.010]
+                sphere_pose = Pose()
+                sphere_pose.position.x = center_pose.position.x
+                sphere_pose.position.y = center_pose.position.y
+                sphere_pose.position.z = center_pose.position.z
+                sphere_pose.orientation.w = 1.0
+                corridor.constraint_region.primitives.append(sphere)
+                corridor.constraint_region.primitive_poses.append(sphere_pose)
+                corridor_sample_count += 1
+                if corridor_sample_count > 2500:
+                    self.get_logger().error(
+                        f'{label}: original TCP corridor exceeds 2500 samples.'
+                    )
+                    return None
         constraints_for_path = Constraints()
         constraints_for_path.position_constraints.append(corridor)
         midpoint_pose = self.interpolate_pose(start_pose, end_pose, 0.5)
@@ -2234,11 +2265,18 @@ class OpenArmXCSVCircle(Node):
         orientation_constraint.header.frame_id = self.base_frame
         orientation_constraint.link_name = self.tcp_link
         orientation_constraint.orientation = midpoint_pose.orientation
-        orientation_tolerance = max(
-            0.20,
-            0.5 * self.quaternion_difference(
-                start_pose.orientation, end_pose.orientation
-            ) + self.verify_orientation_tolerance,
+        maximum_reference_rotation = max(
+            self.quaternion_difference(
+                waypoints[0].orientation, waypoint.orientation
+            )
+            for waypoint in waypoints
+        )
+        orientation_tolerance = min(
+            math.pi,
+            max(
+                0.20,
+                maximum_reference_rotation + self.verify_orientation_tolerance,
+            ),
         )
         orientation_constraint.absolute_x_axis_tolerance = orientation_tolerance
         orientation_constraint.absolute_y_axis_tolerance = orientation_tolerance
@@ -2277,6 +2315,8 @@ class OpenArmXCSVCircle(Node):
                 'planner_id': 'RRTConnectkConfigDefault',
                 'corridor_radius_mm': 10.0,
                 'corridor_center_spacing_mm': 5.0,
+                'original_polyline_waypoint_count': len(waypoints),
+                'rejoin_at_original_segment_endpoint': True,
                 'start_and_end_tcp_poses_preserved': True,
                 'collision_checking': True,
             }),
@@ -2326,7 +2366,7 @@ class OpenArmXCSVCircle(Node):
             return None
 
         if not self._validate_detour_tcp_path(
-            trajectory, start_state, start_pose, end_pose, label
+            trajectory, start_state, waypoints, label
         ):
             self._emit_status(
                 'TCP_DETOUR_FAILED',
@@ -2340,7 +2380,8 @@ class OpenArmXCSVCircle(Node):
             extra=json.dumps({
                 'planner_id': 'RRTConnectkConfigDefault',
                 'corridor_radius_mm': 10.0,
-                'start_and_end_tcp_poses_preserved': True,
+                'original_polyline_waypoint_count': len(waypoints),
+                'rejoin_at_original_segment_endpoint': True,
                 'collision_checking': True,
                 'trajectory_points': len(trajectory.joint_trajectory.points),
             }),
@@ -2416,32 +2457,49 @@ class OpenArmXCSVCircle(Node):
             )
             return True, endpoint_state
 
+        if 2 <= len(segment) <= 8:
+            self._emit_status(
+                'TCP_POLYLINE_OPTIMIZATION_START',
+                f'{label}: optimizing a collision-free joint path inside the original '
+                f'{len(segment)}-waypoint TCP corridor, preserving both endpoints.',
+                extra=json.dumps({
+                    'original_waypoint_count': len(segment),
+                    'maximum_tcp_deviation_mm': 10.0,
+                    'rejoin_original_endpoint': True,
+                }),
+            )
+            detour = self.plan_collision_aware_tcp_detour(
+                segment, start_state, label
+            )
+            if detour is not None:
+                endpoint_state = self.trajectory_end_state(
+                    detour, f'{label} TCP polyline optimizer'
+                )
+                if endpoint_state is None:
+                    return False, None
+                planned_segments.append({
+                    'trajectory': detour,
+                    'label': f'{label} optimized TCP polyline detour',
+                    'waypoints': segment,
+                    'timeline_start_wp': global_start,
+                })
+                self._emit_status(
+                    'TCP_POLYLINE_OPTIMIZATION_COMPLETED',
+                    f'{label}: collision-free detour validated against the complete '
+                    'original TCP polyline and rejoined its original endpoint.',
+                    extra=json.dumps({
+                        'original_waypoint_count': len(segment),
+                        'tcp_corridor_radius_mm': 10.0,
+                        'source_waypoints_preserved': True,
+                        'endpoint_rejoined': True,
+                    }),
+                )
+                return True, endpoint_state
+
         if len(segment) <= 2:
             diagnostics = self.diagnose_cartesian_segment_failure(
                 label, segment, start_state
             )
-            collision_limited = (
-                diagnostics.get('interpretation', '').startswith(
-                    'The sampled IK path succeeds without collision checking'
-                )
-            )
-            if collision_limited:
-                detour = self.plan_collision_aware_tcp_detour(
-                    segment, start_state, label
-                )
-                if detour is not None:
-                    endpoint_state = self.trajectory_end_state(
-                        detour, f'{label} OMPL detour'
-                    )
-                    if endpoint_state is None:
-                        return False, None
-                    planned_segments.append({
-                        'trajectory': detour,
-                        'label': f'{label} collision-aware OMPL detour',
-                        'waypoints': segment,
-                        'timeline_start_wp': global_start,
-                    })
-                    return True, endpoint_state
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
                 f'{label}: no validated collision-free detour was found. '
