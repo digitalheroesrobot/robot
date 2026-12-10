@@ -86,6 +86,7 @@ def _next_control_station_command():
         return None
 
 LIVE_DIR = ROOT / "live_data"
+INITIAL_STANDARD_POSE_RPY_PATH = LIVE_DIR / "initial_standard_pose_rpy.json"
 ROI_OUTPUT_DIR = ROOT / "roi_tracking"
 
 FRAME_PATH = LIVE_DIR / "live_frame.npz"
@@ -2288,6 +2289,47 @@ def quaternion_to_euler_xyz(
         pitch,
         yaw
     ])
+
+
+def publish_initial_standard_pose_rpy(initial_camera_pose):
+    """Publish the first accepted object orientation as world-frame RPY degrees."""
+    pose = np.asarray(initial_camera_pose, dtype=np.float64)
+    if pose.shape != (4, 4) or not np.all(np.isfinite(pose)):
+        raise ValueError("Initial pose must be a finite 4x4 homogeneous matrix.")
+    if not np.allclose(pose[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
+        raise ValueError("Initial pose has an invalid homogeneous bottom row.")
+
+    camera_to_world_inverse = np.asarray(load_calibration(), dtype=np.float64)
+    if camera_to_world_inverse.shape != (4, 4):
+        raise ValueError("Camera-to-world calibration must be a 4x4 matrix.")
+    world_rotation = camera_to_world_inverse[:3, :3].T @ pose[:3, :3]
+    if not np.allclose(
+        world_rotation.T @ world_rotation, np.eye(3), atol=1e-3
+    ) or not np.isclose(np.linalg.det(world_rotation), 1.0, atol=1e-3):
+        raise ValueError("Transformed initial orientation is not a valid rotation matrix.")
+
+    world_quaternion = rotation_matrix_to_quaternion_xyzw(world_rotation)
+    roll, pitch, yaw = quaternion_to_euler_xyz(*world_quaternion)
+    payload = {
+        "roll": float(roll),
+        "pitch": float(pitch),
+        "yaw": float(yaw),
+        "timestamp": float(time.time()),
+        "source": "megapose_initial_pose_matrix",
+    }
+    temporary_path = INITIAL_STANDARD_POSE_RPY_PATH.with_suffix(".tmp")
+    LIVE_DIR.mkdir(parents=True, exist_ok=True)
+    with temporary_path.open("w", encoding="utf-8") as output_file:
+        json.dump(payload, output_file, allow_nan=False)
+        output_file.flush()
+        os.fsync(output_file.fileno())
+    os.replace(temporary_path, INITIAL_STANDARD_POSE_RPY_PATH)
+    print(
+        "[INITIAL POSE] World-frame RPY published to Control Station: "
+        f"({roll:+.3f}, {pitch:+.3f}, {yaw:+.3f}) deg",
+        flush=True,
+    )
+    return payload
 
 
 # ================================================================
@@ -4853,6 +4895,17 @@ def megapose_worker():
                             flush=True,
                         )
 
+            if initial_checkpoint_saved and not initial_pose_rpy_published:
+                try:
+                    publish_initial_standard_pose_rpy(initial_pose_matrix)
+                    initial_pose_rpy_published = True
+                except Exception as exc:
+                    print(
+                        "[INITIAL POSE] Failed to publish initial standard RPY: "
+                        f"{exc}. Retrying on the next accepted frame.",
+                        flush=True,
+                    )
+
             if (
                 converged_initial_orientation_quaternion is not None
                 and not calibrated_checkpoint_saved
@@ -5178,6 +5231,7 @@ def main():
                 _serialize_restart_anchor(saved_anchor), sift
             )
             initial_checkpoint_saved = True
+            initial_pose_rpy_published = True
 
             print(
                 "[RESTART] Previous pose restored. "
@@ -5452,6 +5506,7 @@ def main():
             initial_selection_depth_m = None
             initial_K = None
             initial_checkpoint_saved = False
+            initial_pose_rpy_published = False
             initial_orientation_quaternion = None
             initial_orientation_samples = []
             converged_initial_orientation_quaternion = None
