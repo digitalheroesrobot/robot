@@ -158,10 +158,6 @@ class DevicePage(QWidget):
         self.auto_retry_blocked = False
         self.auto_retry_delay_ms = 3000
         self.last_connection_error = None
-        self.motor_process = None
-        self.motor_pid_file = None
-        self.motor_manager_process = None
-        self.motor_manager_pid_file = None
         self.motor_startup_worker = None
         self._motor_check_pending = False
         self._startup_home_prompted = False
@@ -256,32 +252,6 @@ class DevicePage(QWidget):
         action_panel.add_layout(connection_action_row)
 
         main.addWidget(action_panel)
-
-        # Launch the original motor dashboard as a separate application.
-        self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
-        self.motor_button.setMinimumHeight(46)
-        self.motor_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
-            "font-size: 12px;"
-        )
-        self.motor_button.clicked.connect(self.open_motor_calibration)
-
-        # Launch the standalone OpenArmX Motor Manager using its dedicated
-        # Miniconda environment, with PYTHONPATH explicitly removed.
-        self.motor_manager_button = QPushButton("MOTOR MANAGER")
-        self.motor_manager_button.setMinimumHeight(46)
-        self.motor_manager_button.setStyleSheet(
-            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
-            "font-size: 12px;"
-        )
-        self.motor_manager_button.clicked.connect(self.open_motor_manager)
-
-        # Keep both launcher buttons on the same horizontal row.
-        motor_button_row = QHBoxLayout()
-        motor_button_row.setSpacing(10)
-        motor_button_row.addWidget(self.motor_button, 1)
-        motor_button_row.addWidget(self.motor_manager_button, 1)
-        main.addLayout(motor_button_row)
 
         device_terminal_panel = HUDPanel("INTEGRATED DEVICE TERMINAL")
         self.terminal_output = EmbeddedTerminal(self)
@@ -387,85 +357,6 @@ class DevicePage(QWidget):
         self.log_callback(str(message))
         self.terminal_output.append_output(f"[DEVICE CONNECTION] {message}\n")
         print(f"[DEVICE CONNECTION] {message}", flush=True)
-
-    def open_motor_calibration(self):
-        workspace = Path.home() / "openarmx_ws"
-        script_path = workspace / "controlstation" / "motor_calibration.py"
-        if not script_path.is_file():
-            QMessageBox.critical(
-                self,
-                "Motor Calibration Not Found",
-                f"Cannot find the dashboard file:\n{script_path}"
-            )
-            self.write_terminal("ERROR: motor_calibration.py was not found.")
-            return
-
-        if self.motor_process is not None and self.motor_process.state() != QProcess.ProcessState.NotRunning:
-            self.write_terminal("Motor calibration dashboard is already running.")
-            return
-
-        try:
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                f"source {shlex.quote(str(workspace / 'install' / 'setup.bash'))} && "
-                f"cd {shlex.quote(str(workspace / 'controlstation'))} && "
-                f"exec python3 {shlex.quote(str(script_path))}"
-            )
-            self.motor_process = start_embedded_command(
-                self, command, workspace / "controlstation",
-                self.terminal_output, "MOTOR CALIBRATION"
-            )
-            self.motor_process.start("setsid", ["bash", "-lc", command])
-            self.write_terminal(
-                f"Motor calibration dashboard launched as a managed child process (PID {self.motor_process.processId()})."
-            )
-        except Exception as exc:
-            self.write_terminal(f"ERROR launching motor calibration dashboard: {exc}")
-            QMessageBox.critical(
-                self,
-                "Motor Calibration Launch Error",
-                str(exc)
-            )
-
-    def open_motor_manager(self):
-        workspace = Path.home() / "openarmx_ws"
-        manager_dir = workspace / "openarmx_motor_manager"
-        script_path = manager_dir / "GUI_MultiRobot.py"
-
-        if not script_path.is_file():
-            QMessageBox.critical(
-                self,
-                "Motor Manager Not Found",
-                f"Cannot find the Motor Manager script:\n{script_path}"
-            )
-            self.write_terminal(f"ERROR: GUI_MultiRobot.py not found: {script_path}")
-            return
-
-        if self.motor_manager_process is not None and self.motor_manager_process.state() != QProcess.ProcessState.NotRunning:
-            self.write_terminal("Motor Manager is already running.")
-            return
-
-        try:
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                f"source {shlex.quote(str(workspace / 'install' / 'setup.bash'))} && "
-                f"cd {shlex.quote(str(manager_dir))} && "
-                f"exec python3 {shlex.quote(str(script_path))}"
-            )
-            self.motor_manager_process = start_embedded_command(
-                self, command, manager_dir, self.terminal_output, "MOTOR MANAGER"
-            )
-            self.motor_manager_process.start("setsid", ["bash", "-lc", command])
-            self.write_terminal(
-                f"Motor Manager launched as a managed child process (PID {self.motor_manager_process.processId()})."
-            )
-        except Exception as exc:
-            self.write_terminal(f"ERROR launching Motor Manager: {exc}")
-            QMessageBox.critical(
-                self,
-                "Motor Manager Launch Error",
-                str(exc)
-            )
 
     @staticmethod
     def _led_style(color):
