@@ -3405,6 +3405,19 @@ def draw_clean_tracking_overlay(
 
     # Last abnormal pose: top-right, red.
     if abnormal_pose_display is not None:
+        if abnormal_pose_display.get("orientation_ready", False):
+            abnormal_delta_text = (
+                f"dRPY from calibrated initial: "
+                f"{abnormal_pose_display['delta_roll']:+.2f}, "
+                f"{abnormal_pose_display['delta_pitch']:+.2f}, "
+                f"{abnormal_pose_display['delta_yaw']:+.2f} deg"
+            )
+        else:
+            abnormal_delta_text = (
+                "Initial orientation calibration: "
+                f"{abnormal_pose_display.get('calibration_count', 0)}/"
+                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
+            )
         abnormal_lines = [
             "ABNORMAL POSE (>= 12 deg)",
             (
@@ -3419,17 +3432,7 @@ def draw_clean_tracking_overlay(
                 f"{abnormal_pose_display['pitch']:+.2f}, "
                 f"{abnormal_pose_display['yaw']:+.2f} deg"
             ),
-            (
-                f"dRPY from calibrated initial: "
-                f"{abnormal_pose_display['delta_roll']:+.2f}, "
-                f"{abnormal_pose_display['delta_pitch']:+.2f}, "
-                f"{abnormal_pose_display['delta_yaw']:+.2f} deg"
-                if abnormal_pose_display.get("orientation_ready", False)
-                else
-                "Initial orientation calibration: "
-                f"{abnormal_pose_display.get('calibration_count', 0)}/"
-                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
-            ),
+            abnormal_delta_text,
         ]
 
         for index, text in enumerate(abnormal_lines):
