@@ -52,4 +52,5 @@ trap 'exit 143' TERM
 python3 "$VISUALIZER" \
   --mesh "$MESH_PATH" \
   --collision-mesh "$COLLISION_MESH_PATH" \
-  --csv "$CSV_PATH" "$@"
+  --csv "$CSV_PATH" \
+  --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json "$@"
