@@ -1665,6 +1665,12 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+        try:
+            snapshot_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"RVIZ snapshot reset failed (robot control unaffected): {error}")
+
         settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
