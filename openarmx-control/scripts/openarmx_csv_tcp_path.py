@@ -1309,6 +1309,19 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # Cartesian path planning
     # ------------------------------------------------------------------
+    def tcp_poses_match(self, first, second):
+        dx = first.position.x - second.position.x
+        dy = first.position.y - second.position.y
+        dz = first.position.z - second.position.z
+        distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        orientation_error = self.quaternion_difference(
+            first.orientation, second.orientation
+        )
+        return (
+            distance <= self.stable_position_tolerance
+            and orientation_error <= self.stable_orientation_tolerance
+        )
+
     def compute_cartesian_path(
         self, waypoints, label, use_measured_start_state=False,
         start_state=None, recovery_scaling=False,
@@ -1345,7 +1358,34 @@ class OpenArmXCSVCircle(Node):
             request.start_state.is_diff = True
         request.group_name = self.group_name
         request.link_name = self.tcp_link
-        request.waypoints = [self.copy_pose(p) for p in waypoints]
+
+        planning_waypoints = [self.copy_pose(p) for p in waypoints]
+        start_pose = self._get_tcp_fk(
+            request.start_state, f'{label} Cartesian start state'
+        )
+        removed_start_waypoints = 0
+        if start_pose is not None:
+            while (
+                planning_waypoints
+                and self.tcp_poses_match(planning_waypoints[0], start_pose)
+            ):
+                planning_waypoints.pop(0)
+                removed_start_waypoints += 1
+
+        if removed_start_waypoints:
+            self.get_logger().info(
+                f'{label}: treating {removed_start_waypoints} leading CSV waypoint(s) '
+                'as already satisfied at the planning start pose; source CSV is unchanged.'
+            )
+
+        if not planning_waypoints:
+            self._emit_status(
+                'WAYPOINTS_ALREADY_SATISFIED',
+                f'{label}: every requested waypoint already matches the planning start pose.',
+            )
+            return None
+
+        request.waypoints = planning_waypoints
         request.max_step = self.max_step
         request.jump_threshold = self.jump_threshold
         request.avoid_collisions = True
@@ -2313,6 +2353,31 @@ class OpenArmXCSVCircle(Node):
     ):
         """Plan contiguous replacement segments without executing robot motion."""
         segment = waypoints[start_index:end_index + 1]
+        if start_state is not None:
+            start_pose = self._get_tcp_fk(
+                start_state,
+                f'Group {group_id} local segment start state',
+            )
+            if start_pose is not None and all(
+                self.tcp_poses_match(pose, start_pose) for pose in segment
+            ):
+                global_start = global_start_wp + start_index
+                global_end = global_start_wp + end_index
+                self._emit_status(
+                    'WAYPOINTS_ALREADY_SATISFIED',
+                    f'Group {group_id}: CSV waypoints {global_start + 1}-'
+                    f'{global_end + 1} already match the segment start pose; '
+                    'no zero-length trajectory will be sent.',
+                    extra=json.dumps({
+                        'group_id': str(group_id),
+                        'waypoint_start': global_start,
+                        'waypoint_end': global_end,
+                        'motion_commanded': False,
+                        'source_waypoints_preserved': True,
+                    }),
+                )
+                return True, start_state
+
         if len(segment) < 2:
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
