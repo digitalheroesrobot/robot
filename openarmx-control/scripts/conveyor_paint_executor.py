@@ -296,37 +296,73 @@ def main():
                 events = [json.loads(line) for line in stream if line.strip()]
         except (OSError, ValueError):
             events = []
+        pump_arrival = next(
+            (item for item in events if item.get("event") == "PUMP_PRODUCT_POSE_REACHED"),
+            None,
+        )
         paint_start = next(
-            (item for item in events if item.get("event") == "PAINTING_START"),
+            (item for item in events if item.get("event") == "PAINTING_START"
+             and item.get("tcp_pose_verified") is True),
+            None,
+        )
+        paint_end = next(
+            (item for item in events if item.get("event") == "PAINTING_END"
+             and item.get("tcp_pose_verified") is True),
             None,
         )
         if paint_start is None:
             preflight_elapsed = cycle_end_monotonic - conveyor_motion_started
             product_x_at_failure = args.target_x + direction * speed_m_s * preflight_elapsed
             print(
-                "MEASUREMENT: NO PAINTING MOTION STARTED; full-job preflight did not reach the first painting trajectory. "
-                f"preflight_elapsed={preflight_elapsed:.3f} s; "
-                f"product_x_at_failure={product_x_at_failure:.6f} m; "
+                "MEASUREMENT: NO VERIFIED TCP ARRIVAL AT THE FIRST CSV PAINTING WAYPOINT. "
+                "The MoveIt acceptance timestamp is not used as the painting start.",
+                flush=True,
+            )
+            print(
+                f"elapsed_until_cycle_end={preflight_elapsed:.3f} s; "
+                f"estimated_product_x_at_cycle_end={product_x_at_failure:.6f} m; "
                 f"distance_from_pump_pose={abs(product_x_at_failure - args.target_x) * 1000.0:.2f} mm.",
                 flush=True,
             )
         else:
             paint_start_time = float(paint_start["monotonic_seconds"])
+            position_origin_time = (
+                float(pump_arrival["monotonic_seconds"])
+                if pump_arrival is not None else conveyor_motion_started
+            )
             paint_start_x = args.target_x + direction * speed_m_s * (
-                paint_start_time - conveyor_motion_started
+                paint_start_time - position_origin_time
             )
-            cycle_end_x = args.target_x + direction * speed_m_s * (
-                cycle_end_monotonic - conveyor_motion_started
-            )
-            paint_distance = abs(cycle_end_x - paint_start_x)
             print(
-                "MEASUREMENT: FIRST_PAINTING_START "
-                f"elapsed_after_pump_pose={paint_start_time - conveyor_motion_started:.3f} s; "
-                f"product_x={paint_start_x:.6f} m; "
+                "MEASUREMENT: VERIFIED_FIRST_CSV_TCP_WAYPOINT "
+                f"elapsed_after_pump_pose={paint_start_time - position_origin_time:.3f} s; "
+                f"estimated_product_x={paint_start_x:.6f} m; "
                 f"distance_from_pump_pose={abs(paint_start_x - args.target_x) * 1000.0:.2f} mm; "
-                f"product_travel_during_painting={paint_distance:.2f} mm.",
+                f"tcp_position_error={float(paint_start.get('position_error_mm', float('nan'))):.2f} mm; "
+                f"tcp_orientation_error={float(paint_start.get('orientation_error_deg', float('nan'))):.3f} deg.",
                 flush=True,
             )
+            if paint_end is not None:
+                paint_end_time = float(paint_end["monotonic_seconds"])
+                paint_end_x = args.target_x + direction * speed_m_s * (
+                    paint_end_time - position_origin_time
+                )
+                paint_duration = paint_end_time - paint_start_time
+                paint_distance = abs(paint_end_x - paint_start_x)
+                print(
+                    "MEASUREMENT: VERIFIED_LAST_CSV_TCP_WAYPOINT "
+                    f"painting_duration={paint_duration:.3f} s; "
+                    f"estimated_product_x={paint_end_x:.6f} m; "
+                    f"product_travel_during_painting={paint_distance:.2f} mm; "
+                    f"tcp_position_error={float(paint_end.get('position_error_mm', float('nan'))):.2f} mm; "
+                    f"tcp_orientation_error={float(paint_end.get('orientation_error_deg', float('nan'))):.3f} deg.",
+                    flush=True,
+                )
+            else:
+                print(
+                    "MEASUREMENT: PAINTING_END_NOT_VERIFIED; no complete painting travel distance is reported.",
+                    flush=True,
+                )
         print(f"MEASUREMENT LOG: {EVENT_LOG_PATH}", flush=True)
         if STOP_REQUESTED and exit_code == 0:
             return 130
