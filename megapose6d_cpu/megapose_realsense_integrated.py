@@ -3703,6 +3703,8 @@ def save_filtered_motion_json(
     velocity_xyz,
     quaternion_xyzw,
     angular_velocity_radps,
+    relative_rpy=None,
+    orientation_ready=False,
 ):
     position = np.asarray(position_xyz, dtype=np.float64).reshape(3)
     velocity = np.asarray(velocity_xyz, dtype=np.float64).reshape(3)
@@ -3739,6 +3741,16 @@ def save_filtered_motion_json(
             "quaternion": [float(v) for v in quaternion],
             "velocity": [float(v) for v in velocity],
             "velocity_valid": bool(np.all(np.isfinite(velocity))),
+            "delta_roll": (
+                float(relative_rpy[0]) if orientation_ready else None
+            ),
+            "delta_pitch": (
+                float(relative_rpy[1]) if orientation_ready else None
+            ),
+            "delta_yaw": (
+                float(relative_rpy[2]) if orientation_ready else None
+            ),
+            "orientation_ready": bool(orientation_ready),
         }
         bridge_temp = CONTROL_STATION_POSE_PATH.with_suffix(".tmp")
         with open(bridge_temp, "w", encoding="utf-8") as stream:
@@ -4788,6 +4800,16 @@ def megapose_worker():
                 motion_info.get("source", "UNKNOWN"),
                 filter_action,
             )
+            bridge_orientation_ready = (
+                converged_initial_orientation_quaternion is not None
+            )
+            bridge_relative_rpy = (
+                relative_euler_xyz_from_reference(
+                    converged_initial_orientation_quaternion,
+                    estimated_quaternion,
+                )
+                if bridge_orientation_ready else None
+            )
             save_filtered_motion_json(
                 sequence,
                 measurement_timestamp,
@@ -4795,6 +4817,8 @@ def megapose_worker():
                 estimated_velocity,
                 estimated_quaternion,
                 estimated_angular_velocity,
+                bridge_relative_rpy,
+                bridge_orientation_ready,
             )
 
             save_pose_json(labels[0], pose)
