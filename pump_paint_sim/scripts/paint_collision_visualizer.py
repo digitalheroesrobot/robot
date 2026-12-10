@@ -302,10 +302,15 @@ class PaintVisualizer(Node):
             f"Visual triangles: {len(self.stl_mesh.faces)}"
         )
 
-        self.collision_stl_mesh = load_mesh(
-            self.collision_mesh_path,
+        self.collision_stl_mesh = trimesh.load(
+            str(self.collision_mesh_path),
+            force="mesh",
             process=True,
         )
+        if not isinstance(self.collision_stl_mesh, trimesh.Trimesh):
+            raise ValueError("Collision STL loading failed")
+        if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
+            raise ValueError("Collision STL has no geometry")
         self.get_logger().info(
             f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
         )
