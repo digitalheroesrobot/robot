@@ -2178,6 +2178,11 @@ class OpenArmXCSVCircle(Node):
             )
             return False
 
+        self._last_detour_validation_metrics = {
+            'fk_samples': samples_checked,
+            'maximum_tcp_deviation_m': maximum_deviation,
+            'maximum_orientation_deviation_rad': maximum_orientation_deviation,
+        }
         self.get_logger().info(
             f'{label}: detour TCP validation passed; FK samples={samples_checked}, '
             f'maximum deviation={maximum_deviation * 1000.0:.2f} mm, '
@@ -2186,6 +2191,29 @@ class OpenArmXCSVCircle(Node):
             f'endpoint orientation error={math.degrees(endpoint_orientation_error):.2f} deg.'
         )
         return True
+
+    def _score_detour_candidate(self, trajectory):
+        """Score a validated detour by joint travel, TCP deviation, and duration."""
+        points = trajectory.joint_trajectory.points
+        if not points:
+            return float('inf')
+        joint_length = 0.0
+        previous = None
+        for point in points:
+            positions = [float(value) for value in point.positions]
+            if previous is not None:
+                joint_length += math.sqrt(sum(
+                    (positions[index] - previous[index]) ** 2
+                    for index in range(len(positions))
+                ))
+            previous = positions
+        duration = (
+            points[-1].time_from_start.sec
+            + points[-1].time_from_start.nanosec * 1e-9
+        )
+        metrics = getattr(self, '_last_detour_validation_metrics', {})
+        deviation = float(metrics.get('maximum_tcp_deviation_m', 0.0))
+        return joint_length + 2.0 * deviation + 0.01 * duration
 
     def plan_collision_aware_tcp_detour(
         self, waypoints, start_state, label,
@@ -2322,71 +2350,98 @@ class OpenArmXCSVCircle(Node):
             }),
         )
 
-        send_future = self.move_group_client.send_goal_async(goal)
-        rclpy.spin_until_future_complete(self, send_future, timeout_sec=35.0)
-        if not send_future.done():
+        best_trajectory = None
+        best_score = float('inf')
+        valid_candidate_count = 0
+        candidate_count = 3
+        goal.request.num_planning_attempts = 5
+        goal.request.allowed_planning_time = 12.0
+
+        for candidate_index in range(candidate_count):
             self._emit_status(
-                'TCP_DETOUR_FAILED',
-                f'{label}: detour goal submission timed out.',
+                'TCP_DETOUR_CANDIDATE_START',
+                f'{label}: OMPL candidate {candidate_index + 1}/{candidate_count}.',
             )
-            return None
-        goal_handle = send_future.result()
-        if goal_handle is None or not goal_handle.accepted:
+            send_future = self.move_group_client.send_goal_async(goal)
+            rclpy.spin_until_future_complete(self, send_future, timeout_sec=20.0)
+            if not send_future.done():
+                self.get_logger().warning(
+                    f'{label}: candidate {candidate_index + 1} submission timed out.'
+                )
+                continue
+            goal_handle = send_future.result()
+            if goal_handle is None or not goal_handle.accepted:
+                self.get_logger().warning(
+                    f'{label}: candidate {candidate_index + 1} was rejected.'
+                )
+                continue
+
+            result_future = goal_handle.get_result_async()
+            rclpy.spin_until_future_complete(self, result_future, timeout_sec=20.0)
+            if not result_future.done():
+                self.get_logger().warning(
+                    f'{label}: candidate {candidate_index + 1} planning timed out.'
+                )
+                continue
+
+            result = result_future.result()
+            moveit_result = result.result
+            if moveit_result.error_code.val != 1:
+                self.get_logger().info(
+                    f'{label}: candidate {candidate_index + 1} failed with '
+                    f'MoveIt error {moveit_result.error_code.val}.'
+                )
+                continue
+
+            candidate = moveit_result.planned_trajectory
+            if not self.validate_trajectory(
+                candidate, f'{label} OMPL candidate {candidate_index + 1}'
+            ):
+                continue
+            if not self._validate_detour_tcp_path(
+                candidate, start_state, waypoints,
+                f'{label} candidate {candidate_index + 1}',
+            ):
+                continue
+
+            score = self._score_detour_candidate(candidate)
+            valid_candidate_count += 1
+            self.get_logger().info(
+                f'{label}: candidate {candidate_index + 1} passed validation; '
+                f'objective={score:.6f}.'
+            )
+            if score < best_score:
+                best_score = score
+                best_trajectory = candidate
+
+        if best_trajectory is None:
             self._emit_status(
                 'TCP_DETOUR_FAILED',
-                f'{label}: MoveGroup rejected the detour request.',
+                f'{label}: no candidate passed collision, TCP corridor, orientation, '
+                'and endpoint validation.',
             )
             return None
 
-        result_future = goal_handle.get_result_async()
-        rclpy.spin_until_future_complete(self, result_future, timeout_sec=65.0)
-        if not result_future.done():
-            self._emit_status(
-                'TCP_DETOUR_FAILED',
-                f'{label}: OMPL detour planning timed out.',
-            )
-            return None
-
-        result = result_future.result()
-        moveit_result = result.result
-        if moveit_result.error_code.val != 1:
-            self._emit_status(
-                'TCP_DETOUR_FAILED',
-                f'{label}: OMPL detour failed with MoveIt error '
-                f'{moveit_result.error_code.val}.',
-            )
-            return None
-
-        trajectory = moveit_result.planned_trajectory
-        if not self.validate_trajectory(trajectory, f'{label} OMPL detour'):
-            self._emit_status(
-                'TCP_DETOUR_FAILED',
-                f'{label}: OMPL returned an invalid joint trajectory.',
-            )
-            return None
-
-        if not self._validate_detour_tcp_path(
-            trajectory, start_state, waypoints, label
-        ):
-            self._emit_status(
-                'TCP_DETOUR_FAILED',
-                f'{label}: detour failed the 10 mm TCP corridor or endpoint validation.',
-            )
-            return None
-
+        metrics = getattr(self, '_last_detour_validation_metrics', {})
         self._emit_status(
             'TCP_DETOUR_PLANNED',
-            f'{label}: collision-free joint-space detour passed TCP corridor validation.',
+            f'{label}: selected the lowest-cost validated OMPL candidate.',
             extra=json.dumps({
                 'planner_id': 'RRTConnectkConfigDefault',
+                'candidate_count': candidate_count,
+                'valid_candidate_count': valid_candidate_count,
+                'selected_objective': best_score,
+                'objective': 'joint_path_length + 2.0 * max_tcp_deviation_m + 0.01 * duration_s',
                 'corridor_radius_mm': 10.0,
                 'original_polyline_waypoint_count': len(waypoints),
                 'rejoin_at_original_segment_endpoint': True,
                 'collision_checking': True,
-                'trajectory_points': len(trajectory.joint_trajectory.points),
+                'trajectory_points': len(best_trajectory.joint_trajectory.points),
+                'maximum_tcp_deviation_m': metrics.get('maximum_tcp_deviation_m'),
+                'maximum_orientation_deviation_rad': metrics.get('maximum_orientation_deviation_rad'),
             }),
         )
-        return trajectory
+        return best_trajectory
 
     def _plan_local_cartesian_segment(
         self, group_id, waypoints, start_index, end_index,
