@@ -2656,58 +2656,71 @@ class OpenArmXCSVCircle(Node):
                 next_group_id, next_waypoints = group_items[group_index + 1]
                 next_start = next_waypoints[0]
                 transition_label = f'TCP transition {group_id} -> {next_group_id}'
-                self._emit_status(
-                    'TRANSITION_PREFLIGHT_START',
-                    f'Preplanning {transition_label} from the previous planned endpoint.',
-                )
-                transition_trajectory = self.compute_cartesian_path(
-                    [next_start],
-                    f'{transition_label} Cartesian',
-                    start_state=predicted_state,
-                    recovery_scaling=True,
-                )
-                if transition_trajectory is None:
+                if self.tcp_poses_match(waypoints[-1], next_start):
                     self._emit_status(
-                        'TRANSITION_PREFLIGHT_FALLBACK',
-                        f'{transition_label}: Cartesian planning unavailable; trying MoveGroup.',
+                        'TRANSITION_ALREADY_SATISFIED',
+                        f'{group_id} -> {next_group_id}: adjacent CSV group boundary '
+                        'poses already match; no zero-duration transition is planned or executed.',
+                        extra=json.dumps({
+                            'from_group': str(group_id),
+                            'to_group': str(next_group_id),
+                            'motion_commanded': False,
+                            'source_waypoints_preserved': True,
+                        }),
                     )
-                    transition_trajectory = self.compute_pose_goal_plan(
-                        next_start,
-                        f'{transition_label} MoveGroup',
+                else:
+                    self._emit_status(
+                        'TRANSITION_PREFLIGHT_START',
+                        f'Preplanning {transition_label} from the previous planned endpoint.',
+                    )
+                    transition_trajectory = self.compute_cartesian_path(
+                        [next_start],
+                        f'{transition_label} Cartesian',
                         start_state=predicted_state,
                         recovery_scaling=True,
                     )
-
-                if transition_trajectory is None:
-                    self._emit_status(
-                        'JOB_PREFLIGHT_FAILED',
-                        f'{transition_label} could not be planned. '
-                        'No robot motion was issued.',
+                    if transition_trajectory is None:
+                        self._emit_status(
+                            'TRANSITION_PREFLIGHT_FALLBACK',
+                            f'{transition_label}: Cartesian planning unavailable; trying MoveGroup.',
+                        )
+                        transition_trajectory = self.compute_pose_goal_plan(
+                            next_start,
+                            f'{transition_label} MoveGroup',
+                            start_state=predicted_state,
+                            recovery_scaling=True,
+                        )
+    
+                    if transition_trajectory is None:
+                        self._emit_status(
+                            'JOB_PREFLIGHT_FAILED',
+                            f'{transition_label} could not be planned. '
+                            'No robot motion was issued.',
+                        )
+                        self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                        return False
+    
+                    transition_end_state = self.trajectory_end_state(
+                        transition_trajectory, transition_label
                     )
-                    self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                    return False
-
-                transition_end_state = self.trajectory_end_state(
-                    transition_trajectory, transition_label
-                )
-                if transition_end_state is None:
-                    self._emit_status(
-                        'JOB_PREFLIGHT_FAILED',
-                        f'{transition_label} produced an invalid endpoint state. '
-                        'No robot motion was issued.',
-                    )
-                    self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                    return False
-
-                plan_queue.append({
-                    'kind': 'transition',
-                    'trajectory': transition_trajectory,
-                    'label': transition_label,
-                    'target_pose': next_start,
-                    'timeline_start_wp': global_start_wp,
-                })
-                predicted_state = transition_end_state
-
+                    if transition_end_state is None:
+                        self._emit_status(
+                            'JOB_PREFLIGHT_FAILED',
+                            f'{transition_label} produced an invalid endpoint state. '
+                            'No robot motion was issued.',
+                        )
+                        self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                        return False
+    
+                    plan_queue.append({
+                        'kind': 'transition',
+                        'trajectory': transition_trajectory,
+                        'label': transition_label,
+                        'target_pose': next_start,
+                        'timeline_start_wp': global_start_wp,
+                    })
+                    predicted_state = transition_end_state
+    
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
             'All groups, local replacement segments, and transitions passed planning '
