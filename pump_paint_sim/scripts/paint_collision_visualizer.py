@@ -23,14 +23,6 @@ from rclpy.qos import (
 from geometry_msgs.msg import Point, Pose
 from visualization_msgs.msg import Marker, MarkerArray
 
-from shape_msgs.msg import Mesh, MeshTriangle
-
-from moveit_msgs.msg import (
-    CollisionObject,
-    PlanningScene
-)
-
-from moveit_msgs.srv import ApplyPlanningScene
 
 
 # ==================================================
@@ -57,15 +49,6 @@ CSV_POSITION_SCALE = 1
 
 # Original STL scale
 VISUAL_MESH_SCALE = 0.001
-
-# Collision STL scale
-COLLISION_MESH_SCALE = 0.001
-
-# Collision object ID
-COLLISION_OBJECT_ID = "pump_collision"
-
-# MoveIt service
-APPLY_SCENE_SERVICE = "/apply_planning_scene"
 
 # Visualization topic
 VISUALIZATION_TOPIC = "/paint_visualization"
@@ -271,10 +254,6 @@ class PaintVisualizer(Node):
             visual_mesh_path
         ).resolve()
 
-        self.collision_mesh_path = Path(
-            collision_mesh_path
-        ).resolve()
-
         self.csv_path = Path(
             csv_path
         ).resolve()
@@ -283,16 +262,11 @@ class PaintVisualizer(Node):
             quaternion_from_rpy(*product_rpy)
         )
         self.snapshot_file = Path(snapshot_file)
-        self.snapshot_ack_file = Path(str(self.snapshot_file) + ".ack")
         self.snapshot_mtime = None
         self.snapshot_sequence = None
-        self.snapshot_revision = 0
-        self.collision_request_revision = 0
-        self.collision_update_requested = False
 
         for path in (
             self.mesh_path,
-            self.collision_mesh_path,
             self.csv_path
         ):
 
@@ -326,55 +300,6 @@ class PaintVisualizer(Node):
         )
 
         # ------------------------------------------
-        # Separate Collision STL
-        # ------------------------------------------
-
-        self.collision_stl = load_mesh(
-            self.collision_mesh_path,
-            process=True
-        )
-
-        self.collision_stl.remove_unreferenced_vertices()
-
-        self.get_logger().info(
-            "========== COLLISION MESH =========="
-        )
-
-        self.get_logger().info(
-            f"Vertices: {len(self.collision_stl.vertices)}"
-        )
-
-        self.get_logger().info(
-            f"Triangles: {len(self.collision_stl.faces)}"
-        )
-
-        self.get_logger().info(
-            f"Watertight: {self.collision_stl.is_watertight}"
-        )
-
-        self.get_logger().info(
-            f"Volume: {self.collision_stl.is_volume}"
-        )
-
-        self.get_logger().info(
-            f"Winding: "
-            f"{self.collision_stl.is_winding_consistent}"
-        )
-
-        # A closed collision solid is required for
-        # reliable solid-volume collision checking.
-        if not self.collision_stl.is_watertight:
-            raise ValueError(
-                "Collision STL is not watertight. "
-                "Repair the CAD collision model."
-            )
-
-        if not self.collision_stl.is_volume:
-            raise ValueError(
-                "Collision STL is not a valid volume."
-            )
-
-        # ------------------------------------------
         # RViz publisher
         # ------------------------------------------
 
@@ -391,19 +316,6 @@ class PaintVisualizer(Node):
         )
 
         # ------------------------------------------
-        # MoveIt service
-        # ------------------------------------------
-
-        self.scene_client = self.create_client(
-            ApplyPlanningScene,
-            APPLY_SCENE_SERVICE
-        )
-
-        self.collision_registered = False
-        self.collision_pending = False
-        self.service_wait_logged = False
-
-        # ------------------------------------------
         # Initial visualization
         # ------------------------------------------
 
@@ -416,15 +328,6 @@ class PaintVisualizer(Node):
         self.snapshot_timer = self.create_timer(
             0.25,
             self.refresh_dynamic_snapshot
-        )
-
-        # ------------------------------------------
-        # Collision registration retry
-        # ------------------------------------------
-
-        self.collision_timer = self.create_timer(
-            1.0,
-            self.register_collision_object
         )
 
         self.get_logger().info(
@@ -460,233 +363,15 @@ class PaintVisualizer(Node):
             self.product_quaternion = quaternion
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
-            self.snapshot_revision += 1
-            self.collision_update_requested = True
             self.publish_visualization()
             self.get_logger().info(
                 f"RViz snapshot updated: sequence={self.snapshot_sequence}, "
-                f"CSV={csv_path.name}, waypoints={len(points)}; updating MoveIt collision scene."
+                f"CSV={csv_path.name}, waypoints={len(points)}; RViz visualization refreshed."
             )
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
             self.get_logger().warning(
                 f"RViz snapshot update skipped; robot control is independent: {error}"
             )
-
-    # ==================================================
-    # 6. CREATE COLLISION MESH
-    # ==================================================
-
-    def create_collision_object(self):
-
-        collision_mesh = Mesh()
-
-        # ------------------------------------------
-        # Vertices
-        # ------------------------------------------
-
-        for vertex in self.collision_stl.vertices:
-
-            p = Point()
-
-            p.x = float(
-                vertex[0] * COLLISION_MESH_SCALE
-            )
-
-            p.y = float(
-                vertex[1] * COLLISION_MESH_SCALE
-            )
-
-            p.z = float(
-                vertex[2] * COLLISION_MESH_SCALE
-            )
-
-            collision_mesh.vertices.append(p)
-
-        # ------------------------------------------
-        # Triangles
-        # ------------------------------------------
-
-        for face in self.collision_stl.faces:
-
-            triangle = MeshTriangle()
-
-            triangle.vertex_indices = [
-                int(face[0]),
-                int(face[1]),
-                int(face[2])
-            ]
-
-            collision_mesh.triangles.append(
-                triangle
-            )
-
-        # ------------------------------------------
-        # Collision Object
-        # ------------------------------------------
-
-        obj = CollisionObject()
-
-        obj.header.frame_id = REFERENCE_FRAME
-
-        obj.header.stamp = (
-            self.get_clock().now().to_msg()
-        )
-
-        obj.id = COLLISION_OBJECT_ID
-
-        obj.meshes.append(collision_mesh)
-
-        # ------------------------------------------
-        # Product pose
-        # ------------------------------------------
-
-        pose = Pose()
-
-        pose.position.x = self.product_position[0]
-        pose.position.y = self.product_position[1]
-        pose.position.z = self.product_position[2]
-
-        pose.orientation.x = self.product_quaternion[0]
-        pose.orientation.y = self.product_quaternion[1]
-        pose.orientation.z = self.product_quaternion[2]
-        pose.orientation.w = self.product_quaternion[3]
-
-        obj.mesh_poses.append(pose)
-
-        obj.operation = CollisionObject.ADD
-
-        return obj
-
-
-    # ==================================================
-    # 7. REGISTER COLLISION OBJECT
-    # ==================================================
-
-    def register_collision_object(self):
-
-        if self.collision_registered and not self.collision_update_requested:
-            return
-
-        if self.collision_pending:
-            return
-
-        if not self.scene_client.service_is_ready():
-
-            if not self.service_wait_logged:
-
-                self.get_logger().warning(
-                    "Waiting for MoveIt service: "
-                    + APPLY_SCENE_SERVICE
-                )
-
-                self.service_wait_logged = True
-
-            return
-
-        try:
-
-            collision_object = (
-                self.create_collision_object()
-            )
-
-            scene = PlanningScene()
-
-            scene.is_diff = True
-            scene.robot_state.is_diff = True
-
-            scene.world.collision_objects.append(
-                collision_object
-            )
-            request = ApplyPlanningScene.Request()
-
-            request.scene = scene
-
-            self.collision_pending = True
-            self.collision_request_revision = self.snapshot_revision
-
-            future = self.scene_client.call_async(
-                request
-            )
-
-            future.add_done_callback(
-                self.collision_result
-            )
-
-            self.get_logger().info(
-                "Sending product collision mesh and nozzle contact allowance to MoveIt..."
-            )
-
-        except Exception as e:
-
-            self.get_logger().error(
-                f"Collision registration error: {e}"
-            )
-
-
-    # ==================================================
-    # 8. COLLISION RESULT
-    # ==================================================
-
-    def collision_result(self, future):
-
-        self.collision_pending = False
-
-        try:
-
-            result = future.result()
-
-            if result.success:
-
-                self.collision_registered = True
-                if self.collision_request_revision == self.snapshot_revision:
-                    self.collision_update_requested = False
-                    if self.snapshot_sequence is not None:
-                        acknowledgment = {
-                            "sequence": self.snapshot_sequence,
-                            "csv_path": str(self.csv_path),
-                            "frame_id": REFERENCE_FRAME,
-                        }
-                        temporary = self.snapshot_ack_file.with_suffix(".ack.tmp")
-                        temporary.write_text(json.dumps(acknowledgment), encoding="utf-8")
-                        temporary.replace(self.snapshot_ack_file)
-                else:
-                    self.collision_update_requested = True
-
-                self.get_logger().info(
-                    "================================"
-                )
-
-                self.get_logger().info(
-                    "COLLISION OBJECT REGISTERED"
-                )
-
-                self.get_logger().info(
-                    f"Object ID: {COLLISION_OBJECT_ID}"
-                )
-
-                self.get_logger().info(
-                    f"Reference frame: {REFERENCE_FRAME}"
-                )
-                self.get_logger().info(
-                    "Robot-to-product collision checking remains enabled for every robot link, including the spray nozzle."
-                )
-
-                self.get_logger().info(
-                    "================================"
-                )
-
-            else:
-
-                self.get_logger().error(
-                    "MoveIt rejected Planning Scene request"
-                )
-
-        except Exception as e:
-
-            self.get_logger().error(
-                f"MoveIt service response error: {e}"
-            )
-
 
     # ==================================================
     # 9. RVIZ VISUALIZATION
