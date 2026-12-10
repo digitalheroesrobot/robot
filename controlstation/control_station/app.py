@@ -22,9 +22,6 @@ def main() -> int:
         return 0
 
     window = MainWindow()
-    # Keep the application within the operator's requested 768px work area.
-    # Width remains adjustable to the available desktop resolution.
-    window.setFixedHeight(768)
-    window.resize(window.width(), 768)
-    window.show()
+    # Use the full display area for the operator's work surface.
+    window.showFullScreen()
     return app.exec()
