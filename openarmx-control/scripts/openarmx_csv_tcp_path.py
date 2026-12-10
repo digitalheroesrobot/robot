@@ -134,6 +134,7 @@ class OpenArmXCSVCircle(Node):
         self._current_group_start_wp = 0
         self._painting_started = False
         self._recovery_skipped_waypoints = 0
+        self._last_cartesian_failure = None
 
         self.get_logger().info(
             f'Initialized. CSV target link: {self.tcp_link}'
@@ -584,6 +585,224 @@ class OpenArmXCSVCircle(Node):
             f'{label}: PERMANENT APPROACH FAILURE DIAGNOSTICS: {payload}'
         )
 
+    @staticmethod
+    def interpolate_pose(start_pose, end_pose, fraction):
+        """Interpolate position linearly and orientation with quaternion SLERP."""
+        result = Pose()
+        t = float(fraction)
+        result.position.x = start_pose.position.x + (
+            end_pose.position.x - start_pose.position.x
+        ) * t
+        result.position.y = start_pose.position.y + (
+            end_pose.position.y - start_pose.position.y
+        ) * t
+        result.position.z = start_pose.position.z + (
+            end_pose.position.z - start_pose.position.z
+        ) * t
+
+        q0 = [
+            start_pose.orientation.x, start_pose.orientation.y,
+            start_pose.orientation.z, start_pose.orientation.w,
+        ]
+        q1 = [
+            end_pose.orientation.x, end_pose.orientation.y,
+            end_pose.orientation.z, end_pose.orientation.w,
+        ]
+        dot = sum(a * b for a, b in zip(q0, q1))
+        if dot < 0.0:
+            q1 = [-value for value in q1]
+            dot = -dot
+        dot = max(-1.0, min(1.0, dot))
+        if dot > 0.9995:
+            q = [a + t * (b - a) for a, b in zip(q0, q1)]
+            norm = math.sqrt(sum(value * value for value in q))
+            q = [value / norm for value in q]
+        else:
+            angle = math.acos(dot)
+            sin_angle = math.sin(angle)
+            weight0 = math.sin((1.0 - t) * angle) / sin_angle
+            weight1 = math.sin(t * angle) / sin_angle
+            q = [
+                weight0 * a + weight1 * b for a, b in zip(q0, q1)
+            ]
+        (
+            result.orientation.x, result.orientation.y,
+            result.orientation.z, result.orientation.w,
+        ) = q
+        return result
+
+    def diagnose_cartesian_segment_failure(
+        self, label, waypoints, start_state,
+    ):
+        """Probe a failed two-pose Cartesian segment with sequential read-only IK."""
+        start_pose, end_pose = waypoints[0], waypoints[-1]
+        dx = end_pose.position.x - start_pose.position.x
+        dy = end_pose.position.y - start_pose.position.y
+        dz = end_pose.position.z - start_pose.position.z
+        distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        orientation_delta = self.quaternion_difference(
+            start_pose.orientation, end_pose.orientation
+        )
+        sample_count = min(
+            80,
+            max(
+                2,
+                int(math.ceil(distance / self.max_step)),
+                int(math.ceil(orientation_delta / math.radians(1.0))),
+            ),
+        )
+        details = {
+            'diagnostic': 'failed_two_waypoint_cartesian_segment',
+            'label': label,
+            'group_name': self.group_name,
+            'tcp_link': self.tcp_link,
+            'reference_frame': self.base_frame,
+            'cartesian_max_step_m': float(self.max_step),
+            'cartesian_minimum_fraction': float(self.minimum_fraction),
+            'cartesian_failure': self._last_cartesian_failure,
+            'segment_distance_mm': distance * 1000.0,
+            'segment_orientation_delta_deg': math.degrees(orientation_delta),
+            'sample_count': sample_count,
+            'samples_per_mode': {},
+            'joint_limit_note': (
+                'IK probes use MoveIt robot-model limits. Numeric limit margins '
+                'are not exposed by the GetPositionIK response.'
+            ),
+            'motion_commanded': False,
+        }
+
+        if not self.ik_client.wait_for_service(timeout_sec=2.0):
+            details['service_error'] = '/compute_ik service unavailable'
+        else:
+            for avoid_collisions in (True, False):
+                mode = (
+                    'collision_checked' if avoid_collisions
+                    else 'collision_check_disabled'
+                )
+                seed = RobotState()
+                if start_state is not None:
+                    seed = start_state
+                else:
+                    seed.is_diff = True
+                mode_result = {
+                    'avoid_collisions': avoid_collisions,
+                    'successful_samples': 0,
+                    'first_failure': None,
+                    'last_valid_joint_positions_rad': None,
+                }
+
+                for sample_index in range(1, sample_count + 1):
+                    fraction = sample_index / float(sample_count)
+                    sample_pose = self.interpolate_pose(
+                        start_pose, end_pose, fraction
+                    )
+                    request = GetPositionIK.Request()
+                    ik = request.ik_request
+                    ik.group_name = self.group_name
+                    ik.ik_link_name = self.tcp_link
+                    ik.pose_stamped = PoseStamped()
+                    ik.pose_stamped.header.frame_id = self.base_frame
+                    ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+                    ik.pose_stamped.pose = sample_pose
+                    ik.avoid_collisions = avoid_collisions
+                    ik.timeout = Duration(seconds=0.25).to_msg()
+                    ik.robot_state = seed
+
+                    try:
+                        future = self.ik_client.call_async(request)
+                        rclpy.spin_until_future_complete(
+                            self, future, timeout_sec=1.0
+                        )
+                        if not future.done():
+                            mode_result['first_failure'] = {
+                                'sample_index': sample_index,
+                                'fraction': fraction,
+                                'error': 'service_call_timeout',
+                            }
+                            break
+                        response = future.result()
+                        if response is None:
+                            mode_result['first_failure'] = {
+                                'sample_index': sample_index,
+                                'fraction': fraction,
+                                'error': 'empty_service_response',
+                            }
+                            break
+
+                        code = int(response.error_code.val)
+                        if code != 1:
+                            mode_result['first_failure'] = {
+                                'sample_index': sample_index,
+                                'fraction': fraction,
+                                'error_code': code,
+                                'error_name': self._moveit_error_name(code),
+                                'pose_position_m': [
+                                    sample_pose.position.x,
+                                    sample_pose.position.y,
+                                    sample_pose.position.z,
+                                ],
+                            }
+                            break
+
+                        seed = response.solution
+                        mode_result['successful_samples'] += 1
+                        solution_positions = dict(zip(
+                            seed.joint_state.name, seed.joint_state.position
+                        ))
+                        mode_result['last_valid_joint_positions_rad'] = {
+                            name: float(solution_positions[name])
+                            for name in self.expected_joint_names
+                            if name in solution_positions
+                        }
+                    except Exception as error:
+                        mode_result['first_failure'] = {
+                            'sample_index': sample_index,
+                            'fraction': fraction,
+                            'error': str(error),
+                        }
+                        break
+
+                details['samples_per_mode'][mode] = mode_result
+
+        checked = details['samples_per_mode'].get('collision_checked')
+        unchecked = details['samples_per_mode'].get('collision_check_disabled')
+        if checked and unchecked:
+            if (
+                checked['first_failure'] is not None
+                and unchecked['first_failure'] is None
+            ):
+                details['interpretation'] = (
+                    'The sampled IK path succeeds without collision checking but fails '
+                    'with collision checking; inspect the planning-scene collision geometry.'
+                )
+            elif (
+                checked['first_failure'] is not None
+                and unchecked['first_failure'] is not None
+            ):
+                details['interpretation'] = (
+                    'Sequential sampled IK fails even with collision checking disabled; '
+                    'investigate reachability, joint limits, solver continuity, and target orientation.'
+                )
+            elif (
+                checked['first_failure'] is None
+                and unchecked['first_failure'] is None
+            ):
+                details['interpretation'] = (
+                    'Both sampled IK chains succeed; investigate Cartesian interpolation '
+                    'resolution, jump checks, and Cartesian planner behavior.'
+                )
+
+        payload = json.dumps(details, sort_keys=True)
+        self._emit_status(
+            'CARTESIAN_SEGMENT_DIAGNOSTICS',
+            f'{label}: sequential IK diagnostics captured; no motion was commanded.',
+            extra=payload,
+        )
+        self.get_logger().error(
+            f'{label}: CARTESIAN SEGMENT DIAGNOSTICS: {payload}'
+        )
+        return details
+
     # ------------------------------------------------------------------
     # CSV loading
     # ------------------------------------------------------------------
@@ -920,6 +1139,7 @@ class OpenArmXCSVCircle(Node):
         self, waypoints, label, use_measured_start_state=False,
         start_state=None, recovery_scaling=False,
     ):
+        self._last_cartesian_failure = None
         self.get_logger().info(f'Computing Cartesian TCP path: {label}')
 
         if not self.cartesian_client.wait_for_service(timeout_sec=10.0):
@@ -1000,6 +1220,17 @@ class OpenArmXCSVCircle(Node):
         fraction = response.fraction
         self.get_logger().info(f'{label}: Cartesian fraction={fraction:.4f}')
         if fraction < self.minimum_fraction:
+            partial = response.solution.joint_trajectory
+            self._last_cartesian_failure = {
+                'fraction': float(fraction),
+                'error_code': int(response.error_code.val),
+                'partial_point_count': len(partial.points),
+                'partial_joint_names': list(partial.joint_names),
+                'partial_endpoint_positions_rad': (
+                    [float(value) for value in partial.points[-1].positions]
+                    if partial.points else None
+                ),
+            }
             self._emit_status(
                 'PLAN_FAIL',
                 f'{label}: Cartesian fraction {fraction:.4f} < '
@@ -1495,6 +1726,9 @@ class OpenArmXCSVCircle(Node):
             return True, endpoint_state
 
         if len(segment) <= 2:
+            self.diagnose_cartesian_segment_failure(
+                label, segment, start_state
+            )
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
                 f'{label}: no valid Cartesian path exists for the smallest '
