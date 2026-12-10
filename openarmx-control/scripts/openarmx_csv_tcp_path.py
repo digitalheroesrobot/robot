@@ -660,8 +660,37 @@ class OpenArmXCSVCircle(Node):
             'cartesian_max_step_m': float(self.max_step),
             'cartesian_minimum_fraction': float(self.minimum_fraction),
             'cartesian_failure': self._last_cartesian_failure,
+            'segment_start_pose': {
+                'position_m': [
+                    start_pose.position.x, start_pose.position.y, start_pose.position.z,
+                ],
+                'orientation_xyzw': [
+                    start_pose.orientation.x, start_pose.orientation.y,
+                    start_pose.orientation.z, start_pose.orientation.w,
+                ],
+            },
+            'segment_end_pose': {
+                'position_m': [
+                    end_pose.position.x, end_pose.position.y, end_pose.position.z,
+                ],
+                'orientation_xyzw': [
+                    end_pose.orientation.x, end_pose.orientation.y,
+                    end_pose.orientation.z, end_pose.orientation.w,
+                ],
+            },
+            'segment_delta_m': [dx, dy, dz],
             'segment_distance_mm': distance * 1000.0,
             'segment_orientation_delta_deg': math.degrees(orientation_delta),
+            'start_joint_state_rad': (
+                {
+                    name: float(position)
+                    for name, position in zip(
+                        start_state.joint_state.name,
+                        start_state.joint_state.position,
+                    )
+                }
+                if start_state is not None else None
+            ),
             'sample_count': sample_count,
             'samples_per_mode': {},
             'joint_limit_note': (
