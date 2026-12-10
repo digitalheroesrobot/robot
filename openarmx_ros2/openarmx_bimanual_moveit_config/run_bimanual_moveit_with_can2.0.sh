@@ -13,7 +13,7 @@
 #
 # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
 
-# OpenArmX Bimanual MoveIt Demo with CAN 2.0 Setup Script
+# OpenArmX Left-Arm MoveIt Demo with CAN 2.0 Setup Script
 # This script configures CAN interfaces and launches the MoveIt demo
 
 set -e  # Exit on any error
@@ -50,54 +50,23 @@ if [[ ! "${JOINT_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
     echo "Error: Joint acceleration limit must be an integer from 1 to 10." >&2
     exit 1
 fi
-echo "MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all 14 arm joints)"
+echo "MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all seven left-arm joints)"
 
 echo "Setting up CAN interfaces for OpenArmX Bimanual MoveIt Demo..."
 
-# Store sudo password
-SUDO_PASSWORD="ff"
-
-# Function to configure CAN interface
-configure_can_interface() {
-    local interface=$1
-    echo "Configuring $interface interface..."
-
-    # Check if interface exists first
-    if ! ip link show "$interface" &>/dev/null; then
-        echo "Warning: $interface interface not found, creating virtual CAN interface..."
-        echo "$SUDO_PASSWORD" | sudo -S modprobe vcan 2>/dev/null || true
-        echo "$SUDO_PASSWORD" | sudo -S ip link add dev "$interface" type vcan 2>/dev/null || true
-    fi
-
-    # Configure the interface
-    echo "$SUDO_PASSWORD" | sudo -S ip link set "$interface" down 2>/dev/null || true
-    if ip link show "$interface" &>/dev/null; then
-        echo "$SUDO_PASSWORD" | sudo -S ip link set "$interface" type can bitrate 1000000 2>/dev/null || \
-        echo "$SUDO_PASSWORD" | sudo -S ip link set "$interface" up 2>/dev/null || true
-        echo "$SUDO_PASSWORD" | sudo -S ip link set "$interface" up 2>/dev/null || true
-    fi
-}
-
-# Configure CAN interfaces
-configure_can_interface "can0"
-configure_can_interface "can1"
-
-# Verify CAN interfaces
-echo "Verifying CAN interfaces..."
-if ip link show can0 &>/dev/null; then
-    ip link show can0 | grep -q "UP" && echo "CAN0 is UP" || echo "Warning: CAN0 is not UP but exists"
-else
-    echo "Warning: CAN0 interface not available"
+# The Control Station configures and verifies the left-arm CAN1 interface.
+echo "Verifying the left-arm CAN1 interface..."
+if ! ip link show can1 &>/dev/null; then
+    echo "ERROR: CAN1 is not available. Connect the left-arm CAN adapter first." >&2
+    exit 1
 fi
-
-if ip link show can1 &>/dev/null; then
-    ip link show can1 | grep -q "UP" && echo "CAN1 is UP" || echo "Warning: CAN1 is not UP but exists"
-else
-    echo "Warning: CAN1 interface not available"
+if ! ip -details link show can1 | grep -q "UP"; then
+    echo "ERROR: CAN1 is not UP. Configure it from the Control Station Device page." >&2
+    exit 1
 fi
-
+echo "CAN1 is UP."
 echo ""
-echo "CAN interfaces configured. Starting MoveIt demo with CAN 2.0 (non-FD)..."
+echo "CAN1 verified. Starting left-arm MoveIt demo with CAN 2.0 (non-FD)..."
 echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
 echo ""
 
