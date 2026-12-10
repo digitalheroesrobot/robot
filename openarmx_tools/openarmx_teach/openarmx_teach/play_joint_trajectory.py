@@ -444,25 +444,17 @@ class TrajectoryPlayer(Node):
 
         # Auto-group joints by name patterns
         left_arm_joints = [j for j in joint_names if j.startswith('openarmx_left_joint')]
-        right_arm_joints = [j for j in joint_names if j.startswith('openarmx_right_joint')]
         left_gripper_joints = [j for j in joint_names if j.startswith('openarmx_left_finger')]
-        right_gripper_joints = [j for j in joint_names if j.startswith('openarmx_right_finger')]
 
         tasks = []
 
-        # Match controllers by suffix pattern: any key ending with _left_arm, _right_arm, etc.
+        # Match the active left-arm trajectory controller.
         for key, client in self._trajectory_clients.items():
             if key.endswith('_left_arm') or key == 'left_arm':
                 if left_arm_joints:
                     names, pts = filter_joints(joint_names, points, left_arm_joints)
                     if names:
                         tasks.append((key, client.send_trajectory_async(names, pts, rate_scale)))
-            elif key.endswith('_right_arm') or key == 'right_arm':
-                if right_arm_joints:
-                    names, pts = filter_joints(joint_names, points, right_arm_joints)
-                    if names:
-                        tasks.append((key, client.send_trajectory_async(names, pts, rate_scale)))
-
         progress_providers = []
         if self._sync_feedback:
             for tc in self._trajectory_clients.values():
@@ -478,16 +470,6 @@ class TrajectoryPlayer(Node):
                             sync_feedback=self._sync_feedback,
                             progress_providers=progress_providers,
                             sync_margin=self._sync_margin)))
-            elif key.endswith('_right_gripper') or key == 'right_gripper':
-                if right_gripper_joints:
-                    names, pts = filter_joints(joint_names, points, right_gripper_joints)
-                    if names:
-                        tasks.append((key, client.send_gripper_commands_async(
-                            names, pts, rate_scale,
-                            sync_feedback=self._sync_feedback,
-                            progress_providers=progress_providers,
-                            sync_margin=self._sync_margin)))
-
         if not tasks:
             self.get_logger().error('No valid joint groups found for available controllers')
             return
@@ -538,8 +520,6 @@ def main() -> None:
     parser.add_argument('--rate-scale', type=float, default=1.0, help='>1.0 plays faster, <1.0 slower')
     parser.add_argument('--joints', nargs='*', help='Filter to specific joints (e.g., --joints left_joint1 left_joint2)')
     parser.add_argument('--left-arm', action='store_true', help='Filter to left arm joints only')
-    parser.add_argument('--right-arm', action='store_true', help='Filter to right arm joints only')
-    parser.add_argument('--both-arms', action='store_true', help='Filter to both arm joints only')
     parser.add_argument('--all-joints', action='store_true', help='Play all joints using multiple controllers simultaneously')
     parser.add_argument('--sync-feedback', action='store_true', help='Use arm trajectory feedback time to trigger gripper goals')
     parser.add_argument('--sync-margin', type=float, default=0.0, help='Advance gripper goals when feedback_time + margin >= goal time')
@@ -557,15 +537,10 @@ def main() -> None:
     target_joints = []
     if args.joints:
         target_joints = args.joints
-    elif args.left_arm:
+    elif args.all_joints:
+        target_joints = [name for name in joint_names if not name.startswith('openarmx_right_')]
+    else:
         target_joints = [f'openarmx_left_joint{i}' for i in range(1, 8)]
-    elif args.right_arm:
-        target_joints = [f'openarmx_right_joint{i}' for i in range(1, 8)]
-    elif args.both_arms:
-        target_joints = [f'openarmx_left_joint{i}' for i in range(1, 8)] + [f'openarmx_right_joint{i}' for i in range(1, 8)]
-    elif args.all_joints or not any([args.left_arm, args.right_arm, args.both_arms, args.joints]):
-        # Default: use all joints
-        target_joints = joint_names
     
     # Filter joints if needed
     if target_joints and target_joints != joint_names:
@@ -615,23 +590,14 @@ def main() -> None:
                 player.add_trajectory_client(
                     f'{tag}_left_arm',
                     f'{prefix}/left_joint_trajectory_controller/follow_joint_trajectory')
-                player.add_trajectory_client(
-                    f'{tag}_right_arm',
-                    f'{prefix}/right_joint_trajectory_controller/follow_joint_trajectory')
                 if prefix:
                     player.add_gripper_publisher(
                         f'{tag}_left_gripper',
                         f'{prefix}/left_gripper_controller/commands')
-                    player.add_gripper_publisher(
-                        f'{tag}_right_gripper',
-                        f'{prefix}/right_gripper_controller/commands')
                 else:
                     player.add_gripper_client(
                         f'{tag}_left_gripper',
                         '/left_gripper_controller/gripper_cmd')
-                    player.add_gripper_client(
-                        f'{tag}_right_gripper',
-                        '/right_gripper_controller/gripper_cmd')
 
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
