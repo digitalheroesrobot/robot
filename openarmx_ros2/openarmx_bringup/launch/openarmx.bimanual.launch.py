@@ -36,7 +36,7 @@ def namespace_from_context(context, arm_prefix):
 
 
 def generate_robot_description(context: LaunchContext, description_package, description_file,
-                               arm_type, use_fake_hardware, can_fd, right_can_interface, left_can_interface, control_mode, arm_prefix):
+                               arm_type, use_fake_hardware, can_fd, left_can_interface, control_mode, arm_prefix):
     """Generate robot description using xacro processing."""
 
     description_package_str = context.perform_substitution(description_package)
@@ -73,12 +73,12 @@ def generate_robot_description(context: LaunchContext, description_package, desc
 
 
 def robot_nodes_spawner(context: LaunchContext, description_package, description_file,
-                        arm_type, use_fake_hardware, controllers_file, can_fd, right_can_interface, left_can_interface, arm_prefix, control_mode):
+                        arm_type, use_fake_hardware, controllers_file, can_fd, left_can_interface, arm_prefix, control_mode):
     """Spawn both robot state publisher and control nodes with shared robot description."""
     namespace = namespace_from_context(context, arm_prefix)
 
     robot_description = generate_robot_description(
-        context, description_package, description_file, arm_type, use_fake_hardware, can_fd, right_can_interface, left_can_interface, control_mode, arm_prefix,
+        context, description_package, description_file, arm_type, use_fake_hardware, can_fd, left_can_interface, control_mode, arm_prefix,
     )
 
     controllers_file_str = context.perform_substitution(controllers_file)
@@ -147,19 +147,19 @@ def effort_controller_spawner(context: LaunchContext, arm_prefix):
 
 def gravity_comp_node_launcher(context: LaunchContext, description_package,
                                 description_file, arm_type, use_fake_hardware,
-                                can_fd, right_can_interface, left_can_interface,
+                                can_fd, left_can_interface,
                                 control_mode, arm_prefix):
     """Write URDF to /tmp and launch gravity_comp_node."""
     namespace = namespace_from_context(context, arm_prefix)
 
     robot_description = generate_robot_description(
         context, description_package, description_file, arm_type,
-        use_fake_hardware, can_fd, right_can_interface, left_can_interface,
+        use_fake_hardware, can_fd, left_can_interface,
         control_mode, arm_prefix,
     )
 
     # Write URDF to a temp file so gravity_comp_node can load it via KDL
-    urdf_path = "/tmp/v10_bimanual_gravity.urdf"
+    urdf_path = "/tmp/v10_left_arm_gravity.urdf"
     with open(urdf_path, "w") as f:
         f.write(robot_description)
 
@@ -173,7 +173,6 @@ def gravity_comp_node_launcher(context: LaunchContext, description_package,
             "urdf_path": urdf_path,
             "g_scale": 1.05,
             "enable_left": True,
-            "enable_right": True,
             "verbose": False,
         }],
     )]
@@ -221,7 +220,6 @@ def generate_launch_description():
             default_value="",
             description="Prefix for the arm for topic namespacing.",
         ),
-        DeclareLaunchArgument(
         DeclareLaunchArgument(
             "left_can_interface",
             default_value="can1",
@@ -272,7 +270,7 @@ def generate_launch_description():
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[description_package, description_file, arm_type,
-              use_fake_hardware, controllers_file, can_fd, rightcan_interface, left_can_interface, arm_prefix, control_mode]
+              use_fake_hardware, controllers_file, can_fd, left_can_interface, arm_prefix, control_mode]
     )
 
     rviz_config_file = PathJoinSubstitution(
@@ -308,6 +306,25 @@ def generate_launch_description():
     controller_spawner_func = OpaqueFunction(
         function=controller_spawner,
         args=[robot_controller, arm_prefix]
+    )
+
+    effort_controller_spawner_func = OpaqueFunction(
+        function=effort_controller_spawner,
+        args=[arm_prefix],
+    )
+
+    gravity_comp_func = OpaqueFunction(
+        function=gravity_comp_node_launcher,
+        args=[
+            description_package,
+            description_file,
+            arm_type,
+            use_fake_hardware,
+            can_fd,
+            left_can_interface,
+            control_mode,
+            arm_prefix,
+        ],
     )
 
     # Timing and sequencing
