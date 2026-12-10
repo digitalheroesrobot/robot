@@ -754,7 +754,8 @@ class OpenArmXCSVCircle(Node):
     # MoveGroup pose-goal planning
     # ------------------------------------------------------------------
     def compute_pose_goal_plan(
-        self, target_pose, label, use_measured_start_state=False
+        self, target_pose, label, use_measured_start_state=False,
+        start_state=None, recovery_scaling=False,
     ):
         self.get_logger().info(f'Planning TCP pose goal: {label}')
 
@@ -774,7 +775,7 @@ class OpenArmXCSVCircle(Node):
         goal.request.group_name = self.group_name
         goal.request.num_planning_attempts = self.planning_attempts
         goal.request.allowed_planning_time = self.planning_time
-        if use_measured_start_state:
+        if use_measured_start_state or recovery_scaling:
             goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             goal.request.max_acceleration_scaling_factor = min(
                 self.acceleration_scale, 0.10
@@ -785,7 +786,9 @@ class OpenArmXCSVCircle(Node):
         else:
             goal.request.max_velocity_scaling_factor = self.velocity_scale
             goal.request.max_acceleration_scaling_factor = self.acceleration_scale
-        if use_measured_start_state:
+        if start_state is not None:
+            goal.request.start_state = start_state
+        elif use_measured_start_state:
             measured_state = self.build_measured_start_state()
             if measured_state is None:
                 self._emit_status(
@@ -914,7 +917,8 @@ class OpenArmXCSVCircle(Node):
     # Cartesian path planning
     # ------------------------------------------------------------------
     def compute_cartesian_path(
-        self, waypoints, label, use_measured_start_state=False
+        self, waypoints, label, use_measured_start_state=False,
+        start_state=None, recovery_scaling=False,
     ):
         self.get_logger().info(f'Computing Cartesian TCP path: {label}')
 
@@ -931,7 +935,9 @@ class OpenArmXCSVCircle(Node):
         request = GetCartesianPath.Request()
         request.header.frame_id = self.base_frame
         request.header.stamp = self.get_clock().now().to_msg()
-        if use_measured_start_state:
+        if start_state is not None:
+            request.start_state = start_state
+        elif use_measured_start_state:
             measured_state = self.build_measured_start_state()
             if measured_state is None:
                 self._emit_status(
@@ -949,7 +955,7 @@ class OpenArmXCSVCircle(Node):
         request.max_step = self.max_step
         request.jump_threshold = self.jump_threshold
         request.avoid_collisions = True
-        if use_measured_start_state:
+        if use_measured_start_state or recovery_scaling:
             request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             request.max_acceleration_scaling_factor = min(
                 self.acceleration_scale, 0.10
@@ -1420,134 +1426,154 @@ class OpenArmXCSVCircle(Node):
         )
         return True
 
-    def _replan_local_cartesian_segment(
+    def trajectory_end_state(self, trajectory, label):
+        """Build an explicit planning start state from a trajectory endpoint."""
+        joint_trajectory = trajectory.joint_trajectory
+        if not joint_trajectory.points:
+            self.get_logger().error(f'{label}: cannot derive state from an empty trajectory.')
+            return None
+
+        joint_names = list(joint_trajectory.joint_names)
+        positions = list(joint_trajectory.points[-1].positions)
+        if joint_names != self.expected_joint_names or len(positions) != len(joint_names):
+            self.get_logger().error(
+                f'{label}: trajectory endpoint does not contain the expected seven joints.'
+            )
+            return None
+        if not all(math.isfinite(float(value)) for value in positions):
+            self.get_logger().error(f'{label}: trajectory endpoint contains non-finite positions.')
+            return None
+
+        state = RobotState()
+        state.joint_state.name = joint_names
+        state.joint_state.position = [float(value) for value in positions]
+        state.is_diff = True
+        return state
+
+    def _plan_local_cartesian_segment(
         self, group_id, waypoints, start_index, end_index,
+        start_state, global_start_wp, planned_segments,
     ):
-        """Plan and execute one contiguous segment, splitting only on failure."""
+        """Plan contiguous replacement segments without executing robot motion."""
         segment = waypoints[start_index:end_index + 1]
         if len(segment) < 2:
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
                 f'Group {group_id}: refusing a single-waypoint recovery segment.',
             )
-            return False
+            return False, None
 
-        global_start = self._current_group_start_wp + start_index
-        global_end = self._current_group_start_wp + end_index
+        global_start = global_start_wp + start_index
+        global_end = global_start_wp + end_index
         label = (
             f'Cartesian TCP group {group_id} local replan '
             f'waypoints {global_start + 1}-{global_end + 1}'
         )
         self._emit_status(
             'LOCAL_REPLAN_ATTEMPT',
-            f'Group {group_id}: planning contiguous waypoint segment '
-            f'{global_start + 1}-{global_end + 1} '
-            f'({len(segment)} waypoints) from measured robot state.',
+            f'Group {group_id}: preplanning contiguous waypoint segment '
+            f'{global_start + 1}-{global_end + 1} ({len(segment)} waypoints).',
         )
 
         trajectory = self.compute_cartesian_path(
-            segment, label, use_measured_start_state=True
+            segment, label, start_state=start_state, recovery_scaling=True
         )
         if trajectory is not None:
-            if not self.execute_trajectory(
-                trajectory,
-                label,
-                timeline_waypoints=segment,
-                timeline_start_wp=global_start,
-            ):
-                self._emit_status(
-                    'LOCAL_REPLAN_ABORT',
-                    f'{label}: segment execution failed; no further motion will be issued.',
-                )
-                return False
-
-            if not self.verify_pose(segment[-1], f'{label} endpoint'):
-                self._emit_status(
-                    'LOCAL_REPLAN_ABORT',
-                    f'{label}: endpoint verification failed; the next segment is blocked.',
-                )
-                return False
-
+            endpoint_state = self.trajectory_end_state(trajectory, label)
+            if endpoint_state is None:
+                return False, None
+            planned_segments.append({
+                'trajectory': trajectory,
+                'label': label,
+                'waypoints': segment,
+                'timeline_start_wp': global_start,
+            })
             self._emit_status(
-                'LOCAL_REPLAN_SEGMENT_COMPLETED',
-                f'{label}: contiguous segment planned, executed, and verified.',
+                'LOCAL_REPLAN_SEGMENT_PLANNED',
+                f'{label}: contiguous segment planned and validated; execution is deferred.',
             )
-            return True
+            return True, endpoint_state
 
         if len(segment) <= 2:
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
                 f'{label}: no valid Cartesian path exists for the smallest '
-                'two-waypoint segment. The group will remain incomplete.',
+                'two-waypoint segment. The complete job will not start.',
             )
-            return False
+            return False, None
 
         midpoint = start_index + (end_index - start_index) // 2
         left_start, left_end = start_index, midpoint
         right_start, right_end = midpoint, end_index
         self._emit_status(
             'LOCAL_REPLAN_SPLIT',
-            f'{label}: planning failed; subdividing around the failed region '
-            f'into {left_start + 1}-{left_end + 1} and '
+            f'{label}: planning failed; subdividing into '
+            f'{left_start + 1}-{left_end + 1} and '
             f'{right_start + 1}-{right_end + 1}.',
         )
 
-        if not self._replan_local_cartesian_segment(
-            group_id, waypoints, left_start, left_end
-        ):
-            return False
+        left_success, left_endpoint_state = self._plan_local_cartesian_segment(
+            group_id, waypoints, left_start, left_end,
+            start_state, global_start_wp, planned_segments,
+        )
+        if not left_success:
+            return False, None
 
-        return self._replan_local_cartesian_segment(
-            group_id, waypoints, right_start, right_end
+        return self._plan_local_cartesian_segment(
+            group_id, waypoints, right_start, right_end,
+            left_endpoint_state, global_start_wp, planned_segments,
         )
 
-    def replan_group_locally(self, group_id, waypoints):
-        """Recover a failed group with contiguous, overlapping Cartesian segments.
-
-        A failed segment is bisected around its midpoint. The shared boundary
-        waypoint preserves continuity between the two replacement segments.
-        Single-waypoint recovery and waypoint skipping are intentionally disabled.
-        """
-        if len(waypoints) < 2:
-            self._emit_status(
-                'LOCAL_REPLAN_ABORT',
-                f'Group {group_id}: at least two waypoints are required.',
-            )
-            return False
+    def plan_group_locally(
+        self, group_id, waypoints, start_state, global_start_wp,
+    ):
+        """Return a complete, unexecuted plan for a group."""
+        label = f'Cartesian TCP group {group_id}'
+        trajectory = self.compute_cartesian_path(
+            waypoints, label, start_state=start_state
+        )
+        if trajectory is not None:
+            endpoint_state = self.trajectory_end_state(trajectory, label)
+            if endpoint_state is None:
+                return None
+            return [{
+                'trajectory': trajectory,
+                'label': label,
+                'waypoints': waypoints,
+                'timeline_start_wp': global_start_wp,
+            }], endpoint_state
 
         self._emit_status(
-            'LOCAL_REPLAN_START',
-            f'Group {group_id}: starting contiguous local Cartesian replanning; '
-            'single-waypoint recovery is disabled.',
-            extra=json.dumps({
-                'group_id': str(group_id),
-                'waypoint_count': len(waypoints),
-                'strategy': 'recursive_bisection_with_shared_boundary',
-            }),
+            'PLAN_FAIL',
+            f'Group {group_id}: full Cartesian planning failed. '
+            'Starting contiguous local segment preplanning.',
         )
-
-        success = self._replan_local_cartesian_segment(
-            group_id, waypoints, 0, len(waypoints) - 1
+        planned_segments = []
+        success, endpoint_state = self._plan_local_cartesian_segment(
+            group_id, waypoints, 0, len(waypoints) - 1,
+            start_state, global_start_wp, planned_segments,
         )
         if not success:
             self._emit_status(
                 'LOCAL_REPLAN_FAILED',
-                f'Group {group_id}: local replanning could not produce and verify '
-                'a complete path. Remaining waypoints will not be skipped.',
+                f'Group {group_id}: a complete contiguous path could not be planned. '
+                'No robot motion has been issued.',
             )
-            return False
+            return None
 
         self._emit_status(
             'LOCAL_REPLAN_COMPLETED',
             f'Group {group_id}: all {len(waypoints)} waypoints were covered by '
-            'verified contiguous segments.',
+            f'{len(planned_segments)} preplanned contiguous segments.',
             extra=json.dumps({
                 'group_id': str(group_id),
                 'waypoint_count': len(waypoints),
+                'segment_count': len(planned_segments),
                 'skipped_waypoints': 0,
+                'execution_deferred_until_full_job_preflight': True,
             }),
         )
-        return True
+        return planned_segments, endpoint_state
 
     # ------------------------------------------------------------------
     # Main workflow
@@ -1580,148 +1606,288 @@ class OpenArmXCSVCircle(Node):
         self.print_csv_summary(csv_groups)
 
         tcp_groups = csv_groups
-        total_waypoints = sum(len(g) for g in tcp_groups.values())
-        self.get_logger().info(
-            'CSV waypoints will be sent directly as TCP target poses.'
-        )
-
+        total_waypoints = sum(len(group) for group in tcp_groups.values())
         group_items = list(tcp_groups.items())
         first_group_id, first_waypoints = group_items[0]
         first_pose = first_waypoints[0]
+
         self.get_logger().info(
-            f'Approaching first TCP waypoint of group {first_group_id}.'
+            'CSV waypoints will be sent directly as TCP target poses.'
+        )
+        self._emit_status('RECORD_START', 'Monitor recording started')
+        self._emit_status(
+            'JOB_PREFLIGHT_START',
+            'Planning the initial approach, every painting group, and every group transition '
+            'before issuing any robot motion.',
+            extra=json.dumps({
+                'group_count': len(group_items),
+                'waypoint_count': total_waypoints,
+                'execution_deferred': True,
+            }),
         )
 
-        self._emit_status('RECORD_START', 'Monitor recording started')
-
-        if not self.move_to_pose(
-            first_pose, f'Initial approach to group {first_group_id}'
-        ):
+        plan_queue = []
+        approach_label = f'Initial approach to group {first_group_id}'
+        self.get_logger().info(f'Preplanning {approach_label}.')
+        approach_trajectory = self.compute_pose_goal_plan(
+            first_pose, approach_label
+        )
+        if approach_trajectory is None:
             self._emit_status(
-                'EXEC_FAIL',
-                f'Initial approach to group {first_group_id} failed.'
+                'JOB_PREFLIGHT_FAILED',
+                'Initial approach could not be planned. No robot motion was issued.',
             )
+            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
             return False
-        if not self.verify_pose(first_pose, 'Initial TCP approach'):
-            self._emit_status(
-                'RECOVERY_TRIGGERED',
-                'Initial TCP approach missed its target; attempting Cartesian '
-                'replanning followed by MoveGroup fallback.',
-            )
-            if not self.recover_single_pose(first_pose, 'Initial TCP approach'):
-                self._emit_status(
-                    'ROBOT_STOP',
-                    'Initial TCP approach recovery failed; program stopped.',
-                )
-                return False
 
+        predicted_state = self.trajectory_end_state(
+            approach_trajectory, approach_label
+        )
+        if predicted_state is None:
+            self._emit_status(
+                'JOB_PREFLIGHT_FAILED',
+                'Initial approach trajectory endpoint is invalid. No robot motion was issued.',
+            )
+            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+            return False
+
+        plan_queue.append({
+            'kind': 'approach',
+            'trajectory': approach_trajectory,
+            'label': approach_label,
+            'target_pose': first_pose,
+        })
+
+        global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
-            group_start_idx = sum(
-                len(g) for g in list(tcp_groups.values())[:group_index]
-            )
-            group_end_idx = group_start_idx + len(waypoints) - 1
-
-            group_skipped_before = self._recovery_skipped_waypoints
-            self._current_group_id = group_id
-            self._current_group_waypoints = waypoints
-            self._current_group_start_wp = group_start_idx
-
-            self._emit_status(
-                'GROUP_START',
-                f'Group {group_id} started '
-                f'({group_index + 1}/{len(group_items)}). '
-                f'Waypoints {group_start_idx + 1}-'
-                f'{group_end_idx + 1} of {total_waypoints}.',
-                extra=json.dumps({
-                    'group_id': str(group_id),
-                    'group_index': group_index + 1,
-                    'group_total': len(group_items),
-                    'waypoint_start': group_start_idx,
-                    'waypoint_end': group_end_idx,
-                    'total_waypoints': total_waypoints,
-                })
-            )
-
-            self.get_logger().info('==========================================')
+            group_end_wp = global_start_wp + len(waypoints) - 1
             self.get_logger().info(
-                f'Starting group {group_id} '
-                f'({group_index + 1}/{len(group_items)})'
+                f'Preplanning group {group_id} '
+                f'({group_index + 1}/{len(group_items)}), '
+                f'waypoints {global_start_wp + 1}-{group_end_wp + 1}.'
             )
-            self.get_logger().info(f'Waypoints: {len(waypoints)}')
 
-            trajectory = self.compute_cartesian_path(
-                waypoints, f'Cartesian TCP group {group_id}'
+            group_plan = self.plan_group_locally(
+                group_id, waypoints, predicted_state, global_start_wp
             )
-            if trajectory is None:
+            if group_plan is None:
                 self._emit_status(
-                    'PLAN_FAIL',
-                    f'Group {group_id}: full Cartesian planning failed. '
-                    'Starting contiguous local segment replanning.'
+                    'JOB_PREFLIGHT_FAILED',
+                    f'Group {group_id} could not be fully planned. '
+                    'No robot motion was issued.',
+                    extra=json.dumps({
+                        'failed_group_id': str(group_id),
+                        'completed_preflight_groups': group_index,
+                        'total_groups': len(group_items),
+                    }),
                 )
-                if not self.replan_group_locally(group_id, waypoints):
-                    return False
-            elif not self.execute_trajectory(
-                trajectory, f'Cartesian TCP group {group_id}'
-            ):
-                self._emit_status(
-                    'EXEC_FAIL',
-                    f'Group {group_id}: execution failed. '
-                    'Automatic recovery is blocked because the controller '
-                    'did not report successful completion.'
-                )
+                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                 return False
 
-            if trajectory is not None and not self.verify_pose(
-                waypoints[-1], f'Group {group_id} final TCP pose'
-            ):
-                self._emit_status(
-                    'RECOVERY_TRIGGERED',
-                    f'Group {group_id}: final TCP pose is outside the configured '
-                    'verification tolerance; attempting Cartesian replanning '
-                    'followed by MoveGroup fallback.',
-                )
-                if not self.recover_single_pose(
-                    waypoints[-1],
-                    f'Group {group_id} final TCP pose',
-                ):
-                    self._emit_status(
-                        'RECOVERY_ABORT',
-                        f'Group {group_id}: final TCP pose recovery failed.',
-                    )
-                    return False
+            group_segments, predicted_state = group_plan
+            plan_queue.append({
+                'kind': 'group_start',
+                'group_id': group_id,
+                'group_index': group_index,
+                'group_count': len(group_items),
+                'waypoints': waypoints,
+                'global_start_wp': global_start_wp,
+                'global_end_wp': group_end_wp,
+            })
+            for segment in group_segments:
+                segment['kind'] = 'group_segment'
+                segment['group_id'] = group_id
+                plan_queue.append(segment)
+            plan_queue.append({
+                'kind': 'group_end',
+                'group_id': group_id,
+            })
 
-            if self._recovery_skipped_waypoints > group_skipped_before:
-                self._emit_status(
-                    'GROUP_PARTIAL',
-                    f'Group {group_id} finished with '
-                    f'{self._recovery_skipped_waypoints - group_skipped_before} '
-                    'skipped waypoint(s).',
-                )
-                self.get_logger().warning(
-                    f'Group {group_id} finished with skipped waypoints.'
-                )
-            else:
-                self._emit_status('GROUP_END', f'Group {group_id} completed')
-                self.get_logger().info(f'Group {group_id} completed.')
+            global_start_wp += len(waypoints)
 
             if group_index < len(group_items) - 1:
                 next_group_id, next_waypoints = group_items[group_index + 1]
                 next_start = next_waypoints[0]
-
                 transition_label = f'TCP transition {group_id} -> {next_group_id}'
                 self._emit_status(
-                    'RECOVERY_START',
-                    f'Transition {group_id} -> {next_group_id}: planning from '
-                    'the measured robot state using Cartesian first and '
-                    'MoveGroup fallback.',
+                    'TRANSITION_PREFLIGHT_START',
+                    f'Preplanning {transition_label} from the previous planned endpoint.',
                 )
-                if not self.recover_single_pose(next_start, transition_label):
+                transition_trajectory = self.compute_cartesian_path(
+                    [next_start],
+                    f'{transition_label} Cartesian',
+                    start_state=predicted_state,
+                    recovery_scaling=True,
+                )
+                if transition_trajectory is None:
                     self._emit_status(
-                        'ROBOT_STOP',
-                        f'Transition {group_id} -> {next_group_id} could not '
-                        'be planned or safely completed.',
+                        'TRANSITION_PREFLIGHT_FALLBACK',
+                        f'{transition_label}: Cartesian planning unavailable; trying MoveGroup.',
+                    )
+                    transition_trajectory = self.compute_pose_goal_plan(
+                        next_start,
+                        f'{transition_label} MoveGroup',
+                        start_state=predicted_state,
+                        recovery_scaling=True,
+                    )
+
+                if transition_trajectory is None:
+                    self._emit_status(
+                        'JOB_PREFLIGHT_FAILED',
+                        f'{transition_label} could not be planned. '
+                        'No robot motion was issued.',
+                    )
+                    self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                    return False
+
+                transition_end_state = self.trajectory_end_state(
+                    transition_trajectory, transition_label
+                )
+                if transition_end_state is None:
+                    self._emit_status(
+                        'JOB_PREFLIGHT_FAILED',
+                        f'{transition_label} produced an invalid endpoint state. '
+                        'No robot motion was issued.',
+                    )
+                    self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                    return False
+
+                plan_queue.append({
+                    'kind': 'transition',
+                    'trajectory': transition_trajectory,
+                    'label': transition_label,
+                    'target_pose': next_start,
+                    'timeline_start_wp': global_start_wp,
+                })
+                predicted_state = transition_end_state
+
+        self._emit_status(
+            'JOB_PREFLIGHT_COMPLETED',
+            'All groups, local replacement segments, and transitions passed planning '
+            'and trajectory validation. Robot execution may now begin.',
+            extra=json.dumps({
+                'group_count': len(group_items),
+                'waypoint_count': total_waypoints,
+                'planned_trajectory_count': sum(
+                    1 for item in plan_queue
+                    if item['kind'] in ('approach', 'group_segment', 'transition')
+                ),
+                'motion_issued_during_preflight': False,
+            }),
+        )
+
+        self.get_logger().info(
+            'Full-job preflight passed. Starting the preplanned robot sequence.'
+        )
+
+        for item in plan_queue:
+            kind = item['kind']
+
+            if kind == 'approach':
+                if not self.execute_trajectory(
+                    item['trajectory'], item['label']
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        'Initial approach execution failed; painting will not start.',
                     )
                     return False
+                if not self.verify_pose(
+                    item['target_pose'], 'Initial TCP approach'
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        'Initial approach endpoint verification failed; painting will not start.',
+                    )
+                    return False
+                continue
+
+            if kind == 'group_start':
+                group_id = item['group_id']
+                group_index = item['group_index']
+                waypoints = item['waypoints']
+                self._current_group_id = group_id
+                self._current_group_waypoints = waypoints
+                self._current_group_start_wp = item['global_start_wp']
+                self._emit_status(
+                    'GROUP_START',
+                    f'Group {group_id} started '
+                    f'({group_index + 1}/{item["group_count"]}). '
+                    f'Waypoints {item["global_start_wp"] + 1}-'
+                    f'{item["global_end_wp"] + 1} of {total_waypoints}.',
+                    extra=json.dumps({
+                        'group_id': str(group_id),
+                        'group_index': group_index + 1,
+                        'group_total': item['group_count'],
+                        'waypoint_start': item['global_start_wp'],
+                        'waypoint_end': item['global_end_wp'],
+                        'total_waypoints': total_waypoints,
+                    }),
+                )
+                self.get_logger().info(
+                    f'Executing preplanned group {group_id} '
+                    f'({group_index + 1}/{item["group_count"]}).'
+                )
+                continue
+
+            if kind == 'group_segment':
+                segment_waypoints = item['waypoints']
+                if not self.execute_trajectory(
+                    item['trajectory'],
+                    item['label'],
+                    timeline_waypoints=segment_waypoints,
+                    timeline_start_wp=item['timeline_start_wp'],
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        f'{item["label"]}: execution failed; remaining motion is blocked.',
+                    )
+                    return False
+                if not self.verify_pose(
+                    segment_waypoints[-1], f'{item["label"]} endpoint'
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        f'{item["label"]}: endpoint verification failed; remaining motion is blocked.',
+                    )
+                    return False
+                if 'local replan' in item['label']:
+                    self._emit_status(
+                        'LOCAL_REPLAN_SEGMENT_COMPLETED',
+                        f'{item["label"]}: preplanned contiguous segment executed and verified.',
+                    )
+                continue
+
+            if kind == 'group_end':
+                self._emit_status(
+                    'GROUP_END', f'Group {item["group_id"]} completed'
+                )
+                self.get_logger().info(
+                    f'Group {item["group_id"]} completed.'
+                )
+                continue
+
+            if kind == 'transition':
+                if not self.execute_trajectory(
+                    item['trajectory'],
+                    item['label'],
+                    timeline_waypoints=[item['target_pose']],
+                    timeline_start_wp=item['timeline_start_wp'],
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        f'{item["label"]}: execution failed; remaining motion is blocked.',
+                    )
+                    return False
+                if not self.verify_pose(
+                    item['target_pose'], f'{item["label"]} endpoint'
+                ):
+                    self._emit_status(
+                        'EXEC_FAIL',
+                        f'{item["label"]}: endpoint verification failed; remaining motion is blocked.',
+                    )
+                    return False
+                continue
 
         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
         if self._recovery_skipped_waypoints:
@@ -1735,7 +1901,6 @@ class OpenArmXCSVCircle(Node):
             return False
 
         self._emit_status('PROGRAM_END', 'CSV TCP PATH COMPLETED')
-
         self.get_logger().info('==========================================')
         self.get_logger().info('CSV TCP PATH COMPLETED SUCCESSFULLY.')
         self.get_logger().info('==========================================')
