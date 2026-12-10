@@ -36,10 +36,7 @@ from ..common import (
 from ..i18n import translate
 from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
-from ..trajectory_selector import (
-    relative_rpy_xyz_degrees,
-    select_nearest_trajectory,
-)
+from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
 import json
 
@@ -764,81 +761,24 @@ class PaintingWorkPage(QFrame):
                 )
 
             target_position = [float(pose[key]) for key in ("x", "y", "z")]
-            filtered_motion_csv = (
-                self.megapose_camera_widget.camera_root
-                / "local_data" / "examples" / "industrial-part"
-                / "outputs" / "live_filtered_motion_log.csv"
-            )
-            quaternion_columns = (
-                "filtered_qx", "filtered_qy", "filtered_qz", "filtered_qw"
-            )
-            latest_filtered_row = None
-            with filtered_motion_csv.open(
-                "r", encoding="utf-8", newline=""
-            ) as stream:
-                for row in csv.DictReader(stream):
-                    if row and all(
-                        row.get(column) not in (None, "")
-                        for column in (*quaternion_columns, "monotonic_timestamp")
-                    ):
-                        latest_filtered_row = row
-            if latest_filtered_row is None:
+            if pose.get("orientation_ready") is not True:
                 raise ValueError(
-                    "No complete filtered MegaPose quaternion is available in "
-                    f"{filtered_motion_csv}."
+                    "MegaPose initial orientation calibration is not complete."
                 )
-            filtered_timestamp = float(
-                latest_filtered_row["monotonic_timestamp"]
+            relative_rpy = tuple(
+                float(pose[key])
+                for key in ("delta_roll", "delta_pitch", "delta_yaw")
             )
-            filtered_pose_age = time.monotonic() - filtered_timestamp
-            if not 0.0 <= filtered_pose_age <= 1.0:
-                raise ValueError(
-                    "Filtered MegaPose quaternion is stale "
-                    f"({filtered_pose_age:.2f} seconds old)."
-                )
-            target_quaternion = [
-                float(latest_filtered_row[column])
-                for column in quaternion_columns
+            measured_object_velocity = [
+                float(value) for value in pose["velocity"]
             ]
-            measured_object_velocity = [float(value) for value in pose["velocity"]]
-            if len(target_quaternion) != 4 or len(measured_object_velocity) != 3:
-                raise ValueError("Filtered MegaPose quaternion or velocity has an invalid size.")
-            numeric_values = target_position + target_quaternion + measured_object_velocity
+            if len(measured_object_velocity) != 3:
+                raise ValueError("MegaPose velocity has an invalid size.")
+            numeric_values = (
+                target_position + list(relative_rpy) + measured_object_velocity
+            )
             if not all(math.isfinite(value) for value in numeric_values):
                 raise ValueError("MegaPose pose contains a non-finite value.")
-            quaternion_norm = math.sqrt(sum(value * value for value in target_quaternion))
-            if quaternion_norm < 1e-8:
-                raise ValueError("MegaPose quaternion norm is zero.")
-            # Use the normalized robot-frame filtered orientation as the target pose.
-            target_quaternion = [value / quaternion_norm for value in target_quaternion]
-
-            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-            defaults = {
-                "x": 0.12, "y": 0.725, "z": 0.44,
-                "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
-            }
-            base = {
-                key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
-                for key, default in defaults.items()
-            }
-            roll, pitch, yaw = (
-                math.radians(base["roll"]),
-                math.radians(base["pitch"]),
-                math.radians(base["yaw"]),
-            )
-            cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
-            cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
-            cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
-            base_quaternion = (
-                sr * cp * cy - cr * sp * sy,
-                cr * sp * cy + sr * cp * sy,
-                cr * cp * sy - sr * sp * cy,
-                cr * cp * cy + sr * sp * sy,
-            )
-
-            relative_rpy = relative_rpy_xyz_degrees(
-                base_quaternion, target_quaternion
-            )
             trajectory_directory = self.CONTROL_DIR / "trajectories"
             selected_csv, selected_rpy, axis_errors = select_nearest_trajectory(
                 trajectory_directory,
@@ -856,8 +796,6 @@ class PaintingWorkPage(QFrame):
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
                 f"pose_age={pose_age:.3f}s, "
-                f"filtered_quaternion_age={filtered_pose_age:.3f}s, "
-                f"filtered_frame_sequence={latest_filtered_row.get('frame_sequence', 'unknown')}, "
                 f"measured_position=({target_position[0]:.5f}, "
                 f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
