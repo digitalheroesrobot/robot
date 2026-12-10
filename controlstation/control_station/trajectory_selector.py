@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-remove duplicate RPY helperdef _filename_angle(value):
+def _filename_angle(value):
     return -float(value[1:]) if value.startswith("_") else float(value)
 
 
