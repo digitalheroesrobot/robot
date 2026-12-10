@@ -2291,35 +2291,25 @@ def quaternion_to_euler_xyz(
     ])
 
 
-def publish_initial_standard_pose_rpy(initial_camera_pose):
-    """Publish the first accepted object orientation as world-frame RPY degrees."""
-    pose = np.asarray(initial_camera_pose, dtype=np.float64)
-    if pose.shape != (4, 4) or not np.all(np.isfinite(pose)):
-        raise ValueError("Initial pose must be a finite 4x4 homogeneous matrix.")
-    if not np.allclose(pose[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
-        raise ValueError("Initial pose has an invalid homogeneous bottom row.")
+def publish_initial_standard_pose_rpy(reference_world_quaternion):
+    """Publish the calibrated world-frame reference quaternion as RPY degrees."""
+    world_quaternion = np.asarray(
+        reference_world_quaternion, dtype=np.float64
+    ).reshape(-1)
+    if world_quaternion.shape != (4,) or not np.all(np.isfinite(world_quaternion)):
+        raise ValueError("Calibrated world quaternion must contain four finite values.")
+    quaternion_norm = float(np.linalg.norm(world_quaternion))
+    if not np.isfinite(quaternion_norm) or quaternion_norm < 1e-8:
+        raise ValueError("Calibrated world quaternion has an invalid norm.")
+    world_quaternion = world_quaternion / quaternion_norm
 
-    world_to_camera = np.asarray(load_calibration(), dtype=np.float64)
-    if (
-        world_to_camera.shape != (4, 4)
-        or not np.all(np.isfinite(world_to_camera))
-        or not np.allclose(world_to_camera[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6)
-    ):
-        raise ValueError("World-to-camera calibration must be a finite 4x4 homogeneous matrix.")
-    world_rotation = world_to_camera[:3, :3].T @ pose[:3, :3]
-    if not np.allclose(
-        world_rotation.T @ world_rotation, np.eye(3), atol=1e-3
-    ) or not np.isclose(np.linalg.det(world_rotation), 1.0, atol=1e-3):
-        raise ValueError("Transformed initial orientation is not a valid rotation matrix.")
-
-    world_quaternion = rotation_matrix_to_quaternion_xyzw(world_rotation)
     roll, pitch, yaw = quaternion_to_euler_xyz(*world_quaternion)
     payload = {
         "roll": float(roll),
         "pitch": float(pitch),
         "yaw": float(yaw),
         "timestamp": float(time.time()),
-        "source": "megapose_initial_pose_matrix",
+        "source": "megapose_30_sample_calibrated_reference",
     }
     temporary_path = INITIAL_STANDARD_POSE_RPY_PATH.with_suffix(".tmp")
     LIVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -4901,17 +4891,6 @@ def megapose_worker():
                             flush=True,
                         )
 
-            if initial_checkpoint_saved and not initial_pose_rpy_published:
-                try:
-                    publish_initial_standard_pose_rpy(initial_pose_matrix)
-                    initial_pose_rpy_published = True
-                except Exception as exc:
-                    print(
-                        "[INITIAL POSE] Failed to publish initial standard RPY: "
-                        f"{exc}. Retrying on the next accepted frame.",
-                        flush=True,
-                    )
-
             if (
                 converged_initial_orientation_quaternion is not None
                 and not calibrated_checkpoint_saved
@@ -4937,6 +4916,19 @@ def megapose_worker():
                             "[INITIAL POSE] Calibrated 30-sample orientation checkpoint saved.",
                             flush=True,
                         )
+
+            if calibrated_checkpoint_saved and not initial_pose_rpy_published:
+                try:
+                    publish_initial_standard_pose_rpy(
+                        converged_initial_orientation_quaternion
+                    )
+                    initial_pose_rpy_published = True
+                except Exception as exc:
+                    print(
+                        "[INITIAL POSE] Failed to publish calibrated 30-sample RPY: "
+                        f"{exc}. Retrying on the next accepted frame.",
+                        flush=True,
+                    )
 
             previous_pose_matrix = pose.copy()
             previous_data_TCO = output.clone()
