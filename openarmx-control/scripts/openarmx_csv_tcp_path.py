@@ -2690,7 +2690,7 @@ class OpenArmXCSVCircle(Node):
                             start_state=predicted_state,
                             recovery_scaling=True,
                         )
-    
+
                     if transition_trajectory is None:
                         self._emit_status(
                             'JOB_PREFLIGHT_FAILED',
@@ -2699,7 +2699,7 @@ class OpenArmXCSVCircle(Node):
                         )
                         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                         return False
-    
+
                     transition_end_state = self.trajectory_end_state(
                         transition_trajectory, transition_label
                     )
@@ -2711,7 +2711,7 @@ class OpenArmXCSVCircle(Node):
                         )
                         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                         return False
-    
+
                     plan_queue.append({
                         'kind': 'transition',
                         'trajectory': transition_trajectory,
@@ -2720,7 +2720,7 @@ class OpenArmXCSVCircle(Node):
                         'timeline_start_wp': global_start_wp,
                     })
                     predicted_state = transition_end_state
-    
+
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
             'All groups, local replacement segments, and transitions passed planning '
