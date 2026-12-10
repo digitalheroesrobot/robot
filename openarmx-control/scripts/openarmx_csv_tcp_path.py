@@ -19,11 +19,12 @@ from moveit_msgs.msg import (
     BoundingVolume,
     Constraints,
     OrientationConstraint,
+    JointConstraint,
     PositionConstraint,
     RobotState,
     RobotTrajectory,
 )
-from moveit_msgs.srv import GetCartesianPath, GetPositionIK
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK, GetPositionFK
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -112,6 +113,7 @@ class OpenArmXCSVCircle(Node):
             GetCartesianPath, '/compute_cartesian_path'
         )
         self.ik_client = self.create_client(GetPositionIK, '/compute_ik')
+        self.fk_client = self.create_client(GetPositionFK, '/compute_fk')
         self.execute_client = ActionClient(
             self, ExecuteTrajectory, '/execute_trajectory'
         )
@@ -1710,6 +1712,406 @@ class OpenArmXCSVCircle(Node):
         state.is_diff = True
         return state
 
+
+    # ------------------------------------------------------------------
+    # Collision-aware joint-space TCP detour
+    # ------------------------------------------------------------------
+    def _solve_detour_goal_ik(self, target_pose, start_state, label):
+        if not self.ik_client.wait_for_service(timeout_sec=10.0):
+            self.get_logger().error(
+                f'{label}: /compute_ik service unavailable for detour planning.'
+            )
+            return None
+
+        request = GetPositionIK.Request()
+        ik = request.ik_request
+        ik.group_name = self.group_name
+        ik.ik_link_name = self.tcp_link
+        ik.pose_stamped = PoseStamped()
+        ik.pose_stamped.header.frame_id = self.base_frame
+        ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+        ik.pose_stamped.pose = self.copy_pose(target_pose)
+        ik.avoid_collisions = True
+        ik.timeout = Duration(seconds=1.0).to_msg()
+        ik.robot_state = start_state
+
+        future = self.ik_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
+        if not future.done():
+            self.get_logger().error(
+                f'{label}: collision-checked goal IK timed out.'
+            )
+            return None
+
+        response = future.result()
+        if response is None or response.error_code.val != 1:
+            code = (
+                int(response.error_code.val)
+                if response is not None else None
+            )
+            self.get_logger().error(
+                f'{label}: collision-checked goal IK failed; error_code={code}.'
+            )
+            return None
+
+        solution = response.solution
+        positions = dict(zip(
+            solution.joint_state.name, solution.joint_state.position
+        ))
+        if any(name not in positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: goal IK did not return all seven left-arm joints.'
+            )
+            return None
+
+        state = RobotState()
+        state.joint_state.name = list(self.expected_joint_names)
+        state.joint_state.position = [
+            float(positions[name]) for name in self.expected_joint_names
+        ]
+        state.is_diff = True
+        return state
+
+    def _get_tcp_fk(self, state, label):
+        if not self.fk_client.wait_for_service(timeout_sec=5.0):
+            self.get_logger().error(
+                f'{label}: /compute_fk service unavailable.'
+            )
+            return None
+
+        request = GetPositionFK.Request()
+        request.header.frame_id = self.base_frame
+        request.header.stamp = self.get_clock().now().to_msg()
+        request.fk_link_names = [self.tcp_link]
+        request.robot_state = state
+
+        future = self.fk_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+        if not future.done():
+            self.get_logger().error(f'{label}: forward-kinematics request timed out.')
+            return None
+
+        response = future.result()
+        if (
+            response is None
+            or response.error_code.val != 1
+            or not response.pose_stamped
+        ):
+            code = (
+                int(response.error_code.val)
+                if response is not None else None
+            )
+            self.get_logger().error(
+                f'{label}: forward kinematics failed; error_code={code}.'
+            )
+            return None
+        return response.pose_stamped[0].pose
+
+    @staticmethod
+    def _point_to_segment_distance(point, start, end):
+        vx = end.x - start.x
+        vy = end.y - start.y
+        vz = end.z - start.z
+        length_squared = vx * vx + vy * vy + vz * vz
+        if length_squared <= 1e-18:
+            dx = point.x - start.x
+            dy = point.y - start.y
+            dz = point.z - start.z
+            return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+        projection = (
+            (point.x - start.x) * vx
+            + (point.y - start.y) * vy
+            + (point.z - start.z) * vz
+        ) / length_squared
+        projection = max(0.0, min(1.0, projection))
+        nearest_x = start.x + projection * vx
+        nearest_y = start.y + projection * vy
+        nearest_z = start.z + projection * vz
+        dx = point.x - nearest_x
+        dy = point.y - nearest_y
+        dz = point.z - nearest_z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    def _validate_detour_tcp_path(
+        self, trajectory, start_state, start_pose, end_pose, label,
+    ):
+        joint_trajectory = trajectory.joint_trajectory
+        joint_names = list(joint_trajectory.joint_names)
+        if joint_names != self.expected_joint_names:
+            self.get_logger().error(
+                f'{label}: detour trajectory joint order is invalid.'
+            )
+            return False
+
+        start_positions = dict(zip(
+            start_state.joint_state.name,
+            start_state.joint_state.position,
+        ))
+        if any(name not in start_positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: detour start state is missing left-arm joints.'
+            )
+            return False
+
+        previous = [
+            float(start_positions[name]) for name in self.expected_joint_names
+        ]
+        samples_checked = 0
+        maximum_deviation = 0.0
+        final_pose = None
+        maximum_joint_step = 0.02
+        maximum_samples = 500
+
+        for point_index, point in enumerate(joint_trajectory.points):
+            current = [float(value) for value in point.positions]
+            if len(current) != len(self.expected_joint_names):
+                self.get_logger().error(
+                    f'{label}: invalid joint count in detour trajectory.'
+                )
+                return False
+
+            largest_delta = max(
+                abs(current[index] - previous[index])
+                for index in range(len(current))
+            )
+            steps = max(1, int(math.ceil(largest_delta / maximum_joint_step)))
+            if samples_checked + steps > maximum_samples:
+                self.get_logger().error(
+                    f'{label}: detour validation exceeded {maximum_samples} FK samples.'
+                )
+                return False
+
+            for step in range(1, steps + 1):
+                fraction = step / float(steps)
+                interpolated = [
+                    previous[index]
+                    + fraction * (current[index] - previous[index])
+                    for index in range(len(current))
+                ]
+                state = RobotState()
+                state.joint_state.name = list(self.expected_joint_names)
+                state.joint_state.position = interpolated
+                state.is_diff = True
+
+                pose = self._get_tcp_fk(
+                    state, f'{label} FK sample {samples_checked + 1}'
+                )
+                if pose is None:
+                    return False
+
+                deviation = self._point_to_segment_distance(
+                    pose.position, start_pose.position, end_pose.position
+                )
+                maximum_deviation = max(maximum_deviation, deviation)
+                samples_checked += 1
+                final_pose = pose
+
+                if deviation > 0.010 + 1e-6:
+                    self.get_logger().error(
+                        f'{label}: detour exceeds the 10 mm TCP corridor; '
+                        f'measured={deviation * 1000.0:.2f} mm.'
+                    )
+                    return False
+
+            previous = current
+
+        if final_pose is None:
+            self.get_logger().error(f'{label}: detour has no FK samples.')
+            return False
+
+        endpoint_position_error = math.sqrt(
+            (final_pose.position.x - end_pose.position.x) ** 2
+            + (final_pose.position.y - end_pose.position.y) ** 2
+            + (final_pose.position.z - end_pose.position.z) ** 2
+        )
+        endpoint_orientation_error = self.quaternion_difference(
+            final_pose.orientation, end_pose.orientation
+        )
+        if (
+            endpoint_position_error > self.approach_position_tolerance
+            or endpoint_orientation_error > self.approach_orientation_tolerance
+        ):
+            self.get_logger().error(
+                f'{label}: detour endpoint mismatch; position='
+                f'{endpoint_position_error * 1000.0:.2f} mm, orientation='
+                f'{math.degrees(endpoint_orientation_error):.2f} deg.'
+            )
+            return False
+
+        self.get_logger().info(
+            f'{label}: detour TCP validation passed; FK samples={samples_checked}, '
+            f'maximum deviation={maximum_deviation * 1000.0:.2f} mm, '
+            f'endpoint position error={endpoint_position_error * 1000.0:.2f} mm, '
+            f'endpoint orientation error={math.degrees(endpoint_orientation_error):.2f} deg.'
+        )
+        return True
+
+    def plan_collision_aware_tcp_detour(
+        self, waypoints, start_state, label,
+    ):
+        """Plan a collision-free OMPL joint path inside a 10 mm TCP corridor."""
+        if len(waypoints) != 2 or start_state is None:
+            self.get_logger().error(
+                f'{label}: detour requires exactly two TCP poses and a valid start state.'
+            )
+            return None
+
+        start_pose, end_pose = waypoints
+        goal_state = self._solve_detour_goal_ik(
+            end_pose, start_state, label
+        )
+        if goal_state is None:
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: collision-checked endpoint IK failed.',
+            )
+            return None
+
+        goal_positions = dict(zip(
+            goal_state.joint_state.name,
+            goal_state.joint_state.position,
+        ))
+        constraints = Constraints()
+        for name in self.expected_joint_names:
+            joint_constraint = JointConstraint()
+            joint_constraint.joint_name = name
+            joint_constraint.position = float(goal_positions[name])
+            joint_constraint.tolerance_above = 0.005
+            joint_constraint.tolerance_below = 0.005
+            joint_constraint.weight = 1.0
+            constraints.joint_constraints.append(joint_constraint)
+
+        distance = math.sqrt(
+            (end_pose.position.x - start_pose.position.x) ** 2
+            + (end_pose.position.y - start_pose.position.y) ** 2
+            + (end_pose.position.z - start_pose.position.z) ** 2
+        )
+        corridor_samples = max(2, int(math.ceil(distance / 0.005)) + 1)
+        corridor = PositionConstraint()
+        corridor.header.frame_id = self.base_frame
+        corridor.link_name = self.tcp_link
+        corridor.weight = 1.0
+
+        for index in range(corridor_samples):
+            fraction = index / float(corridor_samples - 1)
+            center_pose = self.interpolate_pose(
+                start_pose, end_pose, fraction
+            )
+            sphere = SolidPrimitive()
+            sphere.type = SolidPrimitive.SPHERE
+            sphere.dimensions = [0.010]
+            sphere_pose = Pose()
+            sphere_pose.position.x = center_pose.position.x
+            sphere_pose.position.y = center_pose.position.y
+            sphere_pose.position.z = center_pose.position.z
+            sphere_pose.orientation.w = 1.0
+            corridor.constraint_region.primitives.append(sphere)
+            corridor.constraint_region.primitive_poses.append(sphere_pose)
+        constraints_for_path = Constraints()
+        constraints_for_path.position_constraints.append(corridor)
+
+        if not self.move_group_client.wait_for_server(timeout_sec=10.0):
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: /move_action server unavailable.',
+            )
+            return None
+
+        goal = MoveGroup.Goal()
+        goal.request.group_name = self.group_name
+        goal.request.planner_id = 'RRTConnectkConfigDefault'
+        goal.request.num_planning_attempts = 20
+        goal.request.allowed_planning_time = max(self.planning_time, 30.0)
+        goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
+        goal.request.max_acceleration_scaling_factor = min(
+            self.acceleration_scale, 0.10
+        )
+        goal.request.start_state = start_state
+        goal.request.goal_constraints.append(constraints)
+        goal.request.path_constraints = constraints_for_path
+        goal.planning_options.plan_only = True
+        goal.planning_options.look_around = False
+        goal.planning_options.replan = False
+
+        self._emit_status(
+            'TCP_DETOUR_PLANNING',
+            f'{label}: planning an OMPL RRTConnect joint-space detour '
+            'inside the 10 mm TCP corridor.',
+            extra=json.dumps({
+                'planner_id': 'RRTConnectkConfigDefault',
+                'corridor_radius_mm': 10.0,
+                'corridor_center_spacing_mm': 5.0,
+                'start_and_end_tcp_poses_preserved': True,
+                'collision_checking': True,
+            }),
+        )
+
+        send_future = self.move_group_client.send_goal_async(goal)
+        rclpy.spin_until_future_complete(self, send_future, timeout_sec=35.0)
+        if not send_future.done():
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: detour goal submission timed out.',
+            )
+            return None
+        goal_handle = send_future.result()
+        if goal_handle is None or not goal_handle.accepted:
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: MoveGroup rejected the detour request.',
+            )
+            return None
+
+        result_future = goal_handle.get_result_async()
+        rclpy.spin_until_future_complete(self, result_future, timeout_sec=65.0)
+        if not result_future.done():
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: OMPL detour planning timed out.',
+            )
+            return None
+
+        result = result_future.result()
+        moveit_result = result.result
+        if moveit_result.error_code.val != 1:
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: OMPL detour failed with MoveIt error '
+                f'{moveit_result.error_code.val}.',
+            )
+            return None
+
+        trajectory = moveit_result.planned_trajectory
+        if not self.validate_trajectory(trajectory, f'{label} OMPL detour'):
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: OMPL returned an invalid joint trajectory.',
+            )
+            return None
+
+        if not self._validate_detour_tcp_path(
+            trajectory, start_state, start_pose, end_pose, label
+        ):
+            self._emit_status(
+                'TCP_DETOUR_FAILED',
+                f'{label}: detour failed the 10 mm TCP corridor or endpoint validation.',
+            )
+            return None
+
+        self._emit_status(
+            'TCP_DETOUR_PLANNED',
+            f'{label}: collision-free joint-space detour passed TCP corridor validation.',
+            extra=json.dumps({
+                'planner_id': 'RRTConnectkConfigDefault',
+                'corridor_radius_mm': 10.0,
+                'start_and_end_tcp_poses_preserved': True,
+                'collision_checking': True,
+                'trajectory_points': len(trajectory.joint_trajectory.points),
+            }),
+        )
+        return trajectory
+
     def _plan_local_cartesian_segment(
         self, group_id, waypoints, start_index, end_index,
         start_state, global_start_wp, planned_segments,
@@ -1755,13 +2157,35 @@ class OpenArmXCSVCircle(Node):
             return True, endpoint_state
 
         if len(segment) <= 2:
-            self.diagnose_cartesian_segment_failure(
+            diagnostics = self.diagnose_cartesian_segment_failure(
                 label, segment, start_state
             )
+            collision_limited = (
+                diagnostics.get('interpretation', '').startswith(
+                    'The sampled IK path succeeds without collision checking'
+                )
+            )
+            if collision_limited:
+                detour = self.plan_collision_aware_tcp_detour(
+                    segment, start_state, label
+                )
+                if detour is not None:
+                    endpoint_state = self.trajectory_end_state(
+                        detour, f'{label} OMPL detour'
+                    )
+                    if endpoint_state is None:
+                        return False, None
+                    planned_segments.append({
+                        'trajectory': detour,
+                        'label': f'{label} collision-aware OMPL detour',
+                        'waypoints': segment,
+                        'timeline_start_wp': global_start,
+                    })
+                    return True, endpoint_state
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
-                f'{label}: no valid Cartesian path exists for the smallest '
-                'two-waypoint segment. The complete job will not start.',
+                f'{label}: no validated collision-free detour was found. '
+                'The complete job will not start.',
             )
             return False, None
 
