@@ -234,10 +234,8 @@ class MainWindow(QMainWindow):
 
         statuses = [
             "ROS2: STANDBY",
-            "CAN0: MONITORED IN DEVICE PAGE",
             "CAN1: MONITORED IN DEVICE PAGE",
             "LEFT ARM: STANDBY",
-            "RIGHT ARM: STANDBY",
         ]
         for item in statuses:
             label = QLabel(item)
