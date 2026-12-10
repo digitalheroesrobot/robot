@@ -894,28 +894,6 @@ class DevicePage(QWidget):
                 self.can_process.kill()
                 self.can_process.waitForFinished(1500)
 
-        for process in (self.motor_process, self.motor_manager_process):
-            if process is None or process.state() == QProcess.ProcessState.NotRunning:
-                continue
-            pgid = int(process.processId())
-            if pgid > 1:
-                try:
-                    os.killpg(pgid, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-            if not process.waitForFinished(5000):
-                if pgid > 1:
-                    try:
-                        os.killpg(pgid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                if not process.waitForFinished(1500):
-                    if pgid > 1:
-                        try:
-                            os.killpg(pgid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    process.waitForFinished(1000)
 
 
 
