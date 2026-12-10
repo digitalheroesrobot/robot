@@ -538,7 +538,7 @@ def main() -> None:
     if args.joints:
         target_joints = args.joints
     elif args.all_joints:
-        target_joints = [name for name in joint_names if not name.startswith('openarmx_right_')]
+        target_joints = [name for name in joint_names if name.startswith('openarmx_left_')]
     else:
         target_joints = [f'openarmx_left_joint{i}' for i in range(1, 8)]
     
