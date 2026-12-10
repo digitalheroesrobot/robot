@@ -139,6 +139,7 @@ class OpenArmXCSVCircle(Node):
         self._recovery_skipped_waypoints = 0
         self._last_cartesian_failure = None
         self.executed_csv_file = executed_csv_file
+        self.csv_fieldnames = None
         self._execution_recording_active = False
         self._execution_record_start = None
         self._execution_record_group_id = 'APPROACH'
@@ -277,22 +278,37 @@ class OpenArmXCSVCircle(Node):
         if self.executed_csv_file:
             output_path = os.path.expanduser(self.executed_csv_file)
         else:
-            source = os.path.splitext(self.csv_file)[0]
+            source_directory = os.path.dirname(os.path.abspath(self.csv_file))
+            source_name = os.path.splitext(os.path.basename(self.csv_file))[0]
             timestamp = time.strftime('%Y%m%d_%H%M%S')
-            output_path = f'{source}_executed_{timestamp}.csv'
+            output_directory = os.path.join(source_directory, 'executed')
+            output_path = os.path.join(
+                output_directory,
+                f'{source_name}_executed_{timestamp}.csv',
+            )
 
         output_path = os.path.abspath(output_path)
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        output_directory = os.path.dirname(output_path)
+        os.makedirs(output_directory, exist_ok=True)
         temporary_path = output_path + '.tmp'
-        fieldnames = [
-            't', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'group_id',
-            *[f'{name}_position' for name in self.expected_joint_names],
-            *[f'{name}_velocity' for name in self.expected_joint_names],
-        ]
+        fieldnames = list(self.csv_fieldnames or [
+            't', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'group_id'
+        ])
+        required_columns = {
+            't', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'group_id'
+        }
+        if not required_columns.issubset(fieldnames):
+            raise RuntimeError(
+                'Source CSV header is missing one or more required trajectory columns.'
+            )
 
         try:
             with open(temporary_path, 'w', newline='', encoding='utf-8') as csvfile:
-                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                writer = csv.DictWriter(
+                    csvfile,
+                    fieldnames=fieldnames,
+                    extrasaction='ignore',
+                )
                 writer.writeheader()
                 for sample in self._execution_samples:
                     row = {
@@ -306,20 +322,6 @@ class OpenArmXCSVCircle(Node):
                         'qw': f"{sample['orientation'][3]:.9f}",
                         'group_id': sample['group_id'],
                     }
-                    row.update({
-                        f'{name}_position': f'{value:.9f}'
-                        for name, value in zip(
-                            self.expected_joint_names, sample['joint_positions']
-                        )
-                    })
-                    row.update({
-                        f'{name}_velocity': (
-                            f'{value:.9f}' if math.isfinite(value) else ''
-                        )
-                        for name, value in zip(
-                            self.expected_joint_names, sample['joint_velocities']
-                        )
-                    })
                     writer.writerow(row)
             os.replace(temporary_path, output_path)
         except Exception:
@@ -337,6 +339,7 @@ class OpenArmXCSVCircle(Node):
                 'path': output_path,
                 'sample_count': len(self._execution_samples),
                 'sample_period_seconds': self._execution_sample_period,
+                'columns': fieldnames,
             }),
         )
         self.get_logger().info(
@@ -1021,6 +1024,8 @@ class OpenArmXCSVCircle(Node):
             missing = [c for c in required_columns if c not in reader.fieldnames]
             if missing:
                 raise ValueError('Missing CSV columns: ' + ', '.join(missing))
+
+            self.csv_fieldnames = list(reader.fieldnames)
 
             for row_number, row in enumerate(reader, start=2):
                 group_id = self.get_csv_value(row, 'group_id')
