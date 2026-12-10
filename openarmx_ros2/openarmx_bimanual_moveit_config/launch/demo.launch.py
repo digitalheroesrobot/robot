@@ -35,7 +35,7 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from moveit_configs_utils import MoveItConfigsBuilder
 
-from openarmx_arm_driver import Robot
+from openarmx_arm_driver.robot import Arm
 from math import pi
 import tempfile
 
@@ -49,20 +49,17 @@ def generate_robot_description(
     use_fake_hardware,
     can_fd,
     control_mode,
-    right_can_interface,
     left_can_interface,
     arm_prefix,
 ):
-    """Render Xacro and return XML string."""
+    """Render the left-arm-only robot description."""
     description_package_str = context.perform_substitution(description_package)
     description_file_str = context.perform_substitution(description_file)
     arm_type_str = context.perform_substitution(arm_type)
     use_fake_hardware_str = context.perform_substitution(use_fake_hardware)
     can_fd_str = context.perform_substitution(can_fd)
     control_mode_str = context.perform_substitution(control_mode)
-    right_can_interface_str = context.perform_substitution(right_can_interface)
     left_can_interface_str = context.perform_substitution(left_can_interface)
-    arm_prefix_str = context.perform_substitution(arm_prefix)
 
     xacro_path = os.path.join(
         get_package_share_directory(description_package_str),
@@ -71,7 +68,7 @@ def generate_robot_description(
         description_file_str,
     )
 
-    robot_description = xacro.process_file(
+    return xacro.process_file(
         xacro_path,
         mappings={
             "arm_type": arm_type_str,
@@ -81,13 +78,8 @@ def generate_robot_description(
             "can_fd": can_fd_str,
             "control_mode": control_mode_str,
             "left_can_interface": left_can_interface_str,
-            "right_can_interface": right_can_interface_str,
-            # arm_prefix unused inside xacro but kept for completeness
         },
     ).toprettyxml(indent="  ")
-
-    return robot_description
-
 
 def robot_nodes_spawner(
     context: LaunchContext,
@@ -98,7 +90,6 @@ def robot_nodes_spawner(
     controllers_file,
     can_fd,
     control_mode,
-    right_can_interface,
     left_can_interface,
     arm_prefix,
 ):
@@ -110,7 +101,6 @@ def robot_nodes_spawner(
         use_fake_hardware,
         can_fd,
         control_mode,
-        right_can_interface,
         left_can_interface,
         arm_prefix,
     )
@@ -132,122 +122,68 @@ def robot_nodes_spawner(
         output="both",
         parameters=[robot_description_param, controllers_file_str],
     )
-
     return [robot_state_pub_node, control_node]
-
 
 def controller_spawner(context: LaunchContext, robot_controller):
     robot_controller_str = context.perform_substitution(robot_controller)
-
     if robot_controller_str == "forward_position_controller":
-        left = "left_forward_position_controller"
-        right = "right_forward_position_controller"
+        controller = "left_forward_position_controller"
     elif robot_controller_str == "joint_trajectory_controller":
-        left = "left_joint_trajectory_controller"
-        right = "right_joint_trajectory_controller"
+        controller = "left_joint_trajectory_controller"
     else:
         raise ValueError(f"Unknown robot_controller: {robot_controller_str}")
 
-    return [
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            arguments=[left, right, "-c", "/controller_manager"],
-        )
-    ]
+    return [Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[controller, "-c", "/controller_manager"],
+    )]
 
 def check_motor_status():
-    robot = None
-
+    """Verify only left-arm motors 1-7 before launching real MoveIt."""
+    arm = None
     try:
-        robot = Robot(
-            right_can_channel='can0',
-            left_can_channel='can1'
+        arm = Arm(
+            can_channel="can1",
+            side="left",
+            motor_ids=list(range(1, 8)),
+            auto_enable_can=False,
+            bitrate=1000000,
         )
+        if list(arm.motor_ids) != list(range(1, 8)):
+            raise RuntimeError("Left-arm motor list is not restricted to IDs 1-7.")
 
-        # The physical left gripper motor (ID 8) has been removed.
-        # Keep the right arm unchanged.
-        robot.right_arm.motor_ids = list(range(1, 9))
-        robot.left_arm.motor_ids = list(range(1, 8))
-
-        print("[INFO] Right arm motor IDs:", robot.right_arm.motor_ids)
-        print("[INFO] Left arm motor IDs:", robot.left_arm.motor_ids)
-
-        result = robot.get_all_status()
-
-        for arm_name, expected_ids in (
-            ('right', range(1, 9)),
-            ('left', range(1, 8)),
-        ):
-            values = result.get(arm_name)
-
-            if not isinstance(values, dict):
+        for motor_id in range(1, 8):
+            status = arm.get_status(motor_id, timeout=0.5)
+            if not isinstance(status, dict) or "angle" not in status:
                 raise RuntimeError(
-                    f"{arm_name} arm: invalid status response"
+                    f"Left motor {motor_id}: no valid position feedback."
+                )
+            angle = float(status["angle"])
+            if not math.isfinite(angle):
+                raise RuntimeError(f"Left motor {motor_id}: invalid angle.")
+            print(
+                f"[INFO] Left motor {motor_id}, angle: {angle:.6f} rad"
+            )
+            if abs(angle) > 30 * pi / 180:
+                raise RuntimeError(
+                    f"Left motor {motor_id}: angle exceeds 30 degrees from zero."
                 )
 
-            for motor_id in expected_ids:
-                status = values.get(motor_id)
-
-                if not isinstance(status, dict):
-                    raise RuntimeError(
-                        f"{arm_name} motor {motor_id}: "
-                        "no valid feedback received"
-                    )
-
-                if 'angle' not in status:
-                    raise RuntimeError(
-                        f"{arm_name} motor {motor_id}: "
-                        "angle field missing"
-                    )
-
-                angle = status['angle']
-
-                if not isinstance(angle, (int, float)):
-                    raise RuntimeError(
-                        f"{arm_name} motor {motor_id}: "
-                        f"invalid angle value: {angle!r}"
-                    )
-
-                print(
-                    f"[INFO] {arm_name} motor {motor_id}, "
-                    f"angle: {angle:.6f} rad"
-                )
-
-                if abs(angle) > 30 * pi / 180:
-                    raise RuntimeError(
-                        f"{arm_name} motor {motor_id}: "
-                        "angle exceeds 30 degrees from zero"
-                    )
-
-        print(
-            "[INFO] All expected motor feedback received. "
-            "Angles are within the 30-degree safety range."
-        )
-
-    except Exception as e:
-        raise RuntimeError(
-            f"Motor communication/status check failed: {e}"
-        ) from e
-
+        print("[INFO] All seven left-arm motors responded within the 30-degree safety range.")
     finally:
-        if robot is not None:
-            robot.shutdown()
-
+        if arm is not None:
+            arm.close()
 
 def effort_controller_spawner(context: LaunchContext):
-    return [
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            arguments=[
-                "left_forward_effort_controller",
-                "right_forward_effort_controller",
-                "-c", "/controller_manager",
-            ],
-        )
-    ]
-
+    return [Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            "left_forward_effort_controller",
+            "-c", "/controller_manager",
+        ],
+    )]
 
 def gravity_comp_node_launcher(
     context: LaunchContext,
@@ -257,7 +193,6 @@ def gravity_comp_node_launcher(
     use_fake_hardware,
     can_fd,
     control_mode,
-    right_can_interface,
     left_can_interface,
     arm_prefix,
 ):
@@ -269,31 +204,26 @@ def gravity_comp_node_launcher(
         use_fake_hardware,
         can_fd,
         control_mode,
-        right_can_interface,
         left_can_interface,
         arm_prefix,
     )
 
-    urdf_path = "/tmp/v10_bimanual_gravity.urdf"
+    urdf_path = "/tmp/v10_left_arm_gravity.urdf"
     with open(urdf_path, "w") as f:
         f.write(robot_description)
 
-    return [
-        Node(
-            package="openarmx_gravity_comp",
-            executable="gravity_comp_node",
-            name="gravity_comp_node",
-            output="screen",
-            parameters=[{
-                "urdf_path": urdf_path,
-                "g_scale": 1.05,
-                "enable_left": True,  
-                "enable_right": True,
-                "verbose": False,
-            }],
-        )
-    ]
-
+    return [Node(
+        package="openarmx_gravity_comp",
+        executable="gravity_comp_node",
+        name="gravity_comp_node",
+        output="screen",
+        parameters=[{
+            "urdf_path": urdf_path,
+            "g_scale": 1.05,
+            "enable_left": True,
+            "verbose": False,
+        }],
+    )]
 
 def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
     """Apply the selected planning acceleration limit before starting real MoveIt."""
@@ -325,23 +255,22 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
     )
     joint_limits = dict(planning_parameters.get("joint_limits", {}))
 
-    for side in ("left", "right"):
-        for joint_index in range(1, 8):
-            joint_name = f"openarmx_{side}_joint{joint_index}"
+    for joint_index in range(1, 8):
+        joint_name = f"openarmx_left_joint{joint_index}"
             if joint_name not in joint_limits:
-                raise RuntimeError(
+            raise RuntimeError(
                     f"MoveIt joint limits are missing {joint_name}."
-                )
-            joint_limit = dict(joint_limits[joint_name])
-            joint_limit["has_acceleration_limits"] = True
-            joint_limit["max_acceleration"] = float(acceleration_limit)
-            joint_limits[joint_name] = joint_limit
+            )
+        joint_limit = dict(joint_limits[joint_name])
+        joint_limit["has_acceleration_limits"] = True
+        joint_limit["max_acceleration"] = float(acceleration_limit)
+        joint_limits[joint_name] = joint_limit
 
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
     print(
         "[MOVEIT_ACCELERATION] Applied joint acceleration limit: "
-        f"{acceleration_limit:.2f} rad/s^2 to all 14 real-hardware arm joints. "
+        f"{acceleration_limit:.2f} rad/s^2 to all seven real-hardware left-arm joints. "
         "The motor driver does not receive a direct acceleration command."
     )
 
@@ -398,7 +327,6 @@ def generate_launch_description():
             "runtime_config_package", default_value="openarmx_bringup"
         ),
         DeclareLaunchArgument("arm_prefix", default_value=""),
-        DeclareLaunchArgument("right_can_interface", default_value="can0"),
         DeclareLaunchArgument("left_can_interface", default_value="can1"),
         DeclareLaunchArgument(
             "controllers_file",
@@ -429,7 +357,6 @@ def generate_launch_description():
     robot_controller = LaunchConfiguration("robot_controller")
     runtime_config_package = LaunchConfiguration("runtime_config_package")
     controllers_file = LaunchConfiguration("controllers_file")
-    right_can_interface = LaunchConfiguration("right_can_interface")
     left_can_interface = LaunchConfiguration("left_can_interface")
     arm_prefix = LaunchConfiguration("arm_prefix")
     can_fd = LaunchConfiguration("can_fd")
@@ -451,7 +378,6 @@ def generate_launch_description():
             controllers_file,
             can_fd,
             control_mode,
-            right_can_interface,
             left_can_interface,
             arm_prefix,
         ],
@@ -468,21 +394,9 @@ def generate_launch_description():
         function=controller_spawner, args=[robot_controller])
 
     
-    # Right gripper only (left gripper disabled)
-    gripper_spawner = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "right_gripper_controller",
-            "-c", "/controller_manager"
-        ],
-    )
-
-
     delayed_jsb = TimerAction(period=2.0, actions=[jsb_spawner])
     delayed_arm_ctrl = TimerAction(
         period=1.0, actions=[controller_spawner_func])
-    delayed_gripper = TimerAction(period=1.0, actions=[gripper_spawner])
 
     effort_controller_spawner_func = OpaqueFunction(
         function=effort_controller_spawner)
@@ -496,7 +410,6 @@ def generate_launch_description():
             use_fake_hardware,
             can_fd,
             control_mode,
-            right_can_interface,
             left_can_interface,
             arm_prefix,
         ],
@@ -537,7 +450,6 @@ def generate_launch_description():
             robot_nodes_spawner_func,
             delayed_jsb,
             delayed_arm_ctrl,
-            delayed_gripper,
             forward_effort_group,
             moveit_nodes_func,
         ]
