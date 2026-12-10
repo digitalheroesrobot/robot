@@ -325,20 +325,6 @@ class MegaPoseCameraWidget(QWidget):
                                       Qt.TransformationMode.SmoothTransformation)
             ox, oy = (self.width()-pix.width())//2, (self.height()-pix.height())//2
             painter.drawPixmap(ox, oy, pix)
-            if self._pose is not None:
-                panel_width = min(pix.width() - 20, 470)
-                panel = QRect(
-                    ox + pix.width() - panel_width - 10,
-                    oy + pix.height() - 122,
-                    panel_width,
-                    72,
-                )
-                painter.fillRect(panel, Qt.GlobalColor.black)
-                painter.setPen(Qt.GlobalColor.white)
-                painter.drawText(panel.adjusted(8, 5, -8, -5),
-                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                    "XYZ (m):  {x:+.4f}  {y:+.4f}  {z:+.4f}\n"
-                    "RPY (deg): {roll:+.2f}  {pitch:+.2f}  {yaw:+.2f}".format(**self._pose))
             if self._message:
                 banner = QRect(
                     ox + 8,
