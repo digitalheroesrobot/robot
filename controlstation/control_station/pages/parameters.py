@@ -55,10 +55,11 @@ class ParametersPage(QWidget):
             self.WORKSPACE / "megapose6d_cpu" / "live_data"
             / "initial_standard_pose_rpy.json"
         )
+        self._initial_pose_rpy_cleanup_error = None
         try:
             self.initial_pose_rpy_path.unlink(missing_ok=True)
         except OSError as exc:
-            self._log(f"Could not clear stale MegaPose initial-pose event: {exc}")
+            self._initial_pose_rpy_cleanup_error = str(exc)
         try:
             zero_tolerance = float(
                 self.calibration_settings.value(
@@ -404,6 +405,11 @@ class ParametersPage(QWidget):
         )
         self._initial_pose_rpy_timer.start()
         self._log("PARAMETERS PAGE READY. KP/KD monitoring and automatic ROS polling are disabled.")
+        if self._initial_pose_rpy_cleanup_error:
+            self._log(
+                "Could not clear stale MegaPose initial-pose event: "
+                f"{self._initial_pose_rpy_cleanup_error}"
+            )
 
     def _poll_megapose_initial_pose_rpy(self):
         """Apply a newly checkpointed MegaPose initial orientation to Product Pose settings."""
