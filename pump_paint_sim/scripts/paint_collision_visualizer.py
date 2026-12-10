@@ -338,9 +338,11 @@ class PaintVisualizer(Node):
         self.collision_registered = False
         self.collision_pending = False
         self.collision_pose_dirty = True
+        self.collision_pose_revision = 0
+        self.collision_request_revision = -1
         self.service_wait_logged = False
         self.collision_timer = self.create_timer(
-            1.0,
+            0.1,
             self.register_collision_object,
         )
 
@@ -355,7 +357,7 @@ class PaintVisualizer(Node):
             self.publish_visualization
         )
         self.snapshot_timer = self.create_timer(
-            0.25,
+            0.05,
             self.refresh_dynamic_snapshot
         )
 
@@ -425,11 +427,9 @@ class PaintVisualizer(Node):
             request = ApplyPlanningScene.Request()
             request.scene = scene
             self.collision_pending = True
+            self.collision_request_revision = self.collision_pose_revision
             future = self.scene_client.call_async(request)
             future.add_done_callback(self.collision_result)
-            self.get_logger().info(
-                "Sending product collision mesh to MoveIt Planning Scene."
-            )
         except Exception as error:
             self.get_logger().error(
                 f"Collision registration error: {error}"
@@ -440,12 +440,16 @@ class PaintVisualizer(Node):
         try:
             result = future.result()
             if result.success:
+                first_registration = not self.collision_registered
                 self.collision_registered = True
-                self.collision_pose_dirty = False
-                self.get_logger().info(
-                    f"COLLISION OBJECT REGISTERED: {COLLISION_OBJECT_ID} "
-                    f"in {REFERENCE_FRAME}."
+                self.collision_pose_dirty = (
+                    self.collision_request_revision != self.collision_pose_revision
                 )
+                if first_registration:
+                    self.get_logger().info(
+                        f"COLLISION OBJECT REGISTERED: {COLLISION_OBJECT_ID} "
+                        f"in {REFERENCE_FRAME}."
+                    )
             else:
                 self.get_logger().error(
                     "MoveIt rejected the Planning Scene request."
@@ -477,11 +481,19 @@ class PaintVisualizer(Node):
                 raise FileNotFoundError(str(csv_path))
             points = read_csv_points(str(csv_path))
             quaternion = normalize_quaternion(quaternion_from_rpy(*rpy))
-            self.points = points
-            self.csv_path = csv_path
-            self.product_position = position
-            self.product_quaternion = quaternion
-            self.collision_pose_dirty = True
+            pose_changed = (
+                any(abs(a - b) > 1e-5 for a, b in zip(self.product_position, position))
+                or abs(sum(a * b for a, b in zip(self.product_quaternion, quaternion))) < 0.9999999
+            )
+            path_changed = csv_path != self.csv_path
+            if path_changed:
+                self.points = points
+                self.csv_path = csv_path
+            if pose_changed:
+                self.product_position = position
+                self.product_quaternion = quaternion
+                self.collision_pose_revision += 1
+                self.collision_pose_dirty = True
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
             self.publish_visualization()
