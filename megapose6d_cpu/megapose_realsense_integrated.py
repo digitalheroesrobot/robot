@@ -669,6 +669,30 @@ def build_anchor_from_bbox(frame, bbox, sift):
     mask[y:y + h, x:x + w] = 255
     keypoints, descriptors = sift.detectAndCompute(gray, mask)
 
+    # Estimate the selected target depth from valid depth samples around SIFT features.
+    # This reference is used only to reject background matches during SIFT recovery.
+    reference_depth_m = None
+    depth_mm = frame.get("depth_mm")
+    if depth_mm is not None and keypoints:
+        depth_h, depth_w = depth_mm.shape[:2]
+        depth_samples = []
+        for kp in keypoints:
+            px = int(round(kp.pt[0]))
+            py = int(round(kp.pt[1]))
+            if 0 <= px < depth_w and 0 <= py < depth_h:
+                patch = depth_mm[
+                    max(0, py - 1):min(depth_h, py + 2),
+                    max(0, px - 1):min(depth_w, px + 2)
+                ].astype(np.float32)
+                valid = patch[
+                    (patch >= MIN_VALID_DEPTH_MM)
+                    & (patch <= MAX_VALID_DEPTH_MM)
+                ]
+                if valid.size:
+                    depth_samples.extend((valid / 1000.0).tolist())
+        if len(depth_samples) >= 8:
+            reference_depth_m = float(np.median(depth_samples))
+
     if descriptors is None or len(keypoints) < MIN_GOOD_MATCHES:
         raise RuntimeError(
             "Not enough SIFT features in ROI. "
@@ -688,6 +712,7 @@ def build_anchor_from_bbox(frame, bbox, sift):
         "feature_count": len(keypoints),
         "points": np.float32([kp.pt for kp in keypoints]).reshape(-1, 1, 2),
         "gray": gray.copy(),
+        "reference_depth_m": reference_depth_m,
         "sequence": int(frame["sequence"]),
     }
 
@@ -1547,6 +1572,70 @@ def reacquire_sift_translation(frame, anchor, sift):
                 "bbox": bbox,
             }
         }
+
+    # Reject SIFT matches that geometrically fit the target but lie on a
+    # differently distanced background surface.
+    reference_depth_m = anchor.get("reference_depth_m")
+    if reference_depth_m is not None:
+        depth_mm = frame.get("depth_mm")
+        if depth_mm is None or depth_mm.shape[:2] != (image_height, image_width):
+            return {
+                "accepted": False,
+                "bbox": anchor["bbox"],
+                "polygon": None,
+                "info": {
+                    "reason": "REACQUIRE_DEPTH_UNAVAILABLE",
+                    "reference_depth_m": float(reference_depth_m),
+                },
+            }
+
+        feature_depths = []
+        for item in best_selected:
+            px = int(round(item["current_x"]))
+            py = int(round(item["current_y"]))
+            if 0 <= px < image_width and 0 <= py < image_height:
+                patch = depth_mm[
+                    max(0, py - 1):min(image_height, py + 2),
+                    max(0, px - 1):min(image_width, px + 2)
+                ].astype(np.float32)
+                valid = patch[
+                    (patch >= MIN_VALID_DEPTH_MM)
+                    & (patch <= MAX_VALID_DEPTH_MM)
+                ]
+                if valid.size:
+                    feature_depths.append(float(np.median(valid) / 1000.0))
+
+        required_depth_features = max(
+            6, int(np.ceil(0.60 * len(best_selected)))
+        )
+        if len(feature_depths) < required_depth_features:
+            return {
+                "accepted": False,
+                "bbox": anchor["bbox"],
+                "polygon": None,
+                "info": {
+                    "reason": "REACQUIRE_INSUFFICIENT_FEATURE_DEPTH",
+                    "valid_depth_features": len(feature_depths),
+                    "required_depth_features": required_depth_features,
+                },
+            }
+
+        candidate_median_depth = float(np.median(feature_depths))
+        depth_tolerance_m = max(0.20, 0.10 * float(reference_depth_m))
+        depth_error_m = abs(candidate_median_depth - float(reference_depth_m))
+        if depth_error_m > depth_tolerance_m:
+            return {
+                "accepted": False,
+                "bbox": anchor["bbox"],
+                "polygon": None,
+                "info": {
+                    "reason": "REACQUIRE_BACKGROUND_DEPTH_MISMATCH",
+                    "reference_depth_m": float(reference_depth_m),
+                    "candidate_depth_m": candidate_median_depth,
+                    "depth_error_m": depth_error_m,
+                    "depth_tolerance_m": depth_tolerance_m,
+                },
+            }
 
     info = {
         "reason": "OK_TRANSLATION",
@@ -2656,6 +2745,7 @@ def _serialize_restart_anchor(anchor):
         "bbox": tuple(int(v) for v in anchor["bbox"]),
         "keypoints": keypoints,
         "descriptors": descriptors,
+        "reference_depth_m": anchor.get("reference_depth_m"),
     }
 
 
@@ -2685,6 +2775,7 @@ def _restore_restart_anchor(anchor_state, sift):
         "feature_count": len(keypoints),
         "points": np.float32([kp.pt for kp in keypoints]).reshape(-1, 1, 2),
         "gray": None,
+        "reference_depth_m": anchor_state.get("reference_depth_m"),
         "sequence": -1,
     }
 
@@ -2740,7 +2831,14 @@ def save_restart_pose_state(
             "depth_m": float(depth_m),
             "K": np.asarray(K, dtype=np.float64),
             "T_CW": np.asarray(load_calibration(), dtype=np.float64),
-            "anchor": _serialize_restart_anchor(anchor),
+            "anchor": _serialize_restart_anchor({
+                **anchor,
+                "reference_depth_m": (
+                    anchor.get("reference_depth_m")
+                    if anchor.get("reference_depth_m") is not None
+                    else float(depth_m)
+                ),
+            }),
         }
         if reference_world_quaternion is not None:
             state["reference_world_quaternion"] = quaternion_normalize_xyzw(
