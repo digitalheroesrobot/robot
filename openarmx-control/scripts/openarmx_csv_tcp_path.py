@@ -1923,34 +1923,93 @@ class OpenArmXCSVCircle(Node):
             )
             return None
 
-        # Explore nearby redundant configurations while preserving collision checks.
-        # The solver remains responsible for enforcing the robot model's joint limits.
-        seed_offsets = (
-            (0.00, 0.00),
-            (0.20, 0.00),
-            (-0.20, 0.00),
-            (0.40, 0.00),
-            (-0.40, 0.00),
-            (0.00, 0.20),
-            (0.00, -0.20),
-        )
+        # Seed endpoint IK from the last valid Cartesian sample when available.
+        # The original start_state is still retained as the OMPL path start.
+        seed_state = copy.deepcopy(start_state)
+        partial = self._last_cartesian_failure or {}
+        partial_names = partial.get('partial_joint_names') or []
+        partial_positions = partial.get('partial_endpoint_positions_rad') or []
+        partial_seed_used = False
+        if (
+            len(partial_names) == len(partial_positions)
+            and all(name in partial_names for name in self.expected_joint_names)
+        ):
+            partial_map = dict(zip(partial_names, partial_positions))
+            if all(
+                math.isfinite(float(partial_map[name]))
+                for name in self.expected_joint_names
+            ):
+                seed_positions = dict(zip(
+                    seed_state.joint_state.name,
+                    seed_state.joint_state.position,
+                ))
+                seed_positions.update({
+                    name: float(partial_map[name])
+                    for name in self.expected_joint_names
+                })
+                seed_state.joint_state.position = [
+                    float(seed_positions[name]) for name in seed_state.joint_state.name
+                ]
+                partial_seed_used = True
+
+        reference_positions = dict(zip(
+            seed_state.joint_state.name,
+            seed_state.joint_state.position,
+        ))
+        if any(name not in reference_positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: IK continuation seed is missing one or more left-arm joints.'
+            )
+            return None
+
+        # Deterministic redundant-joint exploration around the last valid sample.
+        # Joint 7 is the primary redundancy axis; joints 6, 5, and 4 provide
+        # additional nearby branches without changing the requested TCP pose.
+        seed_offsets = [
+            (0.00, 0.00, 0.00, 0.00),
+            (0.20, 0.00, 0.00, 0.00),
+            (-0.20, 0.00, 0.00, 0.00),
+            (0.40, 0.00, 0.00, 0.00),
+            (-0.40, 0.00, 0.00, 0.00),
+            (0.60, 0.00, 0.00, 0.00),
+            (-0.60, 0.00, 0.00, 0.00),
+            (0.00, 0.20, 0.00, 0.00),
+            (0.00, -0.20, 0.00, 0.00),
+            (0.00, 0.40, 0.00, 0.00),
+            (0.00, -0.40, 0.00, 0.00),
+            (0.00, 0.00, 0.20, 0.00),
+            (0.00, 0.00, -0.20, 0.00),
+            (0.00, 0.00, 0.40, 0.00),
+            (0.00, 0.00, -0.40, 0.00),
+            (0.00, 0.00, 0.00, 0.20),
+            (0.00, 0.00, 0.00, -0.20),
+            (0.25, 0.20, 0.00, 0.00),
+            (-0.25, -0.20, 0.00, 0.00),
+            (0.25, 0.00, 0.20, 0.00),
+            (-0.25, 0.00, -0.20, 0.00),
+        ]
         best_state = None
         best_score = float('inf')
         successful_candidates = 0
         failed_candidates = []
 
-        for candidate_index, (joint7_offset, joint5_offset) in enumerate(seed_offsets, 1):
-            seed = copy.deepcopy(start_state)
+        for candidate_index, offsets in enumerate(seed_offsets, 1):
+            joint7_offset, joint6_offset, joint5_offset, joint4_offset = offsets
+            seed = copy.deepcopy(seed_state)
             seed_positions = dict(zip(
                 seed.joint_state.name,
                 seed.joint_state.position,
             ))
-            seed_positions[self.expected_joint_names[6]] = (
-                float(start_positions[self.expected_joint_names[6]]) + joint7_offset
-            )
-            seed_positions[self.expected_joint_names[4]] = (
-                float(start_positions[self.expected_joint_names[4]]) + joint5_offset
-            )
+            for joint_index, offset in (
+                (6, joint7_offset),
+                (5, joint6_offset),
+                (4, joint5_offset),
+                (3, joint4_offset),
+            ):
+                joint_name = self.expected_joint_names[joint_index]
+                seed_positions[joint_name] = (
+                    float(reference_positions[joint_name]) + offset
+                )
             seed.joint_state.position = [
                 float(seed_positions[name]) for name in seed.joint_state.name
             ]
@@ -1964,15 +2023,15 @@ class OpenArmXCSVCircle(Node):
             ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
             ik.pose_stamped.pose = self.copy_pose(target_pose)
             ik.avoid_collisions = True
-            # PositionIKRequest has no attempts field in ROS 2 Humble.
-            ik.timeout = Duration(seconds=0.60).to_msg()
+            ik.timeout = Duration(seconds=1.20).to_msg()
             ik.robot_state = seed
 
             future = self.ik_client.call_async(request)
-            rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
             if not future.done():
                 failed_candidates.append({
                     'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
                     'reason': 'service_call_timeout',
                 })
                 continue
@@ -1981,6 +2040,7 @@ class OpenArmXCSVCircle(Node):
             if response is None or response.error_code.val != 1:
                 failed_candidates.append({
                     'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
                     'reason': (
                         'empty_service_response' if response is None
                         else self._moveit_error_name(response.error_code.val)
@@ -1995,12 +2055,13 @@ class OpenArmXCSVCircle(Node):
             if any(name not in solution_positions for name in self.expected_joint_names):
                 failed_candidates.append({
                     'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
                     'reason': 'incomplete_left_arm_solution',
                 })
                 continue
 
             deltas = [
-                float(solution_positions[name]) - float(start_positions[name])
+                float(solution_positions[name]) - float(reference_positions[name])
                 for name in self.expected_joint_names
             ]
             maximum_joint_delta = max(abs(value) for value in deltas)
@@ -2019,25 +2080,30 @@ class OpenArmXCSVCircle(Node):
 
         self._emit_status(
             'TCP_DETOUR_IK_SEED_SEARCH',
-            f'{label}: redundant IK seed search completed with collision checking enabled.',
+            f'{label}: endpoint IK continuation search completed with collision checking enabled.',
             extra=json.dumps({
                 'seed_candidates': len(seed_offsets),
                 'successful_candidates': successful_candidates,
                 'failed_candidates': failed_candidates,
+                'partial_cartesian_seed_used': partial_seed_used,
+                'partial_cartesian_points': partial.get('partial_point_count'),
                 'selected_objective': best_score if best_state is not None else None,
                 'collision_checking': True,
                 'joint_limit_enforcement': 'MoveIt robot model',
+                'original_detour_start_state_preserved': True,
             }),
         )
         if best_state is None:
             self.get_logger().error(
-                f'{label}: all {len(seed_offsets)} collision-checked redundant IK seeds failed.'
+                f'{label}: all {len(seed_offsets)} collision-checked endpoint IK '
+                'continuation candidates failed.'
             )
             return None
 
         self.get_logger().info(
             f'{label}: selected the smoothest of {successful_candidates} '
-            'collision-checked redundant IK solutions.'
+            'collision-checked endpoint IK solutions; '
+            f'partial Cartesian seed used={partial_seed_used}.'
         )
         return best_state
 
