@@ -413,19 +413,6 @@ Visualization Manager:
       Velocity_Scaling_Factor: 0.1
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: MarkerArray
-      Namespaces:
-        actual_tcp_path: true
-        actual_tcp_position: true
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /paint_visualization
-      Value: true
-    - Class: rviz_default_plugins/MarkerArray
-      Enabled: true
       Name: Actual TCP Path
       Namespaces:
         actual_tcp_path_left: true
