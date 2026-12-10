@@ -143,17 +143,6 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
 
-        self.language_combo = QComboBox()
-        self.language_combo.addItem("中文（普通话）", "zh")
-        self.language_combo.addItem("English (US)", "en")
-        self.language_combo.setMinimumWidth(82)
-        self.language_combo.setMaximumWidth(110)
-        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
-        self.language_combo.currentIndexChanged.connect(self.change_language)
-        self.tabs.setCornerWidget(
-            self.language_combo, Qt.Corner.TopRightCorner
-        )
-
         self.device_page = DevicePage(
             log_callback=self.write_log,
             development_mode=self.development_mode,
@@ -211,6 +200,18 @@ class MainWindow(QMainWindow):
         brand.addWidget(subtitle)
         layout.addLayout(brand)
         layout.addStretch()
+
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("中文（普通话）", "zh")
+        self.language_combo.addItem("English (US)", "en")
+        self.language_combo.setMinimumWidth(82)
+        self.language_combo.setMaximumWidth(110)
+        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
+        self.language_combo.currentIndexChanged.connect(self.change_language)
+        layout.addWidget(
+            self.language_combo,
+            alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
 
         self.hud_clock = HUDClockWidget()
         layout.addWidget(
