@@ -2710,11 +2710,11 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
 
     def _handle_painting_output(self, output):
-        """Recognize the trajectory executor's explicit success marker."""
+        """Accept only the executor's explicit successful completion marker."""
         self._painting_output_buffer = (
             self._painting_output_buffer + str(output)
         )[-512:]
-        if "PROGRAM_END:" in self._painting_output_buffer:
+        if "PROGRAM_END: CSV TCP PATH COMPLETED" in self._painting_output_buffer:
             self._painting_completion_signal_received = True
 
     def _record_painting_failure(self):
