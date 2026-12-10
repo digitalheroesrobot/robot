@@ -152,13 +152,21 @@ def main():
         if arm is not None:
             for motor_id in enabled_ids:
                 try:
-                    arm.disable(motor_id, timeout=2.0, verbose=False)
-                except Exception:
-                    pass
+                    result = arm.disable(motor_id, timeout=2.0, verbose=False)
+                    if result != 0:
+                        print(
+                            f"WARNING: Could not disable left motor {motor_id}; state={result}.",
+                            file=sys.stderr,
+                        )
+                except Exception as exc:
+                    print(
+                        f"WARNING: Could not disable left motor {motor_id}: {exc}",
+                        file=sys.stderr,
+                    )
             try:
                 arm.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"WARNING: Could not close left CAN1 bus: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":
