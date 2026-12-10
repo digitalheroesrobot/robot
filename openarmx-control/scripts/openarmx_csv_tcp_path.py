@@ -2352,6 +2352,7 @@ class OpenArmXCSVCircle(Node):
 
         best_trajectory = None
         best_score = float('inf')
+        best_metrics = {}
         valid_candidate_count = 0
         candidate_count = 3
         goal.request.num_planning_attempts = 5
@@ -2413,6 +2414,9 @@ class OpenArmXCSVCircle(Node):
             if score < best_score:
                 best_score = score
                 best_trajectory = candidate
+                best_metrics = dict(
+                    getattr(self, '_last_detour_validation_metrics', {})
+                )
 
         if best_trajectory is None:
             self._emit_status(
@@ -2422,7 +2426,7 @@ class OpenArmXCSVCircle(Node):
             )
             return None
 
-        metrics = getattr(self, '_last_detour_validation_metrics', {})
+        metrics = best_metrics
         self._emit_status(
             'TCP_DETOUR_PLANNED',
             f'{label}: selected the lowest-cost validated OMPL candidate.',
