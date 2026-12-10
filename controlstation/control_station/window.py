@@ -432,7 +432,17 @@ class MainWindow(QMainWindow):
             self.write_log(f"SHUTDOWN ERROR: {exc}")
             if "progress" in locals():
                 progress.close()
-            # Avoid trapping the operator in repeated modal shutdown dialogs.
+            self._shutdown_in_progress = False
+            QMessageBox.critical(
+                self,
+                "Shutdown Incomplete",
+                "The Control Station could not verify that every managed process "
+                "has stopped. The application will remain open so cleanup can be "
+                "retried safely.\n\n"
+                f"Details: {exc}",
+            )
+            event.ignore()
+            return
 
         if "progress" in locals():
             progress.close()
