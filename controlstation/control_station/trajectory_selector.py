@@ -5,37 +5,7 @@ import re
 from pathlib import Path
 
 
-def relative_rpy_xyz_degrees(reference_xyzw, current_xyzw):
-    """Return current orientation relative to reference using XYZ Euler angles."""
-    def normalized(values):
-        if len(values) != 4:
-            raise ValueError("Quaternion must contain four XYZW values.")
-        quaternion = tuple(float(value) for value in values)
-        if not all(math.isfinite(value) for value in quaternion):
-            raise ValueError("Quaternion contains a non-finite value.")
-        norm = math.sqrt(sum(value * value for value in quaternion))
-        if norm < 1e-8:
-            raise ValueError("Quaternion norm is zero.")
-        return tuple(value / norm for value in quaternion)
-
-    rx, ry, rz, rw = normalized(reference_xyzw)
-    cx, cy, cz, cw = normalized(current_xyzw)
-
-    # q_relative = conjugate(q_reference) * q_current
-    x = rw * cx - rx * cw - ry * cz + rz * cy
-    y = rw * cy + rx * cz - ry * cw - rz * cx
-    z = rw * cz - rx * cy + ry * cx - rz * cw
-    w = rw * cw + rx * cx + ry * cy + rz * cz
-    x, y, z, w = normalized((x, y, z, w))
-
-    sin_pitch = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
-    roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
-    pitch = math.asin(sin_pitch)
-    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-    return tuple(math.degrees(value) for value in (roll, pitch, yaw))
-
-
-def _filename_angle(value):
+remove duplicate RPY helperdef _filename_angle(value):
     return -float(value[1:]) if value.startswith("_") else float(value)
 
 
