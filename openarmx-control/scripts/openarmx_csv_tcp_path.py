@@ -1110,7 +1110,10 @@ class OpenArmXCSVCircle(Node):
             )
         return False
 
-    def execute_trajectory(self, trajectory, label):
+    def execute_trajectory(
+        self, trajectory, label,
+        timeline_waypoints=None, timeline_start_wp=None,
+    ):
         self.get_logger().info(f'Executing trajectory: {label}')
 
         if not self.execute_client.wait_for_server(timeout_sec=10.0):
@@ -1128,7 +1131,11 @@ class OpenArmXCSVCircle(Node):
             return False
 
         start_time = self.get_clock().now()
-        self.publish_executed_trajectory(trajectory, start_time, label)
+        self.publish_executed_trajectory(
+            trajectory, start_time, label,
+            timeline_waypoints=timeline_waypoints,
+            timeline_start_wp=timeline_start_wp,
+        )
 
         goal = ExecuteTrajectory.Goal()
         goal.trajectory = trajectory
@@ -1223,12 +1230,11 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f'{label}: execution completed.')
         return True
 
-    def publish_executed_trajectory(self, trajectory, start_time, label):
-        """Publish trajectory + timeline for monitoring.
-
-        Timeline lets the monitor compute the *actual* current waypoint index
-        by matching elapsed time against per-waypoint arrival times.
-        """
+    def publish_executed_trajectory(
+        self, trajectory, start_time, label,
+        timeline_waypoints=None, timeline_start_wp=None,
+    ):
+        """Publish a trajectory with a timeline for its actual waypoint segment."""
         msg = RobotTrajectory()
         msg.joint_trajectory = trajectory.joint_trajectory
         msg.joint_trajectory.header.stamp = start_time.to_msg()
@@ -1249,10 +1255,15 @@ class OpenArmXCSVCircle(Node):
         ]
         total_duration = durations[-1]
 
-        # Approximate each waypoint's arrival time using uniform assumption
-        # over trajectory points. This is a heuristic that aligns with how
-        # MoveIt spreads Cartesian interpolation.
-        num_wp = len(self._current_group_waypoints)
+        monitored_waypoints = (
+            self._current_group_waypoints
+            if timeline_waypoints is None else timeline_waypoints
+        )
+        num_wp = len(monitored_waypoints)
+        group_start_wp = (
+            self._current_group_start_wp
+            if timeline_start_wp is None else int(timeline_start_wp)
+        )
         waypoint_arrival_times = []
         if num_wp > 1 and len(points) > 1:
             for i in range(num_wp):
@@ -1266,7 +1277,7 @@ class OpenArmXCSVCircle(Node):
             'num_points': len(points),
             'num_waypoints': num_wp,
             'group_id': str(self._current_group_id),
-            'group_start_wp': self._current_group_start_wp,
+            'group_start_wp': group_start_wp,
             'waypoint_arrival_times': waypoint_arrival_times,
         }
         self._emit_status(
@@ -1409,97 +1420,131 @@ class OpenArmXCSVCircle(Node):
         )
         return True
 
-    def recover_group_waypoints(self, group_id, waypoints):
-        """Recover a failed group one waypoint at a time from measured state."""
-        self._emit_status(
-            'RECOVERY_START',
-            f'Group {group_id}: starting waypoint-by-waypoint recovery.'
-        )
-        reached_count = 0
-        skipped_indices = []
-
-        for index, target_pose in enumerate(waypoints):
-            measured_state = self.build_measured_start_state()
-            if measured_state is None:
-                detail = dict(self._last_stationary_diagnostics)
-                self._emit_status(
-                    'RECOVERY_ABORT',
-                    f'Group {group_id}, waypoint {index + 1}: '
-                    'robot state is not confirmed stationary.',
-                    extra=json.dumps(detail, sort_keys=True),
-                )
-                return False
-
-            label = f'Recovery Cartesian group {group_id} waypoint {index + 1}'
-            trajectory = self.compute_cartesian_path(
-                [target_pose], label, use_measured_start_state=True
+    def _replan_local_cartesian_segment(
+        self, group_id, waypoints, start_index, end_index,
+    ):
+        """Plan and execute one contiguous segment, splitting only on failure."""
+        segment = waypoints[start_index:end_index + 1]
+        if len(segment) < 2:
+            self._emit_status(
+                'LOCAL_REPLAN_ABORT',
+                f'Group {group_id}: refusing a single-waypoint recovery segment.',
             )
+            return False
 
-            if trajectory is None:
-                self._emit_status(
-                    'RECOVERY_MOVEGROUP',
-                    f'Group {group_id}, waypoint {index + 1}: '
-                    'Cartesian path unavailable; trying MoveGroup.'
-                )
-                trajectory = self.compute_pose_goal_plan(
-                    target_pose,
-                    f'Recovery MoveGroup group {group_id} waypoint {index + 1}',
-                    use_measured_start_state=True,
-                )
+        global_start = self._current_group_start_wp + start_index
+        global_end = self._current_group_start_wp + end_index
+        label = (
+            f'Cartesian TCP group {group_id} local replan '
+            f'waypoints {global_start + 1}-{global_end + 1}'
+        )
+        self._emit_status(
+            'LOCAL_REPLAN_ATTEMPT',
+            f'Group {group_id}: planning contiguous waypoint segment '
+            f'{global_start + 1}-{global_end + 1} '
+            f'({len(segment)} waypoints) from measured robot state.',
+        )
 
-            if trajectory is None:
-                skipped_indices.append(index)
-                self._recovery_skipped_waypoints += 1
-                self._emit_status(
-                    'RECOVERY_POINT_SKIPPED',
-                    f'Group {group_id}, waypoint {index + 1}: '
-                    'no validated Cartesian or MoveGroup path was found.',
-                )
-                continue
-
+        trajectory = self.compute_cartesian_path(
+            segment, label, use_measured_start_state=True
+        )
+        if trajectory is not None:
             if not self.execute_trajectory(
                 trajectory,
-                f'Recovery group {group_id} waypoint {index + 1}',
+                label,
+                timeline_waypoints=segment,
+                timeline_start_wp=global_start,
             ):
                 self._emit_status(
-                    'RECOVERY_ABORT',
-                    f'Group {group_id}, waypoint {index + 1}: '
-                    'trajectory execution failed; no further motion will be issued.',
+                    'LOCAL_REPLAN_ABORT',
+                    f'{label}: segment execution failed; no further motion will be issued.',
                 )
                 return False
 
-            if not self.verify_pose(
-                target_pose,
-                f'Recovery group {group_id} waypoint {index + 1}',
-            ):
-                if (
-                    self.get_stable_joint_state() is None
-                    or self.get_current_tcp_pose() is None
-                ):
-                    self._emit_status(
-                        'RECOVERY_ABORT',
-                        f'Group {group_id}, waypoint {index + 1}: '
-                        'robot state could not be confirmed after execution.',
-                    )
-                    return False
+            if not self.verify_pose(segment[-1], f'{label} endpoint'):
                 self._emit_status(
-                    'RECOVERY_TOLERANCE_WARNING',
-                    f'Group {group_id}, waypoint {index + 1}: execution completed '
-                    'with TCP error outside the configured verification tolerance. '
-                    'Continuing from the measured state.',
+                    'LOCAL_REPLAN_ABORT',
+                    f'{label}: endpoint verification failed; the next segment is blocked.',
                 )
+                return False
 
-            reached_count += 1
+            self._emit_status(
+                'LOCAL_REPLAN_SEGMENT_COMPLETED',
+                f'{label}: contiguous segment planned, executed, and verified.',
+            )
+            return True
+
+        if len(segment) <= 2:
+            self._emit_status(
+                'LOCAL_REPLAN_ABORT',
+                f'{label}: no valid Cartesian path exists for the smallest '
+                'two-waypoint segment. The group will remain incomplete.',
+            )
+            return False
+
+        midpoint = start_index + (end_index - start_index) // 2
+        left_start, left_end = start_index, midpoint
+        right_start, right_end = midpoint, end_index
+        self._emit_status(
+            'LOCAL_REPLAN_SPLIT',
+            f'{label}: planning failed; subdividing around the failed region '
+            f'into {left_start + 1}-{left_end + 1} and '
+            f'{right_start + 1}-{right_end + 1}.',
+        )
+
+        if not self._replan_local_cartesian_segment(
+            group_id, waypoints, left_start, left_end
+        ):
+            return False
+
+        return self._replan_local_cartesian_segment(
+            group_id, waypoints, right_start, right_end
+        )
+
+    def replan_group_locally(self, group_id, waypoints):
+        """Recover a failed group with contiguous, overlapping Cartesian segments.
+
+        A failed segment is bisected around its midpoint. The shared boundary
+        waypoint preserves continuity between the two replacement segments.
+        Single-waypoint recovery and waypoint skipping are intentionally disabled.
+        """
+        if len(waypoints) < 2:
+            self._emit_status(
+                'LOCAL_REPLAN_ABORT',
+                f'Group {group_id}: at least two waypoints are required.',
+            )
+            return False
 
         self._emit_status(
-            'RECOVERY_END',
-            f'Group {group_id}: reached {reached_count}/{len(waypoints)} '
-            f'waypoints; skipped {len(skipped_indices)}.',
+            'LOCAL_REPLAN_START',
+            f'Group {group_id}: starting contiguous local Cartesian replanning; '
+            'single-waypoint recovery is disabled.',
             extra=json.dumps({
                 'group_id': str(group_id),
-                'reached': reached_count,
-                'total': len(waypoints),
-                'skipped_indices': skipped_indices,
+                'waypoint_count': len(waypoints),
+                'strategy': 'recursive_bisection_with_shared_boundary',
+            }),
+        )
+
+        success = self._replan_local_cartesian_segment(
+            group_id, waypoints, 0, len(waypoints) - 1
+        )
+        if not success:
+            self._emit_status(
+                'LOCAL_REPLAN_FAILED',
+                f'Group {group_id}: local replanning could not produce and verify '
+                'a complete path. Remaining waypoints will not be skipped.',
+            )
+            return False
+
+        self._emit_status(
+            'LOCAL_REPLAN_COMPLETED',
+            f'Group {group_id}: all {len(waypoints)} waypoints were covered by '
+            'verified contiguous segments.',
+            extra=json.dumps({
+                'group_id': str(group_id),
+                'waypoint_count': len(waypoints),
+                'skipped_waypoints': 0,
             }),
         )
         return True
@@ -1610,10 +1655,10 @@ class OpenArmXCSVCircle(Node):
             if trajectory is None:
                 self._emit_status(
                     'PLAN_FAIL',
-                    f'Group {group_id}: Cartesian planning failed. '
-                    'Starting measured-state waypoint recovery.'
+                    f'Group {group_id}: full Cartesian planning failed. '
+                    'Starting contiguous local segment replanning.'
                 )
-                if not self.recover_group_waypoints(group_id, waypoints):
+                if not self.replan_group_locally(group_id, waypoints):
                     return False
             elif not self.execute_trajectory(
                 trajectory, f'Cartesian TCP group {group_id}'
