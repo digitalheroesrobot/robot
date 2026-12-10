@@ -78,7 +78,6 @@ class PaintingWorkPage(QFrame):
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
-        self._rviz_collision_wait_sequence = None
         self.csv_waypoints = 0
         self.csv_groups = 0
         self.csv_estimated_seconds = 0.0
@@ -904,79 +903,17 @@ class PaintingWorkPage(QFrame):
         if snapshot is not None:
             snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
             temporary_path = snapshot_path.with_suffix(".json.tmp")
-            snapshot_ready = False
             try:
-                Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
                 temporary_path.write_text(json.dumps(snapshot), encoding="utf-8")
                 temporary_path.replace(snapshot_path)
-                snapshot_ready = True
                 self._log(
                     f"RVIZ DYNAMIC SNAPSHOT PUBLISHED: sequence={snapshot['sequence']}, "
                     f"CSV={output_csv.name}; visualization only."
                 )
             except OSError as error:
                 self._log(f"RVIZ SNAPSHOT UPDATE FAILED: {error}")
-            if not snapshot_ready:
-                self._product_arrival_pending = False
-                QMessageBox.critical(
-                    self, translate("PRODUCT COLLISION SCENE NOT READY"),
-                    translate("The dynamic RViz/MoveIt product snapshot could not be published. Painting was not started."),
-                )
-                self._refresh_controls()
-                return
         self._product_arrival_pending = True
-        if self._accepted_product_snapshot is not None:
-            self._rviz_collision_wait_sequence = int(self._accepted_product_snapshot["sequence"])
-            self._log(
-                f"WAITING FOR MOVEIT PRODUCT COLLISION UPDATE: sequence={self._rviz_collision_wait_sequence}."
-            )
-            self._wait_for_rviz_collision_snapshot(0)
-            return
         self.toggle_painting()
-
-    def _wait_for_rviz_collision_snapshot(self, elapsed_ms):
-        """Start motion only after MoveIt acknowledges the matching dynamic product pose."""
-        sequence = self._rviz_collision_wait_sequence
-        if sequence is None or self._closing:
-            return
-        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-        acknowledgment_path = Path(str(snapshot_path) + ".ack")
-        try:
-            if acknowledgment_path.is_file():
-                acknowledgment = json.loads(
-                    acknowledgment_path.read_text(encoding="utf-8")
-                )
-                if (
-                    int(acknowledgment.get("sequence", -1)) == sequence
-                    and Path(acknowledgment.get("csv_path", "")).resolve()
-                    == Path(self.csv_path).resolve()
-                    and acknowledgment.get("frame_id") == "openarmx_body_link0"
-                ):
-                    self._log(
-                        f"MOVEIT PRODUCT COLLISION SCENE READY: sequence={sequence}; starting painting."
-                    )
-                    self._rviz_collision_wait_sequence = None
-                    self.toggle_painting()
-                    return
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
-        if elapsed_ms >= 15000:
-            self._rviz_collision_wait_sequence = None
-            self._product_arrival_pending = False
-            self._log(
-                f"MOVEIT PRODUCT COLLISION UPDATE TIMEOUT: sequence={sequence}; robot motion blocked."
-            )
-            QMessageBox.critical(
-                self, translate("PRODUCT COLLISION SCENE NOT READY"),
-                translate("MoveIt did not confirm the current product collision object within 15 seconds. Painting was not started."),
-            )
-            self._refresh_controls()
-            return
-        QTimer.singleShot(
-            100,
-            lambda next_elapsed=elapsed_ms + 100:
-                self._wait_for_rviz_collision_snapshot(next_elapsed),
-        )
 
     def _restart_megapose_camera(self):
         if self.megapose_camera_widget.is_running:
@@ -2500,7 +2437,6 @@ class PaintingWorkPage(QFrame):
 
         self.csv_path = source_csv
         self._accepted_product_snapshot = None
-        self._rviz_collision_wait_sequence = None
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
