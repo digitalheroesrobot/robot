@@ -60,11 +60,6 @@ Visualization Manager:
           Alpha: 1
           Show Axes: false
           Show Trail: false
-        openarm_left_left_finger:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
         openarmx_left_link0:
           Alpha: 1
           Show Axes: false
@@ -105,10 +100,6 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        openarmx_left_link8:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
         v10_body_link0:
           Alpha: 1
           Show Axes: false
