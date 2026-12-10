@@ -388,13 +388,13 @@ QFrame#SubPanel {{
 
 QLabel#Brand {{
     color: {COLORS['cyan']};
-    font-size: 27px;
+    font-size: 21px;
     font-weight: bold;
 }}
 
 QLabel#BrandSub {{
     color: {COLORS['text']};
-    font-size: 13px;
+    font-size: 10px;
     font-weight: bold;
 }}
 
