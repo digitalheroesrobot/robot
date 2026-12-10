@@ -360,11 +360,6 @@ class PaintingWorkPage(QFrame):
         self.real_robot_button.clicked.connect(lambda: self._toggle_environment("real"))
         panel.add_widget(self.real_robot_button)
 
-        self.environment_status = self._bind_translation(QLabel(), "STATUS: WAITING FOR STARTUP CALIBRATION")
-        self.environment_status.setObjectName("Dim")
-        self.environment_status.setWordWrap(True)
-        panel.add_widget(self.environment_status)
-
         panel.layout.addStretch(1)
         self.environment_status = self._bind_translation(QLabel(), "STATUS: STANDBY")
         self.environment_status.setObjectName("Dim")
