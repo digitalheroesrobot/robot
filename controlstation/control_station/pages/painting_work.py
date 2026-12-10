@@ -75,6 +75,7 @@ class PaintingWorkPage(QFrame):
         self._last_megapose_sequence = None
         self._last_megapose_x = None
         self._product_arrival_pending = False
+        self._conveyor_job_config = None
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -485,11 +486,6 @@ class PaintingWorkPage(QFrame):
             self._reset_megapose_camera_state
         )
         camera_toolbar.addWidget(self.megapose_camera_reset_button)
-        self.product_arrived_button = self._bind_translation(QPushButton(), "PRODUCT ARRIVED")
-        self.product_arrived_button.setMinimumHeight(30)
-        self.product_arrived_button.setEnabled(False)
-        self.product_arrived_button.clicked.connect(self.product_arrived)
-        camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
         camera_controls_hint = self._bind_translation(
@@ -512,9 +508,6 @@ class PaintingWorkPage(QFrame):
         )
         self.megapose_camera_widget.stopped.connect(
             self._on_megapose_camera_stopped
-        )
-        self.megapose_camera_widget.pose_updated.connect(
-            self._on_megapose_pose_updated
         )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
@@ -1076,9 +1069,9 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / LIVE PATH")
+        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
         self.paint_button.setMinimumHeight(48)
-        self.paint_button.clicked.connect(self.toggle_painting)
+        self.paint_button.clicked.connect(self.start_conveyor_painting)
         panel.add_widget(self.paint_button)
 
         self.original_csv_button = self._bind_translation(
@@ -1637,7 +1630,7 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(path)
         self._refresh_controls()
 
-    def _start_csv_visualization(self, csv_path):
+    def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
         csv_path = Path(csv_path).resolve()
         if self._closing:
@@ -1679,6 +1672,8 @@ class PaintingWorkPage(QFrame):
             key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
             for key, default in pose_defaults.items()
         }
+        if product_x is not None:
+            pose_values["x"] = float(product_x)
         pose_arguments = (
             "--product-position "
             + " ".join(
@@ -2456,39 +2451,106 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_pending = True
         self.toggle_painting()
 
+    def start_conveyor_painting(self):
+        """Start the camera-independent conveyor job using the selected CSV."""
+        if self._product_arrival_pending or self._process_active("painting_process"):
+            return
+        if not self._process_active("environment_process"):
+            QMessageBox.warning(
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment first."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all seven left-arm joint positions have been verified."),
+            )
+            return
+        if self.csv_path is None or not self.csv_path.is_file():
+            QMessageBox.warning(
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a CSV trajectory before starting conveyor painting."),
+            )
+            return
+        if self._process_active("home_process"):
+            QMessageBox.warning(
+                self, translate("HOME MOTION IN PROGRESS"),
+                translate("Wait for the home motion to finish before starting painting."),
+            )
+            return
+
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        try:
+            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
+            target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.12))
+            product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.725))
+            product_z = float(settings.value("pump_paint_sim/product_pose/z", 0.44))
+            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 0.0))
+            product_rpy = [
+                float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+                for key, default in (("roll", 118.83), ("pitch", 16.25), ("yaw", -93.64))
+            ]
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR PARAMETERS"),
+                translate("Conveyor and product pose parameters must be numeric."),
+            )
+            return
+        values = [initial_x, target_x, product_y, product_z, conveyor_speed, *product_rpy]
+        if not all(math.isfinite(value) for value in values):
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR PARAMETERS"),
+                translate("Conveyor parameters contain a non-finite value."),
+            )
+            return
+        if not 0.0 <= conveyor_speed <= 30.0:
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR SPEED"),
+                translate("Conveyor speed must be between 0 and 30 mm/s."),
+            )
+            return
+        if abs(initial_x - target_x) > 1e-6 and conveyor_speed <= 0.0:
+            QMessageBox.warning(
+                self, translate("CONVEYOR SPEED REQUIRED"),
+                translate("Set a positive conveyor speed before waiting for the product."),
+            )
+            return
+
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(self.csv_path)
+        except (OSError, ValueError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"The selected CSV failed validation: {exc}"),
+            )
+            return
+
+        self.csv_waypoints = total
+        self.csv_groups = group_count
+        self.csv_estimated_seconds = estimated_seconds
+        self._update_csv_status()
+        self._conveyor_job_config = {
+            "initial_x": initial_x,
+            "target_x": target_x,
+            "product_y": product_y,
+            "product_z": product_z,
+            "conveyor_speed_mm_s": conveyor_speed,
+            "product_rpy": product_rpy,
+        }
+        self._accepted_product_snapshot = None
+        self._start_csv_visualization(self.csv_path, product_x=initial_x)
+        self._product_arrival_pending = True
+        self._log(
+            "CAMERA-INDEPENDENT CONVEYOR MODE: "
+            f"initial_x={initial_x:.4f} m, target_x={target_x:.4f} m, "
+            f"speed={conveyor_speed:.2f} mm/s, relative_tcp_speed=50.00 mm/s. "
+            "Configured conveyor speed is open-loop; no encoder feedback is used."
+        )
+        self.toggle_painting()
+
     def toggle_painting(self):
         if not self._product_arrival_pending:
-            if self._product_wait_armed:
-                self._product_wait_armed = False
-                self._product_wait_armed_at = None
-                self._product_arrival_auto_triggered = False
-                self._last_megapose_sequence = None
-                self._last_megapose_x = None
-                self._log("PRODUCT WAITING MODE CANCELLED.")
-                self._refresh_controls()
-                return
-            if not self._process_active("environment_process"):
-                QMessageBox.warning(
-                    self, translate("ROBOT ENVIRONMENT REQUIRED"),
-                    translate("Start the simulation or real robot environment first."),
-                )
-                return
-            if not self._zero_calibration_completed:
-                QMessageBox.warning(
-                    self, translate("ZERO CALIBRATION REQUIRED"),
-                    translate("Wait until automatic ZERO POSITION has completed and all ")
-                    + translate("seven left-arm joint positions have been verified."),
-                )
-                return
-            self._product_wait_armed = True
-            self._product_wait_armed_at = time.monotonic()
-            self._product_arrival_auto_triggered = False
-            self._last_megapose_sequence = None
-            self._last_megapose_x = None
-            self._log(
-                "ARMED: WAITING FOR PRODUCT X POSITION TO CROSS THE TARGET."
-            )
-            self._refresh_controls()
             return
         self._product_arrival_pending = False
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -2632,18 +2694,51 @@ class PaintingWorkPage(QFrame):
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
 
-        command = (
-            "source /opt/ros/humble/setup.bash && "
-            "source ~/openarmx_ws/install/setup.bash && "
-            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-            "unset GTK_PATH && "
-            f"exec python3 {shlex.quote(script_name)} "
-            f"--csv {shlex.quote(str(self.csv_path))} "
-            f"--velocity-scale {velocity_scale:.2f} "
-            f"--acceleration-scale {acceleration_scale:.2f} "
-            f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-            f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
-        )
+        if self._conveyor_job_config is not None:
+            conveyor = self._conveyor_job_config
+            executor_path = self.PAINT_DIR / "conveyor_paint_executor.py"
+            if not executor_path.is_file():
+                QMessageBox.critical(
+                    self, translate("CONVEYOR EXECUTOR NOT FOUND"),
+                    translate(f"Cannot find conveyor executor: {executor_path}"),
+                )
+                self._product_arrival_pending = False
+                self._conveyor_job_config = None
+                return
+            rpy_args = " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                "unset GTK_PATH && "
+                f"exec python3 {shlex.quote(str(executor_path))} "
+                f"--csv {shlex.quote(str(self.csv_path))} "
+                f"--executor {shlex.quote(str(script_path))} "
+                f"--initial-x {conveyor['initial_x']:.6f} "
+                f"--target-x {conveyor['target_x']:.6f} "
+                f"--product-y {conveyor['product_y']:.6f} "
+                f"--product-z {conveyor['product_z']:.6f} "
+                f"--product-rpy {rpy_args} "
+                f"--conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f} "
+                "--relative-tcp-speed-mm-s 50.0 "
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
+        else:
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                "unset GTK_PATH && "
+                f"exec python3 {shlex.quote(script_name)} "
+                f"--csv {shlex.quote(str(self.csv_path))} "
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
@@ -2666,6 +2761,7 @@ class PaintingWorkPage(QFrame):
             "painting_process", command, self.PAINT_DIR, "PAINTING",
             output_callback=self._handle_painting_output,
         )
+        self._conveyor_job_config = None
         self._refresh_controls()
 
     def _handle_painting_output(self, output):
@@ -2693,6 +2789,7 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
         self._last_megapose_x = None
+        self._conveyor_job_config = None
         self._refresh_controls()
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
@@ -3175,10 +3272,7 @@ class PaintingWorkPage(QFrame):
             )
         )
 
-        self.paint_button.setText(
-            translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
-            else translate("WAIT FOR PRODUCT / LIVE PATH")
-        )
+        self.paint_button.setText(translate("WAIT FOR PRODUCT / CONVEYOR"))
         calibration_active = (
             self._process_active("zero_calibration_process")
             or terminal_process_group_exists(
@@ -3206,15 +3300,6 @@ class PaintingWorkPage(QFrame):
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
             and self._live_trajectory_process is None
-        )
-        self.product_arrived_button.setEnabled(
-            self._product_wait_armed
-            and env_active and self._zero_calibration_completed
-            and not calibration_active and not env_stopping
-            and self.megapose_camera_widget.is_running
-            and not paint_active and not paint_stopping and not home_active
-            and self._live_trajectory_process is None
-            and not self._closing
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
