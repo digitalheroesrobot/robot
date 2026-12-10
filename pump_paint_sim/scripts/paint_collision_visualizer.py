@@ -368,8 +368,26 @@ class PaintVisualizer(Node):
 
 
     def create_collision_object(self):
-        collision_mesh = Mesh()
+        collision_object = CollisionObject()
+        collision_object.header.frame_id = REFERENCE_FRAME
+        collision_object.header.stamp = self.get_clock().now().to_msg()
+        collision_object.id = COLLISION_OBJECT_ID
 
+        pose = Pose()
+        pose.position.x = self.product_position[0]
+        pose.position.y = self.product_position[1]
+        pose.position.z = self.product_position[2]
+        pose.orientation.x = self.product_quaternion[0]
+        pose.orientation.y = self.product_quaternion[1]
+        pose.orientation.z = self.product_quaternion[2]
+        pose.orientation.w = self.product_quaternion[3]
+        collision_object.mesh_poses.append(pose)
+
+        if self.collision_registered:
+            collision_object.operation = CollisionObject.MOVE
+            return collision_object
+
+        collision_mesh = Mesh()
         for vertex in self.collision_stl_mesh.vertices:
             point = Point()
             point.x = float(vertex[0] * MESH_SCALE)
@@ -386,21 +404,7 @@ class PaintVisualizer(Node):
             ]
             collision_mesh.triangles.append(triangle)
 
-        collision_object = CollisionObject()
-        collision_object.header.frame_id = REFERENCE_FRAME
-        collision_object.header.stamp = self.get_clock().now().to_msg()
-        collision_object.id = COLLISION_OBJECT_ID
         collision_object.meshes.append(collision_mesh)
-
-        pose = Pose()
-        pose.position.x = self.product_position[0]
-        pose.position.y = self.product_position[1]
-        pose.position.z = self.product_position[2]
-        pose.orientation.x = self.product_quaternion[0]
-        pose.orientation.y = self.product_quaternion[1]
-        pose.orientation.z = self.product_quaternion[2]
-        pose.orientation.w = self.product_quaternion[3]
-        collision_object.mesh_poses.append(pose)
         collision_object.operation = CollisionObject.ADD
         return collision_object
 
