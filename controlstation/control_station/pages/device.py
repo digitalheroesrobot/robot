@@ -1,5 +1,7 @@
 """Device discovery and CAN interface configuration page."""
 
+import math
+
 from PySide6.QtCore import QThread, Signal, QSettings
 
 from ..common import (
@@ -110,8 +112,13 @@ class MotorStartupWorker(QThread):
                 failures = []
                 for motor_id in range(1, 8):
                     try:
-                        if not arm.get_status(motor_id, timeout=0.5):
-                            failures.append(f"left motor {motor_id}")
+                        status = arm.get_status(motor_id, timeout=0.5)
+                        if (
+                            not isinstance(status, dict)
+                            or "angle" not in status
+                            or not math.isfinite(float(status["angle"]))
+                        ):
+                            failures.append(f"left motor {motor_id}: invalid feedback")
                     except Exception as exc:
                         failures.append(f"left motor {motor_id}: {exc}")
                 if failures:
