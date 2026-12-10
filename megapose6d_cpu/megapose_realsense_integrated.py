@@ -2299,10 +2299,14 @@ def publish_initial_standard_pose_rpy(initial_camera_pose):
     if not np.allclose(pose[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
         raise ValueError("Initial pose has an invalid homogeneous bottom row.")
 
-    camera_to_world_inverse = np.asarray(load_calibration(), dtype=np.float64)
-    if camera_to_world_inverse.shape != (4, 4):
-        raise ValueError("Camera-to-world calibration must be a 4x4 matrix.")
-    world_rotation = camera_to_world_inverse[:3, :3].T @ pose[:3, :3]
+    world_to_camera = np.asarray(load_calibration(), dtype=np.float64)
+    if (
+        world_to_camera.shape != (4, 4)
+        or not np.all(np.isfinite(world_to_camera))
+        or not np.allclose(world_to_camera[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6)
+    ):
+        raise ValueError("World-to-camera calibration must be a finite 4x4 homogeneous matrix.")
+    world_rotation = world_to_camera[:3, :3].T @ pose[:3, :3]
     if not np.allclose(
         world_rotation.T @ world_rotation, np.eye(3), atol=1e-3
     ) or not np.isclose(np.linalg.det(world_rotation), 1.0, atol=1e-3):
