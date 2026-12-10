@@ -50,6 +50,7 @@ from PySide6.QtWidgets import QScrollArea
 
 from PySide6.QtCore import Qt, QTimer, QProcess, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
+from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -517,7 +518,7 @@ class EmbeddedTerminal(QPlainTextEdit):
         register_widget(self)
 
     def append_output(self, text):
-        if not text:
+        if not text or not isValid(self):
             return
         combined = self._pending_text + str(text)
         lines = combined.splitlines(keepends=True)
