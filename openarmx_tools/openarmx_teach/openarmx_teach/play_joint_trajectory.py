@@ -536,6 +536,8 @@ def main() -> None:
     # Determine target joints
     target_joints = []
     if args.joints:
+        if any(not name.startswith('openarmx_left_') for name in args.joints):
+            parser.error("Only left-arm joints are supported.")
         target_joints = args.joints
     elif args.all_joints:
         target_joints = [name for name in joint_names if name.startswith('openarmx_left_')]
@@ -566,6 +568,8 @@ def main() -> None:
 
     try:
         if args.action:
+            if 'right' in args.action.lower():
+                raise ValueError("Only left-arm controller actions are supported.")
             # Single-action mode: only makes sense for one prefix
             prefix = prefixes[0] if prefixes else ''
             player = TrajectoryPlayer(sync_feedback=args.sync_feedback, sync_margin=args.sync_margin)
