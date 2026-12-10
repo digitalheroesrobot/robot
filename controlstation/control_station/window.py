@@ -50,13 +50,6 @@ class HUDClockWidget(QWidget):
         self.setFixedSize(250, 64)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
-        self.language_combo = QComboBox(self)
-        self.language_combo.addItem("中文（普通话）", "zh")
-        self.language_combo.addItem("English (US)", "en")
-        self.language_combo.setMinimumWidth(82)
-        self.language_combo.setMaximumWidth(88)
-        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
-        self.language_combo.setGeometry(158, 43, 86, 19)
 
     def paintEvent(self, event):
         now = datetime.now()
@@ -150,6 +143,17 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
 
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("中文（普通话）", "zh")
+        self.language_combo.addItem("English (US)", "en")
+        self.language_combo.setMinimumWidth(82)
+        self.language_combo.setMaximumWidth(110)
+        self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
+        self.language_combo.currentIndexChanged.connect(self.change_language)
+        self.tabs.setCornerWidget(
+            self.language_combo, Qt.Corner.TopRightCorner
+        )
+
         self.device_page = DevicePage(
             log_callback=self.write_log,
             development_mode=self.development_mode,
@@ -209,8 +213,6 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         self.hud_clock = HUDClockWidget()
-        self.language_combo = self.hud_clock.language_combo
-        self.language_combo.currentIndexChanged.connect(self.change_language)
         layout.addWidget(
             self.hud_clock, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
