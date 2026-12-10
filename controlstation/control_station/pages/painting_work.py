@@ -3354,7 +3354,6 @@ class PaintingWorkPage(QFrame):
         """Stop only process groups created by this page; never scan or kill ROS globally."""
         self._closing = True
         self._save_painting_session_records()
-        self._pending_visualization_csv = None
         self._joint_telemetry_timer.stop()
         self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
