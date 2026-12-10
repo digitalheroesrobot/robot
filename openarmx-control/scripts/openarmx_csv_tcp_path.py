@@ -1859,6 +1859,7 @@ class OpenArmXCSVCircle(Node):
         ]
         samples_checked = 0
         maximum_deviation = 0.0
+        maximum_orientation_deviation = 0.0
         final_pose = None
         maximum_joint_step = 0.02
         maximum_samples = 500
@@ -1903,7 +1904,29 @@ class OpenArmXCSVCircle(Node):
                 deviation = self._point_to_segment_distance(
                     pose.position, start_pose.position, end_pose.position
                 )
+                line_x = end_pose.position.x - start_pose.position.x
+                line_y = end_pose.position.y - start_pose.position.y
+                line_z = end_pose.position.z - start_pose.position.z
+                line_length_squared = (
+                    line_x * line_x + line_y * line_y + line_z * line_z
+                )
+                projection = 0.0
+                if line_length_squared > 1e-18:
+                    projection = (
+                        (pose.position.x - start_pose.position.x) * line_x
+                        + (pose.position.y - start_pose.position.y) * line_y
+                        + (pose.position.z - start_pose.position.z) * line_z
+                    ) / line_length_squared
+                reference_pose = self.interpolate_pose(
+                    start_pose, end_pose, max(0.0, min(1.0, projection))
+                )
+                orientation_deviation = self.quaternion_difference(
+                    pose.orientation, reference_pose.orientation
+                )
                 maximum_deviation = max(maximum_deviation, deviation)
+                maximum_orientation_deviation = max(
+                    maximum_orientation_deviation, orientation_deviation
+                )
                 samples_checked += 1
                 final_pose = pose
 
@@ -1911,6 +1934,13 @@ class OpenArmXCSVCircle(Node):
                     self.get_logger().error(
                         f'{label}: detour exceeds the 10 mm TCP corridor; '
                         f'measured={deviation * 1000.0:.2f} mm.'
+                    )
+                    return False
+                if orientation_deviation > self.verify_orientation_tolerance:
+                    self.get_logger().error(
+                        f'{label}: detour orientation deviates from the original '
+                        f'SLERP path by {math.degrees(orientation_deviation):.2f} deg; '
+                        f'limit={math.degrees(self.verify_orientation_tolerance):.2f} deg.'
                     )
                     return False
 
@@ -1942,6 +1972,7 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(
             f'{label}: detour TCP validation passed; FK samples={samples_checked}, '
             f'maximum deviation={maximum_deviation * 1000.0:.2f} mm, '
+            f'maximum orientation deviation={math.degrees(maximum_orientation_deviation):.2f} deg, '
             f'endpoint position error={endpoint_position_error * 1000.0:.2f} mm, '
             f'endpoint orientation error={math.degrees(endpoint_orientation_error):.2f} deg.'
         )
@@ -2010,6 +2041,22 @@ class OpenArmXCSVCircle(Node):
             corridor.constraint_region.primitive_poses.append(sphere_pose)
         constraints_for_path = Constraints()
         constraints_for_path.position_constraints.append(corridor)
+        midpoint_pose = self.interpolate_pose(start_pose, end_pose, 0.5)
+        orientation_constraint = OrientationConstraint()
+        orientation_constraint.header.frame_id = self.base_frame
+        orientation_constraint.link_name = self.tcp_link
+        orientation_constraint.orientation = midpoint_pose.orientation
+        orientation_tolerance = max(
+            0.20,
+            0.5 * self.quaternion_difference(
+                start_pose.orientation, end_pose.orientation
+            ) + self.verify_orientation_tolerance,
+        )
+        orientation_constraint.absolute_x_axis_tolerance = orientation_tolerance
+        orientation_constraint.absolute_y_axis_tolerance = orientation_tolerance
+        orientation_constraint.absolute_z_axis_tolerance = orientation_tolerance
+        orientation_constraint.weight = 1.0
+        constraints_for_path.orientation_constraints.append(orientation_constraint)
 
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
             self._emit_status(
