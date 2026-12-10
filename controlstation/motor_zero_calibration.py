@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoothly return the seven OpenArmX V10 left-arm joints to factory zero.
 
-Uses only CAN1 and motor IDs 1-7. No right-arm object or CAN0 connection is created.
+Uses CAN1 and motor IDs 1-7.
 """
 import argparse
 import math
