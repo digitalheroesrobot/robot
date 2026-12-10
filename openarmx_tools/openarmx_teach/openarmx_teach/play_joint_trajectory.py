@@ -518,7 +518,7 @@ def main() -> None:
     parser.add_argument('file', help='YAML file recorded by recorder scripts')
     parser.add_argument('--action', help='Single action name (overrides auto-detection)')
     parser.add_argument('--rate-scale', type=float, default=1.0, help='>1.0 plays faster, <1.0 slower')
-    parser.add_argument('--joints', nargs='*', help='Filter to specific joints (e.g., --joints left_joint1 left_joint2)')
+    parser.add_argument('--joints', nargs='*', help='Filter to specific left-arm joints (e.g., --joints openarmx_left_joint1 openarmx_left_joint2)')
     parser.add_argument('--left-arm', action='store_true', help='Filter to left arm joints only')
     parser.add_argument('--all-joints', action='store_true', help='Play all joints using multiple controllers simultaneously')
     parser.add_argument('--sync-feedback', action='store_true', help='Use arm trajectory feedback time to trigger gripper goals')
@@ -568,7 +568,7 @@ def main() -> None:
 
     try:
         if args.action:
-            if 'right' in args.action.lower():
+            if 'left' not in args.action.lower():
                 raise ValueError("Only left-arm controller actions are supported.")
             # Single-action mode: only makes sense for one prefix
             prefix = prefixes[0] if prefixes else ''
