@@ -5,6 +5,7 @@ import csv
 import json
 import math
 import os
+import sys
 import time
 import traceback
 from collections import OrderedDict
@@ -1737,6 +1738,7 @@ def main(args=None):
         signal_handler_options=SignalHandlerOptions.NO,
     )
     node = None
+    exit_code = 0
 
     try:
         node = OpenArmXCSVCircle(
@@ -1750,16 +1752,17 @@ def main(args=None):
         if success:
             node.get_logger().info('Program finished successfully.')
         else:
-            if node is not None:
-                node._emit_status('ROBOT_STOP', 'Program stopped (failure)')
+            node._emit_status('ROBOT_STOP', 'Program stopped (failure)')
             node.get_logger().error(
                 'Program stopped because an operation failed.'
             )
+            exit_code = 1
 
     except KeyboardInterrupt:
         if node is not None:
             node._emit_status('ROBOT_STOP', 'User interrupt (Ctrl+C)')
             node.get_logger().warning('Keyboard interrupt received.')
+        exit_code = 130
     except Exception as error:
         if node is not None:
             node._emit_status(
@@ -1768,11 +1771,15 @@ def main(args=None):
             )
             node.get_logger().error(f'Unexpected error: {error}')
         traceback.print_exc()
+        exit_code = 1
     finally:
         if node is not None:
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 
+    return exit_code
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
