@@ -136,7 +136,6 @@ class OpenArmXCSVCircle(Node):
         self._current_group_id = ''
         self._current_group_waypoints = []
         self._current_group_start_wp = 0
-        self._painting_started = False
         self._recovery_skipped_waypoints = 0
         self._last_cartesian_failure = None
         self.executed_csv_file = executed_csv_file
@@ -1645,29 +1644,6 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error(f'{label}: execution rejected.')
             return False
 
-        if label.startswith("Cartesian TCP group") and not self._painting_started:
-            self._painting_started = True
-            event_path = os.environ.get("OPENARMX_CONVEYOR_EVENT_LOG")
-            if event_path:
-                try:
-                    with open(event_path, "a", encoding="utf-8") as stream:
-                        stream.write(json.dumps({
-                            "event": "PAINTING_START",
-                            "wall_time_unix": time.time(),
-                            "monotonic_seconds": time.monotonic(),
-                            "trajectory_label": str(label),
-                            "accepted_by_moveit": True,
-                        }, sort_keys=True) + "\n")
-                        stream.flush()
-                except OSError as error:
-                    self.get_logger().error(
-                        f"Could not write conveyor measurement event: {error}"
-                    )
-            self._emit_status(
-                "PAINTING_START",
-                "First painting trajectory execution accepted by MoveIt."
-            )
-
         result_future = goal_handle.get_result_async()
         try:
             rclpy.spin_until_future_complete(
@@ -1769,7 +1745,55 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # Verification
     # ------------------------------------------------------------------
-    def verify_pose(self, target_pose, label):
+    def _record_conveyor_pose_event(
+        self, event_name, target_pose, actual_pose,
+        position_error, orientation_error, label,
+    ):
+        event_path = os.environ.get("OPENARMX_CONVEYOR_EVENT_LOG")
+        if not event_path:
+            return
+
+        payload = {
+            "event": str(event_name),
+            "wall_time_unix": time.time(),
+            "monotonic_seconds": time.monotonic(),
+            "trajectory_label": str(label),
+            "tcp_pose_verified": True,
+            "target_position_m": [
+                float(target_pose.position.x),
+                float(target_pose.position.y),
+                float(target_pose.position.z),
+            ],
+            "actual_position_m": [
+                float(actual_pose.position.x),
+                float(actual_pose.position.y),
+                float(actual_pose.position.z),
+            ],
+            "target_orientation_xyzw": [
+                float(target_pose.orientation.x),
+                float(target_pose.orientation.y),
+                float(target_pose.orientation.z),
+                float(target_pose.orientation.w),
+            ],
+            "actual_orientation_xyzw": [
+                float(actual_pose.orientation.x),
+                float(actual_pose.orientation.y),
+                float(actual_pose.orientation.z),
+                float(actual_pose.orientation.w),
+            ],
+            "position_error_mm": float(position_error * 1000.0),
+            "orientation_error_deg": float(math.degrees(orientation_error)),
+        }
+        try:
+            with open(event_path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(payload, sort_keys=True) + "\\n")
+                stream.flush()
+        except OSError as error:
+            self.get_logger().error(
+                f"Could not write conveyor measurement event: {error}"
+            )
+
+    def verify_pose(self, target_pose, label, measurement_event=None):
         self.get_logger().info(f'Verifying TCP pose: {label}')
         current_pose = self.get_current_tcp_pose()
         if current_pose is None:
@@ -1821,6 +1845,19 @@ class OpenArmXCSVCircle(Node):
             return False
 
         self.get_logger().info(f'{label}: pose verification passed.')
+        if measurement_event:
+            self._record_conveyor_pose_event(
+                measurement_event,
+                target_pose,
+                current_pose,
+                position_error,
+                orientation_error,
+                label,
+            )
+            self._emit_status(
+                measurement_event,
+                f'{measurement_event}: TCP reached and verified at the CSV waypoint.',
+            )
         return True
 
     def recover_single_pose(self, target_pose, label):
@@ -3174,7 +3211,9 @@ class OpenArmXCSVCircle(Node):
                     )
                     return False
                 if not self.verify_pose(
-                    item['target_pose'], 'Initial TCP approach'
+                    item['target_pose'],
+                    'Initial TCP approach',
+                    measurement_event='PAINTING_START',
                 ):
                     self._emit_status(
                         'RECOVERY_TRIGGERED',
@@ -3189,6 +3228,11 @@ class OpenArmXCSVCircle(Node):
                         )
                         return False
 
+                    self.verify_pose(
+                        item['target_pose'],
+                        'Initial TCP approach after recovery',
+                        measurement_event='PAINTING_START',
+                    )
                     measured_state = self.build_measured_start_state()
                     if measured_state is None:
                         self._emit_status(
@@ -3267,8 +3311,17 @@ class OpenArmXCSVCircle(Node):
                         f'{item["label"]}: execution failed; remaining motion is blocked.',
                     )
                     return False
+                is_final_csv_waypoint = (
+                    int(item.get('timeline_start_wp', -1))
+                    + len(segment_waypoints) - 1
+                    == total_waypoints - 1
+                )
                 if not self.verify_pose(
-                    segment_waypoints[-1], f'{item["label"]} endpoint'
+                    segment_waypoints[-1],
+                    f'{item["label"]} endpoint',
+                    measurement_event=(
+                        'PAINTING_END' if is_final_csv_waypoint else None
+                    ),
                 ):
                     self._emit_status(
                         'EXEC_FAIL',
