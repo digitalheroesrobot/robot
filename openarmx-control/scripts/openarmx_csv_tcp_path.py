@@ -5,6 +5,9 @@ import copy
 import csv
 import json
 import math
+import json
+import os
+import time
 import os
 import sys
 import time
@@ -1647,6 +1650,22 @@ class OpenArmXCSVCircle(Node):
 
         if label.startswith("Cartesian TCP group") and not self._painting_started:
             self._painting_started = True
+            event_path = os.environ.get("OPENARMX_CONVEYOR_EVENT_LOG")
+            if event_path:
+                try:
+                    with open(event_path, "a", encoding="utf-8") as stream:
+                        stream.write(json.dumps({
+                            "event": "PAINTING_START",
+                            "wall_time_unix": time.time(),
+                            "monotonic_seconds": time.monotonic(),
+                            "trajectory_label": str(label),
+                            "accepted_by_moveit": True,
+                        }, sort_keys=True) + "\\n")
+                        stream.flush()
+                except OSError as error:
+                    self.get_logger().error(
+                        f"Could not write conveyor measurement event: {error}"
+                    )
             self._emit_status(
                 "PAINTING_START",
                 "First painting trajectory execution accepted by MoveIt."
