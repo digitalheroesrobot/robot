@@ -131,11 +131,12 @@ def main():
         moved = move_left_arm_smoothly_to_zero(arm, joints, args.duration)
 
         disable_failures = []
-        for motor_id in enabled_ids:
+        for motor_id in list(enabled_ids):
             result = arm.disable(motor_id, timeout=2.0, verbose=False)
-            if result != 0:
+            if result == 0:
+                enabled_ids.remove(motor_id)
+            else:
                 disable_failures.append(f"{motor_id} (state={result})")
-        enabled_ids.clear()
         if disable_failures:
             raise RuntimeError(
                 "Left arm reached zero, but motor disable failed for IDs: "
