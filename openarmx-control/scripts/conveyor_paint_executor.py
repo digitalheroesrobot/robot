@@ -16,16 +16,12 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
 SNAPSHOT_PATH = Path("/tmp/openarmx_paint_visualization_snapshot.json")
 STOP_REQUESTED = False
 CHILD = None
-PAINTING_STARTED = threading.Event()
-ROS_NODE = None
-ROS_THREAD = None
 
 
 def request_stop(_signum, _frame):
@@ -155,38 +151,6 @@ def main():
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
-    try:
-        import rclpy
-        from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-        from std_msgs.msg import String
-
-        rclpy.init(args=None)
-        global ROS_NODE, ROS_THREAD
-        ROS_NODE = rclpy.create_node("conveyor_painting_status_bridge")
-
-        def monitor_callback(message):
-            try:
-                event = json.loads(message.data).get("event", "")
-            except (TypeError, ValueError, AttributeError):
-                return
-            if event == "PAINTING_START":
-                PAINTING_STARTED.set()
-
-        qos = QoSProfile(
-            history=HistoryPolicy.KEEP_LAST,
-            depth=10,
-            reliability=ReliabilityPolicy.RELIABLE,
-        )
-        ROS_NODE.create_subscription(String, "/monitor_status", monitor_callback, qos)
-        ROS_THREAD = threading.Thread(
-            target=lambda: rclpy.spin(ROS_NODE),
-            name="conveyor-monitor-status",
-            daemon=True,
-        )
-        ROS_THREAD.start()
-    except Exception as error:
-        raise RuntimeError(f"Cannot subscribe to the executor painting-start event: {error}") from error
-
     speed_m_s = args.conveyor_speed_mm_s / 1000.0
     relative_m_s = args.relative_tcp_speed_mm_s / 1000.0
     direction = 1.0 if args.target_x >= args.initial_x else -1.0
@@ -228,41 +192,50 @@ def main():
         ]
         global CHILD
         CHILD = subprocess.Popen(command)
-        paint_started = None
+        conveyor_motion_started = time.monotonic()
         sequence = 1
-        while CHILD.poll() is None and not STOP_REQUESTED:
-            if paint_started is None and PAINTING_STARTED.is_set():
-                paint_started = time.monotonic()
-                print("PAINTING START CONFIRMED; CONVEYOR VISUAL AND COLLISION POSE FOLLOWING.", flush=True)
-            if paint_started is not None:
-                elapsed = time.monotonic() - paint_started
-                product_x = args.target_x + direction * speed_m_s * elapsed
-                write_snapshot(
-                    transformed_csv, product_x, args.product_y, args.product_z,
-                    args.product_rpy, sequence,
-                )
-                sequence += 1
+        child_failure_reported = False
+        print(
+            "CONVEYOR CONTINUES MOVING DURING MOVEIT PREFLIGHT AND PAINTING; "
+            "a failed job does not freeze the product. Use STOP to halt the cycle.",
+            flush=True,
+        )
+        while not STOP_REQUESTED:
+            child_exit = CHILD.poll()
+            elapsed = time.monotonic() - conveyor_motion_started
+            product_x = args.target_x + direction * speed_m_s * elapsed
+            write_snapshot(
+                transformed_csv, product_x, args.product_y, args.product_z,
+                args.product_rpy, sequence,
+            )
+            sequence += 1
+
+            if child_exit is not None:
+                if child_exit == 0:
+                    break
+                if not child_failure_reported:
+                    print(
+                        f"CONVEYOR PAINTING EXECUTOR FAILED: exit={child_exit}. "
+                        "Conveyor visualization will continue until STOP is requested.",
+                        flush=True,
+                    )
+                    child_failure_reported = True
+                time.sleep(0.02)
+                continue
+
             time.sleep(0.02)
+
         if STOP_REQUESTED and CHILD.poll() is None:
             request_stop(signal.SIGINT, None)
         exit_code = CHILD.wait()
+        if STOP_REQUESTED and exit_code == 0:
+            return 130
         if exit_code == 0:
             print("CONVEYOR PAINTING EXECUTOR COMPLETED.", flush=True)
-        else:
+        elif not child_failure_reported:
             print(f"CONVEYOR PAINTING EXECUTOR FAILED: exit={exit_code}.", flush=True)
         return int(exit_code)
     finally:
-        if ROS_NODE is not None:
-            try:
-                ROS_NODE.destroy_node()
-            except Exception:
-                pass
-        try:
-            import rclpy
-            if rclpy.ok():
-                rclpy.shutdown()
-        except Exception:
-            pass
         try:
             transformed_csv.unlink(missing_ok=True)
         except OSError:
