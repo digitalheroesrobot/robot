@@ -2054,10 +2054,33 @@ class OpenArmXCSVCircle(Node):
     def _validate_detour_tcp_path(
         self, trajectory, start_state, original_waypoints, label,
     ):
-        start_pose = original_waypoints[0]
-        end_pose = original_waypoints[-1]
         if len(original_waypoints) < 2:
             self.get_logger().error(f'{label}: original TCP polyline requires at least two poses.')
+            return False
+        start_pose = original_waypoints[0]
+        end_pose = original_waypoints[-1]
+        measured_start_pose = self._get_tcp_fk(
+            start_state, f'{label} detour start-state FK'
+        )
+        if measured_start_pose is None:
+            return False
+        start_position_error = math.sqrt(
+            (measured_start_pose.position.x - start_pose.position.x) ** 2
+            + (measured_start_pose.position.y - start_pose.position.y) ** 2
+            + (measured_start_pose.position.z - start_pose.position.z) ** 2
+        )
+        start_orientation_error = self.quaternion_difference(
+            measured_start_pose.orientation, start_pose.orientation
+        )
+        if (
+            start_position_error > self.approach_position_tolerance
+            or start_orientation_error > self.approach_orientation_tolerance
+        ):
+            self.get_logger().error(
+                f'{label}: detour start state does not match the original TCP path; '
+                f'position={start_position_error * 1000.0:.2f} mm, '
+                f'orientation={math.degrees(start_orientation_error):.2f} deg.'
+            )
             return False
         joint_trajectory = trajectory.joint_trajectory
         joint_names = list(joint_trajectory.joint_names)
@@ -2367,9 +2390,20 @@ class OpenArmXCSVCircle(Node):
             rclpy.spin_until_future_complete(self, send_future, timeout_sec=20.0)
             if not send_future.done():
                 self.get_logger().warning(
-                    f'{label}: candidate {candidate_index + 1} submission timed out.'
+                    f'{label}: candidate {candidate_index + 1} submission timed out; '
+                    'stopping candidate search to avoid overlapping planning requests.'
                 )
-                continue
+                rclpy.spin_until_future_complete(
+                    self, send_future, timeout_sec=3.0
+                )
+                if send_future.done():
+                    pending_handle = send_future.result()
+                    if pending_handle is not None and pending_handle.accepted:
+                        cancel_future = pending_handle.cancel_goal_async()
+                        rclpy.spin_until_future_complete(
+                            self, cancel_future, timeout_sec=3.0
+                        )
+                return None
             goal_handle = send_future.result()
             if goal_handle is None or not goal_handle.accepted:
                 self.get_logger().warning(
@@ -2381,9 +2415,14 @@ class OpenArmXCSVCircle(Node):
             rclpy.spin_until_future_complete(self, result_future, timeout_sec=20.0)
             if not result_future.done():
                 self.get_logger().warning(
-                    f'{label}: candidate {candidate_index + 1} planning timed out.'
+                    f'{label}: candidate {candidate_index + 1} planning timed out; '
+                    'cancelling it and stopping candidate search.'
                 )
-                continue
+                cancel_future = goal_handle.cancel_goal_async()
+                rclpy.spin_until_future_complete(
+                    self, cancel_future, timeout_sec=3.0
+                )
+                return None
 
             result = result_future.result()
             moveit_result = result.result
