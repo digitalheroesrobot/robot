@@ -1851,7 +1851,7 @@ class OpenArmXCSVCircle(Node):
                         f'{item["label"]}: endpoint verification failed; remaining motion is blocked.',
                     )
                     return False
-                if len(segment_waypoints) > 1:
+                if 'local replan' in item['label']:
                     self._emit_status(
                         'LOCAL_REPLAN_SEGMENT_COMPLETED',
                         f'{item["label"]}: preplanned contiguous segment executed and verified.',
