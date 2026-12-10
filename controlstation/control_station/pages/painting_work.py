@@ -2449,7 +2449,15 @@ class PaintingWorkPage(QFrame):
             f"{total} waypoints, {group_count} groups. "
             "No MegaPose snapshot or trajectory transformation will be used."
         )
-        self._start_csv_visualization(source_csv)
+        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+        visualization_active = (
+            self._process_active("visualization_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("visualization_process")
+            )
+        )
+        if snapshot_path.is_file() or not visualization_active:
+            self._start_csv_visualization(source_csv)
         self._product_arrival_pending = True
         self.toggle_painting()
 
