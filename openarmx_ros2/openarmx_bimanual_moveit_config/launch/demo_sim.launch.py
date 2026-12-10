@@ -13,7 +13,7 @@
 
 
 """
-OpenArm Bimanual MoveIt Demo - Simulation Mode
+OpenArmX Left-Arm MoveIt Demo - Simulation Mode
 This launch file starts the bimanual OpenArm in simulation mode without hardware dependencies.
 """
 
@@ -47,7 +47,6 @@ def generate_robot_description(
     use_fake_hardware,
     can_fd,
     control_mode,
-    right_can_interface,
     left_can_interface,
     arm_prefix,
 ):
@@ -58,7 +57,6 @@ def generate_robot_description(
     use_fake_hardware_str = context.perform_substitution(use_fake_hardware)
     can_fd_str = context.perform_substitution(can_fd)
     control_mode_str = context.perform_substitution(control_mode)
-    right_can_interface_str = context.perform_substitution(right_can_interface)
     left_can_interface_str = context.perform_substitution(left_can_interface)
     arm_prefix_str = context.perform_substitution(arm_prefix)
 
@@ -79,7 +77,6 @@ def generate_robot_description(
             "can_fd": can_fd_str,
             "control_mode": control_mode_str,
             "left_can_interface": left_can_interface_str,
-            "right_can_interface": right_can_interface_str,
         },
     ).toprettyxml(indent="  ")
 
@@ -128,9 +125,8 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
     )
     joint_limits = dict(planning_parameters.get("joint_limits", {}))
 
-    for side in ("left", "right"):
-        for joint_index in range(1, 8):
-            joint_name = f"openarmx_{side}_joint{joint_index}"
+    for joint_index in range(1, 8):
+        joint_name = f"openarmx_left_joint{joint_index}"
             if joint_name not in joint_limits:
                 raise RuntimeError(
                     f"MoveIt joint limits are missing {joint_name}."
@@ -144,7 +140,7 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
     parameters["robot_description_planning"] = planning_parameters
     print(
         "[MOVEIT_ACCELERATION] Applied joint acceleration limit: "
-        f"{acceleration_limit:.2f} rad/s^2 to all 14 fake-hardware arm joints."
+        f"{acceleration_limit:.2f} rad/s^2 to all seven fake-hardware left-arm joints."
     )
 
     move_group_node = Node(
@@ -175,7 +171,6 @@ def robot_nodes_spawner(
     controllers_file,
     can_fd,
     control_mode,
-    right_can_interface,
     left_can_interface,
     arm_prefix,
 ):
@@ -187,8 +182,7 @@ def robot_nodes_spawner(
         use_fake_hardware,
         can_fd,
         control_mode,
-        right_can_interface,
-        left_can_interface,
+            left_can_interface,
         arm_prefix,
     )
 
@@ -218,10 +212,8 @@ def controller_spawner(context: LaunchContext, robot_controller):
 
     if robot_controller_str == "forward_position_controller":
         left = "left_forward_position_controller"
-        right = "right_forward_position_controller"
     elif robot_controller_str == "joint_trajectory_controller":
         left = "left_joint_trajectory_controller"
-        right = "right_joint_trajectory_controller"
     else:
         raise ValueError(f"Unknown robot_controller: {robot_controller_str}")
 
@@ -229,14 +221,14 @@ def controller_spawner(context: LaunchContext, robot_controller):
         Node(
             package="controller_manager",
             executable="spawner",
-            arguments=[left, right, "-c", "/controller_manager"],
+            arguments=[left, "-c", "/controller_manager"],
         )
     ]
 
 
 def generate_launch_description():
     print("\033[92m" + "="*60)
-    print("  OpenArm Bimanual MoveIt Demo - SIMULATION MODE")
+    print("  OpenArmX Left-Arm MoveIt Demo - SIMULATION MODE")
     print("  Running with fake hardware (no real robot required)")
     print("="*60 + "\033[0m")
 
@@ -292,10 +284,6 @@ def generate_launch_description():
             description="Prefix for arm joints",
         ),
         DeclareLaunchArgument(
-            "right_can_interface",
-            default_value="can0",
-            description="CAN interface for right arm (unused in simulation)",
-        ),
         DeclareLaunchArgument(
             "left_can_interface",
             default_value="can1",
@@ -326,7 +314,6 @@ def generate_launch_description():
     robot_controller = LaunchConfiguration("robot_controller")
     runtime_config_package = LaunchConfiguration("runtime_config_package")
     controllers_file = LaunchConfiguration("controllers_file")
-    right_can_interface = LaunchConfiguration("right_can_interface")
     left_can_interface = LaunchConfiguration("left_can_interface")
     arm_prefix = LaunchConfiguration("arm_prefix")
     can_fd = LaunchConfiguration("can_fd")
@@ -348,8 +335,7 @@ def generate_launch_description():
             controllers_file_path,
             can_fd,
             control_mode,
-            right_can_interface,
-            left_can_interface,
+                    left_can_interface,
             arm_prefix,
         ],
     )
@@ -368,7 +354,7 @@ def generate_launch_description():
         args=[robot_controller]
     )
 
-    # The painting simulation only needs the two arm trajectory controllers.
+    # The painting simulation starts only the left-arm trajectory controller.
     # The optional gripper controller depends on a separate controller plugin
     # that is not required by the spray-painting workflow.
     # Delayed spawners to ensure proper initialization order
