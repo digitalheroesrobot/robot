@@ -2918,10 +2918,17 @@ class OpenArmXCSVCircle(Node):
                     item['target_pose'], 'Initial TCP approach'
                 ):
                     self._emit_status(
-                        'EXEC_FAIL',
-                        'Initial approach endpoint verification failed; painting will not start.',
+                        'RECOVERY_TRIGGERED',
+                        'Initial TCP approach missed its target; replanning from the measured TCP and joint state.',
                     )
-                    return False
+                    if not self.recover_single_pose(
+                        item['target_pose'], 'Initial TCP approach'
+                    ):
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            'Initial TCP approach recovery failed; painting will not start.',
+                        )
+                        return False
                 continue
 
             if kind == 'group_start':
