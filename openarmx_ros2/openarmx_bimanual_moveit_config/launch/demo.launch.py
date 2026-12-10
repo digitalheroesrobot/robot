@@ -13,6 +13,7 @@
 
 
 import os
+import math
 import time
 import xacro
 from ament_index_python.packages import (
@@ -257,9 +258,9 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
 
     for joint_index in range(1, 8):
         joint_name = f"openarmx_left_joint{joint_index}"
-            if joint_name not in joint_limits:
+        if joint_name not in joint_limits:
             raise RuntimeError(
-                    f"MoveIt joint limits are missing {joint_name}."
+                f"MoveIt joint limits are missing {joint_name}."
             )
         joint_limit = dict(joint_limits[joint_name])
         joint_limit["has_acceleration_limits"] = True
@@ -335,7 +336,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "can_fd",
             default_value="false",
-            description="Enable CAN-FD for both arms (true) or use classic CAN (false).",
+            description="Enable CAN-FD for the left arm (true) or use classic CAN (false).",
         ),
         DeclareLaunchArgument(
             "control_mode",
