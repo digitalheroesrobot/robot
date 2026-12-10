@@ -315,8 +315,8 @@ class ParametersPage(QWidget):
         joint_acceleration_row.addWidget(self.joint_acceleration_status)
         joint_acceleration_panel.add_layout(joint_acceleration_row)
         joint_acceleration_note = QLabel(
-            "Applied to MoveIt trajectory planning for both simulation and the real robot. "
-            "The same limit is assigned to all 14 arm joints. ACCELERATION SCALE is applied on top. "
+            "Applied to left-arm MoveIt trajectory planning for both simulation and the real robot. "
+            "The same limit is assigned to all seven left-arm joints. ACCELERATION SCALE is applied on top. "
             "This is not a direct motor-driver acceleration command. Start low and verify measured motion."
         )
         joint_acceleration_note.setObjectName("Dim")
