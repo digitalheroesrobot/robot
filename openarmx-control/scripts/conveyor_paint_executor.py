@@ -22,6 +22,21 @@ from pathlib import Path
 SNAPSHOT_PATH = Path("/tmp/openarmx_paint_visualization_snapshot.json")
 STOP_REQUESTED = False
 CHILD = None
+EVENT_LOG_PATH = None
+
+
+def record_event(event, **details):
+    if not EVENT_LOG_PATH:
+        return
+    payload = {
+        "event": str(event),
+        "wall_time_unix": time.time(),
+        "monotonic_seconds": time.monotonic(),
+        **details,
+    }
+    with open(EVENT_LOG_PATH, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload, sort_keys=True) + "\\n")
+        stream.flush()
 
 
 def request_stop(_signum, _frame):
@@ -148,6 +163,15 @@ def main():
     if not 0.0 < args.velocity_scale <= 1.0:
         raise ValueError("Velocity scale must be greater than 0 and no more than 1.0.")
 
+    global EVENT_LOG_PATH
+    EVENT_LOG_PATH = str(Path(
+        f"/tmp/openarmx_conveyor_measurement_{os.getpid()}.jsonl"
+    ))
+    try:
+        Path(EVENT_LOG_PATH).unlink(missing_ok=True)
+    except OSError:
+        pass
+
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
@@ -158,15 +182,30 @@ def main():
     print("CONVEYOR MODE: configured speed is open-loop; encoder feedback is not connected.", flush=True)
     print("PRODUCT RELATIVE TCP SPEED: 50.00 mm/s.", flush=True)
     print("WAITING FOR PRODUCT TO REACH PUMP PRODUCT POSE X.", flush=True)
+    record_event(
+        "CONVEYOR_MOVE_START",
+        initial_product_x_m=args.initial_x,
+        pump_product_pose_x_m=args.target_x,
+        conveyor_speed_mm_s=args.conveyor_speed_mm_s,
+        relative_tcp_speed_mm_s=args.relative_tcp_speed_mm_s,
+    )
 
     arrived, direction = animate_wait(
         args.initial_x, args.target_x, speed_m_s,
         args.product_y, args.product_z, args.product_rpy, source,
     )
     if not arrived:
+        record_event("CONVEYOR_WAIT_CANCELLED")
         print("CONVEYOR WAIT CANCELLED; NO ROBOT MOTION WAS ISSUED.", flush=True)
         return 130
 
+    target_arrival_monotonic = time.monotonic()
+    record_event(
+        "PUMP_PRODUCT_POSE_REACHED",
+        product_x_m=args.target_x,
+        distance_from_initial_mm=(args.target_x - args.initial_x) * 1000.0,
+        travel_seconds=target_arrival_monotonic - started if "started" in locals() else None,
+    )
     fd, temporary_name = tempfile.mkstemp(prefix="openarmx_conveyor_", suffix=".csv")
     os.close(fd)
     transformed_csv = Path(temporary_name)
@@ -175,14 +214,23 @@ def main():
             source, transformed_csv, speed_m_s, direction, relative_m_s
         )
         estimated_paint_seconds = path_length / relative_m_s
+        record_event(
+            "CONVEYOR_TCP_PATH_GENERATED",
+            relative_path_length_m=path_length,
+            estimated_paint_duration_s=estimated_paint_seconds,
+            generated_product_x_m=args.target_x,
+        )
         print(
             f"CONVEYOR TCP PATH GENERATED: {path_length:.4f} m relative path; "
             f"estimated paint duration={estimated_paint_seconds:.2f} s.",
             flush=True,
         )
+        record_event("MOVEIT_PREFLIGHT_START")
         print("MOVEIT FULL-JOB PREFLIGHT STARTING; NO MOTION BEFORE PREFLIGHT PASSES.", flush=True)
         write_snapshot(transformed_csv, args.target_x, args.product_y, args.product_z, args.product_rpy, 0)
 
+        child_environment = os.environ.copy()
+        child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = EVENT_LOG_PATH
         command = [
             sys.executable, str(executor), "--csv", str(transformed_csv),
             "--velocity-scale", f"{args.velocity_scale:.2f}",
@@ -191,8 +239,13 @@ def main():
             "--verify-orientation-tolerance-deg", f"{args.verify_orientation_tolerance_deg:.1f}",
         ]
         global CHILD
-        CHILD = subprocess.Popen(command)
+        CHILD = subprocess.Popen(command, env=child_environment)
         conveyor_motion_started = time.monotonic()
+        record_event(
+            "CONVEYOR_POST_ARRIVAL_MOTION_START",
+            product_x_m=args.target_x,
+            conveyor_speed_mm_s=args.conveyor_speed_mm_s,
+        )
         sequence = 1
         child_failure_reported = False
         print(
@@ -228,6 +281,48 @@ def main():
         if STOP_REQUESTED and CHILD.poll() is None:
             request_stop(signal.SIGINT, None)
         exit_code = CHILD.wait()
+        cycle_end_monotonic = time.monotonic()
+        record_event(
+            "CONVEYOR_CYCLE_END",
+            exit_code=int(exit_code),
+            stopped=bool(STOP_REQUESTED),
+            product_x_m=args.target_x + direction * speed_m_s * (
+                cycle_end_monotonic - conveyor_motion_started
+            ),
+        )
+        events = []
+        try:
+            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as stream:
+                events = [json.loads(line) for line in stream if line.strip()]
+        except (OSError, ValueError):
+            events = []
+        paint_start = next(
+            (item for item in events if item.get("event") == "PAINTING_START"),
+            None,
+        )
+        if paint_start is None:
+            print(
+                "MEASUREMENT: NO PAINTING MOTION STARTED; full-job preflight did not reach the first painting trajectory.",
+                flush=True,
+            )
+        else:
+            paint_start_time = float(paint_start["monotonic_seconds"])
+            paint_start_x = args.target_x + direction * speed_m_s * (
+                paint_start_time - conveyor_motion_started
+            )
+            cycle_end_x = args.target_x + direction * speed_m_s * (
+                cycle_end_monotonic - conveyor_motion_started
+            )
+            paint_distance = abs(cycle_end_x - paint_start_x)
+            print(
+                "MEASUREMENT: FIRST_PAINTING_START "
+                f"elapsed_after_pump_pose={paint_start_time - conveyor_motion_started:.3f} s; "
+                f"product_x={paint_start_x:.6f} m; "
+                f"distance_from_pump_pose={abs(paint_start_x - args.target_x) * 1000.0:.2f} mm; "
+                f"product_travel_during_painting={paint_distance:.2f} mm.",
+                flush=True,
+            )
+        print(f"MEASUREMENT LOG: {EVENT_LOG_PATH}", flush=True)
         if STOP_REQUESTED and exit_code == 0:
             return 130
         if exit_code == 0:
