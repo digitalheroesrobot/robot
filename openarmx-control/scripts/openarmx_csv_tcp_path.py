@@ -5,9 +5,6 @@ import copy
 import csv
 import json
 import math
-import json
-import os
-import time
 import os
 import sys
 import time
@@ -1660,7 +1657,7 @@ class OpenArmXCSVCircle(Node):
                             "monotonic_seconds": time.monotonic(),
                             "trajectory_label": str(label),
                             "accepted_by_moveit": True,
-                        }, sort_keys=True) + "\\n")
+                        }, sort_keys=True) + "\n")
                         stream.flush()
                 except OSError as error:
                     self.get_logger().error(
