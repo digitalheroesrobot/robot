@@ -47,6 +47,7 @@ class OpenArmXCSVCircle(Node):
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
+        executed_csv_file=None,
     ):
         super().__init__('openarmx_csv_group_painting')
 
@@ -137,6 +138,13 @@ class OpenArmXCSVCircle(Node):
         self._painting_started = False
         self._recovery_skipped_waypoints = 0
         self._last_cartesian_failure = None
+        self.executed_csv_file = executed_csv_file
+        self._execution_recording_active = False
+        self._execution_record_start = None
+        self._execution_record_group_id = 'APPROACH'
+        self._execution_samples = []
+        self._execution_sample_period = 0.025
+        self._execution_last_sample = 0.0
 
         self.get_logger().info(
             f'Initialized. CSV target link: {self.tcp_link}'
@@ -201,6 +209,142 @@ class OpenArmXCSVCircle(Node):
         self._joint_state = message
         self._joint_state_received_at = time.monotonic()
         self._joint_state_sequence += 1
+        self._record_execution_sample(message)
+
+    def _record_execution_sample(self, message):
+        if not self._execution_recording_active:
+            return
+
+        now = time.monotonic()
+        if now - self._execution_last_sample < self._execution_sample_period:
+            return
+        self._execution_last_sample = now
+
+        joint_values = dict(zip(message.name, message.position))
+        if any(name not in joint_values for name in self.expected_joint_names):
+            return
+
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                self.base_frame, self.tcp_link, Time()
+            )
+        except (
+            tf2_ros.LookupException,
+            tf2_ros.ConnectivityException,
+            tf2_ros.ExtrapolationException,
+        ):
+            return
+
+        translation = transform.transform.translation
+        rotation = transform.transform.rotation
+        position = (translation.x, translation.y, translation.z)
+        orientation = (rotation.x, rotation.y, rotation.z, rotation.w)
+        joint_positions = [float(joint_values[name]) for name in self.expected_joint_names]
+        velocity_values = dict(zip(message.name, message.velocity))
+        joint_velocities = [
+            float(velocity_values[name]) if name in velocity_values else float('nan')
+            for name in self.expected_joint_names
+        ]
+        values = position + orientation + tuple(joint_positions)
+        if not all(math.isfinite(value) for value in values):
+            return
+
+        self._execution_samples.append({
+            't': now - self._execution_record_start,
+            'position': position,
+            'orientation': orientation,
+            'joint_positions': joint_positions,
+            'joint_velocities': joint_velocities,
+            'group_id': str(self._execution_record_group_id),
+        })
+
+    def _start_execution_recording(self):
+        self._execution_samples = []
+        self._execution_record_start = time.monotonic()
+        self._execution_last_sample = 0.0
+        self._execution_record_group_id = 'APPROACH'
+        self._execution_recording_active = True
+        self._emit_status(
+            'EXECUTION_TRACE_START',
+            'Recording measured TCP and joint feedback for the executed path.',
+        )
+
+    def _save_execution_csv(self):
+        self._execution_recording_active = False
+        if not self._execution_samples:
+            self.get_logger().error('No valid execution feedback samples were captured.')
+            return None
+
+        if self.executed_csv_file:
+            output_path = os.path.expanduser(self.executed_csv_file)
+        else:
+            source = os.path.splitext(self.csv_file)[0]
+            timestamp = time.strftime('%Y%m%d_%H%M%S')
+            output_path = f'{source}_executed_{timestamp}.csv'
+
+        output_path = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        temporary_path = output_path + '.tmp'
+        fieldnames = [
+            't', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'group_id',
+            *[f'{name}_position' for name in self.expected_joint_names],
+            *[f'{name}_velocity' for name in self.expected_joint_names],
+        ]
+
+        try:
+            with open(temporary_path, 'w', newline='', encoding='utf-8') as csvfile:
+                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                writer.writeheader()
+                for sample in self._execution_samples:
+                    row = {
+                        't': f"{sample['t']:.6f}",
+                        'x': f"{sample['position'][0]:.9f}",
+                        'y': f"{sample['position'][1]:.9f}",
+                        'z': f"{sample['position'][2]:.9f}",
+                        'qx': f"{sample['orientation'][0]:.9f}",
+                        'qy': f"{sample['orientation'][1]:.9f}",
+                        'qz': f"{sample['orientation'][2]:.9f}",
+                        'qw': f"{sample['orientation'][3]:.9f}",
+                        'group_id': sample['group_id'],
+                    }
+                    row.update({
+                        f'{name}_position': f'{value:.9f}'
+                        for name, value in zip(
+                            self.expected_joint_names, sample['joint_positions']
+                        )
+                    })
+                    row.update({
+                        f'{name}_velocity': (
+                            f'{value:.9f}' if math.isfinite(value) else ''
+                        )
+                        for name, value in zip(
+                            self.expected_joint_names, sample['joint_velocities']
+                        )
+                    })
+                    writer.writerow(row)
+            os.replace(temporary_path, output_path)
+        except Exception:
+            try:
+                if os.path.exists(temporary_path):
+                    os.remove(temporary_path)
+            except OSError:
+                pass
+            raise
+
+        self._emit_status(
+            'EXECUTION_TRACE_SAVED',
+            f'Saved {len(self._execution_samples)} measured samples to {output_path}.',
+            extra=json.dumps({
+                'path': output_path,
+                'sample_count': len(self._execution_samples),
+                'sample_period_seconds': self._execution_sample_period,
+            }),
+        )
+        self.get_logger().info(
+            f'Executed TCP path saved: {output_path} '
+            f'({len(self._execution_samples)} samples).'
+        )
+        return output_path
 
     def get_stable_joint_state(self, timeout_sec=5.0):
         """Return fresh, stationary feedback for all seven left-arm joints."""
@@ -2349,6 +2493,7 @@ class OpenArmXCSVCircle(Node):
             'CSV waypoints will be sent directly as TCP target poses.'
         )
         self._emit_status('RECORD_START', 'Monitor recording started')
+        self._start_execution_recording()
         self._emit_status(
             'JOB_PREFLIGHT_START',
             'Planning the initial approach, every painting group, and every group transition '
@@ -2541,6 +2686,7 @@ class OpenArmXCSVCircle(Node):
                 group_index = item['group_index']
                 waypoints = item['waypoints']
                 self._current_group_id = group_id
+                self._execution_record_group_id = str(group_id)
                 self._current_group_waypoints = waypoints
                 self._current_group_start_wp = item['global_start_wp']
                 self._emit_status(
@@ -2634,6 +2780,18 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error(message)
             return False
 
+        try:
+            self._save_execution_csv()
+        except Exception as error:
+            self._emit_status(
+                'EXECUTION_TRACE_SAVE_FAILED',
+                f'Execution completed but trace CSV could not be saved: {error}',
+            )
+            self.get_logger().error(
+                f'Execution trace CSV save failed: {error}'
+            )
+            return False
+
         self._emit_status('PROGRAM_END', 'CSV TCP PATH COMPLETED')
         self.get_logger().info('==========================================')
         self.get_logger().info('CSV TCP PATH COMPLETED SUCCESSFULLY.')
@@ -2650,6 +2808,10 @@ def main(args=None):
         dest='csv_file',
         default=None,
         help='CSV trajectory file (defaults to the bundled 84.csv).',
+    )
+    parser.add_argument(
+        '--executed-csv', default=None,
+        help='Optional output path for the measured, successfully executed TCP trace CSV.',
     )
     parser.add_argument(
         '--velocity-scale', type=float, default=1.00,
@@ -2691,6 +2853,7 @@ def main(args=None):
             acceleration_scale=options.acceleration_scale,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
+            executed_csv_file=options.executed_csv,
         )
         success = node.run()
         if success:
