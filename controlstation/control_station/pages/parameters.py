@@ -206,6 +206,45 @@ class ParametersPage(QWidget):
         product_pose_panel.add_widget(product_pose_note)
         outer.addWidget(product_pose_panel)
 
+        conveyor_panel = HUDPanel("CONVEYOR TRACKING")
+        conveyor_row = QHBoxLayout()
+        conveyor_label = QLabel("CONVEYOR SPEED")
+        conveyor_label.setObjectName("Dim")
+        self.conveyor_speed_spin = QDoubleSpinBox()
+        self.conveyor_speed_spin.setDecimals(1)
+        self.conveyor_speed_spin.setRange(0.0, 30.0)
+        self.conveyor_speed_spin.setSingleStep(0.5)
+        self.conveyor_speed_spin.setSuffix(" mm/s")
+        self.conveyor_speed_spin.setKeyboardTracking(False)
+        self.conveyor_speed_spin.setMinimumWidth(132)
+        try:
+            conveyor_speed = float(
+                self.calibration_settings.value("conveyor/speed_mm_s", 0.0)
+            )
+        except (TypeError, ValueError):
+            conveyor_speed = 0.0
+        if not 0.0 <= conveyor_speed <= 30.0:
+            conveyor_speed = 0.0
+        self.conveyor_speed_spin.setValue(conveyor_speed)
+        self.conveyor_speed_spin.valueChanged.connect(
+            self._save_conveyor_speed
+        )
+        self.conveyor_speed_status = QLabel("SAVED AUTOMATICALLY")
+        self.conveyor_speed_status.setObjectName("Dim")
+        conveyor_row.addWidget(conveyor_label, 1)
+        conveyor_row.addWidget(self.conveyor_speed_spin)
+        conveyor_row.addWidget(self.conveyor_speed_status)
+        conveyor_panel.add_layout(conveyor_row)
+        conveyor_note = QLabel(
+            "Enter the fixed conveyor speed before starting a painting job. "
+            "The value must remain unchanged throughout the job. "
+            "Maximum supported setting: 30 mm/s."
+        )
+        conveyor_note.setObjectName("Dim")
+        conveyor_note.setWordWrap(True)
+        conveyor_panel.add_widget(conveyor_note)
+        outer.addWidget(conveyor_panel)
+
         motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
         self.painting_scale_widgets = {}
         self.painting_scale_invalid_values = {}
@@ -480,6 +519,11 @@ class ParametersPage(QWidget):
                 )
 
             self.calibration_settings.setValue(
+                "conveyor/speed_mm_s",
+                float(self.conveyor_speed_spin.value()),
+            )
+
+            self.calibration_settings.setValue(
                 "motion/joint_acceleration_limit",
                 int(self.joint_acceleration_combo.currentData()),
             )
@@ -496,6 +540,7 @@ class ParametersPage(QWidget):
             self.zero_tolerance_status.setText("SAVED")
             self.zero_duration_status.setText("SAVED")
             self.product_pose_status.setText("SAVED")
+            self.conveyor_speed_status.setText("SAVED")
             self.painting_scale_status.setText("SAVED")
             self.painting_scale_status.setStyleSheet("")
             self.painting_scale_invalid_values.clear()
@@ -505,7 +550,7 @@ class ParametersPage(QWidget):
             self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
             self._log(
                 "All current Parameters values saved: zero calibration, "
-                "product pose, and painting motion scales."
+                "product pose, conveyor speed, and painting motion scales."
             )
             QMessageBox.information(
                 self,
@@ -538,6 +583,11 @@ class ParametersPage(QWidget):
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Pump product pose saved: {key}={value:.3f}")
+
+    def _save_conveyor_speed(self, value):
+        self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
+        self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Conveyor speed saved: {value:.1f} mm/s.")
 
     def _save_painting_motion_scale(self, key, value):
         self.calibration_settings.setValue(
