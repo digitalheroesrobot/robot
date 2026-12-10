@@ -26,8 +26,6 @@ from visualization_msgs.msg import Marker, MarkerArray
 from shape_msgs.msg import Mesh, MeshTriangle
 
 from moveit_msgs.msg import (
-    AllowedCollisionEntry,
-    AllowedCollisionMatrix,
     CollisionObject,
     PlanningScene
 )
@@ -599,15 +597,6 @@ class PaintVisualizer(Node):
             scene.world.collision_objects.append(
                 collision_object
             )
-            allowed = AllowedCollisionMatrix()
-            allowed.entry_names = [COLLISION_OBJECT_ID, "openarmx_left_hand"]
-            first = AllowedCollisionEntry()
-            first.enabled = [False, True]
-            second = AllowedCollisionEntry()
-            second.enabled = [True, False]
-            allowed.entry_values = [first, second]
-            scene.allowed_collision_matrix = allowed
-
             request = ApplyPlanningScene.Request()
 
             request.scene = scene
@@ -679,7 +668,7 @@ class PaintVisualizer(Node):
                     f"Reference frame: {REFERENCE_FRAME}"
                 )
                 self.get_logger().info(
-                    "Allowed contact pair: openarmx_left_hand <-> pump_collision; all other arm links remain checked."
+                    "Robot-to-product collision checking remains enabled for every robot link, including the spray nozzle."
                 )
 
                 self.get_logger().info(
