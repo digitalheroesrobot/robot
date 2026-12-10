@@ -215,6 +215,10 @@ class MegaPoseCameraWidget(QWidget):
                         self._pose["monotonic_timestamp"] = float(
                             pose["monotonic_timestamp"]
                         )
+                        # Remove the startup banner after the first valid pose arrives.
+                        # The banner occupies the bottom of the camera image and hides dRPY.
+                        if self._message.startswith("TARGET POSITION CONFIRMED."):
+                            self._message = ""
                         velocity = pose.get("velocity")
                         if isinstance(velocity, (list, tuple)) and len(velocity) == 3:
                             velocity = [float(value) for value in velocity]
