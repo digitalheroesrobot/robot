@@ -1421,3 +1421,20 @@ ZH.update({
     "REAL ROBOT ACCELERATION TEST": "真实机器人加速度测试",
     "This value will be assigned to all 14 arm joints in trajectory planning. It is not a motor-side safety limit. Keep the workspace clear, use a low-risk test motion, and verify measured joint acceleration. Do you want to start the real robot environment?": "此数值将用于轨迹规划，并应用于全部 14 个机械臂关节。这不是电机侧安全限制。请清空工作区域，使用低风险测试动作，并检查实测关节加速度。是否启动真实机器人环境？"
 })
+
+
+# Left-arm-only V10 interface strings.
+ZH.update({
+    "USB-CAN FD ADAPTER": "USB-CAN FD 适配器",
+    "LEFT ARM CONNECTION  ·  CAN1  ·  1 Mbps": "左臂连接  ·  CAN1  ·  1 Mbps",
+    "LEFT ARM ONLY": "仅左臂",
+    "Checking left-arm CAN1 and verifying seven joint positions at zero...": "正在检查左臂 CAN1，并确认七个关节的零位...",
+    "Applied to left-arm MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all seven left-arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.": "此设置用于仿真和实机的左臂 MoveIt 轨迹规划。相同限制应用于左臂全部七个关节。ACCELERATION SCALE 会进一步缩放此限制。这不是直接发送给电机驱动器的加速度指令。请从较低数值开始，并检查实际运动。",
+})
+EN.update({
+    "USB-CAN FD ADAPTER": "USB-CAN FD ADAPTER",
+    "LEFT ARM CONNECTION  ·  CAN1  ·  1 Mbps": "LEFT ARM CONNECTION  ·  CAN1  ·  1 Mbps",
+    "LEFT ARM ONLY": "LEFT ARM ONLY",
+    "Checking left-arm CAN1 and verifying seven joint positions at zero...": "Checking left-arm CAN1 and verifying seven joint positions at zero...",
+    "Applied to left-arm MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all seven left-arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.": "Applied to left-arm MoveIt trajectory planning for both simulation and the real robot. The same limit is assigned to all seven left-arm joints. ACCELERATION SCALE is applied on top. This is not a direct motor-driver acceleration command. Start low and verify measured motion.",
+})
