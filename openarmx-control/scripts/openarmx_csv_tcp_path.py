@@ -1786,7 +1786,7 @@ class OpenArmXCSVCircle(Node):
         }
         try:
             with open(event_path, "a", encoding="utf-8") as stream:
-                stream.write(json.dumps(payload, sort_keys=True) + "\\n")
+                stream.write(json.dumps(payload, sort_keys=True) + "\n")
                 stream.flush()
         except OSError as error:
             self.get_logger().error(
