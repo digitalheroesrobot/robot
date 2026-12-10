@@ -2492,7 +2492,6 @@ class OpenArmXCSVCircle(Node):
             'CSV waypoints will be sent directly as TCP target poses.'
         )
         self._emit_status('RECORD_START', 'Monitor recording started')
-        self._start_execution_recording()
         self._emit_status(
             'JOB_PREFLIGHT_START',
             'Planning the initial approach, every painting group, and every group transition '
@@ -2657,6 +2656,7 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(
             'Full-job preflight passed. Starting the preplanned robot sequence.'
         )
+        self._start_execution_recording()
 
         for item in plan_queue:
             kind = item['kind']
