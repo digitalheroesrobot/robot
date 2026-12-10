@@ -1693,6 +1693,7 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
         self._last_megapose_x = None
+        self._accepted_product_snapshot = None
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
@@ -2498,6 +2499,8 @@ class PaintingWorkPage(QFrame):
             return
 
         self.csv_path = source_csv
+        self._accepted_product_snapshot = None
+        self._rviz_collision_wait_sequence = None
         self.csv_waypoints = total
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
