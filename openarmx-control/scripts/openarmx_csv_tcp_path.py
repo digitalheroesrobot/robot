@@ -774,12 +774,12 @@ class OpenArmXCSVCircle(Node):
         goal.request.num_planning_attempts = self.planning_attempts
         goal.request.allowed_planning_time = self.planning_time
         if use_measured_start_state:
-            goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.15)
+            goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             goal.request.max_acceleration_scaling_factor = min(
                 self.acceleration_scale, 0.10
             )
             self.get_logger().info(
-                f'{label}: recovery scaling velocity=0.15, acceleration=0.10.'
+                f'{label}: recovery scaling velocity=0.30, acceleration=0.10.'
             )
         else:
             goal.request.max_velocity_scaling_factor = self.velocity_scale
@@ -949,12 +949,12 @@ class OpenArmXCSVCircle(Node):
         request.jump_threshold = self.jump_threshold
         request.avoid_collisions = True
         if use_measured_start_state:
-            request.max_velocity_scaling_factor = min(self.velocity_scale, 0.15)
+            request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             request.max_acceleration_scaling_factor = min(
                 self.acceleration_scale, 0.10
             )
             self.get_logger().info(
-                f'{label}: recovery scaling velocity=0.15, acceleration=0.10.'
+                f'{label}: recovery scaling velocity=0.30, acceleration=0.10.'
             )
         else:
             request.max_velocity_scaling_factor = self.velocity_scale
