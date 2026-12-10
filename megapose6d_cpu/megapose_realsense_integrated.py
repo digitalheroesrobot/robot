@@ -3231,6 +3231,7 @@ initial_selection_depth_m = None
 initial_K = None
 initial_anchor_for_checkpoint = None
 initial_checkpoint_saved = False
+initial_pose_rpy_published = False
 
 # Calibrate the world-frame orientation reference from 30 accepted filtered poses.
 INITIAL_ORIENTATION_CALIBRATION_SAMPLES = 30
@@ -4376,6 +4377,7 @@ def megapose_worker():
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
+    global initial_pose_rpy_published
     global initial_orientation_quaternion, initial_orientation_samples
     global converged_initial_orientation_quaternion, calibrated_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
@@ -5041,6 +5043,7 @@ def main():
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
+    global initial_pose_rpy_published
     global initial_orientation_quaternion, initial_orientation_samples
     global converged_initial_orientation_quaternion, calibrated_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
