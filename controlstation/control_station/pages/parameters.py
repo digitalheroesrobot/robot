@@ -235,10 +235,40 @@ class ParametersPage(QWidget):
         conveyor_row.addWidget(self.conveyor_speed_spin)
         conveyor_row.addWidget(self.conveyor_speed_status)
         conveyor_panel.add_layout(conveyor_row)
+
+        initial_x_row = QHBoxLayout()
+        initial_x_label = QLabel("INITIAL PRODUCT X POSITION")
+        initial_x_label.setObjectName("Dim")
+        self.initial_product_x_spin = QDoubleSpinBox()
+        self.initial_product_x_spin.setDecimals(3)
+        self.initial_product_x_spin.setRange(-5.0, 5.0)
+        self.initial_product_x_spin.setSingleStep(0.01)
+        self.initial_product_x_spin.setSuffix(" m")
+        self.initial_product_x_spin.setKeyboardTracking(False)
+        self.initial_product_x_spin.setMinimumWidth(132)
+        try:
+            initial_product_x = float(
+                self.calibration_settings.value(
+                    "conveyor/initial_product_x_m", 0.0
+                )
+            )
+        except (TypeError, ValueError):
+            initial_product_x = 0.0
+        if not -5.0 <= initial_product_x <= 5.0:
+            initial_product_x = 0.0
+        self.initial_product_x_spin.setValue(initial_product_x)
+        self.initial_product_x_spin.valueChanged.connect(
+            self._save_initial_product_x
+        )
+        initial_x_row.addWidget(initial_x_label, 1)
+        initial_x_row.addWidget(self.initial_product_x_spin)
+        conveyor_panel.add_layout(initial_x_row)
+
         conveyor_note = QLabel(
-            "Enter the fixed conveyor speed before starting a painting job. "
-            "The value must remain unchanged throughout the job. "
-            "Maximum supported setting: 30 mm/s."
+            "Set the product's initial X position in meters. Initial Y and Z "
+            "are taken from Pump Product Pose. The product starts stationary "
+            "at this position before Wait for Product is pressed. "
+            "Conveyor speed is limited to 30 mm/s."
         )
         conveyor_note.setObjectName("Dim")
         conveyor_note.setWordWrap(True)
@@ -522,6 +552,10 @@ class ParametersPage(QWidget):
                 "conveyor/speed_mm_s",
                 float(self.conveyor_speed_spin.value()),
             )
+            self.calibration_settings.setValue(
+                "conveyor/initial_product_x_m",
+                float(self.initial_product_x_spin.value()),
+            )
 
             self.calibration_settings.setValue(
                 "motion/joint_acceleration_limit",
@@ -588,6 +622,13 @@ class ParametersPage(QWidget):
         self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
         self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Conveyor speed saved: {value:.1f} mm/s.")
+
+    def _save_initial_product_x(self, value):
+        self.calibration_settings.setValue(
+            "conveyor/initial_product_x_m", float(value)
+        )
+        self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Initial product X position saved: {value:.3f} m.")
 
     def _save_painting_motion_scale(self, key, value):
         self.calibration_settings.setValue(
