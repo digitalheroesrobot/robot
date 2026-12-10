@@ -35,7 +35,7 @@ def record_event(event, **details):
         **details,
     }
     with open(EVENT_LOG_PATH, "a", encoding="utf-8") as stream:
-        stream.write(json.dumps(payload, sort_keys=True) + "\\n")
+        stream.write(json.dumps(payload, sort_keys=True) + "\n")
         stream.flush()
 
 
@@ -204,7 +204,7 @@ def main():
         "PUMP_PRODUCT_POSE_REACHED",
         product_x_m=args.target_x,
         distance_from_initial_mm=(args.target_x - args.initial_x) * 1000.0,
-        travel_seconds=target_arrival_monotonic - started if "started" in locals() else None,
+        travel_seconds=(abs(args.target_x - args.initial_x) / speed_m_s) if speed_m_s > 0.0 else 0.0,
     )
     fd, temporary_name = tempfile.mkstemp(prefix="openarmx_conveyor_", suffix=".csv")
     os.close(fd)
@@ -301,8 +301,13 @@ def main():
             None,
         )
         if paint_start is None:
+            preflight_elapsed = cycle_end_monotonic - conveyor_motion_started
+            product_x_at_failure = args.target_x + direction * speed_m_s * preflight_elapsed
             print(
-                "MEASUREMENT: NO PAINTING MOTION STARTED; full-job preflight did not reach the first painting trajectory.",
+                "MEASUREMENT: NO PAINTING MOTION STARTED; full-job preflight did not reach the first painting trajectory. "
+                f"preflight_elapsed={preflight_elapsed:.3f} s; "
+                f"product_x_at_failure={product_x_at_failure:.6f} m; "
+                f"distance_from_pump_pose={abs(product_x_at_failure - args.target_x) * 1000.0:.2f} mm.",
                 flush=True,
             )
         else:
