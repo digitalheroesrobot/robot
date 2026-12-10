@@ -12,11 +12,28 @@ if [[ ! -f "$WORKSPACE_ROOT/install/setup.bash" ]]; then
 fi
 source "$WORKSPACE_ROOT/install/setup.bash"
 
-ACTUAL_TRACKER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer.py"
-if [[ ! -f "$ACTUAL_TRACKER" ]]; then
-  echo "Actual TCP path tracker not found: $ACTUAL_TRACKER" >&2
-  exit 1
+CSV_PATH="${1:-}"
+if [[ -z "$CSV_PATH" ]]; then
+  echo "A painting CSV path is required." >&2
+  exit 2
 fi
+shift
+
+VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
+VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
+COLLISION_MESH="$SCRIPT_DIR/meshes/pump_A_collision.STL"
+
+for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$CSV_PATH"; do
+  if [[ ! -f "$required_file" ]]; then
+    echo "Required visualization file not found: $required_file" >&2
+    exit 1
+  fi
+done
 
 cd "$SCRIPT_DIR"
-exec nice -n 10 python3 "$ACTUAL_TRACKER"
+exec nice -n 10 python3 "$VISUALIZER" \
+  --mesh "$VISUAL_MESH" \
+  --collision-mesh "$COLLISION_MESH" \
+  --csv "$CSV_PATH" \
+  --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json \
+  "$@"
