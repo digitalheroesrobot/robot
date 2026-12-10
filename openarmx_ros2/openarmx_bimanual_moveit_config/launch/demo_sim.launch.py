@@ -284,7 +284,6 @@ def generate_launch_description():
             description="Prefix for arm joints",
         ),
         DeclareLaunchArgument(
-        DeclareLaunchArgument(
             "left_can_interface",
             default_value="can1",
             description="CAN interface for left arm (unused in simulation)",
@@ -335,7 +334,7 @@ def generate_launch_description():
             controllers_file_path,
             can_fd,
             control_mode,
-                    left_can_interface,
+            left_can_interface,
             arm_prefix,
         ],
     )
