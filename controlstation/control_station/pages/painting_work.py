@@ -36,6 +36,10 @@ from ..common import (
 from ..i18n import translate
 from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
+from ..trajectory_selector import (
+    relative_rpy_xyz_degrees,
+    select_nearest_trajectory,
+)
 from PySide6.QtCore import QSettings
 import json
 
@@ -835,68 +839,52 @@ class PaintingWorkPage(QFrame):
                 cr * cp * cy + sr * sp * sy,
             )
 
-            output_dir = self.PAINT_DIR / "live_data"
-            output_dir.mkdir(parents=True, exist_ok=True)
-            stamp = time.strftime("%Y%m%d_%H%M%S")
-            stamp += f"_{int(time.time() * 1000) % 1000:03d}"
-            output_csv = output_dir / f"live_product_trajectory_{stamp}.csv"
-            transform_script = self.PAINT_DIR / "transform_paint_path.py"
-            if not transform_script.is_file():
-                raise FileNotFoundError(f"Trajectory transformer not found: {transform_script}")
-
-            arguments = [
-                str(transform_script),
-                "--input", str(source_csv),
-                "--output", str(output_csv),
-                "--qm", *[f"{value:.12g}" for value in base_quaternion],
-                "--qn", *[f"{value:.12g}" for value in target_quaternion],
-                "--center", *[f"{base[key]:.12g}" for key in ("x", "y", "z")],
-                "--object-speed", "0.0",
-                "--object-velocity", *[f"{value:.12g}" for value in object_velocity],
-                "--endpoint-speed", "0.07",
-            ]
-
-            process = QProcess(self)
-            self._live_trajectory_process = process
-            self._live_trajectory_output = output_csv
-            process.setProgram(sys.executable)
-            process.setArguments(arguments)
-            process.setWorkingDirectory(str(self.PAINT_DIR))
-            process.readyReadStandardOutput.connect(
-                lambda: self._log(bytes(process.readAllStandardOutput()).decode(
-                    "utf-8", errors="replace"
-                ).strip())
+            relative_rpy = relative_rpy_xyz_degrees(
+                base_quaternion, target_quaternion
             )
-            process.readyReadStandardError.connect(
-                lambda: self._log(bytes(process.readAllStandardError()).decode(
-                    "utf-8", errors="replace"
-                ).strip())
+            trajectory_directory = self.CONTROL_DIR / "trajectories"
+            selected_csv, selected_rpy, axis_errors = select_nearest_trajectory(
+                trajectory_directory,
+                source_csv.stem,
+                relative_rpy,
+                max_axis_error=3.0,
             )
-            process.finished.connect(self._on_live_trajectory_finished)
+
+            self._live_trajectory_process = None
+            self._live_trajectory_output = selected_csv
             self.product_arrived_button.setEnabled(False)
             self.megapose_camera_status.setText(
-                translate(f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; GENERATING PATH")
+                translate(f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; VALIDATING PATH")
             )
             self._log(
                 f"PRODUCT ARRIVAL ACCEPTED: sequence={pose['sequence']}, "
                 f"pose_age={pose_age:.3f}s, "
                 f"filtered_quaternion_age={filtered_pose_age:.3f}s, "
                 f"filtered_frame_sequence={latest_filtered_row.get('frame_sequence', 'unknown')}, "
-                f"position_received_not_applied=({target_position[0]:.5f}, "
+                f"measured_position=({target_position[0]:.5f}, "
                 f"{target_position[1]:.5f}, {target_position[2]:.5f}) m, "
-                f"measured_orientation=({measured_target_quaternion[0]:.6f}, "
-                f"{measured_target_quaternion[1]:.6f}, "
-                f"{measured_target_quaternion[2]:.6f}, "
-                f"{measured_target_quaternion[3]:.6f}), "
-                f"applied_orientation=robot_frame_filtered_csv_quaternion, "
                 f"measured_velocity=({measured_object_velocity[0]:.5f}, "
-                f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s, "
-                f"applied_velocity=(0.00000, 0.00000, 0.00000) m/s (temporary test)."
+                f"{measured_object_velocity[1]:.5f}, {measured_object_velocity[2]:.5f}) m/s."
             )
-            process.start()
+            self._log(
+                "RELATIVE RPY FROM PUMP PRODUCT POSE: "
+                f"roll={relative_rpy[0]:.3f}, pitch={relative_rpy[1]:.3f}, "
+                f"yaw={relative_rpy[2]:.3f} deg."
+            )
+            self._log(
+                "PRE-GENERATED TRAJECTORY SELECTED: "
+                f"{selected_csv.name}; filename_rpy="
+                f"({selected_rpy[0]:.3f}, {selected_rpy[1]:.3f}, "
+                f"{selected_rpy[2]:.3f}) deg; axis_errors="
+                f"({axis_errors[0]:.3f}, {axis_errors[1]:.3f}, "
+                f"{axis_errors[2]:.3f}) deg."
+            )
             self._product_wait_armed = False
             self._product_wait_armed_at = None
             self._product_arrival_auto_triggered = True
+            self._on_live_trajectory_finished(
+                0, QProcess.ExitStatus.NormalExit
+            )
             self._refresh_controls()
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             if automatic:
