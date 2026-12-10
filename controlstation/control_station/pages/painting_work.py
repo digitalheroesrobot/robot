@@ -2486,7 +2486,7 @@ class PaintingWorkPage(QFrame):
             target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.12))
             product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.725))
             product_z = float(settings.value("pump_paint_sim/product_pose/z", 0.44))
-            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 0.0))
+            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
                 for key, default in (("roll", 118.83), ("pitch", 16.25), ("yaw", -93.64))
