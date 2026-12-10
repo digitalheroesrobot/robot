@@ -300,6 +300,11 @@ def main():
             (item for item in events if item.get("event") == "PUMP_PRODUCT_POSE_REACHED"),
             None,
         )
+        conveyor_motion_event = next(
+            (item for item in events
+             if item.get("event") == "CONVEYOR_POST_ARRIVAL_MOTION_START"),
+            None,
+        )
         paint_start = next(
             (item for item in events if item.get("event") == "PAINTING_START"
              and item.get("tcp_pose_verified") is True),
@@ -327,15 +332,19 @@ def main():
         else:
             paint_start_time = float(paint_start["monotonic_seconds"])
             position_origin_time = (
+                float(conveyor_motion_event["monotonic_seconds"])
+                if conveyor_motion_event is not None else conveyor_motion_started
+            )
+            pump_arrival_time = (
                 float(pump_arrival["monotonic_seconds"])
-                if pump_arrival is not None else conveyor_motion_started
+                if pump_arrival is not None else position_origin_time
             )
             paint_start_x = args.target_x + direction * speed_m_s * (
                 paint_start_time - position_origin_time
             )
             print(
                 "MEASUREMENT: VERIFIED_FIRST_CSV_TCP_WAYPOINT "
-                f"elapsed_after_pump_pose={paint_start_time - position_origin_time:.3f} s; "
+                f"elapsed_after_pump_pose={paint_start_time - pump_arrival_time:.3f} s; "
                 f"estimated_product_x={paint_start_x:.6f} m; "
                 f"distance_from_pump_pose={abs(paint_start_x - args.target_x) * 1000.0:.2f} mm; "
                 f"tcp_position_error={float(paint_start.get('position_error_mm', float('nan'))):.2f} mm; "
