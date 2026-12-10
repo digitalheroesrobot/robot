@@ -272,8 +272,7 @@ class OpenArmXCSVCircle(Node):
     def _save_execution_csv(self):
         self._execution_recording_active = False
         if not self._execution_samples:
-            self.get_logger().error('No valid execution feedback samples were captured.')
-            return None
+            raise RuntimeError('No valid execution feedback samples were captured.')
 
         if self.executed_csv_file:
             output_path = os.path.expanduser(self.executed_csv_file)
