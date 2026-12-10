@@ -1875,11 +1875,18 @@ class OpenArmXCSVCircle(Node):
         ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
         ik.pose_stamped.pose = self.copy_pose(target_pose)
         ik.avoid_collisions = True
-        ik.timeout = Duration(seconds=1.0).to_msg()
+        # Allow the IK plugin to restart from alternative internal seeds.
+        # This is important near collision boundaries where one seed may fail.
+        ik.attempts = 20
+        ik.timeout = Duration(seconds=2.0).to_msg()
         ik.robot_state = start_state
 
+        self.get_logger().info(
+            f'{label}: searching up to {ik.attempts} collision-checked IK attempts '
+            'for the exact original endpoint pose.'
+        )
         future = self.ik_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
         if not future.done():
             self.get_logger().error(
                 f'{label}: collision-checked goal IK timed out.'
