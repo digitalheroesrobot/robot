@@ -1672,14 +1672,15 @@ class OpenArmXCSVCircle(Node):
 
         result = result_future.result().result
         if result.error_code.val != 1:
+            error_code = int(result.error_code.val)
+            error_name = self._moveit_error_name(error_code)
             self._emit_status(
                 'EXEC_FAIL',
                 f'{label}: execution failed with '
-                f'error_code={result.error_code.val} '
-                f'(see moveit_msgs/MoveItErrorCodes).'
+                f'error_code={error_code} ({error_name}).'
             )
             self.get_logger().error(
-                f'{label}: execution failed; error={result.error_code.val}'
+                f'{label}: execution failed; error={error_code} ({error_name}).'
             )
             return False
 
@@ -2683,6 +2684,104 @@ class OpenArmXCSVCircle(Node):
         )
         return planned_segments, endpoint_state
 
+    def _preplan_groups_from_state(self, group_items, start_state):
+        """Preplan every group and transition from an explicit measured state."""
+        plan_queue = []
+        predicted_state = start_state
+        global_start_wp = 0
+
+        for group_index, (group_id, waypoints) in enumerate(group_items):
+            group_end_wp = global_start_wp + len(waypoints) - 1
+            self.get_logger().info(
+                f'Replanning group {group_id} from the measured recovery state '
+                f'({group_index + 1}/{len(group_items)}).'
+            )
+            group_plan = self.plan_group_locally(
+                group_id, waypoints, predicted_state, global_start_wp
+            )
+            if group_plan is None:
+                self._emit_status(
+                    'RECOVERY_REPLAN_FAILED',
+                    f'Group {group_id} could not be replanned from the measured state.',
+                )
+                return None
+
+            group_segments, predicted_state = group_plan
+            plan_queue.append({
+                'kind': 'group_start',
+                'group_id': group_id,
+                'group_index': group_index,
+                'group_count': len(group_items),
+                'waypoints': waypoints,
+                'global_start_wp': global_start_wp,
+                'global_end_wp': group_end_wp,
+            })
+            for segment in group_segments:
+                segment['kind'] = 'group_segment'
+                segment['group_id'] = group_id
+                plan_queue.append(segment)
+            plan_queue.append({
+                'kind': 'group_end',
+                'group_id': group_id,
+            })
+
+            global_start_wp += len(waypoints)
+
+            if group_index >= len(group_items) - 1:
+                continue
+
+            next_group_id, next_waypoints = group_items[group_index + 1]
+            next_start = next_waypoints[0]
+            transition_label = f'TCP transition {group_id} -> {next_group_id}'
+            if self.tcp_poses_match(waypoints[-1], next_start):
+                self._emit_status(
+                    'TRANSITION_ALREADY_SATISFIED',
+                    f'{group_id} -> {next_group_id}: adjacent CSV group boundary '
+                    'poses already match; no transition motion is required.',
+                )
+                continue
+
+            transition_trajectory = self.compute_cartesian_path(
+                [next_start],
+                f'{transition_label} Cartesian recovery replan',
+                start_state=predicted_state,
+                recovery_scaling=True,
+            )
+            if transition_trajectory is None:
+                transition_trajectory = self.compute_pose_goal_plan(
+                    next_start,
+                    f'{transition_label} MoveGroup recovery replan',
+                    start_state=predicted_state,
+                    recovery_scaling=True,
+                )
+            if transition_trajectory is None:
+                self._emit_status(
+                    'RECOVERY_REPLAN_FAILED',
+                    f'{transition_label} could not be replanned from the updated state.',
+                )
+                return None
+
+            transition_end_state = self.trajectory_end_state(
+                transition_trajectory, transition_label
+            )
+            if transition_end_state is None:
+                self._emit_status(
+                    'RECOVERY_REPLAN_FAILED',
+                    f'{transition_label} produced an invalid endpoint state.',
+                )
+                return None
+
+            plan_queue.append({
+                'kind': 'transition',
+                'trajectory': transition_trajectory,
+                'label': transition_label,
+                'target_pose': next_start,
+                'timeline_start_wp': global_start_wp,
+            })
+            predicted_state = transition_end_state
+
+        return plan_queue
+
     # ------------------------------------------------------------------
     # Main workflow
     # ------------------------------------------------------------------
@@ -2902,7 +3001,10 @@ class OpenArmXCSVCircle(Node):
         )
         self._start_execution_recording()
 
-        for item in plan_queue:
+        queue_index = 0
+        while queue_index < len(plan_queue):
+            item = plan_queue[queue_index]
+            queue_index += 1
             kind = item['kind']
 
             if kind == 'approach':
@@ -2929,6 +3031,41 @@ class OpenArmXCSVCircle(Node):
                             'Initial TCP approach recovery failed; painting will not start.',
                         )
                         return False
+
+                    measured_state = self.build_measured_start_state()
+                    if measured_state is None:
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            'Fresh measured joint state is unavailable after recovery; painting will not start.',
+                        )
+                        return False
+
+                    self._emit_status(
+                        'RECOVERY_REPLAN_START',
+                        'Replanning all painting groups and transitions from the measured post-recovery joint state.',
+                    )
+                    rebuilt_queue = self._preplan_groups_from_state(
+                        group_items, measured_state
+                    )
+                    if rebuilt_queue is None:
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            'Post-recovery full-job replanning failed; painting will not start.',
+                        )
+                        return False
+
+                    plan_queue = plan_queue[:queue_index] + rebuilt_queue
+                    self._emit_status(
+                        'RECOVERY_REPLAN_COMPLETED',
+                        'All remaining groups and transitions were replanned from the measured post-recovery state.',
+                        extra=json.dumps({
+                            'remaining_trajectory_count': sum(
+                                1 for queued in rebuilt_queue
+                                if queued['kind'] in ('group_segment', 'transition')
+                            ),
+                            'source_csv_unchanged': True,
+                        }),
+                    )
                 continue
 
             if kind == 'group_start':
