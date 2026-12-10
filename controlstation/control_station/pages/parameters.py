@@ -51,6 +51,14 @@ class ParametersPage(QWidget):
         self.calibration_settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
+        self.initial_pose_rpy_path = (
+            self.WORKSPACE / "megapose6d_cpu" / "live_data"
+            / "initial_standard_pose_rpy.json"
+        )
+        try:
+            self.initial_pose_rpy_path.unlink(missing_ok=True)
+        except OSError as exc:
+            self._log(f"Could not clear stale MegaPose initial-pose event: {exc}")
         try:
             zero_tolerance = float(
                 self.calibration_settings.value(
@@ -389,7 +397,59 @@ class ParametersPage(QWidget):
         build_terminal_panel.add_widget(self.build_terminal_output)
         outer.addWidget(build_terminal_panel, 1)
 
+        self._initial_pose_rpy_timer = QTimer(self)
+        self._initial_pose_rpy_timer.setInterval(500)
+        self._initial_pose_rpy_timer.timeout.connect(
+            self._poll_megapose_initial_pose_rpy
+        )
+        self._initial_pose_rpy_timer.start()
         self._log("PARAMETERS PAGE READY. KP/KD monitoring and automatic ROS polling are disabled.")
+
+    def _poll_megapose_initial_pose_rpy(self):
+        """Apply a newly checkpointed MegaPose initial orientation to Product Pose settings."""
+        path = self.initial_pose_rpy_path
+        if not path.is_file():
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            rpy = {
+                key: float(payload[key])
+                for key in ("roll", "pitch", "yaw")
+            }
+            if not all(-360.0 <= value <= 360.0 for value in rpy.values()):
+                raise ValueError("Initial RPY values are outside the supported range.")
+
+            for key, value in rpy.items():
+                widget = self.product_pose_widgets[key]
+                widget.blockSignals(True)
+                widget.setValue(value)
+                widget.blockSignals(False)
+                self.calibration_settings.setValue(
+                    f"pump_paint_sim/product_pose/{key}",
+                    float(widget.value()),
+                )
+            self.calibration_settings.sync()
+            if self.calibration_settings.status() != QSettings.Status.NoError:
+                raise OSError("QSettings could not save the MegaPose initial RPY values.")
+
+            path.unlink(missing_ok=True)
+            self.product_pose_status.setText("INITIAL STANDARD RPY SAVED")
+            self._log(
+                "Pump Product Pose / RViz RPY updated from MegaPose initial pose: "
+                f"roll={rpy['roll']:.2f}, pitch={rpy['pitch']:.2f}, "
+                f"yaw={rpy['yaw']:.2f} deg."
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._log(f"Failed to apply MegaPose initial standard RPY: {exc}")
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        finally:
+            for key in ("roll", "pitch", "yaw"):
+                widget = self.product_pose_widgets.get(key)
+                if widget is not None:
+                    widget.blockSignals(False)
 
     def save_current_parameters(self):
         """Persist every editable value currently shown on the Parameters page."""
