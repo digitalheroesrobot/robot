@@ -28,7 +28,6 @@ static const std::vector<double> TAU_LIMITS = {20.0, 20.0, 7.0, 7.0, 2.0, 2.0, 2
 // Gravity vectors in each arm's link0 frame.
 // The arm base is mounted with rpy=(±1.5708, 0, 0) relative to world.
 // World gravity is -Z. After rotation:
-//   right arm (rpy=+1.5708 0 0): gravity in link0 = (0, +9.81, 0)
 //   left  arm (rpy=-1.5708 0 0): gravity in link0 = (0, -9.81, 0)
 // Direction correction (dir=-1) is handled by hardware write(), not here.
 static constexpr double LEFT_ARM_GY  = +9.81;
