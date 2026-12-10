@@ -26,6 +26,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 from shape_msgs.msg import Mesh, MeshTriangle
 
 from moveit_msgs.msg import (
+    AllowedCollisionEntry,
+    AllowedCollisionMatrix,
     CollisionObject,
     PlanningScene
 )
@@ -283,7 +285,12 @@ class PaintVisualizer(Node):
             quaternion_from_rpy(*product_rpy)
         )
         self.snapshot_file = Path(snapshot_file)
+        self.snapshot_ack_file = Path(str(self.snapshot_file) + ".ack")
         self.snapshot_mtime = None
+        self.snapshot_sequence = None
+        self.snapshot_revision = 0
+        self.collision_request_revision = 0
+        self.collision_update_requested = False
 
         for path in (
             self.mesh_path,
@@ -454,9 +461,13 @@ class PaintVisualizer(Node):
             self.product_position = position
             self.product_quaternion = quaternion
             self.snapshot_mtime = modified
+            self.snapshot_sequence = int(snapshot["sequence"])
+            self.snapshot_revision += 1
+            self.collision_update_requested = True
+            self.publish_visualization()
             self.get_logger().info(
-                f"RViz snapshot updated: sequence={snapshot.get('sequence')}, "
-                f"CSV={csv_path.name}, waypoints={len(points)}"
+                f"RViz snapshot updated: sequence={self.snapshot_sequence}, "
+                f"CSV={csv_path.name}, waypoints={len(points)}; updating MoveIt collision scene."
             )
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
             self.get_logger().warning(
@@ -555,7 +566,7 @@ class PaintVisualizer(Node):
 
     def register_collision_object(self):
 
-        if self.collision_registered:
+        if self.collision_registered and not self.collision_update_requested:
             return
 
         if self.collision_pending:
@@ -588,12 +599,21 @@ class PaintVisualizer(Node):
             scene.world.collision_objects.append(
                 collision_object
             )
+            allowed = AllowedCollisionMatrix()
+            allowed.entry_names = [COLLISION_OBJECT_ID, "openarmx_left_hand"]
+            first = AllowedCollisionEntry()
+            first.enabled = [False, True]
+            second = AllowedCollisionEntry()
+            second.enabled = [True, False]
+            allowed.entry_values = [first, second]
+            scene.allowed_collision_matrix = allowed
 
             request = ApplyPlanningScene.Request()
 
             request.scene = scene
 
             self.collision_pending = True
+            self.collision_request_revision = self.snapshot_revision
 
             future = self.scene_client.call_async(
                 request
@@ -604,7 +624,7 @@ class PaintVisualizer(Node):
             )
 
             self.get_logger().info(
-                "Sending collision STL to MoveIt..."
+                "Sending product collision mesh and nozzle contact allowance to MoveIt..."
             )
 
         except Exception as e:
@@ -629,8 +649,19 @@ class PaintVisualizer(Node):
             if result.success:
 
                 self.collision_registered = True
-
-                self.collision_timer.cancel()
+                if self.collision_request_revision == self.snapshot_revision:
+                    self.collision_update_requested = False
+                    if self.snapshot_sequence is not None:
+                        acknowledgment = {
+                            "sequence": self.snapshot_sequence,
+                            "csv_path": str(self.csv_path),
+                            "frame_id": REFERENCE_FRAME,
+                        }
+                        temporary = self.snapshot_ack_file.with_suffix(".ack.tmp")
+                        temporary.write_text(json.dumps(acknowledgment), encoding="utf-8")
+                        temporary.replace(self.snapshot_ack_file)
+                else:
+                    self.collision_update_requested = True
 
                 self.get_logger().info(
                     "================================"
@@ -646,6 +677,9 @@ class PaintVisualizer(Node):
 
                 self.get_logger().info(
                     f"Reference frame: {REFERENCE_FRAME}"
+                )
+                self.get_logger().info(
+                    "Allowed contact pair: openarmx_left_hand <-> pump_collision; all other arm links remain checked."
                 )
 
                 self.get_logger().info(
