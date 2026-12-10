@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import json
 import math
 import sys
 
@@ -255,6 +256,7 @@ class PaintVisualizer(Node):
         csv_path,
         product_position=PRODUCT_POSITION,
         product_rpy=PRODUCT_RPY,
+        snapshot_file="/tmp/openarmx_paint_visualization_snapshot.json",
     ):
 
         super().__init__(
@@ -280,6 +282,8 @@ class PaintVisualizer(Node):
         self.product_quaternion = normalize_quaternion(
             quaternion_from_rpy(*product_rpy)
         )
+        self.snapshot_file = Path(snapshot_file)
+        self.snapshot_mtime = None
 
         for path in (
             self.mesh_path,
@@ -404,6 +408,10 @@ class PaintVisualizer(Node):
             1.0,
             self.publish_visualization
         )
+        self.snapshot_timer = self.create_timer(
+            0.25,
+            self.refresh_dynamic_snapshot
+        )
 
         # ------------------------------------------
         # Collision registration retry
@@ -418,6 +426,42 @@ class PaintVisualizer(Node):
             "Paint collision visualizer initialized"
         )
 
+
+    def refresh_dynamic_snapshot(self):
+        """Refresh RViz-only product pose and CSV path from the accepted work snapshot."""
+        try:
+            if not self.snapshot_file.is_file():
+                return
+            modified = self.snapshot_file.stat().st_mtime_ns
+            if modified == self.snapshot_mtime:
+                return
+            snapshot = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
+            if snapshot.get("frame_id") != REFERENCE_FRAME:
+                raise ValueError("Snapshot frame does not match the robot base frame")
+            csv_path = Path(snapshot["csv_path"]).resolve()
+            position = tuple(float(value) for value in snapshot["position"])
+            rpy = tuple(float(value) for value in snapshot["rpy"])
+            if len(position) != 3 or len(rpy) != 3:
+                raise ValueError("Invalid product pose dimensions")
+            if not all(math.isfinite(value) for value in position + rpy):
+                raise ValueError("Non-finite product pose")
+            if not csv_path.is_file():
+                raise FileNotFoundError(str(csv_path))
+            points = read_csv_points(str(csv_path))
+            quaternion = normalize_quaternion(quaternion_from_rpy(*rpy))
+            self.points = points
+            self.csv_path = csv_path
+            self.product_position = position
+            self.product_quaternion = quaternion
+            self.snapshot_mtime = modified
+            self.get_logger().info(
+                f"RViz snapshot updated: sequence={snapshot.get('sequence')}, "
+                f"CSV={csv_path.name}, waypoints={len(points)}"
+            )
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            self.get_logger().warning(
+                f"RViz snapshot update skipped; robot control is independent: {error}"
+            )
 
     # ==================================================
     # 6. CREATE COLLISION MESH
@@ -895,6 +939,11 @@ def main():
         help="Product position in the robot base frame, meters",
     )
     parser.add_argument(
+        "--snapshot-file",
+        default="/tmp/openarmx_paint_visualization_snapshot.json",
+        help="Optional RViz-only dynamic work snapshot JSON file",
+    )
+    parser.add_argument(
         "--product-rpy",
         nargs=3,
         type=float,
@@ -917,6 +966,7 @@ def main():
             args.csv,
             args.product_position,
             args.product_rpy,
+            args.snapshot_file,
         )
 
         rclpy.spin(node)
