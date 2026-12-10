@@ -9,8 +9,6 @@ from PySide6.QtGui import QPainter, QPen, QFont, QColor
 from PySide6.QtCore import QDate, QLocale
 
 from .common import (
-    shutil,
-    subprocess,
     datetime,
     Qt,
     QTimer,
