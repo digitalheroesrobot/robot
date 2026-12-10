@@ -739,12 +739,11 @@ class PaintingWorkPage(QFrame):
             return
 
         source_csv = self._source_csv_path or self.csv_path
-        if source_csv is None or not source_csv.is_file():
-            QMessageBox.warning(
-                self, translate("ORIGINAL CSV REQUIRED"),
-                translate("Load a valid original painting CSV before product arrival."),
-            )
-            return
+        trajectory_prefix = (
+            source_csv.stem
+            if source_csv is not None and source_csv.is_file()
+            else None
+        )
 
         try:
             with self.megapose_camera_widget.POSE_PATH.open("r", encoding="utf-8") as stream:
@@ -782,7 +781,7 @@ class PaintingWorkPage(QFrame):
             trajectory_directory = self.CONTROL_DIR / "trajectories"
             selected_csv, selected_rpy, axis_errors = select_nearest_trajectory(
                 trajectory_directory,
-                source_csv.stem,
+                trajectory_prefix,
                 relative_rpy,
                 max_axis_error=3.0,
             )
@@ -2424,12 +2423,6 @@ class PaintingWorkPage(QFrame):
                 self._last_megapose_x = None
                 self._log("PRODUCT WAITING MODE CANCELLED.")
                 self._refresh_controls()
-                return
-            if self.csv_path is None or not self.csv_path.is_file():
-                QMessageBox.warning(
-                    self, translate("CSV PATH REQUIRED"),
-                    translate("Load the original painting CSV before arming the product cycle."),
-                )
                 return
             if not self._process_active("environment_process"):
                 QMessageBox.warning(
