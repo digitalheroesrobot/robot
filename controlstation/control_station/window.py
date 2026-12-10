@@ -415,14 +415,17 @@ class MainWindow(QMainWindow):
                     "verified as stopped after automatic retries. " + detail
                 )
 
-            shutdown_step(8, "[8/8] Final verification passed — no ROS 2 or RViz process remains.")
-
-            history.append("FINAL CHECK: PASS — no ROS 2 or RViz processes remain.")
-            history.append("All ROS/RViz services are stopped. Control Station is closing.")
+            if shutdown_complete:
+                shutdown_step(8, "[8/8] Final verification passed — no ROS 2 or RViz process remains.")
+                history.append("FINAL CHECK: PASS — no ROS 2 or RViz processes remain.")
+                self.write_log("FINAL CHECK: PASS — ROS 2 and RViz are stopped.")
+            else:
+                history.append("[8/8] Shutdown finished with remaining-process warnings.")
+                history.append("Control Station is closing after best-effort cleanup.")
+                self.write_log("FINAL CHECK: WARNING — see remaining-process details above.")
             progress.setLabelText("\n".join(history))
             progress.setValue(8)
             QApplication.processEvents()
-            self.write_log("FINAL CHECK: PASS — ROS 2 and RViz are stopped.")
 
         except Exception as exc:
             self.write_log(f"SHUTDOWN ERROR: {exc}")
