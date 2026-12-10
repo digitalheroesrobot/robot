@@ -77,6 +77,7 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_pending = False
         self._live_trajectory_process = None
         self._live_trajectory_output = None
+        self._accepted_product_snapshot = None
         self.csv_waypoints = 0
         self.csv_groups = 0
         self.csv_estimated_seconds = 0.0
@@ -788,6 +789,19 @@ class PaintingWorkPage(QFrame):
 
             self._live_trajectory_process = None
             self._live_trajectory_output = selected_csv
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            base_rpy = (
+                float(settings.value("pump_paint_sim/product_pose/roll", 118.83)),
+                float(settings.value("pump_paint_sim/product_pose/pitch", 16.25)),
+                float(settings.value("pump_paint_sim/product_pose/yaw", -93.64)),
+            )
+            self._accepted_product_snapshot = {
+                "csv_path": str(selected_csv.resolve()),
+                "frame_id": "openarmx_body_link0",
+                "sequence": int(pose["sequence"]),
+                "position": target_position,
+                "rpy": [base_rpy[index] + relative_rpy[index] for index in range(3)],
+            }
             self.product_arrived_button.setEnabled(False)
             self.megapose_camera_status.setText(
                 translate(f"MEGAPOSE / SNAPSHOT {pose['sequence']} ACCEPTED; VALIDATING PATH")
@@ -885,6 +899,19 @@ class PaintingWorkPage(QFrame):
             f"LIVE PRODUCT CSV READY: {output_csv} "
             f"({total} waypoints, {group_count} groups)."
         )
+        snapshot = self._accepted_product_snapshot
+        if snapshot is not None:
+            snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+            temporary_path = snapshot_path.with_suffix(".json.tmp")
+            try:
+                temporary_path.write_text(json.dumps(snapshot), encoding="utf-8")
+                temporary_path.replace(snapshot_path)
+                self._log(
+                    f"RVIZ DYNAMIC SNAPSHOT PUBLISHED: sequence={snapshot['sequence']}, "
+                    f"CSV={output_csv.name}; visualization only."
+                )
+            except OSError as error:
+                self._log(f"RVIZ SNAPSHOT UPDATE FAILED (robot control unaffected): {error}")
         self._product_arrival_pending = True
         self.toggle_painting()
 
