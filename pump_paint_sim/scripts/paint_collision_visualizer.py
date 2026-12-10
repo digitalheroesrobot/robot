@@ -485,14 +485,9 @@ class PaintVisualizer(Node):
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
             self.publish_visualization()
-            self.get_logger().info(
-                f"RViz snapshot updated: sequence={self.snapshot_sequence}, "
-                f"CSV={csv_path.name}, waypoints={len(points)}; RViz visualization refreshed."
-            )
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            self.get_logger().warning(
-                f"RViz snapshot update skipped; robot control is independent: {error}"
-            )
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            # Snapshot refresh is RViz-only; skip this frame without flooding runtime logs.
+            return
 
     # ==================================================
     # 9. RVIZ VISUALIZATION
