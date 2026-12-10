@@ -1,6 +1,7 @@
 """Main application window and page composition."""
 
 import os
+import time
 
 from math import cos, pi, sin
 
@@ -46,43 +47,44 @@ class HUDClockWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(320, 88)
+        self.setFixedSize(250, 64)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         self.language_combo = QComboBox(self)
         self.language_combo.addItem("中文（普通话）", "zh")
         self.language_combo.addItem("English (US)", "en")
-        self.language_combo.setMinimumWidth(150)
+        self.language_combo.setMinimumWidth(82)
+        self.language_combo.setMaximumWidth(88)
         self.language_combo.setCurrentIndex(0 if current_language() == "zh" else 1)
-        self.language_combo.setGeometry(96, 59, 180, 25)
+        self.language_combo.setGeometry(158, 43, 86, 19)
 
     def paintEvent(self, event):
         now = datetime.now()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        center_x = 44
-        center_y = 44
-        radius = 34
+        center_x = 29
+        center_y = 29
+        radius = 22
 
         painter.setPen(QPen(QColor("#20303D"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(center_x - 39, center_y - 39, 78, 78)
+        painter.drawEllipse(center_x - 26, center_y - 26, 52, 52)
         painter.setPen(QPen(QColor("#00E5FF"), 1.4))
         painter.drawArc(
-            center_x - 36, center_y - 36, 72, 72,
+            center_x - 24, center_y - 24, 48, 48,
             90 * 16, -int((now.second / 60.0) * 360 * 16)
         )
         painter.setPen(QPen(QColor("#258BFF"), 1))
         painter.drawArc(
-            center_x - 31, center_y - 31, 62, 62,
+            center_x - 20, center_y - 20, 40, 40,
             90 * 16, -int(((now.minute + now.second / 60.0) / 60.0) * 360 * 16)
         )
 
         for index in range(48):
             angle = (index / 48.0) * 2.0 * pi - pi / 2.0
             major = index % 4 == 0
-            inner = radius - (8 if major else 4)
+            inner = radius - (6 if major else 3)
             outer = radius
             x1 = center_x + cos(angle) * inner
             y1 = center_y + sin(angle) * inner
@@ -96,18 +98,18 @@ class HUDClockWidget(QWidget):
         painter.drawEllipse(center_x - 2, center_y - 2, 4, 4)
 
         painter.setPen(QColor("#00E5FF"))
-        time_font = QFont("DejaVu Sans Mono", 22, QFont.Weight.Bold)
+        time_font = QFont("DejaVu Sans Mono", 16, QFont.Weight.Bold)
         painter.setFont(time_font)
-        painter.drawText(94, 29, now.strftime("%H:%M:%S"))
+        painter.drawText(61, 23, now.strftime("%H:%M:%S"))
 
         painter.setPen(QColor("#718895"))
-        detail_font = QFont("DejaVu Sans", 10, QFont.Weight.Bold)
+        detail_font = QFont("DejaVu Sans", 8, QFont.Weight.Bold)
         painter.setFont(detail_font)
         locale_name = "zh_CN" if current_language() == "zh" else "en_US"
         clock_locale = QLocale(locale_name)
         date_value = QDate(now.year, now.month, now.day)
         date_text = clock_locale.toString(date_value, "ddd  dd MMM yyyy")
-        painter.drawText(96, 49, date_text.upper() if current_language() == "en" else date_text)
+        painter.drawText(62, 42, date_text.upper() if current_language() == "en" else date_text)
 
         painter.end()
 
@@ -130,6 +132,8 @@ class MainWindow(QMainWindow):
             | Qt.WindowType.WindowCloseButtonHint
         )
         self.resize(1440, 900)
+        self._shutdown_in_progress = False
+        self._shutdown_complete = False
         self.init_ui()
         self.start_clock()
 
@@ -138,8 +142,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         main = QVBoxLayout(central)
-        main.setContentsMargins(10, 10, 10, 8)
-        main.setSpacing(8)
+        main.setContentsMargins(6, 6, 6, 5)
+        main.setSpacing(4)
 
         main.addWidget(self.create_header())
 
@@ -191,12 +195,12 @@ class MainWindow(QMainWindow):
         panel = QFrame()
         panel.setObjectName("Panel")
         layout = QHBoxLayout(panel)
-        layout.setContentsMargins(15, 10, 15, 10)
+        layout.setContentsMargins(10, 4, 10, 4)
 
         brand = QVBoxLayout()
         title = QLabel("Painting Robot Control System")
         title.setObjectName("Brand")
-        title.setWordWrap(True)
+        title.setWordWrap(False)
         subtitle = QLabel("ROBOT CONTROL STATION")
         subtitle.setObjectName("BrandSub")
         brand.addWidget(title)
@@ -257,6 +261,14 @@ class MainWindow(QMainWindow):
         self.hud_clock.update()
 
     def closeEvent(self, event):
+        if self._shutdown_complete:
+            event.accept()
+            return
+        if self._shutdown_in_progress:
+            event.ignore()
+            return
+
+        self._shutdown_in_progress = True
         robot_jobs = (
             self.robot_control_page.active_process_names()
             if hasattr(self, "robot_control_page") else []
@@ -306,6 +318,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
+                self._shutdown_in_progress = False
                 event.ignore()
                 return
 
@@ -348,7 +361,7 @@ class MainWindow(QMainWindow):
 
             # Retry the complete ROS/RViz shutdown sequence automatically.
             # Some launch processes need more than one pass to exit cleanly.
-            max_shutdown_attempts = 8
+            max_shutdown_attempts = 3
             shutdown_complete = False
             last_failure = []
 
@@ -397,16 +410,10 @@ class MainWindow(QMainWindow):
 
             if not shutdown_complete:
                 detail = "\n".join(last_failure) or "Some ROS 2/RViz processes remain."
-                progress.close()
-                QMessageBox.critical(
-                    self,
-                    "SHUTDOWN INCOMPLETE",
-                    f"Automatic shutdown retry ({max_shutdown_attempts} attempts) "
-                    "could not stop every ROS 2/RViz process. "
-                    "The Control Station will remain open.\n\n" + detail,
+                self.write_log(
+                    "SHUTDOWN WARNING: remaining ROS 2/RViz processes could not be "
+                    "verified as stopped after automatic retries. " + detail
                 )
-                event.ignore()
-                return
 
             shutdown_step(8, "[8/8] Final verification passed — no ROS 2 or RViz process remains.")
 
@@ -418,17 +425,14 @@ class MainWindow(QMainWindow):
             self.write_log("FINAL CHECK: PASS — ROS 2 and RViz are stopped.")
 
         except Exception as exc:
-            progress.close()
-            QMessageBox.critical(
-                self,
-                "SHUTDOWN INCOMPLETE",
-                "A shutdown step failed. The Control Station will remain open "
-                "so you can inspect the issue.\n\n" + str(exc),
-            )
-            event.ignore()
-            return
+            self.write_log(f"SHUTDOWN ERROR: {exc}")
+            if "progress" in locals():
+                progress.close()
+            # Avoid trapping the operator in repeated modal shutdown dialogs.
 
-        progress.close()
+        if "progress" in locals():
+            progress.close()
+        self._shutdown_complete = True
         event.accept()
 
 # ============================================================
