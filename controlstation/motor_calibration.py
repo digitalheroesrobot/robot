@@ -193,7 +193,6 @@ def run_auto_zero(duration=5.0, timeout=180.0):
                     print(
                         "[AUTO ZERO] SUCCESS: left-arm joints 1-7 verified "
                         f"within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
-                        "No right-arm command or CAN0 connection was used.",
                         flush=True,
                     )
                     return 0
