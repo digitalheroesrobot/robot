@@ -2687,12 +2687,15 @@ def _restore_legacy_restart_anchor(sift):
     }, sift)
 
 
-def save_restart_pose_state(output, pose, center_u, depth_m, K, anchor):
-    """Save the immutable first accepted pose and its SIFT anchor."""
+def save_restart_pose_state(
+    output, pose, center_u, depth_m, K, anchor,
+    reference_world_quaternion=None,
+):
+    """Save the immutable first accepted pose, SIFT anchor, and optional calibrated orientation."""
     temp_path = RESTART_STATE_PATH.with_suffix(".tmp")
     try:
         state = {
-            "version": 3,
+            "version": 4 if reference_world_quaternion is not None else 3,
             "label": LABEL,
             "model_name": MODEL_NAME,
             "output": output.clone(),
@@ -2703,6 +2706,10 @@ def save_restart_pose_state(output, pose, center_u, depth_m, K, anchor):
             "T_CW": np.asarray(load_calibration(), dtype=np.float64),
             "anchor": _serialize_restart_anchor(anchor),
         }
+        if reference_world_quaternion is not None:
+            state["reference_world_quaternion"] = quaternion_normalize_xyzw(
+                reference_world_quaternion
+            )
         torch.save(state, temp_path)
         os.replace(temp_path, RESTART_STATE_PATH)
         print(f"[RESTART STATE]  Bounding box saved: {RESTART_STATE_PATH}", flush=True)
@@ -2725,7 +2732,8 @@ def load_restart_pose_state(current_K, sift):
         state = torch.load(
             RESTART_STATE_PATH, map_location=device, weights_only=False
         )
-        if state.get("version") != 3:
+        state_version = state.get("version")
+        if state_version not in (3, 4):
             raise ValueError("unsupported restart-state version")
         if state.get("label") != LABEL or state.get("model_name") != MODEL_NAME:
             raise ValueError("object label or MegaPose model does not match")
@@ -2750,13 +2758,19 @@ def load_restart_pose_state(current_K, sift):
             or not np.isfinite(depth_m) or depth_m <= 0.0
         ):
             raise ValueError("saved pose state is invalid")
-        if state.get("version") == 3 and "anchor" in state:
+        if state_version in (3, 4) and "anchor" in state:
             anchor = _restore_restart_anchor(state["anchor"], sift)
         else:
             anchor = _restore_legacy_restart_anchor(sift)
+        reference_world_quaternion = None
+        if state_version == 4:
+            reference_world_quaternion = quaternion_normalize_xyzw(
+                state["reference_world_quaternion"]
+            )
         return {
             "output": output, "pose": pose, "center_u": center_u,
             "depth_m": depth_m, "anchor": anchor,
+            "reference_world_quaternion": reference_world_quaternion,
         }
     except Exception as exc:
         print(f"[RESTART STATE] Failed to restore state: {exc}", flush=True)
@@ -2942,6 +2956,69 @@ def quaternion_to_rotation_matrix_xyzw(quaternion):
     ], dtype=np.float64)
 
 
+def rotation_matrix_to_quaternion_xyzw(rotation_matrix):
+    """Convert a valid 3x3 rotation matrix to a normalized XYZW quaternion."""
+    matrix = np.asarray(rotation_matrix, dtype=np.float64).reshape(3, 3)
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError("Rotation matrix contains non-finite values")
+
+    trace = float(np.trace(matrix))
+    if trace > 0.0:
+        scale = np.sqrt(trace + 1.0) * 2.0
+        quaternion = [
+            (matrix[2, 1] - matrix[1, 2]) / scale,
+            (matrix[0, 2] - matrix[2, 0]) / scale,
+            (matrix[1, 0] - matrix[0, 1]) / scale,
+            0.25 * scale,
+        ]
+    elif matrix[0, 0] > matrix[1, 1] and matrix[0, 0] > matrix[2, 2]:
+        scale = np.sqrt(max(0.0, 1.0 + matrix[0, 0] - matrix[1, 1] - matrix[2, 2])) * 2.0
+        quaternion = [
+            0.25 * scale,
+            (matrix[0, 1] + matrix[1, 0]) / scale,
+            (matrix[0, 2] + matrix[2, 0]) / scale,
+            (matrix[2, 1] - matrix[1, 2]) / scale,
+        ]
+    elif matrix[1, 1] > matrix[2, 2]:
+        scale = np.sqrt(max(0.0, 1.0 + matrix[1, 1] - matrix[0, 0] - matrix[2, 2])) * 2.0
+        quaternion = [
+            (matrix[0, 1] + matrix[1, 0]) / scale,
+            0.25 * scale,
+            (matrix[1, 2] + matrix[2, 1]) / scale,
+            (matrix[0, 2] - matrix[2, 0]) / scale,
+        ]
+    else:
+        scale = np.sqrt(max(0.0, 1.0 + matrix[2, 2] - matrix[0, 0] - matrix[1, 1])) * 2.0
+        quaternion = [
+            (matrix[0, 2] + matrix[2, 0]) / scale,
+            (matrix[1, 2] + matrix[2, 1]) / scale,
+            0.25 * scale,
+            (matrix[1, 0] - matrix[0, 1]) / scale,
+        ]
+    return quaternion_normalize_xyzw(quaternion)
+
+
+def relative_euler_xyz_from_reference(reference_world_quaternion, current_world_quaternion):
+    """Return current world orientation relative to the calibrated reference."""
+    reference_rotation_world = quaternion_to_rotation_matrix_xyzw(
+        reference_world_quaternion
+    )
+    current_rotation_world = quaternion_to_rotation_matrix_xyzw(
+        current_world_quaternion
+    )
+    relative_rotation = reference_rotation_world.T @ current_rotation_world
+
+    sin_pitch = np.clip(-relative_rotation[2, 0], -1.0, 1.0)
+    pitch = np.arcsin(sin_pitch)
+    if abs(np.cos(pitch)) > 1e-8:
+        roll = np.arctan2(relative_rotation[2, 1], relative_rotation[2, 2])
+        yaw = np.arctan2(relative_rotation[1, 0], relative_rotation[0, 0])
+    else:
+        roll = np.arctan2(-relative_rotation[1, 2], relative_rotation[1, 1])
+        yaw = 0.0
+    return np.degrees([roll, pitch, yaw])
+
+
 def relative_euler_xyz_from_initial_pose(initial_camera_pose, current_world_quaternion):
     """Return current orientation relative to the immutable initial pose in world coordinates."""
     if initial_camera_pose is None:
@@ -3108,6 +3185,13 @@ initial_selection_depth_m = None
 initial_K = None
 initial_anchor_for_checkpoint = None
 initial_checkpoint_saved = False
+
+# Calibrate the world-frame orientation reference from 30 accepted filtered poses.
+INITIAL_ORIENTATION_CALIBRATION_SAMPLES = 30
+initial_orientation_quaternion = None
+initial_orientation_samples = []
+converged_initial_orientation_quaternion = None
+calibrated_checkpoint_saved = False
 
 # Restored at startup and consumed by megapose_worker().
 restart_accepted_center_u = None
@@ -3289,12 +3373,19 @@ def draw_clean_tracking_overlay(
             f"{pose_display['pitch']:+.2f}, "
             f"{pose_display['yaw']:+.2f} deg"
         )
-        delta_rpy_text = (
-            f"dRPY from initial: "
-            f"{pose_display['delta_roll']:+.2f}, "
-            f"{pose_display['delta_pitch']:+.2f}, "
-            f"{pose_display['delta_yaw']:+.2f} deg"
-        )
+        if pose_display.get("orientation_ready", True):
+            delta_rpy_text = (
+                f"dRPY from calibrated initial: "
+                f"{pose_display['delta_roll']:+.2f}, "
+                f"{pose_display['delta_pitch']:+.2f}, "
+                f"{pose_display['delta_yaw']:+.2f} deg"
+            )
+        else:
+            delta_rpy_text = (
+                "Initial orientation calibration: "
+                f"{pose_display.get('calibration_count', 0)}/"
+                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
+            )
 
         for text, y in (
             (xyz_text, height - 78),
@@ -3314,6 +3405,19 @@ def draw_clean_tracking_overlay(
 
     # Last abnormal pose: top-right, red.
     if abnormal_pose_display is not None:
+        if abnormal_pose_display.get("orientation_ready", False):
+            abnormal_delta_text = (
+                f"dRPY from calibrated initial: "
+                f"{abnormal_pose_display['delta_roll']:+.2f}, "
+                f"{abnormal_pose_display['delta_pitch']:+.2f}, "
+                f"{abnormal_pose_display['delta_yaw']:+.2f} deg"
+            )
+        else:
+            abnormal_delta_text = (
+                "Initial orientation calibration: "
+                f"{abnormal_pose_display.get('calibration_count', 0)}/"
+                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
+            )
         abnormal_lines = [
             "ABNORMAL POSE (>= 12 deg)",
             (
@@ -3328,6 +3432,7 @@ def draw_clean_tracking_overlay(
                 f"{abnormal_pose_display['pitch']:+.2f}, "
                 f"{abnormal_pose_display['yaw']:+.2f} deg"
             ),
+            abnormal_delta_text,
         ]
 
         for index, text in enumerate(abnormal_lines):
@@ -4225,6 +4330,8 @@ def megapose_worker():
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
+    global initial_orientation_quaternion, initial_orientation_samples
+    global converged_initial_orientation_quaternion, calibrated_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
     global selected_pre_icp_pose
     global latest_pose_display, latest_abnormal_pose_display
@@ -4543,6 +4650,18 @@ def megapose_worker():
             # Do not accept frames with a rotation difference of 12 degrees or more.
             # Update only the abnormal-pose display data and retain the last accepted valid pose.
             if abnormal_rotation:
+                abnormal_orientation_ready = (
+                    converged_initial_orientation_quaternion is not None
+                )
+                if abnormal_orientation_ready:
+                    abnormal_delta_rpy = relative_euler_xyz_from_reference(
+                        converged_initial_orientation_quaternion,
+                        [qx, qy, qz, qw],
+                    )
+                else:
+                    abnormal_delta_rpy = relative_euler_xyz_from_initial_pose(
+                        initial_pose_matrix, [qx, qy, qz, qw]
+                    )
                 abnormal_pose_display = {
                     "x": float(x),
                     "y": float(y),
@@ -4550,6 +4669,11 @@ def megapose_worker():
                     "roll": float(roll),
                     "pitch": float(pitch),
                     "yaw": float(yaw),
+                    "delta_roll": float(abnormal_delta_rpy[0]),
+                    "delta_pitch": float(abnormal_delta_rpy[1]),
+                    "delta_yaw": float(abnormal_delta_rpy[2]),
+                    "orientation_ready": bool(abnormal_orientation_ready),
+                    "calibration_count": len(initial_orientation_samples),
                 }
 
                 # Detection bbox: xyxy -> xywh
@@ -4638,16 +4762,69 @@ def megapose_worker():
             save_pose_json(labels[0], pose)
             # Capture the first accepted pose exactly once.
             # Never replace this reference with later Refiner results.
+            first_pose_captured = False
             if initial_data_TCO is None:
                 initial_pose_matrix = pose.copy()
                 initial_data_TCO = output.clone()
                 initial_selection_center_u = current_center_u
                 initial_selection_depth_m = current_depth_m
                 initial_K = np.asarray(K, dtype=np.float64).copy()
+                initial_orientation_quaternion = quaternion_normalize_xyzw(
+                    estimated_quaternion
+                )
+                initial_orientation_samples = []
+                first_pose_captured = True
                 print(
-                    "[INITIAL POSE] Initial accepted pose confirmed.",
+                    "[INITIAL POSE] First accepted pose captured. "
+                    "Collecting the next 30 accepted orientations for calibration.",
                     flush=True,
                 )
+
+            if (
+                initial_orientation_quaternion is not None
+                and converged_initial_orientation_quaternion is None
+                and not first_pose_captured
+            ):
+                initial_q_conjugate = quaternion_conjugate_xyzw(
+                    initial_orientation_quaternion
+                )
+                relative_q = quaternion_multiply_xyzw(
+                    initial_q_conjugate, estimated_quaternion
+                )
+                relative_rotation_vector = quaternion_to_rotation_vector_xyzw(
+                    relative_q
+                )
+                if np.all(np.isfinite(relative_rotation_vector)):
+                    initial_orientation_samples.append(relative_rotation_vector)
+
+                sample_count = len(initial_orientation_samples)
+                print(
+                    f"[ORIENTATION CALIBRATION] {sample_count}/"
+                    f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES} samples",
+                    flush=True,
+                )
+
+                if sample_count >= INITIAL_ORIENTATION_CALIBRATION_SAMPLES:
+                    mean_relative_rotation_vector = np.mean(
+                        np.asarray(initial_orientation_samples, dtype=np.float64),
+                        axis=0,
+                    )
+                    mean_relative_quaternion = rotation_vector_to_quaternion_xyzw(
+                        mean_relative_rotation_vector
+                    )
+                    converged_initial_orientation_quaternion = quaternion_normalize_xyzw(
+                        quaternion_multiply_xyzw(
+                            initial_orientation_quaternion,
+                            mean_relative_quaternion,
+                        )
+                    )
+                    print(
+                        "[ORIENTATION CALIBRATION] Complete. "
+                        f"Mean offset=({np.degrees(mean_relative_rotation_vector[0]):+.3f}, "
+                        f"{np.degrees(mean_relative_rotation_vector[1]):+.3f}, "
+                        f"{np.degrees(mean_relative_rotation_vector[2]):+.3f}) deg",
+                        flush=True,
+                    )
 
             # Retry checkpoint writing without changing the immutable initial pose.
             if not initial_checkpoint_saved:
@@ -4676,6 +4853,32 @@ def megapose_worker():
                             flush=True,
                         )
 
+            if (
+                converged_initial_orientation_quaternion is not None
+                and not calibrated_checkpoint_saved
+            ):
+                if initial_anchor_for_checkpoint is None:
+                    print(
+                        "[RESTART STATE] No initial SIFT anchor is available for the calibrated checkpoint. "
+                        "Retry on the next accepted frame.",
+                        flush=True,
+                    )
+                else:
+                    calibrated_checkpoint_saved = save_restart_pose_state(
+                        initial_data_TCO,
+                        initial_pose_matrix,
+                        initial_selection_center_u,
+                        initial_selection_depth_m,
+                        initial_K,
+                        initial_anchor_for_checkpoint,
+                        reference_world_quaternion=converged_initial_orientation_quaternion,
+                    )
+                    if calibrated_checkpoint_saved:
+                        print(
+                            "[INITIAL POSE] Calibrated 30-sample orientation checkpoint saved.",
+                            flush=True,
+                        )
+
             previous_pose_matrix = pose.copy()
             previous_data_TCO = output.clone()
             # Advance the motion reference ONLY after the pose has been accepted.
@@ -4685,9 +4888,16 @@ def megapose_worker():
             restart_accepted_depth_m = current_depth_m
             restart_accepted_K = np.asarray(K, dtype=np.float64).copy()
             # Position and orientation finally accepted by MegaPose.
-            display_delta_rpy = relative_euler_xyz_from_initial_pose(
-                initial_pose_matrix, estimated_quaternion
+            orientation_ready = (
+                converged_initial_orientation_quaternion is not None
             )
+            if orientation_ready:
+                display_delta_rpy = relative_euler_xyz_from_reference(
+                    converged_initial_orientation_quaternion,
+                    estimated_quaternion,
+                )
+            else:
+                display_delta_rpy = np.zeros(3, dtype=np.float64)
             pose_display = {
                 "x": float(estimated_position[0]),
                 "y": float(estimated_position[1]),
@@ -4698,6 +4908,11 @@ def megapose_worker():
                 "delta_roll": float(display_delta_rpy[0]),
                 "delta_pitch": float(display_delta_rpy[1]),
                 "delta_yaw": float(display_delta_rpy[2]),
+                "orientation_ready": bool(orientation_ready),
+                "calibration_count": (
+                    INITIAL_ORIENTATION_CALIBRATION_SAMPLES
+                    if orientation_ready else len(initial_orientation_samples)
+                ),
             }
 
             # The detection bounding box uses the xyxy format.
@@ -4769,6 +4984,8 @@ def main():
     global initial_pose_matrix, initial_data_TCO
     global initial_selection_center_u, initial_selection_depth_m, initial_K
     global initial_anchor_for_checkpoint, initial_checkpoint_saved
+    global initial_orientation_quaternion, initial_orientation_samples
+    global converged_initial_orientation_quaternion, calibrated_checkpoint_saved
     global restart_accepted_center_u, restart_accepted_depth_m, restart_accepted_K
 
     parser = argparse.ArgumentParser(
@@ -4919,6 +5136,32 @@ def main():
         if restored_state is not None:
             initial_data_TCO = restored_state["output"].clone()
             initial_pose_matrix = restored_state["pose"].copy()
+            converged_initial_orientation_quaternion = restored_state[
+                "reference_world_quaternion"
+            ]
+            initial_orientation_samples = []
+            calibrated_checkpoint_saved = (
+                converged_initial_orientation_quaternion is not None
+            )
+            if calibrated_checkpoint_saved:
+                initial_orientation_quaternion = None
+                print(
+                    "[ORIENTATION CALIBRATION] Restored the saved 30-sample reference.",
+                    flush=True,
+                )
+            else:
+                initial_rotation_world = (
+                    np.asarray(load_calibration(), dtype=np.float64)[:3, :3].T
+                    @ initial_pose_matrix[:3, :3]
+                )
+                initial_orientation_quaternion = rotation_matrix_to_quaternion_xyzw(
+                    initial_rotation_world
+                )
+                print(
+                    "[ORIENTATION CALIBRATION] Legacy checkpoint detected. "
+                    "Collecting 30 accepted filtered orientations.",
+                    flush=True,
+                )
             initial_selection_center_u = restored_state["center_u"]
             initial_selection_depth_m = restored_state["depth_m"]
             initial_K = np.asarray(first_frame["K"], dtype=np.float64).copy()
@@ -5209,6 +5452,10 @@ def main():
             initial_selection_depth_m = None
             initial_K = None
             initial_checkpoint_saved = False
+            initial_orientation_quaternion = None
+            initial_orientation_samples = []
+            converged_initial_orientation_quaternion = None
+            calibrated_checkpoint_saved = False
             restart_accepted_center_u = None
             restart_accepted_depth_m = None
             restart_accepted_K = None
