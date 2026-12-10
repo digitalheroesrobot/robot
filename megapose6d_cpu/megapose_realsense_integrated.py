@@ -3419,6 +3419,17 @@ def draw_clean_tracking_overlay(
                 f"{abnormal_pose_display['pitch']:+.2f}, "
                 f"{abnormal_pose_display['yaw']:+.2f} deg"
             ),
+            (
+                f"dRPY from calibrated initial: "
+                f"{abnormal_pose_display['delta_roll']:+.2f}, "
+                f"{abnormal_pose_display['delta_pitch']:+.2f}, "
+                f"{abnormal_pose_display['delta_yaw']:+.2f} deg"
+                if abnormal_pose_display.get("orientation_ready", False)
+                else
+                "Initial orientation calibration: "
+                f"{abnormal_pose_display.get('calibration_count', 0)}/"
+                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
+            ),
         ]
 
         for index, text in enumerate(abnormal_lines):
@@ -4636,6 +4647,18 @@ def megapose_worker():
             # Do not accept frames with a rotation difference of 12 degrees or more.
             # Update only the abnormal-pose display data and retain the last accepted valid pose.
             if abnormal_rotation:
+                abnormal_orientation_ready = (
+                    converged_initial_orientation_quaternion is not None
+                )
+                if abnormal_orientation_ready:
+                    abnormal_delta_rpy = relative_euler_xyz_from_reference(
+                        converged_initial_orientation_quaternion,
+                        [qx, qy, qz, qw],
+                    )
+                else:
+                    abnormal_delta_rpy = relative_euler_xyz_from_initial_pose(
+                        initial_pose_matrix, [qx, qy, qz, qw]
+                    )
                 abnormal_pose_display = {
                     "x": float(x),
                     "y": float(y),
@@ -4643,6 +4666,11 @@ def megapose_worker():
                     "roll": float(roll),
                     "pitch": float(pitch),
                     "yaw": float(yaw),
+                    "delta_roll": float(abnormal_delta_rpy[0]),
+                    "delta_pitch": float(abnormal_delta_rpy[1]),
+                    "delta_yaw": float(abnormal_delta_rpy[2]),
+                    "orientation_ready": bool(abnormal_orientation_ready),
+                    "calibration_count": len(initial_orientation_samples),
                 }
 
                 # Detection bbox: xyxy -> xywh
