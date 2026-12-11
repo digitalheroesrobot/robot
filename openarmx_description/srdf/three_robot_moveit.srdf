@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<robot name="openarmx_three_robot_cell">
+  <group name="robot1_left_arm"><chain base_link="openarmx_robot1_body_link0" tip_link="openarmx_robot1_left_hand_tcp"/></group>
+  <group name="robot2_left_arm"><chain base_link="openarmx_robot2_body_link0" tip_link="openarmx_robot2_left_hand_tcp"/></group>
+  <group name="robot3_left_arm"><chain base_link="openarmx_robot3_body_link0" tip_link="openarmx_robot3_left_hand_tcp"/></group>
+  <disable_collisions link1="openarmx_robot1_body_link0" link2="openarmx_robot1_left_link0" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_body_link0" link2="openarmx_robot2_left_link0" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_body_link0" link2="openarmx_robot3_left_link0" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link0" link2="openarmx_robot1_left_link1" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link1" link2="openarmx_robot1_left_link2" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link2" link2="openarmx_robot1_left_link3" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link3" link2="openarmx_robot1_left_link4" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link4" link2="openarmx_robot1_left_link5" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link5" link2="openarmx_robot1_left_link6" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link6" link2="openarmx_robot1_left_link7" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link4" link2="openarmx_robot1_left_link4_ext" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link7" link2="openarmx_robot1_left_link7_pico" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_link7" link2="openarmx_robot1_left_hand" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot1_left_hand" link2="openarmx_robot1_left_hand_tcp" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link0" link2="openarmx_robot2_left_link1" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link1" link2="openarmx_robot2_left_link2" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link2" link2="openarmx_robot2_left_link3" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link3" link2="openarmx_robot2_left_link4" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link4" link2="openarmx_robot2_left_link5" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link5" link2="openarmx_robot2_left_link6" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link6" link2="openarmx_robot2_left_link7" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link4" link2="openarmx_robot2_left_link4_ext" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link7" link2="openarmx_robot2_left_link7_pico" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_link7" link2="openarmx_robot2_left_hand" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot2_left_hand" link2="openarmx_robot2_left_hand_tcp" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link0" link2="openarmx_robot3_left_link1" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link1" link2="openarmx_robot3_left_link2" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link2" link2="openarmx_robot3_left_link3" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link3" link2="openarmx_robot3_left_link4" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link4" link2="openarmx_robot3_left_link5" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link5" link2="openarmx_robot3_left_link6" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link6" link2="openarmx_robot3_left_link7" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link4" link2="openarmx_robot3_left_link4_ext" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link7" link2="openarmx_robot3_left_link7_pico" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_link7" link2="openarmx_robot3_left_hand" reason="Adjacent"/>
+  <disable_collisions link1="openarmx_robot3_left_hand" link2="openarmx_robot3_left_hand_tcp" reason="Adjacent"/>
+</robot>

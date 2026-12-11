@@ -31,9 +31,11 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_v10_instance_prefix test/test_v10_instance_prefix.py)
   ament_add_pytest_test(test_three_robot_cell_config test/test_three_robot_cell_config.py)
   ament_add_pytest_test(test_pump_product_world_placement test/test_pump_product_world_placement.py)
+  ament_add_pytest_test(test_three_robot_joint_state_aggregator test/test_three_robot_joint_state_aggregator.py)
+  ament_add_pytest_test(test_three_robot_moveit_model test/test_three_robot_moveit_model.py)
 endif()
 
-install(DIRECTORY launch meshes rviz urdf config
+install(DIRECTORY launch meshes rviz urdf config srdf
         DESTINATION share/${PROJECT_NAME})
 
 install(PROGRAMS
@@ -41,6 +43,7 @@ install(PROGRAMS
         scripts/three_robot_tcp_trail_visualizer.py
         scripts/three_robot_conveyor_world_model.py
         scripts/pump_product_rviz_visualizer.py
+        scripts/three_robot_joint_state_aggregator.py
         DESTINATION lib/${PROJECT_NAME})
 
 ament_package()
