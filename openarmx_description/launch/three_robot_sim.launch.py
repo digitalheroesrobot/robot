@@ -145,6 +145,21 @@ def _launch_robots(context):
             ),
         ])
 
+    nodes.append(
+        Node(
+            package="openarmx_description",
+            executable="three_robot_cell_visualizer.py",
+            name="three_robot_cell_visualizer",
+            output="screen",
+            parameters=[{
+                "snapshot_file": "/tmp/openarmx_paint_visualization_snapshot.json",
+                "placement_radius": radius,
+                "robot_name": "robot1",
+                "publish_period": 0.2,
+            }],
+        )
+    )
+
     rviz_config = os.path.join(
         package_share, "rviz", "three_robot_sim.rviz"
     )
