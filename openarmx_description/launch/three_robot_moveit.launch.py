@@ -185,12 +185,6 @@ def _launch_cell(context):
     wall_size = cell_world.get("size", {})
     conveyor_center = conveyor.get("center", {})
     world_parameters = {
-        "wall_origin_x": float(wall_origin["x"]),
-        "wall_origin_y": float(wall_origin["y"]),
-        "wall_origin_z": float(wall_origin["z"]),
-        "wall_size_x": float(wall_size["x"]),
-        "wall_thickness": float(cell_world["thickness"]),
-        "wall_size_z": float(wall_size["z"]),
         "conveyor_center_x": float(conveyor_center["x"]),
         "conveyor_center_y": float(conveyor_center["y"]),
         "conveyor_center_z": float(conveyor_center["z"]),
