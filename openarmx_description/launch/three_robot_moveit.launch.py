@@ -29,7 +29,7 @@ def _prefixed_srdf(template_path):
                         element.attrib[key] = robot + "_left_arm"
                     elif key == "group" and value == "left_arm":
                         element.attrib[key] = robot + "_left_arm"
-                    elif key == "name" and original.tag == "group_state":
+                    elif key == "name" and element.tag == "group_state":
                         element.attrib[key] = robot + "_" + value
                     elif value.startswith("openarmx_"):
                         element.attrib[key] = value.replace(
