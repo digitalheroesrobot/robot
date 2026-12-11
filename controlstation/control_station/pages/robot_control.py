@@ -264,7 +264,7 @@ class RobotControlPage(PlaceholderPage):
         self._control_state_timer.start()
         self._refresh_csv_prerequisites()
 
-        self.write_terminal("ROBOT CONTROL PAGE READY — four independent process terminals enabled (REAL ROBOT selected by default).")
+        self.write_terminal("ROBOT CONTROL PAGE READY — five independent process terminals enabled (REAL ROBOT selected by default).")
 
     def set_three_robot_view_callbacks(self, start_callback, stop_callback):
         self._start_three_robot_view_callback = start_callback
