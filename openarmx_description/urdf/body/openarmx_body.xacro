@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarmx_body">
 
-
   <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body_macro.xacro" />
 
-      <xacro:macro name="openarmx_body"
+  <xacro:macro name="openarmx_body"
       params="body_type
               body_prefix:=''
               no_prefix:=false
@@ -16,23 +15,23 @@
               kinematics
               kinematics_link">
 
-    <!-- <xacro:property name="prefix" value="${'' if no_prefix else body_prefix + 'body_'}" /> -->
     <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx_' + body_prefix + 'body_'}" />
 
     <xacro:unless value="${not connected_to}">
-    <link name="${connected_to}" />
-    <joint name="${prefix}${connected_to}_joint" type="fixed">
-    <parent link="${connected_to}" />
-    <child link="${prefix}link0" />
-    <origin xyz="${xyz}" rpy="${rpy}" />
-    </joint>
+      <link name="${connected_to}" />
+      <joint name="${prefix}${connected_to}_joint" type="fixed">
+        <parent link="${connected_to}" />
+        <child link="${prefix}link0" />
+        <origin xyz="${xyz}" rpy="${rpy}" />
+      </joint>
     </xacro:unless>
 
     <xacro:body_link_with_sc
-    name="body_link0"
-    no_prefix="${no_prefix}"
-    body_prefix="${body_prefix}"
-    kinematics_link="${kinematics_link}" />
-    </xacro:macro>
+        name="body_link0"
+        link_name="link0"
+        no_prefix="${no_prefix}"
+        body_prefix="${body_prefix}"
+        kinematics_link="${kinematics_link}" />
+  </xacro:macro>
 
 </robot>
