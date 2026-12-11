@@ -3,6 +3,7 @@
 
 import math
 import os
+import tempfile
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
@@ -19,6 +20,23 @@ ROBOT_INSTANCES = (
 )
 
 
+def _write_controller_config(template_path, robot_name):
+    """Create a namespace-specific parameter file for one control process."""
+    with open(template_path, "r", encoding="utf-8") as template_file:
+        content = template_file.read()
+
+    content = content.replace("__ROBOT_NS__", "/" + robot_name)
+    content = content.replace("__JOINT_PREFIX__", robot_name + "_")
+
+    descriptor, config_path = tempfile.mkstemp(
+        prefix="openarmx_" + robot_name + "_controllers_",
+        suffix=".yaml",
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
+        config_file.write(content)
+    return config_path
+
+
 def _launch_robots(context):
     radius = float(context.perform_substitution(
         LaunchConfiguration("placement_radius")
@@ -30,7 +48,7 @@ def _launch_robots(context):
     xacro_path = os.path.join(
         package_share, "urdf", "robot", "v10.urdf.xacro"
     )
-    controller_config = os.path.join(
+    controller_template = os.path.join(
         package_share, "config", "three_robot_controllers.yaml"
     )
     nodes = []
@@ -60,6 +78,9 @@ def _launch_robots(context):
         ).toxml()
         robot_description_param = {"robot_description": description}
         controller_manager = "/" + robot_name + "/controller_manager"
+        controller_config = _write_controller_config(
+            controller_template, robot_name
+        )
 
         nodes.extend([
             Node(
