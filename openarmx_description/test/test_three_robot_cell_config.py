@@ -24,6 +24,18 @@ def test_conveyor_speed_is_within_stage_five_limit():
     assert 0.0 <= speed <= 0.03
 
 
+def test_wall_starts_at_world_origin_and_has_configurable_thickness():
+    config = _cell_config()
+    wall = config["wall"]
+    assert wall["origin"] == {"x": 0.0, "y": 0.0, "z": 0.0}
+    assert wall["size"]["x"] == 5.1
+    assert wall["size"]["z"] == 2.2
+    assert math.isfinite(float(wall["thickness"]))
+    assert float(wall["thickness"]) > 0.0
+    assert set(wall["color"]) == {"r", "g", "b", "a"}
+    assert all(0.0 <= float(value) <= 1.0 for value in wall["color"].values())
+
+
 def test_all_robot_placements_are_configurable_six_dof_poses():
     config = _cell_config()
     assert set(config["robots"]) == {"robot1", "robot2", "robot3"}

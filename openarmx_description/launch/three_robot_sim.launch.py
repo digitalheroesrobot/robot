@@ -59,6 +59,15 @@ def _launch_robots(context):
         name: _finite_pose(name, robots.get(name)) for name in ROBOT_NAMES
     }
 
+    wall = cell_config.get("wall", {})
+    if not isinstance(wall, dict):
+        raise RuntimeError("wall configuration must be a mapping")
+    wall_origin = wall.get("origin", {})
+    wall_size = wall.get("size", {})
+    wall_color = wall.get("color", {})
+    if not all(isinstance(value, dict) for value in (wall_origin, wall_size, wall_color)):
+        raise RuntimeError("wall origin, size, and color must be mappings")
+
     conveyor = cell_config.get("conveyor", {})
     product = cell_config.get("product", {})
     if not isinstance(conveyor, dict) or not isinstance(product, dict):
@@ -185,6 +194,16 @@ def _launch_robots(context):
 
     world_parameters = {
         "world_frame": "world",
+        "wall_origin_x": number(wall_origin, "x", "wall.origin"),
+        "wall_origin_y": number(wall_origin, "y", "wall.origin"),
+        "wall_origin_z": number(wall_origin, "z", "wall.origin"),
+        "wall_size_x": number(wall_size, "x", "wall.size"),
+        "wall_thickness": number(wall, "thickness", "wall"),
+        "wall_size_z": number(wall_size, "z", "wall.size"),
+        "wall_color_r": number(wall_color, "r", "wall.color"),
+        "wall_color_g": number(wall_color, "g", "wall.color"),
+        "wall_color_b": number(wall_color, "b", "wall.color"),
+        "wall_color_a": number(wall_color, "a", "wall.color"),
         "product_initial_x": number(product_pose, "x", "product.initial_pose"),
         "product_initial_y": number(product_pose, "y", "product.initial_pose"),
         "product_initial_z": number(product_pose, "z", "product.initial_pose"),
@@ -202,6 +221,12 @@ def _launch_robots(context):
         "conveyor_thickness": number(conveyor, "thickness", "conveyor"),
         "conveyor_speed": number(conveyor, "speed", "conveyor"),
     }
+    for dimension in ("wall_size_x", "wall_thickness", "wall_size_z"):
+        if world_parameters[dimension] <= 0.0:
+            raise RuntimeError(dimension + " must be positive")
+    for channel in ("wall_color_r", "wall_color_g", "wall_color_b", "wall_color_a"):
+        if not 0.0 <= world_parameters[channel] <= 1.0:
+            raise RuntimeError(channel + " must be between 0 and 1")
     if not 0.0 <= world_parameters["conveyor_speed"] <= 0.03:
         raise RuntimeError("Conveyor speed must be between 0 and 0.03 m/s")
     for dimension in (
@@ -257,7 +282,7 @@ def generate_launch_description():
             "cell_config",
             default_value=default_config,
             description=(
-                "Simulation-only world, conveyor, product, and robot "
+                "Simulation-only world, wall, conveyor, product, and robot "
                 "placement configuration."
             ),
         ),

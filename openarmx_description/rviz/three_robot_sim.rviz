@@ -47,7 +47,7 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /cell_visualization
-      Name: Conveyor and Authoritative Product
+      Name: Wall, Conveyor and Authoritative Product
       Namespaces:
         {}
       Queue Size: 10

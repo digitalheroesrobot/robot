@@ -4,6 +4,22 @@
 # Initial geometry values are visualization defaults; measure and tune them for the cell.
 
 world_frame: world
+wall:
+  # The origin is the lower-left corner of the wall's X-Z outline.
+  # Thickness is centered on world Y=0.
+  origin:
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  size:
+    x: 5.1
+    z: 2.2
+  thickness: 0.05
+  color:
+    r: 0.78
+    g: 0.80
+    b: 0.84
+    a: 0.65
 conveyor:
   center:
     x: 0.0
