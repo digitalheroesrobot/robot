@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarmx_three_robot_cell">
+  <link name="world"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/robot/openarmx_robot.xacro"/>
+
+  <xacro:arg name="robot1_xyz" default="0.94 0.655 0.30"/>
+  <xacro:arg name="robot1_rpy" default="0 0 3.141592653589793"/>
+  <xacro:arg name="robot2_xyz" default="1.4855 -0.5 0.8"/>
+  <xacro:arg name="robot2_rpy" default="0 0 2.0943951023931953"/>
+  <xacro:arg name="robot3_xyz" default="0.3945 -0.5 0.8"/>
+  <xacro:arg name="robot3_rpy" default="0 0 1.0471975511965976"/>
+
+  <xacro:property name="joint_limits" value="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/joint_limits.yaml')}"/>
+  <xacro:property name="inertials" value="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/inertials.yaml')}"/>
+  <xacro:property name="kinematics" value="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics.yaml')}"/>
+  <xacro:property name="kinematics_link" value="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_link.yaml')}"/>
+  <xacro:property name="kinematics_offset" value="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_offset.yaml')}"/>
+  <xacro:property name="body_inertials" value="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/inertials.yaml')}"/>
+  <xacro:property name="body_kinematics" value="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/kinematics.yaml')}"/>
+  <xacro:property name="body_kinematics_link" value="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/kinematics.yaml')}"/>
+  <xacro:property name="ee_kinematics_link" value="${xacro.load_yaml('$(find openarmx_description)/config/hand/openarmx_hand/kinematics_link.yaml')}"/>
+
+  <xacro:macro name="three_robot_instance" params="instance xyz rpy">
+    <xacro:openarmx_robot
+      arm_type="v10"
+      body_type="v10"
+      joint_limits="${joint_limits}"
+      kinematics="${kinematics}"
+      kinematics_link="${kinematics_link}"
+      kinematics_offset="${kinematics_offset}"
+      inertials="${inertials}"
+      body_inertials="${body_inertials}"
+      body_kinematics="${body_kinematics}"
+      body_kinematics_link="${body_kinematics_link}"
+      ee_kinematics_link="${ee_kinematics_link}"
+      hand="true"
+      ee_type="openarmx_hand"
+      ros2_control="false"
+      use_fake_hardware="false"
+      fake_sensor_commands="false"
+      instance_prefix="${instance}_"
+      body_connected_to="world"
+      xyz="${xyz}"
+      rpy="${rpy}"
+      left_arm_prefix="left_"
+      bimanual="true"
+      left_arm_base_xyz="0.0 0.031 0.735"
+      left_arm_base_rpy="-1.5708 0 0"/>
+  </xacro:macro>
+
+  <xacro:three_robot_instance instance="robot1" xyz="$(arg robot1_xyz)" rpy="$(arg robot1_rpy)"/>
+  <xacro:three_robot_instance instance="robot2" xyz="$(arg robot2_xyz)" rpy="$(arg robot2_rpy)"/>
+  <xacro:three_robot_instance instance="robot3" xyz="$(arg robot3_xyz)" rpy="$(arg robot3_rpy)"/>
+</robot>
