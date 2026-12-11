@@ -16,7 +16,11 @@ import os
 import math
 import re
 import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
 import xacro
+import yaml
 from ament_index_python.packages import (
     get_package_share_directory,
 )
@@ -130,8 +134,19 @@ def robot_nodes_spawner(
     )
     return [robot_state_pub_node, control_node]
 
-def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
-    """Verify the selected SocketCAN interface and left-arm motors without enabling torque."""
+def check_motor_status(
+    context,
+    left_can_interface,
+    can_fd,
+    use_fake_hardware,
+    controllers_file,
+    description_package,
+    description_file,
+    arm_type,
+    control_mode,
+    arm_prefix,
+):
+    """Validate the real robot configuration and hardware feedback before startup."""
     fake_hardware = context.perform_substitution(use_fake_hardware).strip().lower()
     if fake_hardware not in ("false", "0"):
         raise RuntimeError(
@@ -146,6 +161,176 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
     if can_fd_enabled not in ("true", "false", "1", "0"):
         raise RuntimeError("can_fd must be true or false.")
     can_fd_enabled = can_fd_enabled in ("true", "1")
+
+    expected_joints = [f"openarmx_left_joint{index}" for index in range(1, 8)]
+
+    controller_path = Path(
+        context.perform_substitution(controllers_file)
+    ).expanduser()
+    if not controller_path.is_file():
+        raise RuntimeError(
+            f"Runtime controller configuration not found: {controller_path}"
+        )
+    try:
+        runtime_config = yaml.safe_load(
+            controller_path.read_text(encoding="utf-8")
+        ) or {}
+    except (OSError, yaml.YAMLError) as error:
+        raise RuntimeError(
+            f"Could not parse runtime controller configuration: {error}"
+        ) from error
+
+    manager_parameters = (
+        runtime_config.get("controller_manager", {}).get("ros__parameters", {})
+    )
+    if manager_parameters.get("joint_state_broadcaster", {}).get("type") != (
+        "joint_state_broadcaster/JointStateBroadcaster"
+    ):
+        raise RuntimeError(
+            "Runtime configuration has an invalid Joint State Broadcaster type."
+        )
+    if manager_parameters.get("left_joint_trajectory_controller", {}).get("type") != (
+        "joint_trajectory_controller/JointTrajectoryController"
+    ):
+        raise RuntimeError(
+            "Runtime configuration has an invalid left trajectory controller type."
+        )
+
+    trajectory_parameters = (
+        runtime_config.get("left_joint_trajectory_controller", {})
+        .get("ros__parameters", {})
+    )
+    if trajectory_parameters.get("joints") != expected_joints:
+        raise RuntimeError(
+            "Runtime trajectory controller must contain exactly left joints 1-7."
+        )
+    if trajectory_parameters.get("command_interfaces") != ["position"]:
+        raise RuntimeError(
+            "Runtime trajectory controller must command the position interface only."
+        )
+    if trajectory_parameters.get("state_interfaces") != ["position", "velocity"]:
+        raise RuntimeError(
+            "Runtime trajectory controller state interfaces must be position and velocity; "
+            "the effort state interface is not valid for this controller."
+        )
+
+    moveit_controller_path = (
+        Path(get_package_share_directory("openarmx_bimanual_moveit_config"))
+        / "config"
+        / "moveit_controllers.yaml"
+    )
+    if not moveit_controller_path.is_file():
+        raise RuntimeError(
+            f"MoveIt controller configuration not found: {moveit_controller_path}"
+        )
+    try:
+        moveit_controller_config = yaml.safe_load(
+            moveit_controller_path.read_text(encoding="utf-8")
+        ) or {}
+    except (OSError, yaml.YAMLError) as error:
+        raise RuntimeError(
+            f"Could not parse MoveIt controller configuration: {error}"
+        ) from error
+
+    moveit_manager = moveit_controller_config.get(
+        "moveit_simple_controller_manager", {}
+    )
+    if moveit_manager.get("controller_names") != [
+        "left_joint_trajectory_controller"
+    ]:
+        raise RuntimeError(
+            "MoveIt must use only left_joint_trajectory_controller."
+        )
+    moveit_trajectory = moveit_manager.get(
+        "left_joint_trajectory_controller", {}
+    )
+    if (
+        moveit_trajectory.get("type") != "FollowJointTrajectory"
+        or moveit_trajectory.get("action_ns") != "follow_joint_trajectory"
+        or moveit_trajectory.get("joints") != expected_joints
+    ):
+        raise RuntimeError(
+            "MoveIt FollowJointTrajectory configuration does not match left joints 1-7."
+        )
+
+    robot_description = generate_robot_description(
+        context,
+        description_package,
+        description_file,
+        arm_type,
+        use_fake_hardware,
+        can_fd,
+        control_mode,
+        left_can_interface,
+        arm_prefix,
+    )
+    try:
+        robot_xml = ET.fromstring(robot_description)
+    except ET.ParseError as error:
+        raise RuntimeError(
+            f"Generated robot description is invalid XML: {error}"
+        ) from error
+
+    control_blocks = robot_xml.findall(".//ros2_control")
+    if len(control_blocks) != 1:
+        raise RuntimeError(
+            f"Expected one ros2_control hardware block, found {len(control_blocks)}."
+        )
+    hardware_block = control_blocks[0]
+    plugin = hardware_block.findtext("./hardware/plugin", default="").strip()
+    if plugin != "openarmx_hardware/OpenArmX_v10HW":
+        raise RuntimeError(
+            f"Unexpected real hardware plugin in robot description: {plugin or 'missing'}."
+        )
+
+    hardware_parameters = {
+        parameter.get("name"): (parameter.text or "").strip()
+        for parameter in hardware_block.findall("./hardware/param")
+    }
+    if hardware_parameters.get("can_interface") != can_interface:
+        raise RuntimeError(
+            "Robot description CAN interface does not match the preflight interface."
+        )
+    if hardware_parameters.get("arm_prefix") != "left_":
+        raise RuntimeError(
+            "Robot description is not configured for the left-arm joint prefix."
+        )
+    if hardware_parameters.get("hand", "").lower() != "false":
+        raise RuntimeError(
+            "Real left-arm MoveIt must exclude gripper motor ID 8."
+        )
+
+    described_joints = [
+        joint.get("name") for joint in hardware_block.findall("./joint")
+    ]
+    if described_joints != expected_joints:
+        raise RuntimeError(
+            "Robot description must expose exactly left arm joints 1-7, with no gripper."
+        )
+
+    for joint in hardware_block.findall("./joint"):
+        command_names = [
+            interface.get("name")
+            for interface in joint.findall("./command_interface")
+        ]
+        state_names = [
+            interface.get("name")
+            for interface in joint.findall("./state_interface")
+        ]
+        if command_names != ["position", "velocity", "effort"]:
+            raise RuntimeError(
+                f"{joint.get('name')} has unexpected hardware command interfaces."
+            )
+        if state_names != ["position", "velocity", "effort"]:
+            raise RuntimeError(
+                f"{joint.get('name')} has unexpected hardware state interfaces."
+            )
+
+    print(
+        "[PREFLIGHT] Runtime controller YAML, MoveIt controller mapping, "
+        "V10 left-arm Xacro, hardware plugin, CAN selection, and seven-joint "
+        "interface mapping: OK."
+    )
 
     try:
         can_result = subprocess.run(
@@ -443,7 +628,17 @@ def generate_launch_description():
 
     preflight_func = OpaqueFunction(
         function=check_motor_status,
-        args=[left_can_interface, can_fd, use_fake_hardware],
+        args=[
+        left_can_interface,
+        can_fd,
+        use_fake_hardware,
+        controllers_file,
+        description_package,
+        description_file,
+        arm_type,
+        control_mode,
+        arm_prefix,
+    ],
     )
 
     robot_nodes_spawner_func = OpaqueFunction(
