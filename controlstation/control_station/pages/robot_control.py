@@ -95,6 +95,14 @@ class RobotControlPage(PlaceholderPage):
         self.sim_status.setObjectName("Dim")
         sim_panel.add_widget(self.sim_status)
 
+        sim3_description = QLabel(
+            "Launch three independent fake-hardware robots in the shared world; "
+            "the 3D scene is embedded in the central viewport."
+        )
+        sim3_description.setObjectName("Dim")
+        sim3_description.setWordWrap(True)
+        sim_panel.add_widget(sim3_description)
+
         self.sim3_button = QPushButton("START SIMULATION 3")
         self.sim3_button.setMinimumHeight(48)
         self.sim3_button.setStyleSheet(
