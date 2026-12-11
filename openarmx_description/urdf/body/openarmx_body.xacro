@@ -17,7 +17,7 @@
               kinematics_link">
 
     <!-- <xacro:property name="prefix" value="${'' if no_prefix else body_prefix + 'body_'}" /> -->
-    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx_' + 'body_'}" />
+    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx_' + body_prefix + 'body_'}" />
 
     <xacro:unless value="${not connected_to}">
     <link name="${connected_to}" />
@@ -31,6 +31,7 @@
     <xacro:body_link_with_sc
     name="body_link0"
     no_prefix="${no_prefix}"
+    body_prefix="${body_prefix}"
     kinematics_link="${kinematics_link}" />
     </xacro:macro>
 

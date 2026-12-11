@@ -18,9 +18,9 @@
   </xacro:macro>
 
 
-  <xacro:macro name="body_link_with_sc" params="name no_prefix:='false' rpy:='0 0 0' kinematics_link">
+  <xacro:macro name="body_link_with_sc" params="name no_prefix:='false' body_prefix:='' rpy:='0 0 0' kinematics_link">
     <!-- <xacro:property name="prefix" value="${'' if no_prefix else body_prefix + body_type + '_'}" /> -->
-    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx' + '_' + body_prefix}" /> 
+    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx' + '_' + body_prefix + 'body_'}" /> 
     <link name="${prefix}${name}">
       <visual name="${prefix}${name}_visual">
         <xacro:openarmx-body-kinematics config="${kinematics_link}" name="${name}" />
