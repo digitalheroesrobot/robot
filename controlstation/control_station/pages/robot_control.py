@@ -276,7 +276,7 @@ class RobotControlPage(PlaceholderPage):
             callback()
 
     def toggle_three_robot_simulation(self):
-        if self._process_is_active(self.sim3_process) or "sim3_process" in self._stopping:
+        if self._managed_process_is_active("sim3_process"):
             self._stop_moveit("sim3_process")
             self._notify_three_robot_view_stop()
             return
@@ -285,7 +285,7 @@ class RobotControlPage(PlaceholderPage):
             "sim_process", "real_process", "servo_process",
             "csv_process", "home_process",
         )
-        if any(self._process_is_active(getattr(self, name)) for name in conflicting):
+        if any(self._managed_process_is_active(name) for name in conflicting):
             QMessageBox.warning(
                 self,
                 "Simulation 3 Unavailable",
@@ -533,6 +533,21 @@ class RobotControlPage(PlaceholderPage):
         return (
             process is not None
             and process.state() != QProcess.ProcessState.NotRunning
+        )
+
+    def _managed_process_is_active(self, process_attribute):
+        process = getattr(self, process_attribute, None)
+        pgid = self._read_process_group(process_attribute) or self._process_groups.get(
+            process_attribute
+        )
+        wrapper_pid = read_terminal_wrapper_pid(
+            self._pid_files.get(process_attribute)
+        )
+        return (
+            self._process_is_active(process)
+            or terminal_process_group_exists(pgid)
+            or wrapper_pid is not None
+            or process_attribute in self._stopping
         )
 
     def _refresh_csv_prerequisites(self):
