@@ -1,0 +1,50 @@
+# Simulation-only three-robot cell configuration.
+# All poses are expressed in the immutable world frame.
+# Conveyor travel is always world +X; do not rotate the world frame.
+
+world_frame: world
+conveyor:
+  center:
+    x: 0.0
+    y: 0.0
+    z: 0.35
+  length: 4.0
+  width: 0.80
+  thickness: 0.08
+  travel_axis: world_x
+  maximum_speed: 0.03
+  speed: 0.03
+product:
+  initial_pose:
+    x: -1.50
+    y: 0.0
+    z: 0.44
+    roll: 0.0
+    pitch: 0.0
+    yaw: 0.0
+  size:
+    x: 0.25
+    y: 0.15
+    z: 0.10
+robots:
+  robot1:
+    x: 1.0
+    y: 0.0
+    z: 0.0
+    roll: 0.0
+    pitch: 0.0
+    yaw: 3.141592653589793
+  robot2:
+    x: -0.5
+    y: 0.8660254037844386
+    z: 0.0
+    roll: 0.0
+    pitch: 0.0
+    yaw: -1.0471975511965976
+  robot3:
+    x: -0.5
+    y: -0.8660254037844386
+    z: 0.0
+    roll: 0.0
+    pitch: 0.0
+    yaw: 1.0471975511965976
