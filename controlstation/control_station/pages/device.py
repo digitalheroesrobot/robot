@@ -766,7 +766,7 @@ class DevicePage(QWidget):
             QMessageBox.warning(
                 self, "MOTOR ZERO CALIBRATION UNAVAILABLE",
                 "Motor zero calibration cannot start now. "
-                + (blocked_reason or "Both CAN channels must be connected.")
+                + (blocked_reason or "Left-arm CAN1 must be connected.")
             )
             return
         self._home_in_progress = True
