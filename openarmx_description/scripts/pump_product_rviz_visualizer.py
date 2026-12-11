@@ -11,7 +11,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
-from geometry_msgs.msg import Point, Pose
+from geometry_msgs.msg import Point, Pose, PoseStamped
 from shape_msgs.msg import Mesh, MeshTriangle
 from moveit_msgs.msg import (
     AllowedCollisionEntry,
@@ -227,6 +227,21 @@ class PumpProductVisualizer(Node):
             )
             self.get_logger().info("Product and hanger collision registration enabled.")
         self.product_placement = placement
+        self.base_product_translation = tuple(placement["translation"])
+        self.base_hanger_translation = (
+            tuple(self.hanger_placement["translation"])
+            if self.hanger_placement is not None else None
+        )
+        self.world_initial_x = None
+        self.current_delta_x = 0.0
+        self.last_collision_delta_x = 0.0
+        self.collision_move_pending = False
+        self.product_pose_subscription = self.create_subscription(
+            PoseStamped, "/cell/product/pose", self._product_pose_updated, qos
+        )
+        self.collision_move_timer = self.create_timer(
+            0.2, self.update_collision_object_poses
+        )
         self.marker = Marker()
         self.marker.header.frame_id = "world"
         self.marker.ns = "loaded_pump_product"
@@ -382,6 +397,73 @@ class PumpProductVisualizer(Node):
                 self.get_logger().error("MoveIt rejected the product and hanger planning scene.")
         except Exception as error:
             self.get_logger().error(f"MoveIt collision scene update failed: {error}")
+
+    def _product_pose_updated(self, message):
+        product_x = float(message.pose.position.x)
+        if not math.isfinite(product_x):
+            return
+        if self.world_initial_x is None:
+            self.world_initial_x = product_x
+        self.current_delta_x = product_x - self.world_initial_x
+        self.marker.pose.position.x = (
+            self.base_product_translation[0] + self.current_delta_x
+        )
+        if self.hanger_placement is not None and self.base_hanger_translation is not None:
+            self.hanger_placement["translation"] = (
+                self.base_hanger_translation[0] + self.current_delta_x,
+                self.base_hanger_translation[1],
+                self.base_hanger_translation[2],
+            )
+
+    def update_collision_object_poses(self):
+        if (
+            not self.collision_objects_registered
+            or self.collision_move_pending
+            or abs(self.current_delta_x - self.last_collision_delta_x) < 0.001
+        ):
+            return
+        if not self.scene_client.service_is_ready():
+            return
+        scene = PlanningScene()
+        scene.is_diff = True
+        for object_id, placement, object_rpy in (
+            ("openarmx_product", self.product_placement, self.rpy),
+            ("openarmx_hanger", self.hanger_placement, self.hanger_rpy),
+        ):
+            if placement is None:
+                continue
+            collision = CollisionObject()
+            collision.header.frame_id = "world"
+            collision.header.stamp = self.get_clock().now().to_msg()
+            collision.id = object_id
+            collision.operation = CollisionObject.MOVE
+            pose = Pose()
+            pose.position.x = (
+                self.base_product_translation[0] + self.current_delta_x
+                if object_id == "openarmx_product"
+                else self.base_hanger_translation[0] + self.current_delta_x
+            )
+            pose.position.y = placement["translation"][1]
+            pose.position.z = placement["translation"][2]
+            pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*object_rpy)
+            collision.mesh_poses.append(pose)
+            scene.world.collision_objects.append(collision)
+        request = ApplyPlanningScene.Request()
+        request.scene = scene
+        self.collision_move_pending = True
+        future = self.scene_client.call_async(request)
+        future.add_done_callback(self._collision_move_result)
+
+    def _collision_move_result(self, future):
+        self.collision_move_pending = False
+        try:
+            result = future.result()
+            if result.success:
+                self.last_collision_delta_x = self.current_delta_x
+            else:
+                self.get_logger().error("MoveIt rejected the moving product and hanger poses.")
+        except Exception as error:
+            self.get_logger().error(f"MoveIt object pose update failed: {error}")
 
     def publish_marker(self):
         self.marker.header.stamp = self.get_clock().now().to_msg()
