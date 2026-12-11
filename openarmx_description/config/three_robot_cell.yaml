@@ -33,7 +33,7 @@ conveyor:
   speed: 0.03
 product:
   initial_pose:
-    x: -1.50
+    x: 0.0
     y: 0.0
     z: 0.44
     roll: 0.0
