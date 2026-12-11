@@ -52,7 +52,7 @@ class ThreeRobotTcpTrailVisualizer(Node):
     def _joint_state(self, robot, message):
         stamp = message.header.stamp
         if stamp.sec == 0 and stamp.nanosec == 0:
-            query_time = Time()
+            query_time = Time(clock_type=self.get_clock().clock_type)
             stamp_key = None
         else:
             query_time = Time.from_msg(stamp)
