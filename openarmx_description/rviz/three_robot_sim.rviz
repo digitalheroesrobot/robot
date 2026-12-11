@@ -1,128 +1,551 @@
 Panels:
   - Class: rviz_common/Displays
+    Help Height: 138
     Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.5
+    Tree Height: 775
   - Class: rviz_common/Views
+    Expanded:
+      - /Current View1
     Name: Views
+    Splitter Ratio: 0.5
 Visualization Manager:
   Class: ""
   Displays:
-    - Class: rviz_default_plugins/Grid
+    - Alpha: 0.5
+      Cell Size: 1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
       Enabled: true
+      Line Style:
+        Line Width: 0.029999999329447746
+        Value: Lines
       Name: World Grid
+      Normal Cell Count: 0
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
       Plane: XY
+      Plane Cell Count: 10
       Reference Frame: world
       Value: true
-    - Class: rviz_default_plugins/RobotModel
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description File: ""
       Description Source: Topic
       Description Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
         Value: /robot1/robot_description
       Enabled: true
+      Links:
+        All Links Enabled: true
+        Expand Joint Details: false
+        Expand Link Details: false
+        Expand Tree: false
+        Link Tree Style: Links in Alphabetic Order
+        openarmx_robot1_body_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_hand:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_hand_tcp:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot1_left_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link1:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link2:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link3:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link4:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link4_ext:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot1_left_link5:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link6:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link7:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot1_left_link7_pico:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+      Mass Properties:
+        Inertia: false
+        Mass: false
       Name: OpenArmX Robot 1
       TF Prefix: ""
+      Update Interval: 0
       Value: true
-    - Class: rviz_default_plugins/RobotModel
+      Visual Enabled: true
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description File: ""
       Description Source: Topic
       Description Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
         Value: /robot2/robot_description
       Enabled: true
+      Links:
+        All Links Enabled: true
+        Expand Joint Details: false
+        Expand Link Details: false
+        Expand Tree: false
+        Link Tree Style: Links in Alphabetic Order
+        openarmx_robot2_body_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_hand:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_hand_tcp:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot2_left_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link1:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link2:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link3:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link4:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link4_ext:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot2_left_link5:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link6:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link7:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot2_left_link7_pico:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+      Mass Properties:
+        Inertia: false
+        Mass: false
       Name: OpenArmX Robot 2
       TF Prefix: ""
+      Update Interval: 0
       Value: true
-    - Class: rviz_default_plugins/RobotModel
+      Visual Enabled: true
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description File: ""
       Description Source: Topic
       Description Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
         Value: /robot3/robot_description
       Enabled: true
+      Links:
+        All Links Enabled: true
+        Expand Joint Details: false
+        Expand Link Details: false
+        Expand Tree: false
+        Link Tree Style: Links in Alphabetic Order
+        openarmx_robot3_body_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_hand:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_hand_tcp:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot3_left_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link1:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link2:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link3:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link4:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link4_ext:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        openarmx_robot3_left_link5:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link6:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link7:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        openarmx_robot3_left_link7_pico:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+      Mass Properties:
+        Inertia: false
+        Mass: false
       Name: OpenArmX Robot 3
       TF Prefix: ""
+      Update Interval: 0
       Value: true
+      Visual Enabled: true
     - Class: rviz_default_plugins/TF
       Enabled: true
+      Frame Timeout: 15
+      Frames:
+        All Enabled: true
+        openarmx_robot1_body_link0:
+          Value: true
+        openarmx_robot1_left_hand:
+          Value: true
+        openarmx_robot1_left_hand_tcp:
+          Value: true
+        openarmx_robot1_left_link0:
+          Value: true
+        openarmx_robot1_left_link4:
+          Value: true
+        openarmx_robot1_left_link4_ext:
+          Value: true
+        openarmx_robot1_left_link7:
+          Value: true
+        openarmx_robot1_left_link7_pico:
+          Value: true
+        openarmx_robot2_body_link0:
+          Value: true
+        openarmx_robot2_left_hand:
+          Value: true
+        openarmx_robot2_left_hand_tcp:
+          Value: true
+        openarmx_robot2_left_link0:
+          Value: true
+        openarmx_robot2_left_link1:
+          Value: true
+        openarmx_robot2_left_link2:
+          Value: true
+        openarmx_robot2_left_link3:
+          Value: true
+        openarmx_robot2_left_link4:
+          Value: true
+        openarmx_robot2_left_link4_ext:
+          Value: true
+        openarmx_robot2_left_link5:
+          Value: true
+        openarmx_robot2_left_link6:
+          Value: true
+        openarmx_robot2_left_link7:
+          Value: true
+        openarmx_robot2_left_link7_pico:
+          Value: true
+        openarmx_robot3_body_link0:
+          Value: true
+        openarmx_robot3_left_hand:
+          Value: true
+        openarmx_robot3_left_hand_tcp:
+          Value: true
+        openarmx_robot3_left_link0:
+          Value: true
+        openarmx_robot3_left_link1:
+          Value: true
+        openarmx_robot3_left_link2:
+          Value: true
+        openarmx_robot3_left_link3:
+          Value: true
+        openarmx_robot3_left_link4:
+          Value: true
+        openarmx_robot3_left_link4_ext:
+          Value: true
+        openarmx_robot3_left_link5:
+          Value: true
+        openarmx_robot3_left_link6:
+          Value: true
+        openarmx_robot3_left_link7:
+          Value: true
+        openarmx_robot3_left_link7_pico:
+          Value: true
+        world:
+          Value: true
+      Marker Scale: 1
       Name: Shared Cell TF
       Show Arrows: false
       Show Axes: true
       Show Names: false
+      Tree:
+        world:
+          openarmx_robot1_body_link0:
+            openarmx_robot1_left_link0:
+              {}
+          openarmx_robot2_body_link0:
+            openarmx_robot2_left_link0:
+              openarmx_robot2_left_link1:
+                openarmx_robot2_left_link2:
+                  openarmx_robot2_left_link3:
+                    openarmx_robot2_left_link4:
+                      openarmx_robot2_left_link4_ext:
+                        {}
+                      openarmx_robot2_left_link5:
+                        openarmx_robot2_left_link6:
+                          openarmx_robot2_left_link7:
+                            openarmx_robot2_left_hand:
+                              openarmx_robot2_left_hand_tcp:
+                                {}
+                            openarmx_robot2_left_link7_pico:
+                              {}
+          openarmx_robot3_body_link0:
+            openarmx_robot3_left_link0:
+              openarmx_robot3_left_link1:
+                openarmx_robot3_left_link2:
+                  openarmx_robot3_left_link3:
+                    openarmx_robot3_left_link4:
+                      openarmx_robot3_left_link4_ext:
+                        {}
+                      openarmx_robot3_left_link5:
+                        openarmx_robot3_left_link6:
+                          openarmx_robot3_left_link7:
+                            openarmx_robot3_left_hand:
+                              openarmx_robot3_left_hand_tcp:
+                                {}
+                            openarmx_robot3_left_link7_pico:
+                              {}
+      Update Interval: 0
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /cell_visualization
-      Name: Product Pose in World
+      Name: Wall and Authoritative Product
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /cell_visualization
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot1/paint_visualization
       Name: Robot 1 CSV Waypoints and Planned TCP Path
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot1/paint_visualization
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot2/paint_visualization
       Name: Robot 2 CSV Waypoints and Planned TCP Path
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot2/paint_visualization
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot3/paint_visualization
       Name: Robot 3 CSV Waypoints and Planned TCP Path
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot3/paint_visualization
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot1/actual_tcp_path
       Name: Robot 1 Executed TCP Trail
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot1/actual_tcp_path
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot2/actual_tcp_path
       Name: Robot 2 Executed TCP Trail
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot2/actual_tcp_path
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Topic:
-        Value: /robot3/actual_tcp_path
       Name: Robot 3 Executed TCP Trail
       Namespaces:
         {}
-      Queue Size: 10
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot3/actual_tcp_path
       Value: true
   Enabled: true
   Global Options:
+    Background Color: 48; 48; 48
     Fixed Frame: world
+    Frame Rate: 30
   Name: root
   Tools:
     - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
     - Class: rviz_default_plugins/MoveCamera
     - Class: rviz_default_plugins/Select
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 3.5
+      Distance: 2.864535331726074
+      Enable Stereo Rendering:
+        Stereo Eye Separation: 0.05999999865889549
+        Stereo Focal Distance: 1
+        Swap Stereo Eyes: false
+        Value: false
       Focal Point:
         X: 0
         Y: 0
         Z: 0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05000000074505806
+      Invert Z Axis: false
       Name: Current View
-      Pitch: 0.55
-      Yaw: 5.5
+      Near Clip Distance: 0.009999999776482582
+      Pitch: 0.5149996876716614
+      Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
+      Yaw: 2.4668140411376953
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 2002
+  Hide Left Dock: false
+  Hide Right Dock: false
+  QMainWindow State: 000000ff00000000fd00000001000000000000031600000736fc0200000002fb000000100044006900730070006c006100790073010000006e000003ff0000018200fffffffb0000000a0056006900650077007301000004790000032b0000013200ffffff000009a20000073600000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Views:
+    collapsed: false
+  Width: 3268
+  X: 3980
+  Y: 54

@@ -146,11 +146,18 @@ class MainWindow(QMainWindow):
             development_mode=self.development_mode,
         )
         self.robot_control_page = RobotControlPage()
+        self.robot_control_page.set_three_robot_view_callbacks(
+            self._start_three_robot_simulation_view,
+            self._stop_three_robot_simulation_view,
+        )
         self.parameters_page = ParametersPage(
             robot_control_page=self.robot_control_page,
             device_page=self.device_page,
         )
         self.painting_page = PaintingWorkPage()
+        self.painting_page.set_simulation3_toggle_callback(
+            self.robot_control_page.toggle_three_robot_simulation
+        )
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
         )
@@ -161,14 +168,14 @@ class MainWindow(QMainWindow):
         )
         self.tabs.addTab(
             self.robot_control_page,
-            "03  ROBOT CONTROL (DISABLED)" if self.development_mode else "03  ROBOT CONTROL",
+            "03  ROBOT CONTROL (SIMULATION ONLY)" if self.development_mode else "03  ROBOT CONTROL",
         )
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
         if self.development_mode:
             self.tabs.setTabEnabled(1, False)
-            self.tabs.setTabEnabled(2, False)
+            self.robot_control_page.set_development_mode(True)
             self.write_log(
-                "DEVELOPMENT MODE ACTIVE: CAN setup, motor calibration, and real-robot controls are disabled."
+                "DEVELOPMENT MODE ACTIVE: CAN setup and hardware-capable actions are disabled; simulation controls remain available."
             )
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.device_page.set_startup_calibration_callback(
@@ -177,6 +184,18 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.painting_page)
 
         main.addWidget(self.tabs, 1)
+
+    def _start_three_robot_simulation_view(self):
+        if (
+            self.painting_page._process_active("environment_process")
+            or self.painting_page._process_active("painting_process")
+        ):
+            return False
+        self.tabs.setCurrentWidget(self.painting_page)
+        return self.painting_page.start_three_robot_view()
+
+    def _stop_three_robot_simulation_view(self):
+        self.painting_page.stop_three_robot_view()
 
     def _on_tab_changed(self, index):
         if self.tabs.widget(index) is self.painting_page:
@@ -223,7 +242,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
         self.tabs.setTabText(0, "01  PAINTING WORK")
         self.tabs.setTabText(1, "02  DEVICE CONNECTION")
-        self.tabs.setTabText(2, "03  ROBOT CONTROL")
+        self.tabs.setTabText(
+            2,
+            "03  ROBOT CONTROL (SIMULATION ONLY)"
+            if self.development_mode else "03  ROBOT CONTROL",
+        )
         self.tabs.setTabText(3, "04  PARAMETERS")
         if hasattr(self, "painting_page"):
             self.painting_page.retranslate()

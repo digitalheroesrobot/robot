@@ -51,6 +51,7 @@ class RobotControlPage(PlaceholderPage):
         )
 
         self.sim_process = None
+        self.sim3_process = None
         self.real_process = None
         self.servo_process = None
         self.csv_process = None
@@ -68,6 +69,9 @@ class RobotControlPage(PlaceholderPage):
         self._pgid_registration_attempts = {}
         self._stopping = set()
         self._closing = False
+        self._development_mode = False
+        self._start_three_robot_view_callback = None
+        self._stop_three_robot_view_callback = None
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -91,6 +95,26 @@ class RobotControlPage(PlaceholderPage):
         self.sim_status = QLabel("STATUS: STANDBY")
         self.sim_status.setObjectName("Dim")
         sim_panel.add_widget(self.sim_status)
+
+        sim3_description = QLabel(
+            "Launch three independent fake-hardware robots in the shared world; "
+            "the 3D scene is embedded in the central viewport."
+        )
+        sim3_description.setObjectName("Dim")
+        sim3_description.setWordWrap(True)
+        sim3_description.hide()
+
+        self.sim3_button = QPushButton("START SIMULATION 3")
+        self.sim3_button.setMinimumHeight(48)
+        self.sim3_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.sim3_button.clicked.connect(self.toggle_three_robot_simulation)
+        self.sim3_button.hide()
+        self.sim3_status = QLabel("STATUS: STANDBY")
+        self.sim3_status.setObjectName("Dim")
+        self.sim3_status.hide()
         grid.addWidget(sim_panel, 0, 0)
 
         real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
@@ -218,12 +242,14 @@ class RobotControlPage(PlaceholderPage):
         # particular, Real Robot and Left Servo must never share a widget.
         self.robot_terminal = EmbeddedTerminal(self)
         self.sim_terminal = EmbeddedTerminal(self)
+        self.sim3_terminal = EmbeddedTerminal(self)
         self.servo_terminal = EmbeddedTerminal(self)
         self.csv_terminal = EmbeddedTerminal(self)
 
         for terminal in (
             self.robot_terminal,
             self.sim_terminal,
+            self.sim3_terminal,
             self.servo_terminal,
             self.csv_terminal,
         ):
@@ -232,6 +258,7 @@ class RobotControlPage(PlaceholderPage):
         # Real Robot is deliberately the default/first visible terminal.
         self.terminal_tabs.addTab(self.robot_terminal, "REAL ROBOT")
         self.terminal_tabs.addTab(self.sim_terminal, "SIMULATION")
+        self.terminal_tabs.addTab(self.sim3_terminal, "SIMULATION 3")
         self.terminal_tabs.addTab(self.servo_terminal, "LEFT SERVO")
         self.terminal_tabs.addTab(self.csv_terminal, "CONTROL / CSV PLAYER")
         self.terminal_tabs.setCurrentIndex(0)
@@ -246,12 +273,88 @@ class RobotControlPage(PlaceholderPage):
         self._control_state_timer.start()
         self._refresh_csv_prerequisites()
 
-        self.write_terminal("ROBOT CONTROL PAGE READY — four independent process terminals enabled (REAL ROBOT selected by default).")
+        self.write_terminal("ROBOT CONTROL PAGE READY — five independent process terminals enabled (REAL ROBOT selected by default).")
+
+    def set_development_mode(self, enabled=True):
+        """Keep simulation actions available while locking hardware-capable controls."""
+        self._development_mode = bool(enabled)
+        if not self._development_mode:
+            return
+        for button in (
+            self.real_button,
+            self.servo_button,
+            self.python_file_button,
+            self.csv_dry_button,
+            self.csv_execute_button,
+            self.home_button,
+        ):
+            button.setEnabled(False)
+            button.setToolTip("Disabled in simulation-only development mode.")
+        self.real_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+        self.servo_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+        self.csv_status.setText("STATUS: HARDWARE / SCRIPT ACTIONS DISABLED")
+        self.home_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+
+    def set_three_robot_view_callbacks(self, start_callback, stop_callback):
+        self._start_three_robot_view_callback = start_callback
+        self._stop_three_robot_view_callback = stop_callback
+
+    def _notify_three_robot_view_stop(self):
+        callback = self._stop_three_robot_view_callback
+        if callback is not None:
+            callback()
+
+    def toggle_three_robot_simulation(self):
+        if self._managed_process_is_active("sim3_process"):
+            self._stop_moveit("sim3_process")
+            self._notify_three_robot_view_stop()
+            return
+
+        conflicting = (
+            "sim_process", "real_process", "servo_process",
+            "csv_process", "home_process",
+        )
+        if any(self._managed_process_is_active(name) for name in conflicting):
+            QMessageBox.warning(
+                self,
+                "Simulation 3 Unavailable",
+                "Stop the other Robot Control jobs before starting the three-robot simulation.",
+            )
+            return
+
+        workspace = Path.home() / "openarmx_ws"
+        if not workspace.is_dir():
+            QMessageBox.critical(
+                self,
+                "Workspace Not Found",
+                f"Cannot find the OpenArmX workspace: {workspace}",
+            )
+            return
+
+        start_view = self._start_three_robot_view_callback
+        if start_view is None or not start_view():
+            QMessageBox.warning(
+                self,
+                "Simulation 3 View Unavailable",
+                "The central 3D viewport is not available. Stop the current Painting Work environment and try again.",
+            )
+            return
+
+        self._launch_moveit(
+            None,
+            "sim3_process",
+            self.sim3_status,
+            "SIMULATION 3",
+            launch_command="ros2 launch openarmx_description three_robot_sim.launch.py start_rviz:=false",
+            working_directory=Path.home() / "openarmx_ws",
+        )
 
     def _terminal_for_mode(self, mode_name=None):
         name = str(mode_name or "").upper()
         if "CSV" in name or "CONTROL" in name:
             return self.csv_terminal
+        if "SIMULATION 3" in name:
+            return self.sim3_terminal
         if "SIMULATION" in name:
             return self.sim_terminal
         if "SERVO" in name:
@@ -330,6 +433,7 @@ class RobotControlPage(PlaceholderPage):
     def _process_info(self, process_attribute):
         mapping = {
             "sim_process": (self.sim_status, "SIMULATION"),
+            "sim3_process": (self.sim3_status, "SIMULATION 3"),
             "real_process": (self.real_status, "REAL ROBOT"),
             "servo_process": (self.servo_status, "LEFT SERVO"),
             "csv_process": (
@@ -343,6 +447,7 @@ class RobotControlPage(PlaceholderPage):
     def _process_button(self, process_attribute):
         buttons = {
             "sim_process": self.sim_button,
+            "sim3_process": self.sim3_button,
             "real_process": self.real_button,
             "servo_process": self.servo_button,
         }
@@ -459,6 +564,21 @@ class RobotControlPage(PlaceholderPage):
             and process.state() != QProcess.ProcessState.NotRunning
         )
 
+    def _managed_process_is_active(self, process_attribute):
+        process = getattr(self, process_attribute, None)
+        pgid = self._read_process_group(process_attribute) or self._process_groups.get(
+            process_attribute
+        )
+        wrapper_pid = read_terminal_wrapper_pid(
+            self._pid_files.get(process_attribute)
+        )
+        return (
+            self._process_is_active(process)
+            or terminal_process_group_exists(pgid)
+            or wrapper_pid is not None
+            or process_attribute in self._stopping
+        )
+
     def _refresh_csv_prerequisites(self):
         """Apply launch interlocks from live process state."""
         csv_active = (
@@ -469,14 +589,25 @@ class RobotControlPage(PlaceholderPage):
         if csv_active:
             # During a CSV run, STOP & HOLD is the only enabled command.
             for button in (
-                self.sim_button, self.real_button, self.servo_button,
-                self.home_button, self.csv_dry_button, self.csv_execute_button
+                self.sim_button, self.sim3_button, self.real_button,
+                self.servo_button, self.home_button,
+                self.csv_dry_button, self.csv_execute_button
             ):
                 button.setEnabled(False)
             self.csv_stop_button.setEnabled(True)
             self.csv_stop_button.setText(
                 "RETRY STOP" if "csv_process" in self._stopping else "STOP & HOLD"
             )
+            return
+
+        if self._managed_process_is_active("sim3_process"):
+            for button in (
+                self.sim_button, self.real_button, self.servo_button,
+                self.home_button, self.csv_dry_button, self.csv_execute_button,
+            ):
+                button.setEnabled(False)
+            self.sim3_button.setEnabled("sim3_process" not in self._stopping)
+            self.csv_stop_button.setEnabled(False)
             return
 
         sim_ready = (
@@ -517,6 +648,23 @@ class RobotControlPage(PlaceholderPage):
         self.csv_execute_button.setEnabled(can_execute_robot)
         self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setText("STOP & HOLD")
+        sim3_conflicts = any(
+            self._managed_process_is_active(attribute)
+            for attribute in (
+                "sim_process", "real_process", "servo_process",
+                "csv_process", "home_process",
+            )
+        )
+        self.sim3_button.setEnabled(
+            not sim3_conflicts and "sim3_process" not in self._stopping
+        )
+        if self._development_mode:
+            for button in (
+                self.real_button, self.servo_button, self.home_button,
+                self.python_file_button, self.csv_dry_button,
+                self.csv_execute_button,
+            ):
+                button.setEnabled(False)
 
     def _set_csv_controls_locked(self, locked):
         self._csv_controls_locked = bool(locked)
@@ -525,6 +673,8 @@ class RobotControlPage(PlaceholderPage):
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
             self.sim_button.setText("STOP SIMULATION" if running else "START SIMULATION")
+        elif process_attribute == "sim3_process":
+            self.sim3_button.setText("STOP SIMULATION 3" if running else "START SIMULATION 3")
         elif process_attribute == "real_process":
             self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
         elif process_attribute == "servo_process":
@@ -748,6 +898,8 @@ class RobotControlPage(PlaceholderPage):
             f"Managed command finished: exit_code={exit_code}, status={exit_status}.",
             mode_name
         )
+        if process_attribute == "sim3_process":
+            self._notify_three_robot_view_stop()
 
         if process_attribute in self._stopping:
             status_label.setText("STATUS: VERIFYING PROCESS GROUP EXIT...")
@@ -797,6 +949,8 @@ class RobotControlPage(PlaceholderPage):
     def _process_error(self, process_attribute, error):
         status_label, mode_name = self._process_info(process_attribute)
         self.write_terminal(f"EXTERNAL TERMINAL PROCESS ERROR: {error}.", mode_name)
+        if process_attribute == "sim3_process":
+            self._notify_three_robot_view_stop()
         pgid = self._read_process_group(process_attribute)
         if pgid:
             self._stopping.add(process_attribute)
@@ -817,7 +971,7 @@ class RobotControlPage(PlaceholderPage):
         self._closing = True
         attributes = (
             "csv_process", "home_process", "servo_process",
-            "real_process", "sim_process"
+            "real_process", "sim_process", "sim3_process"
         )
 
         # Give just-started commands a short opportunity to publish their process ID.
@@ -939,7 +1093,7 @@ class RobotControlPage(PlaceholderPage):
     def active_process_names(self):
         names = []
         for attr in (
-            "sim_process", "real_process", "servo_process",
+            "sim_process", "sim3_process", "real_process", "servo_process",
             "csv_process", "home_process"
         ):
             process = getattr(self, attr)

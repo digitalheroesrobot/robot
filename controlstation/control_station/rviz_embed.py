@@ -16,7 +16,7 @@ class RvizRenderPanelWidget(QWidget):
     embedded = Signal()
     failed = Signal(str)
 
-    WINDOW_TITLE = "OpenArmX RViz RenderPanel Test"
+    WINDOW_TITLE = "OpenArmX RViz RenderPanel"
     WINDOW_ID_FILE = "/tmp/openarmx_rviz_renderpanel_host.window_id"
 
     def __init__(self, parent=None):
@@ -43,6 +43,8 @@ class RvizRenderPanelWidget(QWidget):
         self._layout.addWidget(self._placeholder)
 
         self._process = None
+        self._mode = None
+        self._pending_start_mode = None
         self._log_file = None
         self._window_id = None
         self._viewport_window_id = None
@@ -80,8 +82,15 @@ class RvizRenderPanelWidget(QWidget):
     def is_embedded(self):
         return self._verified_embedded
 
-    def start(self):
+    def start(self, mode="single"):
+        if mode not in ("single", "three_robot"):
+            self.failed.emit(f"Unsupported RViz display mode: {mode}")
+            return
         if self.is_running:
+            if self._mode == mode:
+                return
+            self._pending_start_mode = mode
+            self.stop_async()
             return
         if os.environ.get("XDG_SESSION_TYPE", "x11").lower() != "x11":
             self.failed.emit("RViz embedding requires an X11 desktop session.")
@@ -91,6 +100,7 @@ class RvizRenderPanelWidget(QWidget):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
+            f"export OPENARMX_RVIZ_MODE={mode} && "
             "export OPENARMX_RVIZ_WINDOW_ID_FILE=/tmp/openarmx_rviz_renderpanel_host.window_id && "
             f"export OPENARMX_RVIZ_WIDTH={max(1, round(self.width() * self.devicePixelRatioF()))} && "
             f"export OPENARMX_RVIZ_HEIGHT={max(1, round(self.height() * self.devicePixelRatioF()))} && "
@@ -117,6 +127,7 @@ class RvizRenderPanelWidget(QWidget):
             self.failed.emit(f"Could not start the RViz RenderPanel host: {exc}")
             return
 
+        self._mode = mode
         self._viewport_window_id = int(self.winId())
         self._placeholder.setText("STARTING 3D RENDERER...")
         self._deadline = time.monotonic() + 12.0
@@ -332,6 +343,7 @@ class RvizRenderPanelWidget(QWidget):
         self._viewport_window_id = None
         self._verified_embedded = False
         self._embed_attempts = 0
+        self._mode = None
         try:
             os.unlink(self.WINDOW_ID_FILE)
         except FileNotFoundError:
@@ -347,9 +359,14 @@ class RvizRenderPanelWidget(QWidget):
                 "border:1px solid #173A48; font-weight:600;"
             )
             self._layout.addWidget(self._placeholder)
+        pending_mode = self._pending_start_mode
+        self._pending_start_mode = None
+        if pending_mode is not None:
+            QTimer.singleShot(0, lambda mode=pending_mode: self.start(mode))
 
     def stop(self):
         """Synchronous shutdown for final application teardown only."""
+        self._pending_start_mode = None
         self._poll_timer.stop()
         if getattr(self, "_async_stop_timer", None) is not None:
             self._async_stop_timer.stop()

@@ -94,6 +94,8 @@ class PaintingWorkPage(QFrame):
         self._pending_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
+        self._three_robot_view_active = False
+        self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
         self._environment_mode = None
@@ -352,6 +354,15 @@ class PaintingWorkPage(QFrame):
         self.simulation_button.setMinimumHeight(48)
         self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
         panel.add_widget(self.simulation_button)
+
+        self.simulation3_button = self._bind_translation(QPushButton(), "SIMULATION 3")
+        self.simulation3_button.setMinimumHeight(48)
+        self.simulation3_button.setStyleSheet(
+            f"color:{COLORS['green']}; background:#0B1820; "
+            f"border:1px solid {COLORS['green']}; font-weight:600; padding:4px 12px;"
+        )
+        self.simulation3_button.clicked.connect(self._toggle_three_robot_simulation)
+        panel.add_widget(self.simulation3_button)
 
         self.real_robot_button = self._bind_translation(QPushButton(), "REAL ROBOT")
         self.real_robot_button.setMinimumHeight(48)
@@ -1754,6 +1765,43 @@ class PaintingWorkPage(QFrame):
             )
         self._refresh_controls()
 
+    def set_simulation3_toggle_callback(self, callback):
+        """Connect the Painting Work control to the managed three-robot launcher."""
+        self._simulation3_toggle_callback = callback
+
+    def _toggle_three_robot_simulation(self):
+        callback = self._simulation3_toggle_callback
+        if callback is None:
+            self._log("ERROR: the Simulation 3 launcher is not connected.")
+            return
+        callback()
+
+    def start_three_robot_view(self):
+        """Show the three-robot simulation in the existing center 3D viewport."""
+        if self.rviz_renderpanel_widget is None:
+            self._log("ERROR: the embedded RViz viewport is not initialized.")
+            return False
+        if any(
+            self._process_active(attribute)
+            or terminal_process_group_exists(self._process_groups.get(attribute))
+            or attribute in self._stopping
+            for attribute in ("environment_process", "painting_process")
+        ):
+            return False
+        self._three_robot_view_active = True
+        self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
+        self.rviz_renderpanel_widget.start(mode="three_robot")
+        return True
+
+    def stop_three_robot_view(self):
+        """Stop only the embedded three-robot renderer; its ROS launch is managed separately."""
+        if not self._three_robot_view_active:
+            return
+        self._three_robot_view_active = False
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop_async()
+        self.rviz_status_label.setText(translate("RVIZ  /  ENVIRONMENT CONTROLLED"))
+
     def on_page_activated(self):
         """Operating modes are selected directly from the left sidebar."""
         self._refresh_controls()
@@ -2072,8 +2120,13 @@ class PaintingWorkPage(QFrame):
     def _on_renderpanel_embedded(self):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
-            self._stop_environment_rviz_process()
-            self.rviz_status_label.setText(translate("RVIZ  /  EMBEDDED"))
+            if not self._three_robot_view_active:
+                self._stop_environment_rviz_process()
+            self.rviz_status_label.setText(
+                "RVIZ  /  THREE-ROBOT SIMULATION  /  EMBEDDED"
+                if self._three_robot_view_active
+                else translate("RVIZ  /  EMBEDDED")
+            )
         except Exception as exc:
             self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
