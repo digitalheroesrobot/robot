@@ -90,11 +90,6 @@ def _launch_shared_moveit(context):
             {"robot_description_semantic": robot_description_semantic},
             moveit_parameters,
         ],
-        remappings=[
-            ("/robot1_left_joint_trajectory_controller/follow_joint_trajectory", "/robot1/left_joint_trajectory_controller/follow_joint_trajectory"),
-            ("/robot2_left_joint_trajectory_controller/follow_joint_trajectory", "/robot2/left_joint_trajectory_controller/follow_joint_trajectory"),
-            ("/robot3_left_joint_trajectory_controller/follow_joint_trajectory", "/robot3/left_joint_trajectory_controller/follow_joint_trajectory"),
-        ],
     )
     return [include_simulation, aggregator, move_group]
 
