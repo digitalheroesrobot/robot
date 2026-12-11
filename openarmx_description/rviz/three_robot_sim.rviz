@@ -3,7 +3,8 @@ Panels:
     Help Height: 138
     Name: Displays
     Property Tree Widget:
-      Expanded: ~
+      Expanded:
+        - /Shared Cell TF1
       Splitter Ratio: 0.5
     Tree Height: 775
   - Class: rviz_common/Views
@@ -301,132 +302,27 @@ Visualization Manager:
       Frame Timeout: 15
       Frames:
         All Enabled: false
-        openarmx_robot1_body_link0:
-          Value: false
-        openarmx_robot1_left_hand:
-          Value: false
-        openarmx_robot1_left_hand_tcp:
-          Value: false
-        openarmx_robot1_left_link0:
-          Value: false
-        openarmx_robot1_left_link4:
-          Value: false
-        openarmx_robot1_left_link4_ext:
-          Value: false
-        openarmx_robot1_left_link7:
-          Value: false
-        openarmx_robot1_left_link7_pico:
-          Value: false
-        openarmx_robot2_body_link0:
-          Value: false
-        openarmx_robot2_left_hand:
-          Value: false
-        openarmx_robot2_left_hand_tcp:
-          Value: false
-        openarmx_robot2_left_link0:
-          Value: false
-        openarmx_robot2_left_link1:
-          Value: false
-        openarmx_robot2_left_link2:
-          Value: false
-        openarmx_robot2_left_link3:
-          Value: false
-        openarmx_robot2_left_link4:
-          Value: false
-        openarmx_robot2_left_link4_ext:
-          Value: false
-        openarmx_robot2_left_link5:
-          Value: false
-        openarmx_robot2_left_link6:
-          Value: false
-        openarmx_robot2_left_link7:
-          Value: false
-        openarmx_robot2_left_link7_pico:
-          Value: false
-        openarmx_robot3_body_link0:
-          Value: false
-        openarmx_robot3_left_hand:
-          Value: false
-        openarmx_robot3_left_hand_tcp:
-          Value: false
-        openarmx_robot3_left_link0:
-          Value: false
-        openarmx_robot3_left_link1:
-          Value: false
-        openarmx_robot3_left_link2:
-          Value: false
-        openarmx_robot3_left_link3:
-          Value: false
-        openarmx_robot3_left_link4:
-          Value: false
-        openarmx_robot3_left_link4_ext:
-          Value: false
-        openarmx_robot3_left_link5:
-          Value: false
-        openarmx_robot3_left_link6:
-          Value: false
-        openarmx_robot3_left_link7:
-          Value: false
-        openarmx_robot3_left_link7_pico:
-          Value: false
-        world:
-          Value: true
       Marker Scale: 1
       Name: Shared Cell TF
       Show Arrows: false
       Show Axes: true
       Show Names: false
       Tree:
-        world:
-          openarmx_robot1_body_link0:
-            openarmx_robot1_left_link0:
-              {}
-          openarmx_robot2_body_link0:
-            openarmx_robot2_left_link0:
-              openarmx_robot2_left_link1:
-                openarmx_robot2_left_link2:
-                  openarmx_robot2_left_link3:
-                    openarmx_robot2_left_link4:
-                      openarmx_robot2_left_link4_ext:
-                        {}
-                      openarmx_robot2_left_link5:
-                        openarmx_robot2_left_link6:
-                          openarmx_robot2_left_link7:
-                            openarmx_robot2_left_hand:
-                              openarmx_robot2_left_hand_tcp:
-                                {}
-                            openarmx_robot2_left_link7_pico:
-                              {}
-          openarmx_robot3_body_link0:
-            openarmx_robot3_left_link0:
-              openarmx_robot3_left_link1:
-                openarmx_robot3_left_link2:
-                  openarmx_robot3_left_link3:
-                    openarmx_robot3_left_link4:
-                      openarmx_robot3_left_link4_ext:
-                        {}
-                      openarmx_robot3_left_link5:
-                        openarmx_robot3_left_link6:
-                          openarmx_robot3_left_link7:
-                            openarmx_robot3_left_hand:
-                              openarmx_robot3_left_hand_tcp:
-                                {}
-                            openarmx_robot3_left_link7_pico:
-                              {}
+        {}
       Update Interval: 0
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/Axes
       Enabled: true
-      Length: 0.35
+      Length: 0.3499999940395355
       Name: World Coordinate Axes
-      Radius: 0.015
+      Radius: 0.014999999664723873
       Reference Frame: world
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Wall and Authoritative Product
       Namespaces:
-        {}
+        environment_wall: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -524,26 +420,46 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 2.864535331726074
+      Distance: 3.247159481048584
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 0
-        Y: 0
-        Z: 0
+        X: 0.5748134851455688
+        Y: -0.19926604628562927
+        Z: 0.6281482577323914
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.5149996876716614
+      Pitch: 0.5199999213218689
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
-      Yaw: 2.4668140411376953
-    Saved: ~
+      Yaw: 3.671818494796753
+    Saved:
+      - Class: rviz_default_plugins/Orbit
+        Distance: 3.247159481048584
+        Enable Stereo Rendering:
+          Stereo Eye Separation: 0.05999999865889549
+          Stereo Focal Distance: 1
+          Swap Stereo Eyes: false
+          Value: false
+        Focal Point:
+          X: 0.5748134851455688
+          Y: -0.19926604628562927
+          Z: 0.6281482577323914
+        Focal Shape Fixed Size: true
+        Focal Shape Size: 0.05000000074505806
+        Invert Z Axis: false
+        Name: Orbit
+        Near Clip Distance: 0.009999999776482582
+        Pitch: 0.5199999213218689
+        Target Frame: <Fixed Frame>
+        Value: Orbit (rviz)
+        Yaw: 3.671818494796753
 Window Geometry:
   Displays:
     collapsed: false
@@ -554,5 +470,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 3268
-  X: 3980
+  X: 140
   Y: 54
