@@ -139,6 +139,7 @@ class ConveyorWorldModel(Node):
         marker.color.g = 0.18
         marker.color.b = 0.22
         marker.color.a = 0.85
+        self.conveyor_marker = marker
         array = MarkerArray()
         array.markers.append(marker)
         self.marker_publisher.publish(array)
@@ -179,8 +180,10 @@ class ConveyorWorldModel(Node):
         product.color.g = 0.48
         product.color.b = 0.08
         product.color.a = 1.0
-        self.marker_publisher.publish(MarkerArray(markers=[product]))
-        self.last_product_x = product_x
+        self.conveyor_marker.header.stamp = now
+        self.marker_publisher.publish(
+            MarkerArray(markers=[self.conveyor_marker, product])
+        )
 
 
 def main():
