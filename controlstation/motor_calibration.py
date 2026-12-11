@@ -26,10 +26,8 @@ LEFT_JOINTS = [
 ]
 
 LEFT_GRIPPER = "openarmx_left_finger_joint1"
-RIGHT_GRIPPER = "openarmx_right_finger_joint1"
 
 # ALL_JOINTS = list(LEFT_JOINTS) + [
-#     LEFT_GRIPPER, RIGHT_GRIPPER
 # ]
 
 ALL_JOINTS = list(LEFT_JOINTS)
@@ -45,7 +43,6 @@ LIMITS = {
     "openarmx_left_joint7": (-1.4, 1.4),
 
     # LEFT_GRIPPER: (0.0, 0.044),
-    # RIGHT_GRIPPER: (0.0, 0.044),
 }
 
 # Default trajectory duration. Increase this for slower movement.
@@ -112,10 +109,8 @@ class OpenArmNode:
         #     "/left_gripper_controller/gripper_cmd"
         # )
 
-        # self.right_gripper_client = ActionClient(
         #     self.node,
         #     GripperCommand,
-        #     "/right_gripper_controller/gripper_cmd"
         # )
 
         # ARM action state
@@ -157,12 +152,10 @@ class OpenArmNode:
 
         # self.gripper_target_valid = {
         #     LEFT_GRIPPER: False,
-        #     RIGHT_GRIPPER: False
         # }
 
         # self.gripper_generation = {
         #     LEFT_GRIPPER: 0,
-        #     RIGHT_GRIPPER: 0
         # }
         
     def joint_callback(self, msg):
@@ -183,7 +176,6 @@ class OpenArmNode:
             self.last_feedback_time = time.monotonic()
 
             # # Initialize gripper command display from measured position.
-            # for name in (LEFT_GRIPPER, RIGHT_GRIPPER):
             #     if name in positions and name not in self.gripper_commands:
             #         self.gripper_commands[name] = float(positions[name])
 
@@ -239,7 +231,7 @@ class OpenArmNode:
 
 
     def zero_position(self, duration=DEFAULT_DURATION):
-        """Command all 14 arm joints to zero using the dashboard trajectory path."""
+        """Command the seven left-arm joints to zero using the dashboard trajectory path."""
         self.send_arm(
             "left", LEFT_JOINTS,
             {name: 0.0 for name in LEFT_JOINTS}, duration
@@ -457,7 +449,6 @@ class OpenArmNode:
 
         # client = (
         #     self.left_gripper_client if side == "left"
-        #     else self.right_gripper_client
         # )
 
         if not client.server_is_ready():
@@ -812,7 +803,7 @@ class Dashboard:
                 self.actual_vars[name].set("—")
 
             # Display the command
-            if name in (LEFT_GRIPPER, RIGHT_GRIPPER):
+            if name == LEFT_GRIPPER:
 
                 # Last transmitted gripper target value
                 command = gripper_commands.get(name, actual.get(name))
@@ -928,7 +919,6 @@ class Dashboard:
             gripper_commands = dict(self.ros.gripper_commands)
             left_valid = self.ros.arm_target_valid["left"]
             # left_gripper_valid = self.ros.gripper_target_valid[LEFT_GRIPPER]
-            # right_gripper_valid = self.ros.gripper_target_valid[RIGHT_GRIPPER]
 
         # LEFT ARM
         left_targets = {}
@@ -976,18 +966,12 @@ class Dashboard:
 
         # # RIGHT GRIPPER
         # previous = gripper_commands.get(
-        #     RIGHT_GRIPPER,
-        #     actual[RIGHT_GRIPPER]
         # )
 
         # if (
-        #     not right_gripper_valid
-        #     or abs(targets[RIGHT_GRIPPER] - previous) > 0.001
         # ):
         #     self.ros.send_gripper(
         #         "right",
-        #         RIGHT_GRIPPER,
-        #         targets[RIGHT_GRIPPER]
         #     )
 
 
@@ -1231,7 +1215,7 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                         print(
                             "[AUTO ZERO] SUCCESS: LEFT ARM joints 1-7 "
                             f"verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
-                            "No right-arm command was issued or checked.",
+                            "Only left-arm joints were commanded and verified.",
                             flush=True,
                         )
                         return 0
