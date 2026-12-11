@@ -95,6 +95,7 @@ class PaintingWorkPage(QFrame):
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
         self._three_robot_view_active = False
+        self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
         self._environment_mode = None
@@ -353,6 +354,15 @@ class PaintingWorkPage(QFrame):
         self.simulation_button.setMinimumHeight(48)
         self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
         panel.add_widget(self.simulation_button)
+
+        self.simulation3_button = self._bind_translation(QPushButton(), "SIMULATION 3")
+        self.simulation3_button.setMinimumHeight(48)
+        self.simulation3_button.setStyleSheet(
+            f"color:{COLORS['green']}; background:#0B1820; "
+            f"border:1px solid {COLORS['green']}; font-weight:600; padding:4px 12px;"
+        )
+        self.simulation3_button.clicked.connect(self._toggle_three_robot_simulation)
+        panel.add_widget(self.simulation3_button)
 
         self.real_robot_button = self._bind_translation(QPushButton(), "REAL ROBOT")
         self.real_robot_button.setMinimumHeight(48)
@@ -1754,6 +1764,17 @@ class PaintingWorkPage(QFrame):
                 + self._startup_calibration_message,
             )
         self._refresh_controls()
+
+    def set_simulation3_toggle_callback(self, callback):
+        """Connect the Painting Work control to the managed three-robot launcher."""
+        self._simulation3_toggle_callback = callback
+
+    def _toggle_three_robot_simulation(self):
+        callback = self._simulation3_toggle_callback
+        if callback is None:
+            self._log("ERROR: the Simulation 3 launcher is not connected.")
+            return
+        callback()
 
     def start_three_robot_view(self):
         """Show the three-robot simulation in the existing center 3D viewport."""
