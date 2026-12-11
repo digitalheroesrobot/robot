@@ -62,20 +62,23 @@ Stage 3 exit criteria:
 
 ### Stage 4 — One shared RViz scene
 
-Status: shared-scene display configuration is being extended; runtime topic publishers and visualization validation remain pending.
+Status: simulation-only visualization bridge and per-robot TCP trail observer implemented; ROS 2 Humble runtime verification is pending.
 
-- Preserve the three robot models and the common `world` fixed frame.
-- Add separate RViz MarkerArray displays for shared conveyor/product geometry, each robot's CSV waypoints and planned TCP path, and each robot's executed TCP trail.
-- Keep visualization topics separate by robot so one robot's marker deletion or path reset cannot erase another robot's markers.
-- The configured topic contract is `/cell_visualization`, `/robotN/paint_visualization`, and `/robotN/actual_tcp_path` for N=1,2,3. These are display endpoints; they are not claimed to have active publishers until the corresponding visualization nodes are connected.
-- Reduce TF clutter by disabling frame names and arrows while retaining axes.
-- Do not modify the existing one-robot RViz files or embedded RenderPanel configuration.
+- The three-robot RViz configuration uses `world` as its fixed frame and displays the three robot descriptions, shared product-pose marker, per-robot planned-path topics, and per-robot executed-TCP-trail topics.
+- TF names and arrows are disabled; axes remain enabled to reduce clutter.
+- A read-only visualization node monitors the existing conveyor painting snapshot and CSV. It converts the legacy single-robot base-frame product pose and CSV waypoints into `world` using robot1's configured 120-degree placement transform. It publishes the product pose as an orientation arrow and the CSV path/waypoints on `/robot1/paint_visualization`.
+- The current snapshot format identifies only the legacy `openarmx_body_link0` frame and one CSV. Therefore this preview is explicitly associated with robot1. It does not duplicate the same CSV onto robot2 and robot3, and it does not perform area partitioning.
+- A separate observer samples each simulated robot's TCP transform in `world` from its own namespaced joint-state stream and publishes an independent trail topic: `/robotN/actual_tcp_path`.
+- The product mesh and conveyor geometry are not yet published by this bridge. The product pose arrow is a position/orientation reference only; shared conveyor/product geometry belongs to Stage 5.
+- All nodes are read-only observers. They do not send joint commands, call MoveIt, or change the existing one-robot painting executor, RViz, or embedded RenderPanel.
 
 Exit criteria:
 - All three models remain visible simultaneously.
 - TF has no duplicate-frame errors.
-- Shared conveyor/product and robot-specific CSV/planned/executed path markers are visible in the same world frame.
+- The robot1 snapshot and CSV preview appear in the shared world frame.
+- Each robot's actual TCP trail appears on its own topic without cross-clearing.
 - Existing one-robot RViz and embedded RenderPanel configuration remain unchanged.
+- Runtime behavior is verified on the ROS 2 Humble workstation.
 
 ### Stage 5 — Shared conveyor and product world model
 
