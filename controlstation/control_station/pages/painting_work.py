@@ -96,6 +96,7 @@ class PaintingWorkPage(QFrame):
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
         self._three_robot_view_active = False
+        self._simulation3_conveyor_process = None
         self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -2618,7 +2619,10 @@ class PaintingWorkPage(QFrame):
         self.toggle_painting()
 
     def start_conveyor_painting(self):
-        """Start the camera-independent conveyor job using the selected CSV."""
+        """Toggle the Simulation 3 product conveyor, or start the normal paint job."""
+        if self._three_robot_view_active:
+            self._toggle_simulation3_conveyor()
+            return
         if self._product_arrival_pending or self._process_active("painting_process"):
             return
         if not self._process_active("environment_process"):
@@ -2714,6 +2718,44 @@ class PaintingWorkPage(QFrame):
             "Configured conveyor speed is open-loop; no encoder feedback is used."
         )
         self.toggle_painting()
+
+    def _toggle_simulation3_conveyor(self):
+        process = self._simulation3_conveyor_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            return
+        process = QProcess(self)
+        self._simulation3_conveyor_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            "ros2 service call /cell/conveyor/toggle std_srvs/srv/Trigger \"{}\"",
+        ])
+        process.readyReadStandardOutput.connect(
+            lambda p=process: self._log(
+                bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").rstrip()
+            )
+        )
+        process.readyReadStandardError.connect(
+            lambda p=process: self._log(
+                bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip()
+            )
+        )
+        def finished(code, status, p=process):
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            self._log(
+                "SIMULATION 3 CONVEYOR SERVICE COMPLETED."
+                if code == 0 else
+                f"SIMULATION 3 CONVEYOR SERVICE FAILED (exit={code})."
+            )
+            p.deleteLater()
+        process.finished.connect(finished)
+        process.start()
+        if not process.waitForStarted(1500):
+            self._simulation3_conveyor_process = None
+            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
+            process.deleteLater()
 
     def toggle_painting(self):
         if not self._product_arrival_pending:
@@ -3437,7 +3479,11 @@ class PaintingWorkPage(QFrame):
             )
         )
 
-        self.paint_button.setText(translate("WAIT FOR PRODUCT / CONVEYOR"))
+        self.paint_button.setText(
+            translate("WAIT FOR PRODUCT")
+            if self._three_robot_view_active
+            else translate("WAIT FOR PRODUCT / CONVEYOR")
+        )
         calibration_active = (
             self._process_active("zero_calibration_process")
             or terminal_process_group_exists(
@@ -3460,11 +3506,18 @@ class PaintingWorkPage(QFrame):
             translate("🛑 STOPPING...") if paint_stopping
             else translate("🛑 STOP PAINTING")
         )
+        simulation3_conveyor_ready = (
+            self._three_robot_view_active
+            and not self._closing
+            and self._simulation3_conveyor_process is None
+        )
         self.paint_button.setEnabled(
-            env_active and self._zero_calibration_completed
-            and not calibration_active and not env_stopping
-            and not paint_active and not paint_stopping and not home_active
-            and self._live_trajectory_process is None
+            simulation3_conveyor_ready or (
+                env_active and self._zero_calibration_completed
+                and not calibration_active and not env_stopping
+                and not paint_active and not paint_stopping and not home_active
+                and self._live_trajectory_process is None
+            )
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping

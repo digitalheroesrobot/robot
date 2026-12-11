@@ -36,6 +36,7 @@ from ..common import (
     read_terminal_wrapper_pid,
     terminal_process_group_exists,
 )
+from PySide6.QtCore import QSettings
 
 # PAGE 02 - ROBOT CONTROL
 # ============================================================
@@ -340,12 +341,33 @@ class RobotControlPage(PlaceholderPage):
             )
             return
 
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        try:
+            conveyor_speed_mm_s = float(settings.value("conveyor/speed_mm_s", 2.0))
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, "Invalid Conveyor Speed",
+                "Set a numeric conveyor speed on the Parameters page before starting Simulation 3.",
+            )
+            self._notify_three_robot_view_stop()
+            return
+        if not math.isfinite(conveyor_speed_mm_s) or not 0.0 <= conveyor_speed_mm_s <= 30.0:
+            QMessageBox.warning(
+                self, "Invalid Conveyor Speed",
+                "Simulation 3 conveyor speed must be between 0 and 30 mm/s.",
+            )
+            self._notify_three_robot_view_stop()
+            return
+        conveyor_speed_m_s = conveyor_speed_mm_s / 1000.0
         self._launch_moveit(
             None,
             "sim3_process",
             self.sim3_status,
             "SIMULATION 3",
-            launch_command="ros2 launch openarmx_description three_robot_sim.launch.py start_rviz:=false",
+            launch_command=(
+                "ros2 launch openarmx_description three_robot_sim.launch.py "
+                f"start_rviz:=false conveyor_speed:={conveyor_speed_m_s:.6f}"
+            ),
             working_directory=Path.home() / "openarmx_ws",
         )
 

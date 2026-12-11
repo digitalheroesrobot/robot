@@ -172,6 +172,12 @@ def _launch_robots(context):
             ),
         ])
 
+    conveyor_speed_override = float(
+        context.perform_substitution(LaunchConfiguration("conveyor_speed"))
+    )
+    if not math.isfinite(conveyor_speed_override) or not 0.0 <= conveyor_speed_override <= 0.03:
+        raise RuntimeError("Conveyor speed must be between 0 and 0.03 m/s")
+
     world_parameters = {
         "world_frame": "world",
         "wall_origin_x": number(wall_origin, "x", "wall.origin"),
@@ -199,7 +205,7 @@ def _launch_robots(context):
         "conveyor_length": number(conveyor, "length", "conveyor"),
         "conveyor_width": number(conveyor, "width", "conveyor"),
         "conveyor_thickness": number(conveyor, "thickness", "conveyor"),
-        "conveyor_speed": number(conveyor, "speed", "conveyor"),
+        "conveyor_speed": conveyor_speed_override,
     }
     for dimension in ("wall_size_x", "wall_thickness", "wall_size_z"):
         if world_parameters[dimension] <= 0.0:
@@ -270,6 +276,11 @@ def generate_launch_description():
                 "Simulation-only world, wall, conveyor, product, and robot "
                 "placement configuration."
             ),
+        ),
+        DeclareLaunchArgument(
+            "conveyor_speed",
+            default_value="0.03",
+            description="Simulation conveyor speed in meters per second.",
         ),
         DeclareLaunchArgument(
             "start_rviz",
