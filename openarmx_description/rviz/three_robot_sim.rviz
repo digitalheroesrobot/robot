@@ -300,75 +300,75 @@ Visualization Manager:
       Enabled: true
       Frame Timeout: 15
       Frames:
-        All Enabled: true
+        All Enabled: false
         openarmx_robot1_body_link0:
-          Value: true
+          Value: false
         openarmx_robot1_left_hand:
-          Value: true
+          Value: false
         openarmx_robot1_left_hand_tcp:
-          Value: true
+          Value: false
         openarmx_robot1_left_link0:
-          Value: true
+          Value: false
         openarmx_robot1_left_link4:
-          Value: true
+          Value: false
         openarmx_robot1_left_link4_ext:
-          Value: true
+          Value: false
         openarmx_robot1_left_link7:
-          Value: true
+          Value: false
         openarmx_robot1_left_link7_pico:
-          Value: true
+          Value: false
         openarmx_robot2_body_link0:
-          Value: true
+          Value: false
         openarmx_robot2_left_hand:
-          Value: true
+          Value: false
         openarmx_robot2_left_hand_tcp:
-          Value: true
+          Value: false
         openarmx_robot2_left_link0:
-          Value: true
+          Value: false
         openarmx_robot2_left_link1:
-          Value: true
+          Value: false
         openarmx_robot2_left_link2:
-          Value: true
+          Value: false
         openarmx_robot2_left_link3:
-          Value: true
+          Value: false
         openarmx_robot2_left_link4:
-          Value: true
+          Value: false
         openarmx_robot2_left_link4_ext:
-          Value: true
+          Value: false
         openarmx_robot2_left_link5:
-          Value: true
+          Value: false
         openarmx_robot2_left_link6:
-          Value: true
+          Value: false
         openarmx_robot2_left_link7:
-          Value: true
+          Value: false
         openarmx_robot2_left_link7_pico:
-          Value: true
+          Value: false
         openarmx_robot3_body_link0:
-          Value: true
+          Value: false
         openarmx_robot3_left_hand:
-          Value: true
+          Value: false
         openarmx_robot3_left_hand_tcp:
-          Value: true
+          Value: false
         openarmx_robot3_left_link0:
-          Value: true
+          Value: false
         openarmx_robot3_left_link1:
-          Value: true
+          Value: false
         openarmx_robot3_left_link2:
-          Value: true
+          Value: false
         openarmx_robot3_left_link3:
-          Value: true
+          Value: false
         openarmx_robot3_left_link4:
-          Value: true
+          Value: false
         openarmx_robot3_left_link4_ext:
-          Value: true
+          Value: false
         openarmx_robot3_left_link5:
-          Value: true
+          Value: false
         openarmx_robot3_left_link6:
-          Value: true
+          Value: false
         openarmx_robot3_left_link7:
-          Value: true
+          Value: false
         openarmx_robot3_left_link7_pico:
-          Value: true
+          Value: false
         world:
           Value: true
       Marker Scale: 1
