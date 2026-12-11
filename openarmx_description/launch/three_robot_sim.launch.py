@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Launch three independent OpenArmX V10 description trees for simulation."""
+"""Launch three isolated fake-hardware OpenArmX V10 control stacks."""
 
 import math
 import os
+import tempfile
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -19,16 +20,36 @@ ROBOT_INSTANCES = (
 )
 
 
+def _write_controller_config(template_path, robot_name):
+    """Create a namespace-specific parameter file for one control process."""
+    with open(template_path, "r", encoding="utf-8") as template_file:
+        content = template_file.read()
+
+    content = content.replace("__ROBOT_NS__", "/" + robot_name)
+    content = content.replace("__JOINT_PREFIX__", robot_name + "_")
+
+    descriptor, config_path = tempfile.mkstemp(
+        prefix="openarmx_" + robot_name + "_controllers_",
+        suffix=".yaml",
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
+        config_file.write(content)
+    return config_path
+
+
 def _launch_robots(context):
     radius = float(context.perform_substitution(
         LaunchConfiguration("placement_radius")
     ))
-    if radius <= 0.0:
-        raise RuntimeError("placement_radius must be greater than zero")
+    if not math.isfinite(radius) or radius <= 0.0:
+        raise RuntimeError("placement_radius must be a finite positive value")
 
     package_share = get_package_share_directory("openarmx_description")
     xacro_path = os.path.join(
         package_share, "urdf", "robot", "v10.urdf.xacro"
+    )
+    controller_template = os.path.join(
+        package_share, "config", "three_robot_controllers.yaml"
     )
     nodes = []
 
@@ -49,10 +70,17 @@ def _launch_robots(context):
                 "bimanual": "true",
                 "instance_prefix": instance_prefix,
                 "body_connected_to": "",
-                "ros2_control": "false",
+                "ros2_control": "true",
+                "use_fake_hardware": "true",
+                "fake_sensor_commands": "false",
                 "hand": "true",
             },
         ).toxml()
+        robot_description_param = {"robot_description": description}
+        controller_manager = "/" + robot_name + "/controller_manager"
+        controller_config = _write_controller_config(
+            controller_template, robot_name
+        )
 
         nodes.extend([
             Node(
@@ -61,19 +89,23 @@ def _launch_robots(context):
                 namespace=robot_name,
                 name="robot_state_publisher",
                 output="screen",
-                parameters=[{"robot_description": description}],
+                parameters=[robot_description_param],
                 remappings=[
                     ("tf", "/tf"),
                     ("tf_static", "/tf_static"),
                 ],
             ),
             Node(
-                package="joint_state_publisher",
-                executable="joint_state_publisher",
+                package="controller_manager",
+                executable="ros2_control_node",
                 namespace=robot_name,
-                name="joint_state_publisher",
-                output="screen",
-                parameters=[{"robot_description": description}],
+                # ros2_control_node already creates its manager node with the
+                # name "controller_manager". Avoid a launch-level __node remap:
+                # Humble propagates process-global remaps to controller
+                # LifecycleNodes and can rename them, preventing their YAML
+                # parameter selectors from matching.
+                output="both",
+                parameters=[robot_description_param, controller_config],
             ),
             Node(
                 package="tf2_ros",
@@ -90,6 +122,26 @@ def _launch_robots(context):
                     "--child-frame-id", root_link,
                 ],
                 output="screen",
+            ),
+            TimerAction(
+                period=4.0,
+                actions=[
+                    Node(
+                        package="controller_manager",
+                        executable="spawner",
+                        namespace=robot_name,
+                        name="spawn_simulation_controllers",
+                        arguments=[
+                            "joint_state_broadcaster",
+                            "left_joint_trajectory_controller",
+                            "--controller-manager",
+                            controller_manager,
+                            "--controller-manager-timeout",
+                            "60",
+                        ],
+                        output="screen",
+                    )
+                ],
             ),
         ])
 

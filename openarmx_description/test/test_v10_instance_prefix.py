@@ -6,7 +6,10 @@ import xacro
 from ament_index_python.packages import get_package_share_directory
 
 
-def _robot_description(instance_prefix="", body_connected_to="world"):
+def _robot_description(
+    instance_prefix="", body_connected_to="world",
+    ros2_control=False, use_fake_hardware=False,
+):
     package_share = Path(get_package_share_directory("openarmx_description"))
     xacro_path = package_share / "urdf" / "robot" / "v10.urdf.xacro"
     document = xacro.process_file(
@@ -15,7 +18,8 @@ def _robot_description(instance_prefix="", body_connected_to="world"):
             "bimanual": "true",
             "instance_prefix": instance_prefix,
             "body_connected_to": body_connected_to,
-            "ros2_control": "false",
+            "ros2_control": str(ros2_control).lower(),
+            "use_fake_hardware": str(use_fake_hardware).lower(),
         },
     )
     return ET.fromstring(document.toxml())
@@ -70,3 +74,38 @@ def test_three_robot_descriptions_have_independent_roots_and_no_duplicates():
         for second in range(first + 1, 3):
             assert link_sets[first].isdisjoint(link_sets[second])
             assert joint_sets[first].isdisjoint(joint_sets[second])
+
+
+def test_three_robot_fake_control_joint_names_are_isolated():
+    prefixes = ("robot1_", "robot2_", "robot3_")
+    control_joint_sets = []
+
+    for prefix in prefixes:
+        root = _robot_description(
+            prefix,
+            body_connected_to="",
+            ros2_control=True,
+            use_fake_hardware=True,
+        )
+        control = root.find("ros2_control")
+        assert control is not None
+        plugin = control.find("./hardware/plugin")
+        assert plugin is not None
+        assert plugin.text == "fake_components/GenericSystem"
+
+        joints = {
+            item.attrib["name"]
+            for item in control.findall("joint")
+        }
+        expected = {
+            f"openarmx_{prefix}left_joint{index}"
+            for index in range(1, 8)
+        }
+        assert expected.issubset(joints)
+        control_joint_sets.append(joints)
+
+    for first in range(3):
+        for second in range(first + 1, 3):
+            assert control_joint_sets[first].isdisjoint(
+                control_joint_sets[second]
+            )
