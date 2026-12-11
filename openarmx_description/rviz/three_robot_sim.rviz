@@ -47,7 +47,16 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /cell_visualization
-      Name: Product Pose in World
+      Name: Conveyor and Authoritative Product
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Topic:
+        Value: /legacy_cell_visualization
+      Name: Legacy Single-Robot Product Preview
       Namespaces:
         {}
       Queue Size: 10
