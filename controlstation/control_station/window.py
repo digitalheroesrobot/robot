@@ -239,7 +239,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(translate("PAINTING ROBOT CONTROL SYSTEM"))
         self.tabs.setTabText(0, "01  PAINTING WORK")
         self.tabs.setTabText(1, "02  DEVICE CONNECTION")
-        self.tabs.setTabText(2, "03  ROBOT CONTROL")
+        self.tabs.setTabText(
+            2,
+            "03  ROBOT CONTROL (SIMULATION ONLY)"
+            if self.development_mode else "03  ROBOT CONTROL",
+        )
         self.tabs.setTabText(3, "04  PARAMETERS")
         if hasattr(self, "painting_page"):
             self.painting_page.retranslate()
