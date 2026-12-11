@@ -107,6 +107,7 @@ public:
     addDisplay("rviz_default_plugins/Grid", "Grid");
     addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
     addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
+    addMarkerArrayDisplay("CSV Product and Trajectory", "/paint_visualization");
 
     auto * move_camera =
       manager_->getToolManager()->addTool("rviz_default_plugins/MoveCamera");
