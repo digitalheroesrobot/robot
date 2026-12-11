@@ -155,6 +155,9 @@ class MainWindow(QMainWindow):
             device_page=self.device_page,
         )
         self.painting_page = PaintingWorkPage()
+        self.painting_page.set_simulation3_toggle_callback(
+            self.robot_control_page.toggle_three_robot_simulation
+        )
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
         )
