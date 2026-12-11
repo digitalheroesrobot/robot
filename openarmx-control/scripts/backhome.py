@@ -322,7 +322,7 @@ def main():
 
     parser.add_argument(
         "--arm",
-        choices=["left", "right"],
+        choices=["left"],
         required=True
     )
 
