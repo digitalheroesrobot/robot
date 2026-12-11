@@ -97,6 +97,7 @@ class PaintingWorkPage(QFrame):
         self.rviz_renderpanel_widget = None
         self._three_robot_view_active = False
         self._simulation3_conveyor_process = None
+        self._simulation3_conveyor_state = "STOPPED"
         self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -161,6 +162,13 @@ class PaintingWorkPage(QFrame):
             self.environment_status.setText(
                 translate("DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY")
             )
+
+        self._simulation3_conveyor_status_timer = QTimer(self)
+        self._simulation3_conveyor_status_timer.setInterval(1000)
+        self._simulation3_conveyor_status_timer.timeout.connect(
+            self._poll_simulation3_conveyor_status
+        )
+        self._simulation3_conveyor_status_timer.start()
 
         self._joint_telemetry_timer = QTimer(self)
         self._joint_telemetry_timer.setInterval(500)
@@ -1091,6 +1099,60 @@ class PaintingWorkPage(QFrame):
         self.paint_button.setMinimumHeight(48)
         self.paint_button.clicked.connect(self.start_conveyor_painting)
         panel.add_widget(self.paint_button)
+
+        self.simulation3_conveyor_panel = QFrame()
+        self.simulation3_conveyor_panel.setObjectName("Simulation3ConveyorControls")
+        self.simulation3_conveyor_panel.setStyleSheet(
+            "QFrame#Simulation3ConveyorControls { background:#09151D; "
+            "border:1px solid #31505E; border-radius:5px; }"
+        )
+        conveyor_controls_layout = QVBoxLayout(self.simulation3_conveyor_panel)
+        conveyor_controls_layout.setContentsMargins(8, 8, 8, 8)
+        conveyor_controls_layout.setSpacing(7)
+        self.simulation3_conveyor_heading = QLabel(translate("SIMULATION 3 CONVEYOR"))
+        self.simulation3_conveyor_heading.setStyleSheet(
+            "color:#D8E2EA; font-size:12px; font-weight:700; border:none;"
+        )
+        conveyor_controls_layout.addWidget(self.simulation3_conveyor_heading)
+        self.simulation3_conveyor_status = QLabel(translate("STATUS: STOPPED"))
+        self.simulation3_conveyor_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.simulation3_conveyor_status.setStyleSheet(
+            "color:#AAB8C4; background:#101E27; border:1px solid #263D49; "
+            "border-radius:3px; padding:7px; font-weight:700;"
+        )
+        conveyor_controls_layout.addWidget(self.simulation3_conveyor_status)
+        self.simulation3_start_button = QPushButton(translate("▶ START"))
+        self.simulation3_start_button.setMinimumHeight(46)
+        self.simulation3_start_button.setStyleSheet(
+            "QPushButton { color:#07130D; background:#48D597; border:1px solid #48D597; "
+            "border-radius:4px; font-weight:800; font-size:14px; }"
+            "QPushButton:disabled { color:#64736C; background:#26332D; border-color:#34443B; }"
+        )
+        self.simulation3_start_button.clicked.connect(self.start_simulation3_conveyor)
+        conveyor_controls_layout.addWidget(self.simulation3_start_button)
+        self.simulation3_pause_button = QPushButton(translate("Ⅱ MOMENTARY PAUSE"))
+        self.simulation3_pause_button.setMinimumHeight(46)
+        self.simulation3_pause_button.setStyleSheet(
+            "QPushButton { color:#171204; background:#F2C14E; border:1px solid #F2C14E; "
+            "border-radius:4px; font-weight:800; font-size:13px; }"
+            "QPushButton:disabled { color:#77705B; background:#393426; border-color:#514832; }"
+        )
+        self.simulation3_pause_button.clicked.connect(self.pause_simulation3_conveyor)
+        conveyor_controls_layout.addWidget(self.simulation3_pause_button)
+        self.simulation3_stop_button = QPushButton(translate("■ FULL STOP / RESET"))
+        self.simulation3_stop_button.setMinimumHeight(46)
+        self.simulation3_stop_button.setStyleSheet(
+            "QPushButton { color:#FFFFFF; background:#C83F4B; border:1px solid #E45A65; "
+            "border-radius:4px; font-weight:800; font-size:13px; }"
+            "QPushButton:disabled { color:#8B7476; background:#40282B; border-color:#604044; }"
+        )
+        self.simulation3_stop_button.clicked.connect(self.stop_simulation3_conveyor)
+        conveyor_controls_layout.addWidget(self.simulation3_stop_button)
+        conveyor_controls_layout.addWidget(QLabel(
+            translate("PAUSE keeps the current position. FULL STOP resets the product and hanger.")
+        ))
+        panel.add_widget(self.simulation3_conveyor_panel)
+        self.simulation3_conveyor_panel.hide()
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
@@ -2719,7 +2781,9 @@ class PaintingWorkPage(QFrame):
         )
         self.toggle_painting()
 
-    def _toggle_simulation3_conveyor(self):
+    def _call_simulation3_conveyor_service(self, action):
+        if not self._three_robot_view_active:
+            return
         process = self._simulation3_conveyor_process
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             return
@@ -2729,7 +2793,7 @@ class PaintingWorkPage(QFrame):
         process.setArguments([
             "-lc",
             "source /opt/ros/humble/setup.bash && "
-            "ros2 service call /cell/conveyor/toggle std_srvs/srv/Trigger \"{}\"",
+            f"ros2 service call /cell/conveyor/{action} std_srvs/srv/Trigger \"{{}}\"",
         ])
         process.readyReadStandardOutput.connect(
             lambda p=process: self._log(
@@ -2741,20 +2805,69 @@ class PaintingWorkPage(QFrame):
                 bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip()
             )
         )
-        def finished(code, status, p=process):
+        def finished(code, status, p=process, requested_action=action):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
             if self._simulation3_conveyor_process is p:
                 self._simulation3_conveyor_process = None
-            self._log(
-                "SIMULATION 3 CONVEYOR SERVICE COMPLETED."
-                if code == 0 else
-                f"SIMULATION 3 CONVEYOR SERVICE FAILED (exit={code})."
-            )
+            if code == 0:
+                self._log(f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST COMPLETED.")
+                self._poll_simulation3_conveyor_status()
+            else:
+                self._log(
+                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST FAILED (exit={code})."
+                )
+                QMessageBox.warning(
+                    self, translate("CONVEYOR COMMAND FAILED"),
+                    translate("The Simulation 3 conveyor command failed. Check the ROS 2 service log.")
+                )
             p.deleteLater()
+            self._refresh_controls()
         process.finished.connect(finished)
         process.start()
         if not process.waitForStarted(1500):
             self._simulation3_conveyor_process = None
             self._log("ERROR: could not start the Simulation 3 conveyor service client.")
+            process.deleteLater()
+        self._refresh_controls()
+
+    def start_simulation3_conveyor(self):
+        self._call_simulation3_conveyor_service("start")
+
+    def pause_simulation3_conveyor(self):
+        self._call_simulation3_conveyor_service("pause")
+
+    def stop_simulation3_conveyor(self):
+        self._call_simulation3_conveyor_service("stop")
+
+    def _poll_simulation3_conveyor_status(self):
+        if not self._three_robot_view_active:
+            return
+        process = self._simulation3_conveyor_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            return
+        process = QProcess(self)
+        self._simulation3_conveyor_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{{}}\"",
+        ])
+        def finished(code, status, p=process):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            if code == 0:
+                for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
+                    if f"message='{state}'" in output or f'message="{state}"' in output:
+                        self._simulation3_conveyor_state = state
+                        break
+            p.deleteLater()
+            self._refresh_controls()
+        process.finished.connect(finished)
+        process.start()
+        if not process.waitForStarted(1000):
+            self._simulation3_conveyor_process = None
             process.deleteLater()
 
     def toggle_painting(self):
@@ -3479,10 +3592,39 @@ class PaintingWorkPage(QFrame):
             )
         )
 
-        self.paint_button.setText(
-            translate("WAIT FOR PRODUCT")
-            if self._three_robot_view_active
-            else translate("WAIT FOR PRODUCT / CONVEYOR")
+        self.paint_button.setVisible(not self._three_robot_view_active)
+        self.simulation3_conveyor_panel.setVisible(self._three_robot_view_active)
+        if self._simulation3_conveyor_state == "RUNNING":
+            conveyor_status_text = "STATUS: RUNNING"
+            conveyor_status_color = "#48D597"
+        elif self._simulation3_conveyor_state == "PAUSED":
+            conveyor_status_text = "STATUS: PAUSED — POSITION HELD"
+            conveyor_status_color = "#F2C14E"
+        elif self._simulation3_conveyor_state == "COMPLETED":
+            conveyor_status_text = "STATUS: AUTO-STOPPED AT WALL"
+            conveyor_status_color = "#F2C14E"
+        else:
+            conveyor_status_text = "STATUS: STOPPED"
+            conveyor_status_color = "#AAB8C4"
+        self.simulation3_conveyor_status.setText(translate(conveyor_status_text))
+        self.simulation3_conveyor_status.setStyleSheet(
+            f"color:{conveyor_status_color}; background:#101E27; border:1px solid #263D49; "
+            "border-radius:3px; padding:7px; font-weight:700;"
+        )
+        conveyor_request_active = (
+            self._simulation3_conveyor_process is not None
+            and self._simulation3_conveyor_process.state() != QProcess.ProcessState.NotRunning
+        )
+        self.simulation3_start_button.setEnabled(
+            self._three_robot_view_active and not conveyor_request_active
+        )
+        self.simulation3_pause_button.setEnabled(
+            self._three_robot_view_active and self._simulation3_conveyor_state == "RUNNING"
+            and not conveyor_request_active
+        )
+        self.simulation3_stop_button.setEnabled(
+            self._three_robot_view_active and self._simulation3_conveyor_state != "STOPPED"
+            and not conveyor_request_active
         )
         calibration_active = (
             self._process_active("zero_calibration_process")
@@ -3717,6 +3859,7 @@ class PaintingWorkPage(QFrame):
         self._closing = True
         self._save_painting_session_records()
         self._joint_telemetry_timer.stop()
+        self._simulation3_conveyor_status_timer.stop()
         self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
         if self.rviz_renderpanel_widget is not None:
