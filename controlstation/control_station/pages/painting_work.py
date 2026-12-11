@@ -2683,7 +2683,7 @@ class PaintingWorkPage(QFrame):
     def start_conveyor_painting(self):
         """Toggle the Simulation 3 product conveyor, or start the normal paint job."""
         if self._three_robot_view_active:
-            self._toggle_simulation3_conveyor()
+            self.start_simulation3_conveyor()
             return
         if self._product_arrival_pending or self._process_active("painting_process"):
             return
