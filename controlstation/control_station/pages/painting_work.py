@@ -2851,7 +2851,7 @@ class PaintingWorkPage(QFrame):
         process.setArguments([
             "-lc",
             "source /opt/ros/humble/setup.bash && "
-            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \\"{}\\"",
+            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{}\"",
         ])
         def finished(code, status, p=process):
             output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
