@@ -51,12 +51,11 @@ OpenArmX_v10HW::~OpenArmX_v10HW() {
 }
 
 bool OpenArmX_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
-  // Parse CAN interface (default: can0)
+  // Parse CAN interface (default: can1)
   auto it = info.hardware_parameters.find("can_interface");
   can_interface_ = (it != info.hardware_parameters.end()) ? it->second : "can1";
 
-  // Parse arm prefix (default: empty for single arm, "left_" or "right_" for
-  // bimanual)
+  // Parse arm prefix (default: left_ for the left-arm-only V10 system)
   it = info.hardware_parameters.find("arm_prefix");
   arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "left_";
 
