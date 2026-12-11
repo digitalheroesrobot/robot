@@ -14,6 +14,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import Point, Pose, PoseStamped
 from shape_msgs.msg import Mesh, MeshTriangle
+from std_msgs.msg import Bool
 from moveit_msgs.msg import (
     AllowedCollisionEntry,
     CollisionObject,
@@ -216,6 +217,12 @@ class PumpProductVisualizer(Node):
         self.collision_request_started_at = 0.0
         self.collision_last_wait_log = 0.0
         self.collision_objects_registered = False
+        self.moveit_world_ready = False
+        self.ready_token_published = False
+        self.moveit_world_subscription = self.create_subscription(
+            Bool, "/cell/moveit_world_ready", self._moveit_world_ready,
+            qos,
+        )
         if hanger_mesh_path is not None:
             self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
             hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
@@ -415,13 +422,30 @@ class PumpProductVisualizer(Node):
                     "ROBOT-TO-OBJECT COLLISIONS REMAIN ENABLED."
                 )
                 self.publish_marker()
-                print("PRODUCT_AND_HANGER_STL_READY", flush=True)
+                self._publish_ready_if_complete()
             else:
                 self.get_logger().error(
                     "MoveIt rejected the product and hanger planning scene; registration will be retried."
                 )
         except Exception as error:
             self.get_logger().error(f"MoveIt collision scene update failed: {error}")
+
+    def _moveit_world_ready(self, message):
+        self.moveit_world_ready = bool(message.data)
+        self._publish_ready_if_complete()
+
+    def _publish_ready_if_complete(self):
+        if (
+            self.ready_token_published
+            or not self.collision_objects_registered
+            or not self.moveit_world_ready
+        ):
+            return
+        self.ready_token_published = True
+        self.get_logger().info(
+            "PRODUCT, HANGER, WALL, AND CONVEYOR COLLISION SCENE IS READY."
+        )
+        print("PRODUCT_AND_HANGER_STL_READY", flush=True)
 
     def _product_pose_updated(self, message):
         product_x = float(message.pose.position.x)
