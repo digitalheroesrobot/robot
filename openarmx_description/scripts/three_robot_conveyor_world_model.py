@@ -206,9 +206,18 @@ class ConveyorWorldModel(Node):
         remove_conveyor.id = 0
         remove_conveyor.action = Marker.DELETE
 
+        remove_product = Marker()
+        remove_product.header.frame_id = self.world_frame
+        remove_product.header.stamp = self.get_clock().now().to_msg()
+        remove_product.ns = "authoritative_product"
+        remove_product.id = 1
+        remove_product.action = Marker.DELETE
+
         self.static_markers = [self.make_wall_marker()]
         self.marker_publisher.publish(
-            MarkerArray(markers=[remove_conveyor] + self.static_markers)
+            MarkerArray(markers=[
+                remove_conveyor, remove_product
+            ] + self.static_markers)
         )
         self.publish_wall_collision()
 
@@ -236,23 +245,9 @@ class ConveyorWorldModel(Node):
         twist.twist.linear.x = self.speed
         self.twist_publisher.publish(twist)
 
-        product = Marker()
-        product.header = pose.header
-        product.ns = "authoritative_product"
-        product.id = 1
-        product.type = Marker.CUBE
-        product.action = Marker.ADD
-        product.pose = pose.pose
-        product.scale.x, product.scale.y, product.scale.z = self.product_size
-        product.color.r = 0.95
-        product.color.g = 0.48
-        product.color.b = 0.08
-        product.color.a = 1.0
         for marker in self.static_markers:
             marker.header.stamp = now
-        self.marker_publisher.publish(
-            MarkerArray(markers=self.static_markers + [product])
-        )
+        self.marker_publisher.publish(MarkerArray(markers=self.static_markers))
 
 
 def main():

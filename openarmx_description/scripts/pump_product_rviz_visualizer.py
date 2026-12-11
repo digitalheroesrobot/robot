@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Place a selected STL model in the immutable world frame and publish it to RViz."""
+
+import argparse
+import math
+import re
+import struct
+from pathlib import Path
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from visualization_msgs.msg import Marker, MarkerArray
+
+
+TARGET = (0.0, 0.0, 1.4)
+
+
+def read_stl_vertices(path):
+    data = path.read_bytes()
+    if len(data) >= 84:
+        triangle_count = struct.unpack_from("<I", data, 80)[0]
+        if 84 + triangle_count * 50 == len(data):
+            vertices = []
+            offset = 84
+            for _ in range(triangle_count):
+                values = struct.unpack_from("<12fH", data, offset)
+                vertices.extend((
+                    (values[3], values[4], values[5]),
+                    (values[6], values[7], values[8]),
+                    (values[9], values[10], values[11]),
+                ))
+                offset += 50
+            return vertices
+
+    text = data.decode("utf-8-sig", errors="strict")
+    vertices = [
+        tuple(float(value) for value in match)
+        for match in re.findall(
+            r"\bvertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+    ]
+    if not vertices:
+        raise ValueError("The selected STL contains no readable triangle vertices.")
+    return vertices
+
+
+def rotate_rpy(point, roll, pitch, yaw):
+    x, y, z = point
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return (
+        cy * cp * x + (cy * sp * sr - sy * cr) * y
+        + (cy * sp * cr + sy * sr) * z,
+        sy * cp * x + (sy * sp * sr + cy * cr) * y
+        + (sy * sp * cr - cy * sr) * z,
+        -sp * x + cp * sr * y + cp * cr * z,
+    )
+
+
+def quaternion_from_rpy(roll, pitch, yaw):
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return (
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    )
+
+
+def calculate_world_placement(vertices, initial_position, rpy):
+    if not vertices:
+        raise ValueError("The STL has no vertices.")
+    if not all(math.isfinite(value) for point in vertices for value in point):
+        raise ValueError("The STL contains non-finite vertex coordinates.")
+
+    minimum = tuple(min(point[axis] for point in vertices) for axis in range(3))
+    maximum = tuple(max(point[axis] for point in vertices) for axis in range(3))
+    extent = max(maximum[axis] - minimum[axis] for axis in range(3))
+
+    # STL has no unit metadata; use the common millimeter export convention
+    # for clearly millimeter-sized parts, otherwise preserve meter coordinates.
+    mesh_scale = 0.001 if extent > 10.0 else 1.0
+    scaled_vertices = [
+        tuple(component * mesh_scale for component in point)
+        for point in vertices
+    ]
+    rotated = [rotate_rpy(point, *rpy) for point in scaled_vertices]
+    highest = max(rotated, key=lambda point: point[2])
+    bounds_min = tuple(min(point[axis] for point in rotated) for axis in range(3))
+    bounds_max = tuple(max(point[axis] for point in rotated) for axis in range(3))
+    rotated_center = tuple(
+        (bounds_min[axis] + bounds_max[axis]) / 2.0 for axis in range(3)
+    )
+
+    current_top = tuple(
+        initial_position[axis] + highest[axis] for axis in range(3)
+    )
+    correction = tuple(
+        TARGET[axis] - current_top[axis] for axis in range(3)
+    )
+    translation = tuple(
+        initial_position[axis] + correction[axis] for axis in range(3)
+    )
+    center_world = tuple(
+        translation[axis] + rotated_center[axis] for axis in range(3)
+    )
+    return {
+        "scale": mesh_scale,
+        "translation": translation,
+        "center": center_world,
+        "highest_local_rotated": highest,
+        "correction": correction,
+        "bounds_min": bounds_min,
+        "bounds_max": bounds_max,
+    }
+
+
+class PumpProductVisualizer(Node):
+    def __init__(self, mesh_path, placement, rpy):
+        super().__init__("pump_product_rviz_visualizer")
+        qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.publisher = self.create_publisher(
+            MarkerArray, "/cell_visualization", qos
+        )
+        self.marker = Marker()
+        self.marker.header.frame_id = "world"
+        self.marker.ns = "loaded_pump_product"
+        self.marker.id = 100
+        self.marker.type = Marker.MESH_RESOURCE
+        self.marker.action = Marker.ADD
+        self.marker.mesh_resource = mesh_path.as_uri()
+        self.marker.mesh_use_embedded_materials = False
+        self.marker.pose.position.x = placement["translation"][0]
+        self.marker.pose.position.y = placement["translation"][1]
+        self.marker.pose.position.z = placement["translation"][2]
+        (
+            self.marker.pose.orientation.x,
+            self.marker.pose.orientation.y,
+            self.marker.pose.orientation.z,
+            self.marker.pose.orientation.w,
+        ) = quaternion_from_rpy(*rpy)
+        self.marker.scale.x = placement["scale"]
+        self.marker.scale.y = placement["scale"]
+        self.marker.scale.z = placement["scale"]
+        self.marker.color.r = 0.95
+        self.marker.color.g = 0.48
+        self.marker.color.b = 0.08
+        self.marker.color.a = 1.0
+        self.timer = self.create_timer(0.5, self.publish_marker)
+        self.publish_marker()
+
+    def publish_marker(self):
+        self.marker.header.stamp = self.get_clock().now().to_msg()
+        self.publisher.publish(MarkerArray(markers=[self.marker]))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mesh", required=True)
+    for name, default in (
+        ("x", 0.0), ("y", 0.0), ("z", 1.4),
+        ("roll", 0.0), ("pitch", 0.0), ("yaw", 0.0),
+    ):
+        parser.add_argument("--" + name, type=float, default=default)
+    args = parser.parse_args()
+
+    mesh_path = Path(args.mesh).expanduser().resolve()
+    if not mesh_path.is_file() or mesh_path.suffix.lower() != ".stl":
+        raise ValueError("The product model must be an existing STL file.")
+
+    initial_position = (args.x, args.y, args.z)
+    rpy = tuple(math.radians(value) for value in (args.roll, args.pitch, args.yaw))
+    if not all(math.isfinite(value) for value in initial_position + rpy):
+        raise ValueError("The requested world pose must contain finite values.")
+
+    vertices = read_stl_vertices(mesh_path)
+    placement = calculate_world_placement(vertices, initial_position, rpy)
+    print("PUMP PRODUCT STL PLACEMENT", flush=True)
+    print("World frame: world", flush=True)
+    print("STL vertex count: " + str(len(vertices)), flush=True)
+    print(
+        "Detected STL scale: "
+        + ("millimeters to meters (0.001)" if placement["scale"] == 0.001 else "meters (1.0)"),
+        flush=True,
+    )
+    print(
+        "Highest point after rotation: "
+        + ", ".join(f"{value:.6f}" for value in placement["highest_local_rotated"]),
+        flush=True,
+    )
+    print(
+        "Applied world translation: "
+        + ", ".join(f"{value:.6f}" for value in placement["translation"]),
+        flush=True,
+    )
+    print(
+        "PRODUCT CENTER IN WORLD (m): "
+        + ", ".join(f"{value:.6f}" for value in placement["center"]),
+        flush=True,
+    )
+    print("Hook point aligned to world X=0.000000, Y=0.000000, Z=1.400000 m.", flush=True)
+
+    rclpy.init()
+    node = None
+    try:
+        node = PumpProductVisualizer(mesh_path, placement, rpy)
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
