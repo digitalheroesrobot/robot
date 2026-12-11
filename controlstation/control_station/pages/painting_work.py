@@ -1158,6 +1158,9 @@ class PaintingWorkPage(QFrame):
         self.simulation3_stop_button.clicked.connect(self.stop_simulation3_conveyor)
         conveyor_controls_layout.addWidget(self.simulation3_stop_button)
         conveyor_controls_layout.addWidget(QLabel(
+            translate("START is enabled only after both STL meshes are loaded and registered in MoveIt.")
+        ))
+        conveyor_controls_layout.addWidget(QLabel(
             translate("PAUSE keeps the current position. FULL STOP resets the product and hanger.")
         ))
         panel.add_widget(self.simulation3_conveyor_panel)
@@ -1670,6 +1673,8 @@ class PaintingWorkPage(QFrame):
         self._refresh_controls()
         mesh_path = Path(filename).expanduser().resolve()
         if not mesh_path.is_file() or mesh_path.suffix.lower() != ".stl":
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
             QMessageBox.warning(
                 self, translate("INVALID PRODUCT MODEL"),
                 translate("Select a valid STL file."),
@@ -1690,6 +1695,8 @@ class PaintingWorkPage(QFrame):
                 if not math.isfinite(pose[key]):
                     raise ValueError(key + " must be finite")
         except (TypeError, ValueError) as exc:
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
             QMessageBox.critical(
                 self, translate("INVALID WORLD PRODUCT POSE"), str(exc)
             )
@@ -1704,6 +1711,7 @@ class PaintingWorkPage(QFrame):
                     old_process.waitForFinished(1000)
             self.product_model_process = None
 
+        self._product_stl_state = "LOADING"
         workspace = Path.home() / "openarmx_ws"
         setup_script = workspace / "install" / "setup.bash"
         visualizer_script = (
@@ -1711,6 +1719,8 @@ class PaintingWorkPage(QFrame):
             / "pump_product_rviz_visualizer.py"
         )
         if not setup_script.is_file() or not visualizer_script.is_file():
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
             QMessageBox.critical(
                 self,
                 translate("PRODUCT VISUALIZER NOT FOUND"),
@@ -1721,6 +1731,8 @@ class PaintingWorkPage(QFrame):
 
         hanger_mesh = workspace / "pump_paint_sim" / "meshes" / "hanger.STL"
         if not hanger_mesh.is_file():
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
             QMessageBox.critical(
                 self, translate("HANGER MODEL NOT FOUND"),
                 "Required hanger collision STL is missing:\\n" + str(hanger_mesh),
