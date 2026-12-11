@@ -99,7 +99,11 @@ def _launch_robots(context):
                 package="controller_manager",
                 executable="ros2_control_node",
                 namespace=robot_name,
-                name="controller_manager",
+                # ros2_control_node already creates its manager node with the
+                # name "controller_manager". Avoid a launch-level __node remap:
+                # Humble propagates process-global remaps to controller
+                # LifecycleNodes and can rename them, preventing their YAML
+                # parameter selectors from matching.
                 output="both",
                 parameters=[robot_description_param, controller_config],
             ),
