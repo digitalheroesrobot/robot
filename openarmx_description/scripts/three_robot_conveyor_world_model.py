@@ -198,23 +198,8 @@ class ConveyorWorldModel(Node):
         self.planning_scene_publisher.publish(scene)
 
     def publish_static_geometry(self):
-        conveyor = Marker()
-        conveyor.header.frame_id = self.world_frame
-        conveyor.header.stamp = self.get_clock().now().to_msg()
-        conveyor.ns = "conveyor"
-        conveyor.id = 0
-        conveyor.type = Marker.CUBE
-        conveyor.action = Marker.ADD
-        conveyor.pose.position.x = self.conveyor_center[0]
-        conveyor.pose.position.y = self.conveyor_center[1]
-        conveyor.pose.position.z = self.conveyor_center[2]
-        conveyor.pose.orientation.w = 1.0
-        conveyor.scale.x, conveyor.scale.y, conveyor.scale.z = self.conveyor_size
-        conveyor.color.r = 0.16
-        conveyor.color.g = 0.18
-        conveyor.color.b = 0.22
-        conveyor.color.a = 0.85
-        self.static_markers = [conveyor, self.make_wall_marker()]
+        # Keep the conveyor motion model active without drawing a tabletop.
+        self.static_markers = [self.make_wall_marker()]
         self.marker_publisher.publish(MarkerArray(markers=self.static_markers))
         self.publish_wall_collision()
 
