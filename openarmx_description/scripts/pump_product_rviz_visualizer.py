@@ -394,6 +394,8 @@ class PumpProductVisualizer(Node):
                     "INTENDED PRODUCT-HANGER CONTACT ALLOWED; "
                     "ROBOT-TO-OBJECT COLLISIONS REMAIN ENABLED."
                 )
+                self.publish_marker()
+                print("PRODUCT_AND_HANGER_STL_READY", flush=True)
             else:
                 self.get_logger().error("MoveIt rejected the product and hanger planning scene.")
         except Exception as error:
