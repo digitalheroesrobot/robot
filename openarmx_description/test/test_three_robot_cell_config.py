@@ -1,0 +1,40 @@
+from pathlib import Path
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
+
+
+def _cell_config():
+    package_share = Path(get_package_share_directory("openarmx_description"))
+    config_path = package_share / "config" / "three_robot_cell.yaml"
+    return yaml.safe_load(config_path.read_text(encoding="utf-8"))
+
+
+def test_world_frame_and_conveyor_axis_are_fixed():
+    config = _cell_config()
+    assert config["world_frame"] == "world"
+    assert config["conveyor"]["travel_axis"] == "world_x"
+    assert config["conveyor"]["maximum_speed"] == 0.03
+
+
+def test_conveyor_speed_is_within_stage_five_limit():
+    config = _cell_config()
+    speed = float(config["conveyor"]["speed"])
+    assert 0.0 <= speed <= 0.03
+
+
+def test_all_robot_placements_are_configurable_six_dof_poses():
+    config = _cell_config()
+    assert set(config["robots"]) == {"robot1", "robot2", "robot3"}
+    for pose in config["robots"].values():
+        assert set(pose) == {"x", "y", "z", "roll", "pitch", "yaw"}
+        assert all(float(value) == float(value) for value in pose.values())
+
+
+def test_product_and_conveyor_geometry_are_single_world_definitions():
+    config = _cell_config()
+    assert set(config["product"]["initial_pose"]) == {
+        "x", "y", "z", "roll", "pitch", "yaw"
+    }
+    assert set(config["product"]["size"]) == {"x", "y", "z"}
+    assert set(config["conveyor"]["center"]) == {"x", "y", "z"}
