@@ -6,7 +6,7 @@ import xacro
 from ament_index_python.packages import get_package_share_directory
 
 
-def _robot_description(instance_prefix=""):
+def _robot_description(instance_prefix="", body_connected_to="world"):
     package_share = Path(get_package_share_directory("openarmx_description"))
     xacro_path = package_share / "urdf" / "robot" / "v10.urdf.xacro"
     document = xacro.process_file(
@@ -14,6 +14,7 @@ def _robot_description(instance_prefix=""):
         mappings={
             "bimanual": "true",
             "instance_prefix": instance_prefix,
+            "body_connected_to": body_connected_to,
             "ros2_control": "false",
         },
     )
@@ -35,6 +36,7 @@ def test_default_v10_names_remain_compatible():
     assert "openarmx_left_hand_tcp" in links
     assert "openarmx_left_joint1" in joints
     assert "openarmx_left_hand_tcp_joint" in joints
+    assert "world" in links
 
 
 @pytest.mark.parametrize("instance", ["robot1_", "robot2_", "robot3_"])
@@ -51,13 +53,18 @@ def test_instance_prefix_is_applied_to_body_arm_and_tcp(instance):
     assert f"openarmx_{instance}left_hand_tcp_joint" in joints
 
 
-def test_three_robot_instances_have_no_duplicate_link_or_joint_names():
+def test_three_robot_descriptions_have_independent_roots_and_no_duplicates():
+    prefixes = ("robot1_", "robot2_", "robot3_")
     descriptions = [
-        _robot_description(prefix)
-        for prefix in ("robot1_", "robot2_", "robot3_")
+        _robot_description(prefix, body_connected_to="")
+        for prefix in prefixes
     ]
-    link_sets = [_names(root, "link") - {"world"} for root in descriptions]
+    link_sets = [_names(root, "link") for root in descriptions]
     joint_sets = [_names(root, "joint") for root in descriptions]
+
+    for index, prefix in enumerate(prefixes):
+        assert f"openarmx_{prefix}body_link0" in link_sets[index]
+        assert "world" not in link_sets[index]
 
     for first in range(3):
         for second in range(first + 1, 3):
