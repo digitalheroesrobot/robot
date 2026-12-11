@@ -648,7 +648,16 @@ class RobotControlPage(PlaceholderPage):
         self.csv_execute_button.setEnabled(can_execute_robot)
         self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setText("STOP & HOLD")
-        self.sim3_button.setEnabled("sim3_process" not in self._stopping)
+        sim3_conflicts = any(
+            self._managed_process_is_active(attribute)
+            for attribute in (
+                "sim_process", "real_process", "servo_process",
+                "csv_process", "home_process",
+            )
+        )
+        self.sim3_button.setEnabled(
+            not sim3_conflicts and "sim3_process" not in self._stopping
+        )
         if self._development_mode:
             for button in (
                 self.real_button, self.servo_button, self.home_button,
