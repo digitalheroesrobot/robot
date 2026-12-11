@@ -31,14 +31,14 @@ class ThreeRobotTcpTrailVisualizer(Node):
         )
         self.paths = {name: deque(maxlen=MAX_POINTS) for name in ROBOTS}
         self.last_stamp = {name: None for name in ROBOTS}
-        self.publishers = {}
-        self.subscriptions = []
+        self.trail_publishers = {}
+        self.trail_subscriptions = []
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         for name in ROBOTS:
-            self.publishers[name] = self.create_publisher(
+            self.trail_publishers[name] = self.create_publisher(
                 MarkerArray, "/" + name + "/actual_tcp_path", 1
             )
-            self.subscriptions.append(
+            self.trail_subscriptions.append(
                 self.create_subscription(
                     JointState,
                     "/" + name + "/joint_states",
@@ -106,7 +106,7 @@ class ThreeRobotTcpTrailVisualizer(Node):
                 marker.points.append(point)
             array = MarkerArray()
             array.markers.append(marker)
-            self.publishers[robot].publish(array)
+            self.trail_publishers[robot].publish(array)
 
 
 def main():
