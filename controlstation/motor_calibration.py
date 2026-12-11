@@ -32,7 +32,7 @@ LEFT_GRIPPER = "openarmx_left_finger_joint1"
 
 ALL_JOINTS = list(LEFT_JOINTS)
 
-# Position limits from the generated bimanual V10 URDF.
+# Position limits for the seven left-arm V10 joints.
 LIMITS = {
     "openarmx_left_joint1": (-3.344396, 0.905604),
     "openarmx_left_joint2": (-3.2707963268, 0.1292036732),
@@ -702,7 +702,7 @@ class Dashboard:
             main,
             text=(
                 "SAFETY: Check the robot workspace before moving. "
-                "The zero button commands all 14 arm joints to 0 rad; "
+                "The zero button commands all seven left-arm joints to 0 rad; "
                 "grippers are not moved. Keep the physical emergency stop "
                 "accessible. URDF limits do not guarantee "
                 "collision-free motion."
@@ -964,15 +964,7 @@ class Dashboard:
         #         targets[LEFT_GRIPPER]
         #     )
 
-        # # RIGHT GRIPPER
-        # previous = gripper_commands.get(
-        # )
 
-        # if (
-        # ):
-        #     self.ros.send_gripper(
-        #         "right",
-        #     )
 
 
     def set_positions(self):
@@ -1020,7 +1012,7 @@ class Dashboard:
 
         if not messagebox.askyesno(
             "Confirm ZERO POSITION",
-            "Move all 14 arm joints to 0 radians?\n\n"
+            "Move all seven left-arm joints to 0 radians?\n\n"
             "The grippers are not moved by this operation. "
             "Check the robot workspace before continuing."
         ):
