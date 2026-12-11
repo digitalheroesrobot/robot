@@ -69,6 +69,7 @@ class RobotControlPage(PlaceholderPage):
         self._pgid_registration_attempts = {}
         self._stopping = set()
         self._closing = False
+        self._development_mode = False
         self._start_three_robot_view_callback = None
         self._stop_three_robot_view_callback = None
 
@@ -276,7 +277,8 @@ class RobotControlPage(PlaceholderPage):
 
     def set_development_mode(self, enabled=True):
         """Keep simulation actions available while locking hardware-capable controls."""
-        if not enabled:
+        self._development_mode = bool(enabled)
+        if not self._development_mode:
             return
         for button in (
             self.real_button,
@@ -587,14 +589,25 @@ class RobotControlPage(PlaceholderPage):
         if csv_active:
             # During a CSV run, STOP & HOLD is the only enabled command.
             for button in (
-                self.sim_button, self.real_button, self.servo_button,
-                self.home_button, self.csv_dry_button, self.csv_execute_button
+                self.sim_button, self.sim3_button, self.real_button,
+                self.servo_button, self.home_button,
+                self.csv_dry_button, self.csv_execute_button
             ):
                 button.setEnabled(False)
             self.csv_stop_button.setEnabled(True)
             self.csv_stop_button.setText(
                 "RETRY STOP" if "csv_process" in self._stopping else "STOP & HOLD"
             )
+            return
+
+        if self._managed_process_is_active("sim3_process"):
+            for button in (
+                self.sim_button, self.real_button, self.servo_button,
+                self.home_button, self.csv_dry_button, self.csv_execute_button,
+            ):
+                button.setEnabled(False)
+            self.sim3_button.setEnabled("sim3_process" not in self._stopping)
+            self.csv_stop_button.setEnabled(False)
             return
 
         sim_ready = (
@@ -635,6 +648,14 @@ class RobotControlPage(PlaceholderPage):
         self.csv_execute_button.setEnabled(can_execute_robot)
         self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setText("STOP & HOLD")
+        self.sim3_button.setEnabled("sim3_process" not in self._stopping)
+        if self._development_mode:
+            for button in (
+                self.real_button, self.servo_button, self.home_button,
+                self.python_file_button, self.csv_dry_button,
+                self.csv_execute_button,
+            ):
+                button.setEnabled(False)
 
     def _set_csv_controls_locked(self, locked):
         self._csv_controls_locked = bool(locked)
