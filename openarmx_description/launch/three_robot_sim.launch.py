@@ -241,16 +241,19 @@ def _launch_robots(context):
         )
     )
 
-    rviz_config = os.path.join(package_share, "rviz", "three_robot_sim.rviz")
-    nodes.append(
-        Node(
-            package="rviz2",
-            executable="rviz2",
-            name="three_robot_rviz",
-            arguments=["-d", rviz_config],
-            output="screen",
+    if context.perform_substitution(
+        LaunchConfiguration("start_rviz")
+    ).strip().lower() in ("true", "1", "yes"):
+        rviz_config = os.path.join(package_share, "rviz", "three_robot_sim.rviz")
+        nodes.append(
+            Node(
+                package="rviz2",
+                executable="rviz2",
+                name="three_robot_rviz",
+                arguments=["-d", rviz_config],
+                output="screen",
+            )
         )
-    )
     return nodes
 
 
@@ -267,6 +270,11 @@ def generate_launch_description():
                 "Simulation-only world, wall, conveyor, product, and robot "
                 "placement configuration."
             ),
+        ),
+        DeclareLaunchArgument(
+            "start_rviz",
+            default_value="true",
+            description="Start standalone RViz; set false when using the embedded RenderPanel host.",
         ),
         OpaqueFunction(function=_launch_robots),
     ])
