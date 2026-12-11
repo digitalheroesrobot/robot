@@ -180,6 +180,9 @@ def _launch_robots(context):
 
     world_parameters = {
         "world_frame": "world",
+        "publish_wall_collision": context.perform_substitution(
+            LaunchConfiguration("publish_wall_collision")
+        ).strip().lower() in ("true", "1", "yes"),
         "wall_origin_x": number(wall_origin, "x", "wall.origin"),
         "wall_origin_y": number(wall_origin, "y", "wall.origin"),
         "wall_origin_z": number(wall_origin, "z", "wall.origin"),
@@ -281,6 +284,11 @@ def generate_launch_description():
             "conveyor_speed",
             default_value="0.03",
             description="Simulation conveyor speed in meters per second.",
+        ),
+        DeclareLaunchArgument(
+            "publish_wall_collision",
+            default_value="true",
+            description="Publish the wall to MoveIt collision checking; visualization is always retained.",
         ),
         DeclareLaunchArgument(
             "start_rviz",
