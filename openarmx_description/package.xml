@@ -36,6 +36,7 @@
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>moveit_configs_utils</exec_depend>
   <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>moveit_ros_control_interface</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>shape_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
