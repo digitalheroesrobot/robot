@@ -36,7 +36,7 @@ class ConveyorWorldModel(Node):
         defaults = {
             "world_frame": "world",
             "wall_origin_x": 0.0,
-            "wall_origin_y": 0.0,
+            "wall_origin_y": 0.75,
             "wall_origin_z": 0.0,
             "wall_size_x": 5.1,
             "wall_thickness": 0.05,
