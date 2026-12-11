@@ -419,7 +419,7 @@ Visualization Manager:
       Enabled: true
       Name: Wall and Authoritative Product
       Namespaces:
-        authoritative_product: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
