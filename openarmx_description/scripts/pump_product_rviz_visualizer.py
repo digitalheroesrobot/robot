@@ -13,8 +13,13 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import Point, Pose
 from shape_msgs.msg import Mesh, MeshTriangle
-from moveit_msgs.msg import CollisionObject, PlanningScene
-from moveit_msgs.srv import ApplyPlanningScene
+from moveit_msgs.msg import (
+    AllowedCollisionEntry,
+    CollisionObject,
+    PlanningScene,
+    PlanningSceneComponents,
+)
+from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
 
 
 TARGET = (0.0, 0.0, 1.4)
@@ -142,17 +147,22 @@ class PumpProductVisualizer(Node):
         )
         self.rpy = tuple(rpy)
         self.hanger_mesh_path = hanger_mesh_path
+        self.product_triangles = read_stl_triangles(mesh_path)
         self.hanger_placement = None
         self.hanger_triangles = None
         self.scene_client = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
-        self.hanger_collision_pending = False
-        self.hanger_collision_registered = False
+        self.get_scene_client = self.create_client(GetPlanningScene, "/get_planning_scene")
+        self.collision_request_pending = False
+        self.collision_objects_registered = False
+        self.collision_scene_requested = False
         if hanger_mesh_path is not None:
             self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
             hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
             self.hanger_placement = calculate_world_placement(hanger_vertices, TARGET, rpy)
-            self.hanger_collision_timer = self.create_timer(0.5, self.register_hanger_collision)
+            self.collision_timer = self.create_timer(0.5, self.register_collision_objects)
             self.get_logger().info("HANGER HOOK POINT ALIGNED TO PRODUCT TOP: (0, 0, 1.4) m")
+            self.get_logger().info("Product and hanger collision registration enabled.")
+        self.product_placement = placement
         self.marker = Marker()
         self.marker.header.frame_id = "world"
         self.marker.ns = "loaded_pump_product"
@@ -180,19 +190,9 @@ class PumpProductVisualizer(Node):
         self.timer = self.create_timer(0.5, self.publish_marker)
         self.publish_marker()
 
-    def register_hanger_collision(self):
-        if self.hanger_mesh_path is None or self.hanger_collision_pending or self.hanger_collision_registered:
-            return
-        if not self.scene_client.service_is_ready():
-            return
-        collision = CollisionObject()
-        collision.header.frame_id = "world"
-        collision.header.stamp = self.get_clock().now().to_msg()
-        collision.id = "openarmx_hanger"
-        collision.operation = CollisionObject.ADD
+    def _collision_mesh(self, triangles, scale):
         mesh = Mesh()
-        scale = self.hanger_placement["scale"]
-        for triangle in self.hanger_triangles:
+        for triangle in triangles:
             base = len(mesh.vertices)
             for vertex in triangle:
                 point = Point()
@@ -203,32 +203,122 @@ class PumpProductVisualizer(Node):
             face = MeshTriangle()
             face.vertex_indices = [base, base + 1, base + 2]
             mesh.triangles.append(face)
-        pose = Pose()
-        pose.position.x, pose.position.y, pose.position.z = self.hanger_placement["translation"]
-        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*self.rpy)
-        collision.meshes.append(mesh)
-        collision.mesh_poses.append(pose)
-        scene = PlanningScene()
-        scene.is_diff = True
-        scene.robot_state.is_diff = True
-        scene.world.collision_objects.append(collision)
-        request = ApplyPlanningScene.Request()
-        request.scene = scene
-        self.hanger_collision_pending = True
-        future = self.scene_client.call_async(request)
-        future.add_done_callback(self.hanger_collision_result)
+        return mesh
 
-    def hanger_collision_result(self, future):
-        self.hanger_collision_pending = False
+    def _collision_object(self, object_id, triangles, placement):
+        collision = CollisionObject()
+        collision.header.frame_id = "world"
+        collision.header.stamp = self.get_clock().now().to_msg()
+        collision.id = object_id
+        collision.operation = CollisionObject.ADD
+        collision.meshes.append(
+            self._collision_mesh(triangles, placement["scale"])
+        )
+        pose = Pose()
+        pose.position.x, pose.position.y, pose.position.z = placement["translation"]
+        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*self.rpy)
+        collision.mesh_poses.append(pose)
+        return collision
+
+    @staticmethod
+    def _merge_allowed_collision_pair(matrix, first_id, second_id):
+        names = list(matrix.entry_names)
+        rows = list(matrix.entry_values)
+        original_size = len(names)
+
+        for row in rows:
+            while len(row.enabled) < original_size:
+                row.enabled.append(False)
+            while len(row.enabled) < len(names):
+                row.enabled.append(False)
+
+        for object_id in (first_id, second_id):
+            if object_id not in names:
+                names.append(object_id)
+                for row in rows:
+                    row.enabled.append(False)
+
+        target_size = len(names)
+        while len(rows) < target_size:
+            row = AllowedCollisionEntry()
+            row.enabled = [False] * target_size
+            rows.append(row)
+        for row in rows:
+            while len(row.enabled) < target_size:
+                row.enabled.append(False)
+
+        first_index = names.index(first_id)
+        second_index = names.index(second_id)
+        rows[first_index].enabled[second_index] = True
+        rows[second_index].enabled[first_index] = True
+
+        matrix.entry_names = names
+        matrix.entry_values = rows
+        return matrix
+
+    def register_collision_objects(self):
+        if self.collision_request_pending or self.collision_objects_registered:
+            return
+        if not self.get_scene_client.service_is_ready():
+            return
+        if not self.scene_client.service_is_ready():
+            return
+
+        request = GetPlanningScene.Request()
+        request.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
+        self.collision_request_pending = True
+        future = self.get_scene_client.call_async(request)
+        future.add_done_callback(self._planning_scene_received)
+
+    def _planning_scene_received(self, future):
+        try:
+            response = future.result()
+            scene = PlanningScene()
+            scene.is_diff = True
+            scene.robot_state.is_diff = True
+            scene.world.collision_objects.append(
+                self._collision_object(
+                    "openarmx_product", self.product_triangles, self.product_placement
+                )
+            )
+            scene.world.collision_objects.append(
+                self._collision_object(
+                    "openarmx_hanger", self.hanger_triangles, self.hanger_placement
+                )
+            )
+            scene.allowed_collision_matrix = self._merge_allowed_collision_pair(
+                response.scene.allowed_collision_matrix,
+                "openarmx_product",
+                "openarmx_hanger",
+            )
+            apply_request = ApplyPlanningScene.Request()
+            apply_request.scene = scene
+            apply_future = self.scene_client.call_async(apply_request)
+            apply_future.add_done_callback(self._collision_objects_result)
+        except Exception as error:
+            self.collision_request_pending = False
+            self.get_logger().error(f"Planning scene collision setup failed: {error}")
+
+    def _collision_objects_result(self, future):
+        self.collision_request_pending = False
         try:
             result = future.result()
             if result.success:
-                self.hanger_collision_registered = True
-                self.get_logger().info("HANGER COLLISION OBJECT REGISTERED: openarmx_hanger in world.")
+                self.collision_objects_registered = True
+                self.collision_timer.cancel()
+                self.get_logger().info(
+                    "PRODUCT AND HANGER COLLISION OBJECTS REGISTERED: "
+                    "openarmx_product, openarmx_hanger."
+                )
+                self.get_logger().info(
+                    "INTENDED PRODUCT-HANGER CONTACT ALLOWED; "
+                    "ROBOT-TO-OBJECT COLLISIONS REMAIN ENABLED."
+                )
             else:
-                self.get_logger().error("MoveIt rejected the hanger collision object.")
+                self.get_logger().error("MoveIt rejected the product and hanger planning scene.")
         except Exception as error:
-            self.get_logger().error(f"Hanger collision registration failed: {error}")
+            self.get_logger().error(f"MoveIt collision scene update failed: {error}")
+
     def publish_marker(self):
         self.marker.header.stamp = self.get_clock().now().to_msg()
         markers = [self.marker]
