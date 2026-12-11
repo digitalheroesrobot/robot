@@ -248,6 +248,8 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
         if arm is not None:
             arm.close()
 
+    return []
+
 def effort_controller_spawner(context: LaunchContext):
     return [Node(
         package="controller_manager",
