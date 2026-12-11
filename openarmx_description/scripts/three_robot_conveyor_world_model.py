@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Publish the authoritative, read-only world-frame conveyor and product state."""
+
+import math
+import time
+
+import rclpy
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from visualization_msgs.msg import Marker, MarkerArray
+
+
+MAX_CONVEYOR_SPEED = 0.03
+
+
+def quaternion_from_rpy(roll, pitch, yaw):
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return (
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    )
+
+
+class ConveyorWorldModel(Node):
+    """Maintain one product state in world and publish it for every consumer."""
+
+    def __init__(self):
+        super().__init__("three_robot_conveyor_world_model")
+        defaults = {
+            "world_frame": "world",
+            "product_initial_x": -1.50,
+            "product_initial_y": 0.0,
+            "product_initial_z": 0.44,
+            "product_roll": 0.0,
+            "product_pitch": 0.0,
+            "product_yaw": 0.0,
+            "product_size_x": 0.25,
+            "product_size_y": 0.15,
+            "product_size_z": 0.10,
+            "conveyor_center_x": 0.0,
+            "conveyor_center_y": 0.0,
+            "conveyor_center_z": 0.35,
+            "conveyor_length": 4.0,
+            "conveyor_width": 0.80,
+            "conveyor_thickness": 0.08,
+            "conveyor_speed": 0.03,
+            "publish_rate": 20.0,
+        }
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
+        values = {
+            name: self.get_parameter(name).value for name in defaults
+        }
+        self.world_frame = str(values["world_frame"])
+        if self.world_frame != "world":
+            raise ValueError("world_frame is immutable and must be 'world'")
+
+        numeric_names = set(defaults) - {"world_frame"}
+        for name in numeric_names:
+            values[name] = float(values[name])
+            if not math.isfinite(values[name]):
+                raise ValueError(name + " must be finite")
+
+        self.speed = values["conveyor_speed"]
+        if not 0.0 <= self.speed <= MAX_CONVEYOR_SPEED:
+            raise ValueError("conveyor_speed must be between 0 and 0.03 m/s")
+
+        for name in (
+            "product_size_x", "product_size_y", "product_size_z",
+            "conveyor_length", "conveyor_width", "conveyor_thickness",
+            "publish_rate",
+        ):
+            if values[name] <= 0.0:
+                raise ValueError(name + " must be positive")
+
+        self.initial_x = values["product_initial_x"]
+        self.initial_y = values["product_initial_y"]
+        self.initial_z = values["product_initial_z"]
+        self.product_orientation = quaternion_from_rpy(
+            values["product_roll"], values["product_pitch"],
+            values["product_yaw"],
+        )
+        self.product_size = (
+            values["product_size_x"], values["product_size_y"],
+            values["product_size_z"],
+        )
+        self.conveyor_center = (
+            values["conveyor_center_x"], values["conveyor_center_y"],
+            values["conveyor_center_z"],
+        )
+        self.conveyor_size = (
+            values["conveyor_length"], values["conveyor_width"],
+            values["conveyor_thickness"],
+        )
+
+        qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.pose_publisher = self.create_publisher(
+            PoseStamped, "/cell/product/pose", qos
+        )
+        self.twist_publisher = self.create_publisher(
+            TwistStamped, "/cell/product/twist", qos
+        )
+        self.marker_publisher = self.create_publisher(
+            MarkerArray, "/cell_visualization", qos
+        )
+        self.start_monotonic = time.monotonic()
+        self.last_product_x = self.initial_x
+        self.timer = self.create_timer(
+            1.0 / values["publish_rate"], self.publish_state
+        )
+        self.publish_static_geometry()
+        self.get_logger().info(
+            "World conveyor model ready; product moves only along world +X."
+        )
+
+    def publish_static_geometry(self):
+        marker = Marker()
+        marker.header.frame_id = self.world_frame
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.ns = "conveyor"
+        marker.id = 0
+        marker.type = Marker.CUBE
+        marker.action = Marker.ADD
+        marker.pose.position.x = self.conveyor_center[0]
+        marker.pose.position.y = self.conveyor_center[1]
+        marker.pose.position.z = self.conveyor_center[2]
+        marker.pose.orientation.w = 1.0
+        marker.scale.x, marker.scale.y, marker.scale.z = self.conveyor_size
+        marker.color.r = 0.16
+        marker.color.g = 0.18
+        marker.color.b = 0.22
+        marker.color.a = 0.85
+        array = MarkerArray()
+        array.markers.append(marker)
+        self.marker_publisher.publish(array)
+
+    def publish_state(self):
+        elapsed = max(0.0, time.monotonic() - self.start_monotonic)
+        product_x = self.initial_x + self.speed * elapsed
+        now = self.get_clock().now().to_msg()
+
+        pose = PoseStamped()
+        pose.header.frame_id = self.world_frame
+        pose.header.stamp = now
+        pose.pose.position.x = product_x
+        pose.pose.position.y = self.initial_y
+        pose.pose.position.z = self.initial_z
+        (
+            pose.pose.orientation.x,
+            pose.pose.orientation.y,
+            pose.pose.orientation.z,
+            pose.pose.orientation.w,
+        ) = self.product_orientation
+        self.pose_publisher.publish(pose)
+
+        twist = TwistStamped()
+        twist.header = pose.header
+        twist.twist.linear.x = self.speed
+        self.twist_publisher.publish(twist)
+
+        product = Marker()
+        product.header = pose.header
+        product.ns = "authoritative_product"
+        product.id = 1
+        product.type = Marker.CUBE
+        product.action = Marker.ADD
+        product.pose = pose.pose
+        product.scale.x, product.scale.y, product.scale.z = self.product_size
+        product.color.r = 0.95
+        product.color.g = 0.48
+        product.color.b = 0.08
+        product.color.a = 1.0
+        self.marker_publisher.publish(MarkerArray(markers=[product]))
+        self.last_product_x = product_x
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = ConveyorWorldModel()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ValueError) as error:
+        if isinstance(error, ValueError):
+            print("Three-robot world model configuration error: " + str(error))
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
