@@ -2,6 +2,7 @@
 """Register fixed cell obstacles in the combined three-robot MoveIt scene."""
 
 import math
+import time
 
 import rclpy
 from moveit_msgs.msg import CollisionObject, PlanningScene, PlanningSceneComponents
@@ -19,12 +20,6 @@ class ThreeRobotMoveItWorld(Node):
     def __init__(self):
         super().__init__("three_robot_moveit_world")
         defaults = {
-            "wall_origin_x": 0.0,
-            "wall_origin_y": 0.775,
-            "wall_origin_z": 0.0,
-            "wall_size_x": 5.1,
-            "wall_thickness": 0.05,
-            "wall_size_z": 2.2,
             "conveyor_center_x": 0.0,
             "conveyor_center_y": 0.0,
             "conveyor_center_z": 0.35,
@@ -63,7 +58,7 @@ class ThreeRobotMoveItWorld(Node):
         )
         self.pending = False
         self.ready = False
-        self.last_attempt = 0.0
+        self.last_wait_log = 0.0
         self.timer = self.create_timer(1.0, self._try_register)
         self.get_logger().info(
             "MoveIt world-scene manager waiting for the combined move_group."
@@ -86,11 +81,17 @@ class ThreeRobotMoveItWorld(Node):
         return collision
 
     def _try_register(self):
+        if self.ready or self.pending:
+            return
         if (
-            self.ready or self.pending
-            or not self.client.service_is_ready()
+            not self.client.service_is_ready()
             or not self.get_scene_client.service_is_ready()
         ):
+            if time.monotonic() - self.last_wait_log >= 5.0:
+                self.last_wait_log = time.monotonic()
+                self.get_logger().info(
+                    "Waiting for MoveIt planning-scene services."
+                )
             return
         self.pending = True
         scene_request = GetPlanningScene.Request()
@@ -135,13 +136,14 @@ class ThreeRobotMoveItWorld(Node):
         request.scene = scene
         future = self.client.call_async(request)
         future.add_done_callback(self._on_applied)
+
     def _on_applied(self, future):
         self.pending = False
         try:
             response = future.result()
             if not response.success:
                 self.get_logger().error(
-                    "MoveIt rejected the wall/conveyor collision objects; retrying."
+                    "MoveIt rejected the conveyor collision object; retrying."
                 )
                 return
         except Exception as error:
