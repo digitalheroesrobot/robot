@@ -5,6 +5,7 @@ import argparse
 import math
 import re
 import struct
+import time
 from pathlib import Path
 
 import rclpy
@@ -212,8 +213,9 @@ class PumpProductVisualizer(Node):
         self.scene_client = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
         self.get_scene_client = self.create_client(GetPlanningScene, "/get_planning_scene")
         self.collision_request_pending = False
+        self.collision_request_started_at = 0.0
+        self.collision_last_wait_log = 0.0
         self.collision_objects_registered = False
-        self.collision_scene_requested = False
         if hanger_mesh_path is not None:
             self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
             hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
@@ -337,18 +339,35 @@ class PumpProductVisualizer(Node):
         return matrix
 
     def register_collision_objects(self):
-        if self.collision_request_pending or self.collision_objects_registered:
+        if self.collision_objects_registered:
             return
-        if not self.get_scene_client.service_is_ready():
-            return
-        if not self.scene_client.service_is_ready():
+        now = time.monotonic()
+        if self.collision_request_pending:
+            if now - self.collision_request_started_at < 10.0:
+                return
+            self.collision_request_pending = False
+            self.get_logger().warning(
+                "MoveIt planning-scene request timed out; retrying collision registration."
+            )
+        if not self.get_scene_client.service_is_ready() or not self.scene_client.service_is_ready():
+            if now - self.collision_last_wait_log >= 5.0:
+                self.collision_last_wait_log = now
+                self.get_logger().info(
+                    "Waiting for /get_planning_scene and /apply_planning_scene before registering product and hanger."
+                )
             return
 
         request = GetPlanningScene.Request()
         request.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
         self.collision_request_pending = True
-        future = self.get_scene_client.call_async(request)
-        future.add_done_callback(self._planning_scene_received)
+        self.collision_request_started_at = now
+        self.get_logger().info("Requesting MoveIt planning scene for product and hanger collision registration.")
+        try:
+            future = self.get_scene_client.call_async(request)
+            future.add_done_callback(self._planning_scene_received)
+        except Exception as error:
+            self.collision_request_pending = False
+            self.get_logger().error(f"Could not request MoveIt planning scene: {error}")
 
     def _planning_scene_received(self, future):
         try:
@@ -373,6 +392,7 @@ class PumpProductVisualizer(Node):
             )
             apply_request = ApplyPlanningScene.Request()
             apply_request.scene = scene
+            self.get_logger().info("Submitting product and hanger collision meshes to MoveIt.")
             apply_future = self.scene_client.call_async(apply_request)
             apply_future.add_done_callback(self._collision_objects_result)
         except Exception as error:
@@ -397,7 +417,9 @@ class PumpProductVisualizer(Node):
                 self.publish_marker()
                 print("PRODUCT_AND_HANGER_STL_READY", flush=True)
             else:
-                self.get_logger().error("MoveIt rejected the product and hanger planning scene.")
+                self.get_logger().error(
+                    "MoveIt rejected the product and hanger planning scene; registration will be retried."
+                )
         except Exception as error:
             self.get_logger().error(f"MoveIt collision scene update failed: {error}")
 
