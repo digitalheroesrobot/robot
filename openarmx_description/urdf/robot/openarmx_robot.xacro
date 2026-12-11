@@ -28,14 +28,10 @@
             arm_connected_to='base'
             body_connected_to='world'
             bimanual:=false
-            right_arm_base_xyz='0 0 0'
             left_arm_base_xyz='0 0 0'
-            right_arm_base_rpy='0 0 0'
             left_arm_base_rpy='0 0 0'
             left_can_interface:='can1'
-            right_can_interface:='can0'
             left_arm_prefix:='left_'
-            right_arm_prefix:='right_'
             can_fd:=false
             control_mode:='mit'
             "
@@ -53,7 +49,6 @@
     <xacro:include filename="$(find openarmx_description)/urdf/ee/openarmx_hand_macro.xacro" />
     <xacro:include filename="$(find openarmx_description)/urdf/ee/openarmx_nozzle.xacro" />
     <xacro:include filename="$(find openarmx_description)/urdf/ros2_control/openarmx.ros2_control.xacro" />
-    <xacro:include filename="$(find openarmx_description)/urdf/ros2_control/openarmx.bimanual.ros2_control.xacro" />
 
     <xacro:if value="${ee_type != 'none'}">
         <xacro:include filename="$(find openarmx_description)/urdf/ee/${ee_type}_arguments.xacro" />
@@ -67,7 +62,7 @@
 
 
     <!-- ============================================ -->
-    <!-- BIMANUAL ROBOT                               -->
+    <!-- LEFT-ARM ROBOT WITH BODY                     -->
     <!-- ============================================ -->
 
     <xacro:if value="${bimanual}">
@@ -106,40 +101,19 @@
 
 
         <!-- ======================================== -->
-        <!-- Right Arm                                -->
-        <!-- ======================================== -->
-
-        <xacro:openarmx_arm
-            arm_type="${arm_type}"
-            arm_prefix="right_"
-            no_prefix="false"
-            description_pkg="openarmx_description"
-            connected_to="openarmx_body_link0"
-            xyz="${right_arm_base_xyz}"
-            rpy="${right_arm_base_rpy}"
-            joint_limits="${joint_limits}"
-            inertials="${inertials}"
-            kinematics="${kinematics}"
-            kinematics_link="${kinematics_link}"
-            kinematics_offset="${kinematics_offset}" />
-
-
-        <!-- ======================================== -->
         <!-- ROS2 Control Hardware Interfaces         -->
         <!-- ======================================== -->
 
         <xacro:if value="${ros2_control}">
 
-            <xacro:openarmx_bimanual_ros2_control
+            <xacro:openarmx_arm_ros2_control
                 arm_type="${arm_type}"
-                left_can_interface="${left_can_interface}"
-                right_can_interface="${right_can_interface}"
+                can_interface="${left_can_interface}"
                 use_fake_hardware="${use_fake_hardware}"
                 fake_sensor_commands="${fake_sensor_commands}"
-                left_arm_prefix="${left_arm_prefix}"
-                right_arm_prefix="${right_arm_prefix}"
-                left_hand="false"
-                right_hand="${hand}"
+                arm_prefix="${left_arm_prefix}"
+                hand="false"
+                bimanual="false"
                 can_fd="${can_fd}"
                 control_mode="${control_mode}"/>
 
@@ -156,20 +130,6 @@
             <xacro:openarmx_nozzle
                 connected_to="openarmx_left_link7"/>
 
-            <!-- Right Arm: Original Gripper -->
-            <xacro:openarmx_hand
-                connected_to="openarmx_right_link7"
-                arm_type="${arm_type}"
-                arm_prefix="right_"
-                ee_type="${ee_type}"
-                ee_kinematics_link="${xacro.load_yaml('$(find openarmx_description)/config/hand/openarmx_hand/kinematics_link.yaml')}"
-                ee_inertials="${xacro.load_yaml('$(find openarmx_description)/config/hand/openarmx_hand/inertials.yaml')}"
-                rpy_ee="$(arg rpy_ee)"
-                xyz_ee="$(arg xyz_ee)"
-                tcp_xyz="$(arg tcp_xyz)"
-                tcp_rpy="$(arg tcp_rpy)"
-                description_pkg="$(arg description_pkg)"
-            />
 
         </xacro:if>
 
