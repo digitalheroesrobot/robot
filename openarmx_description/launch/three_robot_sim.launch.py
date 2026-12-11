@@ -160,6 +160,15 @@ def _launch_robots(context):
         )
     )
 
+    nodes.append(
+        Node(
+            package="openarmx_description",
+            executable="three_robot_tcp_trail_visualizer.py",
+            name="three_robot_tcp_trail_visualizer",
+            output="screen",
+        )
+    )
+
     rviz_config = os.path.join(
         package_share, "rviz", "three_robot_sim.rviz"
     )
