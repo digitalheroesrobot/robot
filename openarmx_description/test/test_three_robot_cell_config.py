@@ -27,7 +27,9 @@ def test_conveyor_speed_is_within_stage_five_limit():
 def test_wall_is_offset_from_product_travel_line_and_has_configurable_thickness():
     config = _cell_config()
     wall = config["wall"]
-    assert wall["origin"] == {"x": 0.0, "y": 0.75, "z": 0.0}
+    assert wall["origin"] == {"x": 0.0, "y": 0.775, "z": 0.0}
+    assert math.isclose(wall["origin"]["y"] - wall["thickness"] / 2.0, 0.75)
+    assert math.isclose(config["robots"]["robot1"]["y"] + 0.095, 0.75)
     assert config["product"]["initial_pose"]["x"] == 0.0
     assert config["product"]["initial_pose"]["y"] == 0.0
     assert config["conveyor"]["center"]["y"] == 0.0
