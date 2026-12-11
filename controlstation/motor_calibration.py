@@ -202,6 +202,8 @@ class OpenArmNode:
 
 
     def send_arm(self, side, joints, targets, duration):
+        if side != "left":
+            raise ValueError("Only the left arm is available.")
 
         targets = {
             name: float(targets[name])
