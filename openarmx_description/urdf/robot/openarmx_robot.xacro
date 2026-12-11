@@ -32,6 +32,7 @@
             left_arm_base_rpy='0 0 0'
             left_can_interface:='can1'
             left_arm_prefix:='left_'
+            instance_prefix:=''
             can_fd:=false
             control_mode:='mit'
             "
@@ -58,7 +59,10 @@
         value="${'' if arm_prefix == '' else arm_prefix + '_'}" />
 
     <xacro:property name="body_prefix_modified"
-        value="${'' if body_prefix == '' else body_prefix + '_'}" />
+        value="${instance_prefix + ('' if body_prefix == '' else body_prefix + '_')}" />
+
+    <xacro:property name="arm_joint_prefix"
+        value="${instance_prefix + left_arm_prefix}" />
 
 
     <!-- ============================================ -->
@@ -87,10 +91,10 @@
 
         <xacro:openarmx_arm
             arm_type="${arm_type}"
-            arm_prefix="left_"
+            arm_prefix="${arm_joint_prefix}"
             no_prefix="false"
             description_pkg="openarmx_description"
-            connected_to="openarmx_body_link0"
+            connected_to="openarmx_${body_prefix_modified}body_link0"
             xyz="${left_arm_base_xyz}"
             rpy="${left_arm_base_rpy}"
             joint_limits="${joint_limits}"
@@ -111,7 +115,7 @@
                 can_interface="${left_can_interface}"
                 use_fake_hardware="${use_fake_hardware}"
                 fake_sensor_commands="${fake_sensor_commands}"
-                arm_prefix="${left_arm_prefix}"
+                arm_prefix="${arm_joint_prefix}"
                 hand="false"
                 bimanual="false"
                 can_fd="${can_fd}"
@@ -128,7 +132,8 @@
 
             <!-- Left Arm: Spray Nozzle -->
             <xacro:openarmx_nozzle
-                connected_to="openarmx_left_link7"/>
+                connected_to="openarmx_${arm_joint_prefix}link7"
+                arm_prefix="${arm_joint_prefix}"/>
 
 
         </xacro:if>
