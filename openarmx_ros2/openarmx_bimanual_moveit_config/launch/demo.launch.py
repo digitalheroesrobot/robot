@@ -14,6 +14,8 @@
 
 import os
 import math
+import re
+import subprocess
 import time
 import xacro
 from ament_index_python.packages import (
@@ -25,12 +27,17 @@ from launch.actions import (
     TimerAction,
     OpaqueFunction,
     GroupAction,
+    EmitEvent,
+    RegisterEventHandler,
 )
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.conditions import IfCondition
 from launch.logging import get_logger
 from launch.substitutions import (
     LaunchConfiguration,
     PathJoinSubstitution,
+    PythonExpression,
 )
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -140,19 +147,82 @@ def controller_spawner(context: LaunchContext, robot_controller):
         arguments=[controller, "-c", "/controller_manager"],
     )]
 
-def check_motor_status():
-    """Verify only left-arm motors 1-7 before launching real MoveIt."""
+def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
+    """Verify the selected SocketCAN interface and left-arm motors without enabling torque."""
+    fake_hardware = context.perform_substitution(use_fake_hardware).strip().lower()
+    if fake_hardware not in ("false", "0"):
+        raise RuntimeError(
+            "The real-hardware launch requires use_fake_hardware:=false."
+        )
+
+    can_interface = context.perform_substitution(left_can_interface).strip()
+    if not can_interface:
+        raise RuntimeError("left_can_interface must not be empty.")
+
+    can_fd_enabled = context.perform_substitution(can_fd).strip().lower()
+    if can_fd_enabled not in ("true", "false", "1", "0"):
+        raise RuntimeError("can_fd must be true or false.")
+    can_fd_enabled = can_fd_enabled in ("true", "1")
+
+    try:
+        can_result = subprocess.run(
+            ["ip", "-details", "link", "show", "dev", can_interface],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3.0,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(
+            f"Could not inspect SocketCAN interface {can_interface}: {error}"
+        ) from error
+
+    can_output = can_result.stdout + can_result.stderr
+    if can_result.returncode != 0:
+        raise RuntimeError(
+            f"SocketCAN interface {can_interface} is unavailable: "
+            f"{can_output.strip()}"
+        )
+
+    first_line = can_output.splitlines()[0] if can_output.splitlines() else ""
+    if (
+        not re.search(r"<[^>]*\\bUP\\b", first_line)
+        and not re.search(r"\\bstate\\s+UP\\b", can_output)
+    ):
+        raise RuntimeError(
+            f"SocketCAN interface {can_interface} is not UP."
+        )
+
+    bitrate_match = re.search(r"\\bbitrate\\s+(\\d+)\\b", can_output)
+    if not bitrate_match or int(bitrate_match.group(1)) != 1000000:
+        actual_bitrate = bitrate_match.group(1) if bitrate_match else "unknown"
+        raise RuntimeError(
+            f"{can_interface} nominal bitrate must be 1000000 bit/s; "
+            f"detected {actual_bitrate}."
+        )
+
+    fd_is_enabled = bool(re.search(r"\\bfd\\s+on\\b", can_output))
+    if fd_is_enabled != can_fd_enabled:
+        expected = "enabled" if can_fd_enabled else "disabled"
+        detected = "enabled" if fd_is_enabled else "disabled"
+        raise RuntimeError(
+            f"{can_interface} CAN-FD mode mismatch: expected {expected}, "
+            f"detected {detected}."
+        )
+
     arm = None
     try:
         arm = Arm(
-            can_channel="can1",
+            can_channel=can_interface,
             side="left",
             motor_ids=list(range(1, 8)),
             auto_enable_can=False,
             bitrate=1000000,
         )
         if list(arm.motor_ids) != list(range(1, 8)):
-            raise RuntimeError("Left-arm motor list is not restricted to IDs 1-7.")
+            raise RuntimeError(
+                "Left-arm motor list is not restricted to IDs 1-7."
+            )
 
         for motor_id in range(1, 8):
             status = arm.get_status(motor_id, timeout=0.5)
@@ -162,16 +232,35 @@ def check_motor_status():
                 )
             angle = float(status["angle"])
             if not math.isfinite(angle):
-                raise RuntimeError(f"Left motor {motor_id}: invalid angle.")
-            print(
-                f"[INFO] Left motor {motor_id}, angle: {angle:.6f} rad"
-            )
-            if abs(angle) > 30 * pi / 180:
+                raise RuntimeError(
+                    f"Left motor {motor_id}: invalid position feedback."
+                )
+
+            limits = arm.get_motor_limits(motor_id)
+            p_min = float(limits["P_MIN"])
+            p_max = float(limits["P_MAX"])
+            if not (math.isfinite(p_min) and math.isfinite(p_max)):
+                raise RuntimeError(
+                    f"Left motor {motor_id}: invalid configured position limits."
+                )
+            if not p_min <= angle <= p_max:
+                raise RuntimeError(
+                    f"Left motor {motor_id}: feedback is outside motor position limits."
+                )
+            if abs(angle) > 30 * math.pi / 180:
                 raise RuntimeError(
                     f"Left motor {motor_id}: angle exceeds 30 degrees from zero."
                 )
 
-        print("[INFO] All seven left-arm motors responded within the 30-degree safety range.")
+            print(
+                f"[PREFLIGHT] CAN {can_interface}, left motor {motor_id}, "
+                f"position={angle:.6f} rad: OK"
+            )
+
+        print(
+            "[PREFLIGHT] CAN interface and all seven left-arm motor feedback "
+            "checks passed. No motor enable or motion command was issued."
+        )
     finally:
         if arm is not None:
             arm.close()
@@ -297,7 +386,6 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
 
 
 def generate_launch_description():
-    check_motor_status()
     declared_arguments = [
         DeclareLaunchArgument(
             "start_rviz", default_value="true",
@@ -321,8 +409,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "robot_controller",
             default_value="joint_trajectory_controller",
-            choices=["forward_position_controller",
-                     "joint_trajectory_controller"],
+            choices=["joint_trajectory_controller"],
         ),
         DeclareLaunchArgument(
             "runtime_config_package", default_value="openarmx_bringup"
@@ -369,6 +456,11 @@ def generate_launch_description():
          "v10_controllers", controllers_file]
     )
 
+    preflight_func = OpaqueFunction(
+        function=check_motor_status,
+        args=[left_can_interface, can_fd, use_fake_hardware],
+    )
+
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[
@@ -387,17 +479,55 @@ def generate_launch_description():
     jsb_spawner = Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["joint_state_broadcaster",
-                   "--controller-manager", "/controller_manager"],
+        arguments=[
+            "joint_state_broadcaster",
+            "--controller-manager", "/controller_manager",
+            "--controller-manager-timeout", "30",
+            "--service-call-timeout", "10",
+        ],
+        output="screen",
     )
 
-    controller_spawner_func = OpaqueFunction(
-        function=controller_spawner, args=[robot_controller])
+    trajectory_spawner = Node(
+        package="controller_manager",
+        executable="spawner",
+        arguments=[
+            "left_joint_trajectory_controller",
+            "--controller-manager", "/controller_manager",
+            "--controller-manager-timeout", "30",
+            "--service-call-timeout", "10",
+        ],
+        output="screen",
+    )
 
-    
-    delayed_jsb = TimerAction(period=2.0, actions=[jsb_spawner])
-    delayed_arm_ctrl = TimerAction(
-        period=1.0, actions=[controller_spawner_func])
+    delayed_jsb = TimerAction(period=1.0, actions=[jsb_spawner])
+
+    def start_trajectory_after_jsb(event, context):
+        if event.returncode != 0:
+            return [EmitEvent(event=Shutdown(
+                reason="Joint State Broadcaster failed to become active."
+            ))]
+        return [trajectory_spawner]
+
+    def start_moveit_after_trajectory(event, context):
+        if event.returncode != 0:
+            return [EmitEvent(event=Shutdown(
+                reason="Left joint trajectory controller failed to become active."
+            ))]
+        return [moveit_nodes_func]
+
+    jsb_exit_handler = RegisterEventHandler(
+        OnProcessExit(
+            target_action=jsb_spawner,
+            on_exit=start_trajectory_after_jsb,
+        )
+    )
+    trajectory_exit_handler = RegisterEventHandler(
+        OnProcessExit(
+            target_action=trajectory_spawner,
+            on_exit=start_moveit_after_trajectory,
+        )
+    )
 
     effort_controller_spawner_func = OpaqueFunction(
         function=effort_controller_spawner)
@@ -448,10 +578,11 @@ def generate_launch_description():
     return LaunchDescription(
         declared_arguments
         + [
+            preflight_func,
             robot_nodes_spawner_func,
             delayed_jsb,
-            delayed_arm_ctrl,
+            jsb_exit_handler,
+            trajectory_exit_handler,
             forward_effort_group,
-            moveit_nodes_func,
         ]
     )
