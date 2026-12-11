@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Launch the unchanged three-robot simulation with one shared MoveIt planning scene."""
+"""Launch the existing three-robot simulation with one shared MoveIt model."""
 
+import math
 import os
+import xml.etree.ElementTree as ET
 
 import xacro
 import yaml
@@ -21,32 +23,80 @@ def _robot_pose(name, robots):
     required = ("x", "y", "z", "roll", "pitch", "yaw")
     if not isinstance(pose, dict) or any(key not in pose for key in required):
         raise RuntimeError(name + " must define x, y, z, roll, pitch, yaw")
-    values = [float(pose[key]) for key in required]
-    if not all(__import__("math").isfinite(value) for value in values):
+    values = {key: float(pose[key]) for key in required}
+    if not all(math.isfinite(value) for value in values.values()):
         raise RuntimeError(name + " pose values must be finite")
     return values
 
 
+def _build_combined_robot_description(package_share, robot_poses):
+    """Reuse each existing V10 description and attach its base to the shared world."""
+    xacro_path = os.path.join(package_share, "urdf", "robot", "v10.urdf.xacro")
+    combined = ET.Element("robot", {"name": "openarmx_three_robot_cell"})
+    ET.SubElement(combined, "link", {"name": "world"})
+
+    for robot_name in ROBOT_NAMES:
+        description = xacro.process_file(
+            xacro_path,
+            mappings={
+                "arm_type": "v10",
+                "body_type": "v10",
+                "ee_type": "openarmx_hand",
+                "bimanual": "true",
+                "instance_prefix": robot_name + "_",
+                "body_connected_to": "",
+                "ros2_control": "false",
+                "use_fake_hardware": "false",
+                "fake_sensor_commands": "false",
+                "hand": "true",
+            },
+        )
+        fragment = ET.fromstring(description.toxml())
+        for element in list(fragment):
+            combined.append(element)
+
+        pose = robot_poses[robot_name]
+        joint = ET.SubElement(
+            combined,
+            "joint",
+            {"name": "world_to_" + robot_name + "_base", "type": "fixed"},
+        )
+        ET.SubElement(joint, "parent", {"link": "world"})
+        ET.SubElement(
+            joint,
+            "child",
+            {"link": "openarmx_" + robot_name + "_body_link0"},
+        )
+        ET.SubElement(
+            joint,
+            "origin",
+            {
+                "xyz": "{x:.9f} {y:.9f} {z:.9f}".format(**pose),
+                "rpy": "{roll:.9f} {pitch:.9f} {yaw:.9f}".format(**pose),
+            },
+        )
+
+    return ET.tostring(combined, encoding="unicode")
+
+
 def _launch_shared_moveit(context):
     package_share = get_package_share_directory("openarmx_description")
-    cell_config_path = context.perform_substitution(LaunchConfiguration("cell_config"))
+    cell_config_path = context.perform_substitution(
+        LaunchConfiguration("cell_config")
+    )
     with open(cell_config_path, "r", encoding="utf-8") as stream:
         cell_config = yaml.safe_load(stream)
     if not isinstance(cell_config, dict) or cell_config.get("world_frame") != "world":
         raise RuntimeError("The shared MoveIt model requires the immutable world frame")
-    robots = cell_config.get("robots", {})
-    mappings = {}
-    for name in ROBOT_NAMES:
-        x, y, z, roll, pitch, yaw = _robot_pose(name, robots)
-        mappings[name + "_xyz"] = f"{x:.9f} {y:.9f} {z:.9f}"
-        mappings[name + "_rpy"] = f"{roll:.9f} {pitch:.9f} {yaw:.9f}"
 
-    description_path = os.path.join(
-        package_share, "urdf", "three_robot_moveit.urdf.xacro"
+    robots = cell_config.get("robots", {})
+    robot_poses = {
+        name: _robot_pose(name, robots) for name in ROBOT_NAMES
+    }
+    robot_description = _build_combined_robot_description(
+        package_share, robot_poses
     )
-    robot_description = xacro.process_file(
-        description_path, mappings=mappings
-    ).toxml()
+
     with open(
         os.path.join(package_share, "srdf", "three_robot_moveit.srdf"),
         "r", encoding="utf-8"
