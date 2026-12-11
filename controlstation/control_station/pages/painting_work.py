@@ -1970,6 +1970,8 @@ class PaintingWorkPage(QFrame):
         self._three_robot_view_active = True
         self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
         self.rviz_renderpanel_widget.start(mode="three_robot")
+        self._refresh_controls()
+        self._poll_simulation3_conveyor_status()
         return True
 
     def stop_three_robot_view(self):
@@ -1980,6 +1982,7 @@ class PaintingWorkPage(QFrame):
         if self.rviz_renderpanel_widget is not None:
             self.rviz_renderpanel_widget.stop_async()
         self.rviz_status_label.setText(translate("RVIZ  /  ENVIRONMENT CONTROLLED"))
+        self._refresh_controls()
 
     def on_page_activated(self):
         """Operating modes are selected directly from the left sidebar."""
@@ -3616,7 +3619,9 @@ class PaintingWorkPage(QFrame):
             and self._simulation3_conveyor_process.state() != QProcess.ProcessState.NotRunning
         )
         self.simulation3_start_button.setEnabled(
-            self._three_robot_view_active and not conveyor_request_active
+            self._three_robot_view_active
+            and self._simulation3_conveyor_state != "RUNNING"
+            and not conveyor_request_active
         )
         self.simulation3_pause_button.setEnabled(
             self._three_robot_view_active and self._simulation3_conveyor_state == "RUNNING"
