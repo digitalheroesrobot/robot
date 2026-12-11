@@ -172,26 +172,6 @@ def _launch_robots(context):
             ),
         ])
 
-    legacy_robot1 = robot_poses["robot1"]
-    nodes.append(
-        Node(
-            package="openarmx_description",
-            executable="three_robot_cell_visualizer.py",
-            name="three_robot_legacy_preview",
-            output="screen",
-            parameters=[{
-                "snapshot_file": "/tmp/openarmx_paint_visualization_snapshot.json",
-                "base_x": legacy_robot1["x"],
-                "base_y": legacy_robot1["y"],
-                "base_z": legacy_robot1["z"],
-                "base_roll": legacy_robot1["roll"],
-                "base_pitch": legacy_robot1["pitch"],
-                "base_yaw": legacy_robot1["yaw"],
-                "publish_period": 0.2,
-            }],
-        )
-    )
-
     world_parameters = {
         "world_frame": "world",
         "wall_origin_x": number(wall_origin, "x", "wall.origin"),
