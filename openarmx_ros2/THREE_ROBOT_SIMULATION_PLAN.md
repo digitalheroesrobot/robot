@@ -25,12 +25,16 @@ Exit criteria:
 
 ### Stage 2 — Three uniquely identified robot models
 
-Extend the robot description so three copies can coexist without duplicate TF frame IDs, link names, joint names, or controller resource names. Keep the current one-robot names as the default for backward compatibility. Set the three fixed world-to-base transforms to 0, 120, and 240 degrees around the conveyor center, with translation exposed as simulation launch parameters.
+Status: Xacro instance-prefix support implemented and merged. The active V10 Xacro now accepts `instance_prefix` (for example, `robot1_`, `robot2_`, or `robot3_`) and applies it to the body, left-arm links/joints, ros2_control joint names, spray nozzle, and TCP frames. An empty prefix remains the default and preserves the established one-robot names. Pytest coverage checks default-name compatibility and pairwise uniqueness for three model instances.
+
+The 120-degree world placements and launch-time translation parameters are intentionally completed with the multi-robot simulation launch integration, rather than embedded as fixed values in the reusable robot description.
 
 Exit criteria:
-- All three robot descriptions load.
-- Every robot has unique link, joint, and TF frame names.
-- The existing default single-robot Xacro output remains name-compatible.
+- [x] Xacro supports three unique model prefixes.
+- [x] The existing default single-robot names are covered by regression tests.
+- [ ] All three expanded robot descriptions load in ROS 2 Humble.
+- [ ] All three TF trees are verified in a shared world frame.
+- [ ] The 0/120/240-degree simulation placements are integrated and verified.
 
 ### Stage 3 — Independent simulated control stacks
 
