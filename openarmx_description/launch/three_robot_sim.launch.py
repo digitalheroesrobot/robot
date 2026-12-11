@@ -279,7 +279,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "conveyor_speed",
-            default_value="0.002",
+            default_value="0.03",
             description="Simulation conveyor speed in meters per second.",
         ),
         DeclareLaunchArgument(
