@@ -3228,11 +3228,16 @@ class OpenArmXCSVCircle(Node):
                         )
                         return False
 
-                    self.verify_pose(
+                    if not self.verify_pose(
                         item['target_pose'],
                         'Initial TCP approach after recovery',
                         measurement_event='PAINTING_START',
-                    )
+                    ):
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            'Initial TCP approach remained outside verification tolerance after recovery; painting will not start.',
+                        )
+                        return False
                     measured_state = self.build_measured_start_state()
                     if measured_state is None:
                         self._emit_status(
