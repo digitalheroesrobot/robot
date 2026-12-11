@@ -66,7 +66,14 @@ def generate_robot_description(
     description_package_str = context.perform_substitution(description_package)
     description_file_str = context.perform_substitution(description_file)
     arm_type_str = context.perform_substitution(arm_type)
-    use_fake_hardware_str = context.perform_substitution(use_fake_hardware)
+    use_fake_hardware_value = context.perform_substitution(
+        use_fake_hardware
+    ).strip().lower()
+    if use_fake_hardware_value not in ("true", "false", "1", "0"):
+        raise RuntimeError("use_fake_hardware must be true or false.")
+    use_fake_hardware_str = (
+        "true" if use_fake_hardware_value in ("true", "1") else "false"
+    )
     can_fd_str = context.perform_substitution(can_fd)
     control_mode_str = context.perform_substitution(control_mode)
     left_can_interface_str = context.perform_substitution(left_can_interface)
