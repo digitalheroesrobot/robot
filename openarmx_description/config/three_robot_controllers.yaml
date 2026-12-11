@@ -11,7 +11,7 @@
 /robot1/joint_state_broadcaster:
   ros__parameters: {}
 
- /robot1/left_joint_trajectory_controller:
+/robot1/left_joint_trajectory_controller:
   ros__parameters:
     joints:
       - openarmx_robot1_left_joint1
@@ -44,7 +44,7 @@
 /robot2/joint_state_broadcaster:
   ros__parameters: {}
 
- /robot2/left_joint_trajectory_controller:
+/robot2/left_joint_trajectory_controller:
   ros__parameters:
     joints:
       - openarmx_robot2_left_joint1
@@ -77,7 +77,7 @@
 /robot3/joint_state_broadcaster:
   ros__parameters: {}
 
- /robot3/left_joint_trajectory_controller:
+/robot3/left_joint_trajectory_controller:
   ros__parameters:
     joints:
       - openarmx_robot3_left_joint1
