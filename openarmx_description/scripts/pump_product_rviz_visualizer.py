@@ -205,6 +205,7 @@ class PumpProductVisualizer(Node):
         )
         self.rpy = tuple(rpy)
         self.hanger_mesh_path = hanger_mesh_path
+        self.hanger_rpy = None
         self.product_triangles = read_stl_triangles(mesh_path)
         self.hanger_placement = None
         self.hanger_triangles = None
