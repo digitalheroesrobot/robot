@@ -76,7 +76,6 @@ def test_three_robot_descriptions_have_independent_roots_and_no_duplicates():
             assert joint_sets[first].isdisjoint(joint_sets[second])
 
 
-
 def test_three_robot_fake_control_joint_names_are_isolated():
     prefixes = ("robot1_", "robot2_", "robot3_")
     control_joint_sets = []
