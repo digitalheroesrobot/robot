@@ -62,7 +62,7 @@ Stage 3 exit criteria:
 
 ### Stage 4 — One shared RViz scene
 
-Status: simulation-only visualization bridge and per-robot TCP trail observer implemented; ROS 2 Humble runtime verification is pending.
+Status: implemented and verified by the user on ROS 2 Humble. All three robot models, independent simulated control stacks, shared-world CSV/product preview, and all three executed TCP trails render in the same RViz window.
 
 - The three-robot RViz configuration uses `world` as its fixed frame and displays the three robot descriptions, shared product-pose marker, per-robot planned-path topics, and per-robot executed-TCP-trail topics.
 - TF names and arrows are disabled; axes remain enabled to reduce clutter.
@@ -73,16 +73,33 @@ Status: simulation-only visualization bridge and per-robot TCP trail observer im
 - All nodes are read-only observers. They do not send joint commands, call MoveIt, or change the existing one-robot painting executor, RViz, or embedded RenderPanel.
 
 Exit criteria:
-- All three models remain visible simultaneously.
-- TF has no duplicate-frame errors.
-- The robot1 snapshot and CSV preview appear in the shared world frame.
-- Each robot's actual TCP trail appears on its own topic without cross-clearing.
-- Existing one-robot RViz and embedded RenderPanel configuration remain unchanged.
-- Runtime behavior is verified on the ROS 2 Humble workstation.
+- [x] All three models remain visible simultaneously.
+- [x] TF has no duplicate-frame errors.
+- [x] The robot1 snapshot and CSV preview appear in the shared world frame.
+- [x] Each robot's actual TCP trail appears on its own topic without cross-clearing.
+- [x] Existing one-robot RViz and embedded RenderPanel configuration remain unchanged.
+- [x] Runtime behavior is verified on the ROS 2 Humble workstation.
 
 ### Stage 5 — Shared conveyor and product world model
 
-Represent the conveyor and product once in the world frame. Simulate conveyor motion up to 0.03 m/s and publish one authoritative product pose/velocity stream. Transform product pose and CSV waypoints into each robot's planning frame at execution time; do not create three independent drifting copies of the product.
+Status: in progress on `feature/three-robot-sim-stage-5-world-model`.
+
+- Keep `world` as the immutable cell reference frame. No robot-placement update may move or rotate `world`.
+- Keep conveyor travel on world `+X`; positive conveyor speed always means increasing world X.
+- Put all three robot base poses in a simulation-only configuration file (x, y, z, roll, pitch, yaw). The current 120-degree arrangement is only the initial configuration; changing these values must update the world-to-base transforms without changing `world` or conveyor direction.
+- Define the conveyor geometry once as a fixed object attached to `world`.
+- Define exactly one moving product state in `world`: initial pose, dimensions/orientation, and scalar conveyor speed. Enforce `0 <= speed <= 0.03 m/s` and publish one authoritative pose and velocity stream; do not create per-robot product copies.
+- Advance product world X by the configured positive speed using elapsed simulation time. Keep product Y, Z, and orientation unchanged unless a separately configured product motion is explicitly introduced.
+- Publish visualization from that same authoritative state so the conveyor and product seen in RViz cannot drift from the state used by later execution stages.
+- Preserve the existing single-robot snapshot/CSV interface as a compatibility-only preview during Stage 5. Do not route it into the shared product state or alter the one-robot executor.
+- Stage 6 will consume the world product state and transform targets into each robot base/planning frame immediately before planning; Stage 5 itself does not send robot commands.
+
+Stage 5 exit criteria:
+- Product motion is continuous and consistent for all robots.
+- The product crosses each robot's work region at the expected world pose.
+- Robot base poses can be changed through configuration while the `world` frame and `+X` conveyor direction remain invariant.
+- Conveyor speed is bounded at 0.03 m/s.
+- Existing single-robot conveyor behavior remains unchanged.
 
 Exit criteria:
 - Product motion is continuous and consistent for all robots.
@@ -111,9 +128,9 @@ Exit criteria:
 
 ## Coordinate convention
 
-- world: fixed cell reference frame and conveyor reference.
-- conveyor: fixed conveyor geometry frame, attached to world.
-- product: one moving product frame, published relative to world.
+- world: immutable fixed cell reference frame and conveyor reference. Robot placement changes must never redefine or move this frame.
+- conveyor: fixed conveyor geometry frame, attached to world; its positive travel axis is world +X.
+- product: one authoritative moving product frame, published relative to world; its nominal translation is along world +X.
 - openarmx_robot1_body_link0, openarmx_robot2_body_link0, openarmx_robot3_body_link0: each robot's unique base/root frame, connected to world by a fixed transform.
 - Robot joint and TCP frames: unique descendants of that robot's body root.
 - The conveyor's motion and product pose are world quantities. A robot's planning target is transformed from world into that robot's base frame immediately before planning/execution. Robot-local coordinates must not be used as the shared product coordinate system.
