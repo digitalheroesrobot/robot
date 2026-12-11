@@ -73,6 +73,7 @@ def _launch_robots(context):
                 namespace=robot_name,
                 name="joint_state_publisher",
                 output="screen",
+                parameters=[{"robot_description": description}],
             ),
             Node(
                 package="tf2_ros",
