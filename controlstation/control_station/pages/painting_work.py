@@ -1760,7 +1760,12 @@ class PaintingWorkPage(QFrame):
         if self.rviz_renderpanel_widget is None:
             self._log("ERROR: the embedded RViz viewport is not initialized.")
             return False
-        if self._process_active("environment_process") or self._process_active("painting_process"):
+        if any(
+            self._process_active(attribute)
+            or terminal_process_group_exists(self._process_groups.get(attribute))
+            or attribute in self._stopping
+            for attribute in ("environment_process", "painting_process")
+        ):
             return False
         self._three_robot_view_active = True
         self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
