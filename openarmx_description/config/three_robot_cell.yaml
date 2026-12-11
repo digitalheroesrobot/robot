@@ -1,6 +1,7 @@
 # Simulation-only three-robot cell configuration.
 # All poses are expressed in the immutable world frame.
 # Conveyor travel is always world +X; do not rotate the world frame.
+# Initial geometry values are visualization defaults; measure and tune them for the cell.
 
 world_frame: world
 conveyor:
