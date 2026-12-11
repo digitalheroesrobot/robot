@@ -1599,9 +1599,24 @@ class PaintingWorkPage(QFrame):
                     old_process.waitForFinished(1000)
             self.product_model_process = None
 
+        workspace = Path.home() / "openarmx_ws"
+        setup_script = workspace / "install" / "setup.bash"
+        visualizer_script = (
+            workspace / "openarmx_description" / "scripts"
+            / "pump_product_rviz_visualizer.py"
+        )
+        if not setup_script.is_file() or not visualizer_script.is_file():
+            QMessageBox.critical(
+                self,
+                translate("PRODUCT VISUALIZER NOT FOUND"),
+                "Required ROS setup or product visualizer script is missing:\\n"
+                + str(setup_script if not setup_script.is_file() else visualizer_script),
+            )
+            return
+
         command = (
-            "source " + shlex.quote(str(Path.home() / "openarmx_ws" / "install" / "setup.bash"))
-            + " && ros2 run openarmx_description pump_product_rviz_visualizer.py"
+            "source " + shlex.quote(str(setup_script))
+            + " && python3 " + shlex.quote(str(visualizer_script))
             + " --mesh " + shlex.quote(str(mesh_path))
             + "".join(
                 " --" + key + " " + shlex.quote(str(pose[key]))
