@@ -8,6 +8,7 @@ import rclpy
 from geometry_msgs.msg import Pose, PoseStamped, TwistStamped
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from rclpy.node import Node
+from std_srvs.srv import Trigger
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from shape_msgs.msg import SolidPrimitive
 from visualization_msgs.msg import Marker, MarkerArray
@@ -131,6 +132,14 @@ class ConveyorWorldModel(Node):
             values["conveyor_length"], values["conveyor_width"],
             values["conveyor_thickness"],
         )
+        self.product_x = self.initial_x
+        self.moving = False
+        self.last_motion_time = time.monotonic()
+        self.stop_x = (
+            self.wall_origin[0] + self.wall_size[0] - self.product_size[0] / 2.0
+        )
+        if self.initial_x > self.stop_x:
+            raise ValueError("The initial product position is already beyond the wall boundary")
 
         qos = QoSProfile(
             depth=1,
@@ -149,7 +158,9 @@ class ConveyorWorldModel(Node):
         self.planning_scene_publisher = self.create_publisher(
             PlanningScene, "/planning_scene", qos
         )
-        self.start_monotonic = time.monotonic()
+        self.toggle_service = self.create_service(
+            Trigger, "/cell/conveyor/toggle", self.toggle_conveyor
+        )
         self.timer = self.create_timer(
             1.0 / values["publish_rate"], self.publish_state
         )
@@ -221,9 +232,44 @@ class ConveyorWorldModel(Node):
         )
         self.publish_wall_collision()
 
+    def toggle_conveyor(self, request, response):
+        if self.moving:
+            self.moving = False
+            response.success = True
+            response.message = "Conveyor stopped."
+            self.get_logger().info("CONVEYOR STOPPED BY OPERATOR.")
+        else:
+            if self.speed <= 0.0:
+                response.success = False
+                response.message = "Conveyor speed must be greater than zero."
+                return response
+            if self.product_x >= self.stop_x - 1e-9:
+                self.product_x = self.initial_x
+                self.get_logger().info(
+                    "PRODUCT AND HANGER RESET TO THE CONFIGURED INITIAL POSITION."
+                )
+            self.moving = True
+            response.success = True
+            response.message = "Conveyor started."
+            self.get_logger().info(
+                f"CONVEYOR STARTED AT {self.speed:.4f} M/S ALONG WORLD +X."
+            )
+        self.last_motion_time = time.monotonic()
+        return response
+
     def publish_state(self):
-        elapsed = max(0.0, time.monotonic() - self.start_monotonic)
-        product_x = self.initial_x + self.speed * elapsed
+        now_monotonic = time.monotonic()
+        dt = max(0.0, now_monotonic - self.last_motion_time)
+        self.last_motion_time = now_monotonic
+        if self.moving and self.speed > 0.0:
+            self.product_x = min(self.stop_x, self.product_x + self.speed * dt)
+            if self.product_x >= self.stop_x - 1e-9:
+                self.product_x = self.stop_x
+                self.moving = False
+                self.get_logger().info(
+                    "CONVEYOR AUTOMATICALLY STOPPED: PRODUCT REACHED THE OUTER WALL BOUNDARY."
+                )
+        product_x = self.product_x
         now = self.get_clock().now().to_msg()
 
         pose = PoseStamped()
@@ -242,7 +288,7 @@ class ConveyorWorldModel(Node):
 
         twist = TwistStamped()
         twist.header = pose.header
-        twist.twist.linear.x = self.speed
+        twist.twist.linear.x = self.speed if self.moving else 0.0
         self.twist_publisher.publish(twist)
 
         for marker in self.static_markers:
