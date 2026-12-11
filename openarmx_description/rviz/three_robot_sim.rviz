@@ -417,10 +417,9 @@ Visualization Manager:
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: Wall, Conveyor and Authoritative Product
+      Name: Wall and Authoritative Product
       Namespaces:
         authoritative_product: true
-        conveyor: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
