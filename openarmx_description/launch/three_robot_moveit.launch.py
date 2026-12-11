@@ -157,27 +157,10 @@ def _launch_cell(context):
     planning["joint_limits"] = combined_limits
     parameters["robot_description_planning"] = planning
 
-    controller_manager = {
-        "moveit_controller_manager":
-            "moveit_simple_controller_manager/MoveItSimpleControllerManager",
-        "moveit_simple_controller_manager": {
-            "controller_names": [],
-        },
-    }
-    simple = controller_manager["moveit_simple_controller_manager"]
-    for robot in ROBOTS:
-        controller_name = robot + "/left_joint_trajectory_controller"
-        simple["controller_names"].append(controller_name)
-        simple[controller_name] = {
-            "type": "FollowJointTrajectory",
-            "action_ns": "follow_joint_trajectory",
-            "default": True,
-            "joints": [
-                "openarmx_" + robot + "_left_joint" + str(index)
-                for index in range(1, 8)
-            ],
-        }
-    parameters.update(controller_manager)
+    parameters["moveit_controller_manager"] = (
+        "moveit_ros_control_interface::Ros2ControlMultiManager"
+    )
+    parameters["moveit_manage_controllers"] = True
 
     conveyor = cell.get("conveyor", {})
     conveyor_center = conveyor.get("center", {})
