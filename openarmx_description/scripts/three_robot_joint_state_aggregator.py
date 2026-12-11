@@ -17,6 +17,13 @@ def merge_joint_states(messages):
     if set(messages) != set(ROBOT_NAMES):
         raise ValueError("Joint states from robot1, robot2, and robot3 are required")
 
+    velocity_available = [bool(messages[name].velocity) for name in ROBOT_NAMES]
+    effort_available = [bool(messages[name].effort) for name in ROBOT_NAMES]
+    if len(set(velocity_available)) != 1:
+        raise ValueError("All robot streams must consistently provide velocity values")
+    if len(set(effort_available)) != 1:
+        raise ValueError("All robot streams must consistently provide effort values")
+
     merged = JointState()
     stamps = []
     seen_names = set()
@@ -37,9 +44,9 @@ def merge_joint_states(messages):
         seen_names.update(message.name)
         merged.name.extend(message.name)
         merged.position.extend(message.position)
-        if message.velocity:
+        if velocity_available[0]:
             merged.velocity.extend(message.velocity)
-        if message.effort:
+        if effort_available[0]:
             merged.effort.extend(message.effort)
         stamps.append((message.header.stamp.sec, message.header.stamp.nanosec))
 
