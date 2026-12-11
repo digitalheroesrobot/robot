@@ -279,7 +279,7 @@ class RobotControlPage(PlaceholderPage):
             return
 
         conflicting = (
-            "sim_process", "sim3_process", "real_process", "servo_process",
+            "sim_process", "real_process", "servo_process",
             "csv_process", "home_process",
         )
         if any(self._process_is_active(getattr(self, name)) for name in conflicting):
@@ -287,6 +287,15 @@ class RobotControlPage(PlaceholderPage):
                 self,
                 "Simulation 3 Unavailable",
                 "Stop the other Robot Control jobs before starting the three-robot simulation.",
+            )
+            return
+
+        workspace = Path.home() / "openarmx_ws"
+        if not workspace.is_dir():
+            QMessageBox.critical(
+                self,
+                "Workspace Not Found",
+                f"Cannot find the OpenArmX workspace: {workspace}",
             )
             return
 
@@ -1007,7 +1016,7 @@ class RobotControlPage(PlaceholderPage):
     def active_process_names(self):
         names = []
         for attr in (
-            "sim_process", "real_process", "servo_process",
+            "sim_process", "sim3_process", "real_process", "servo_process",
             "csv_process", "home_process"
         ):
             process = getattr(self, attr)
