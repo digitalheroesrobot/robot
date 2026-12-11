@@ -6,6 +6,7 @@ import math
 import rclpy
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
+from geometry_msgs.msg import Pose
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from shape_msgs.msg import SolidPrimitive
@@ -74,7 +75,7 @@ class ThreeRobotMoveItWorld(Node):
         primitive = SolidPrimitive()
         primitive.type = SolidPrimitive.BOX
         primitive.dimensions = list(dimensions)
-        pose = __import__("geometry_msgs.msg", fromlist=["Pose"]).Pose()
+        pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = center
         pose.orientation.w = 1.0
         collision.primitives.append(primitive)
