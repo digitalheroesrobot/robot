@@ -274,6 +274,25 @@ class RobotControlPage(PlaceholderPage):
 
         self.write_terminal("ROBOT CONTROL PAGE READY — five independent process terminals enabled (REAL ROBOT selected by default).")
 
+    def set_development_mode(self, enabled=True):
+        """Keep simulation actions available while locking hardware-capable controls."""
+        if not enabled:
+            return
+        for button in (
+            self.real_button,
+            self.servo_button,
+            self.python_file_button,
+            self.csv_dry_button,
+            self.csv_execute_button,
+            self.home_button,
+        ):
+            button.setEnabled(False)
+            button.setToolTip("Disabled in simulation-only development mode.")
+        self.real_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+        self.servo_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+        self.csv_status.setText("STATUS: HARDWARE / SCRIPT ACTIONS DISABLED")
+        self.home_status.setText("STATUS: DISABLED IN DEVELOPMENT MODE")
+
     def set_three_robot_view_callbacks(self, start_callback, stop_callback):
         self._start_three_robot_view_callback = start_callback
         self._stop_three_robot_view_callback = stop_callback
