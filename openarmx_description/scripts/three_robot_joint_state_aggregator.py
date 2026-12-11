@@ -47,13 +47,15 @@ class ThreeRobotJointStateAggregator(Node):
             return
         output = JointState()
         output.header.stamp = self.get_clock().now().to_msg()
-        for robot in self.ROBOTS:
-            message = self._latest[robot]
+        messages = [self._latest[robot] for robot in self.ROBOTS]
+        for message in messages:
             output.name.extend(message.name)
             output.position.extend(message.position)
-            if len(message.velocity) == len(message.name):
+        if all(len(message.velocity) == len(message.name) for message in messages):
+            for message in messages:
                 output.velocity.extend(message.velocity)
-            if len(message.effort) == len(message.name):
+        if all(len(message.effort) == len(message.name) for message in messages):
+            for message in messages:
                 output.effort.extend(message.effort)
         if len(output.name) != len(set(output.name)):
             self.get_logger().error(
