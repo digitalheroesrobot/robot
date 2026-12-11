@@ -18,11 +18,29 @@ default_planning_pipeline: ompl
 ompl:
   planning_plugin: ompl_interface/OMPLPlanner
   request_adapters: >-
-    default_planning_request_adapters/ResolveConstraintFrames
-    default_planning_request_adapters/ValidateWorkspaceBounds
-    default_planning_request_adapters/CheckStartStateBounds
-    default_planning_request_adapters/CheckStartStateCollision
+    default_planner_request_adapters/AddTimeOptimalParameterization
+    default_planner_request_adapters/ResolveConstraintFrames
+    default_planner_request_adapters/FixWorkspaceBounds
+    default_planner_request_adapters/FixStartStateBounds
+    default_planner_request_adapters/FixStartStateCollision
+    default_planner_request_adapters/FixStartStatePathConstraints
   start_state_max_bounds_error: 0.1
+  planner_configs:
+    RRTConnectkConfigDefault:
+      type: geometric::RRTConnect
+      range: 0.0
+  robot1_left_arm:
+    planner_configs:
+      - RRTConnectkConfigDefault
+    projection_evaluator: joints(openarmx_robot1_left_joint1,openarmx_robot1_left_joint2,openarmx_robot1_left_joint3,openarmx_robot1_left_joint4,openarmx_robot1_left_joint5,openarmx_robot1_left_joint6,openarmx_robot1_left_joint7)
+  robot2_left_arm:
+    planner_configs:
+      - RRTConnectkConfigDefault
+    projection_evaluator: joints(openarmx_robot2_left_joint1,openarmx_robot2_left_joint2,openarmx_robot2_left_joint3,openarmx_robot2_left_joint4,openarmx_robot2_left_joint5,openarmx_robot2_left_joint6,openarmx_robot2_left_joint7)
+  robot3_left_arm:
+    planner_configs:
+      - RRTConnectkConfigDefault
+    projection_evaluator: joints(openarmx_robot3_left_joint1,openarmx_robot3_left_joint2,openarmx_robot3_left_joint3,openarmx_robot3_left_joint4,openarmx_robot3_left_joint5,openarmx_robot3_left_joint6,openarmx_robot3_left_joint7)
 
 moveit_controller_manager: moveit_ros_control_interface/Ros2ControlMultiManager
 
