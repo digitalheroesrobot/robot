@@ -543,10 +543,27 @@ hardware_interface::return_type OpenArmX_v10HW::read(
   // joint1 -> motor[0] (CAN ID 1), joint7 -> motor[6] (CAN ID 7)
   auto arm_motors = openarmx->get_arm().get_motors();
   const auto direction_multipliers = get_motor_direction_multipliers();
-  for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
+  if (arm_motors.size() != ARM_DOF ||
+      direction_multipliers.size() != ARM_DOF) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                 "Expected exactly seven left-arm motors and direction mappings during read().");
+    return hardware_interface::return_type::ERROR;
+  }
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (arm_motors[i] == nullptr) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Left-arm motor %zu is unavailable during read().", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
     const double raw_pos = arm_motors[i]->get_position();
     const double raw_vel = arm_motors[i]->get_velocity();
     const double raw_tau = arm_motors[i]->get_torque();
+    if (!std::isfinite(raw_pos) || !std::isfinite(raw_vel) ||
+        !std::isfinite(raw_tau)) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Left-arm motor %zu returned non-finite feedback.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
     const double sign = direction_multipliers[i];
     pos_states_[i] = raw_pos * sign;
     vel_states_[i] = raw_vel * sign;
@@ -629,6 +646,25 @@ void OpenArmX_v10HW::configure_motor_mit_mode(
 hardware_interface::return_type OpenArmX_v10HW::write(
     const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
   const auto direction_multipliers = get_motor_direction_multipliers();
+  if (direction_multipliers.size() != ARM_DOF) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                 "Invalid left-arm direction mapping; refusing motor commands.");
+    return hardware_interface::return_type::ERROR;
+  }
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (!std::isfinite(pos_commands_[i])) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Non-finite position command for left joint %zu.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
+    if (control_mode_ == ControlMode::MIT &&
+        (!std::isfinite(vel_commands_[i]) ||
+         !std::isfinite(tau_commands_[i]))) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Non-finite MIT command for left joint %zu.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
+  }
   if (control_mode_ == ControlMode::MIT) {
     // Motion control path (MIT)
     std::vector<openarmx::robstride_motor::MotionControlParam> arm_params(ARM_DOF);
