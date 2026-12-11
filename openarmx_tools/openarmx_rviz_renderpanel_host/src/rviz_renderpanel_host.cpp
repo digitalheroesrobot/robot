@@ -113,7 +113,7 @@ public:
       addRobotModelDisplay("OpenArmX Robot 1", "/robot1/robot_description");
       addRobotModelDisplay("OpenArmX Robot 2", "/robot2/robot_description");
       addRobotModelDisplay("OpenArmX Robot 3", "/robot3/robot_description");
-      addDisplay("rviz_default_plugins/TF", "Shared Cell TF");
+      addWorldAxesDisplay();
       addMarkerArrayDisplay("Wall and Authoritative Product", "/cell_visualization");
       addMarkerArrayDisplay("Robot 1 CSV Waypoints and Planned TCP Path", "/robot1/paint_visualization");
       addMarkerArrayDisplay("Robot 2 CSV Waypoints and Planned TCP Path", "/robot2/paint_visualization");
@@ -229,6 +229,33 @@ private:
       "Created enabled RobotModel display: %s from %s",
       display_name.toStdString().c_str(),
       description_topic.toStdString().c_str());
+  }
+
+  void addWorldAxesDisplay()
+  {
+    auto * display = manager_->createDisplay(
+      "rviz_default_plugins/Axes", "World Coordinate Axes", true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+        "RViz could not load the world Axes display plugin.");
+    }
+
+    auto * reference_frame = display->subProp("Reference Frame");
+    if (reference_frame != nullptr) {
+      reference_frame->setValue("world");
+    }
+    auto * length = display->subProp("Length");
+    if (length != nullptr) {
+      length->setValue(0.35);
+    }
+    auto * radius = display->subProp("Radius");
+    if (radius != nullptr) {
+      radius->setValue(0.015);
+    }
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created world-only coordinate axes in frame: world");
   }
 
   void addMarkerArrayDisplay(
