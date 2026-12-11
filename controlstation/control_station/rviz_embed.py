@@ -366,6 +366,7 @@ class RvizRenderPanelWidget(QWidget):
 
     def stop(self):
         """Synchronous shutdown for final application teardown only."""
+        self._pending_start_mode = None
         self._poll_timer.stop()
         if getattr(self, "_async_stop_timer", None) is not None:
             self._async_stop_timer.stop()
