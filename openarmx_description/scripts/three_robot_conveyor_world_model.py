@@ -113,7 +113,6 @@ class ConveyorWorldModel(Node):
             MarkerArray, "/cell_visualization", qos
         )
         self.start_monotonic = time.monotonic()
-        self.last_product_x = self.initial_x
         self.timer = self.create_timer(
             1.0 / values["publish_rate"], self.publish_state
         )
