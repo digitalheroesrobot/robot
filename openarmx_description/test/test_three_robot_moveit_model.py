@@ -17,7 +17,7 @@ def test_combined_description_builder_reuses_all_existing_robot_instances():
     assert '"ros2_control": "false"' in launch_source
     assert '"body_connected_to": ""' in launch_source
     assert "world_to_" in launch_source
-    assert "openarmx_" + "robot_name" + "_body_link0" in launch_source
+    assert '{"link": "openarmx_" + robot_name + "_body_link0"}' in launch_source
 
 
 def test_srdf_defines_three_independent_left_arm_groups():
@@ -60,7 +60,7 @@ def test_robot_to_robot_collision_pairs_remain_enabled_and_wall_is_not_in_srdf()
             assert frozenset((first_link, second_link)) not in disabled_pairs
 
 
-def test_moveit_uses_one_multi_manager_for_all_three_controller_managers():
+def test_moveit_uses_one_multi_manager_and_humble_ompl_for_three_groups():
     with open(
         PACKAGE_ROOT / "config" / "three_robot_moveit.yaml",
         "r", encoding="utf-8"
@@ -74,6 +74,14 @@ def test_moveit_uses_one_multi_manager_for_all_three_controller_managers():
         "robot2_left_arm",
         "robot3_left_arm",
     }
+    assert config["planning_pipelines"] == ["ompl"]
+    assert config["ompl"]["planner_configs"]["RRTConnectkConfigDefault"]["type"] == (
+        "geometric::RRTConnect"
+    )
+    for robot in ROBOT_NAMES:
+        assert config["ompl"][robot + "_left_arm"]["planner_configs"] == [
+            "RRTConnectkConfigDefault"
+        ]
 
 
 def test_integrated_launch_keeps_wall_visualization_but_skips_wall_collision():
