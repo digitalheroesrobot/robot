@@ -1,0 +1,74 @@
+robot_description_kinematics:
+  robot1_left_arm:
+    kinematics_solver: kdl_kinematics_plugin/KDLKinematicsPlugin
+    kinematics_solver_search_resolution: 0.005
+    kinematics_solver_timeout: 0.05
+  robot2_left_arm:
+    kinematics_solver: kdl_kinematics_plugin/KDLKinematicsPlugin
+    kinematics_solver_search_resolution: 0.005
+    kinematics_solver_timeout: 0.05
+  robot3_left_arm:
+    kinematics_solver: kdl_kinematics_plugin/KDLKinematicsPlugin
+    kinematics_solver_search_resolution: 0.005
+    kinematics_solver_timeout: 0.05
+
+planning_pipelines:
+  - ompl
+default_planning_pipeline: ompl
+ompl:
+  planning_plugin: ompl_interface/OMPLPlanner
+  request_adapters: >-
+    default_planning_request_adapters/ResolveConstraintFrames
+    default_planning_request_adapters/ValidateWorkspaceBounds
+    default_planning_request_adapters/CheckStartStateBounds
+    default_planning_request_adapters/CheckStartStateCollision
+  start_state_max_bounds_error: 0.1
+
+moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControllerManager
+moveit_simple_controller_manager:
+  controller_names:
+    - robot1/left_joint_trajectory_controller
+    - robot2/left_joint_trajectory_controller
+    - robot3/left_joint_trajectory_controller
+  robot1/left_joint_trajectory_controller:
+    type: FollowJointTrajectory
+    action_ns: follow_joint_trajectory
+    default: true
+    joints:
+      - openarmx_robot1_left_joint1
+      - openarmx_robot1_left_joint2
+      - openarmx_robot1_left_joint3
+      - openarmx_robot1_left_joint4
+      - openarmx_robot1_left_joint5
+      - openarmx_robot1_left_joint6
+      - openarmx_robot1_left_joint7
+  robot2/left_joint_trajectory_controller:
+    type: FollowJointTrajectory
+    action_ns: follow_joint_trajectory
+    default: true
+    joints:
+      - openarmx_robot2_left_joint1
+      - openarmx_robot2_left_joint2
+      - openarmx_robot2_left_joint3
+      - openarmx_robot2_left_joint4
+      - openarmx_robot2_left_joint5
+      - openarmx_robot2_left_joint6
+      - openarmx_robot2_left_joint7
+  robot3/left_joint_trajectory_controller:
+    type: FollowJointTrajectory
+    action_ns: follow_joint_trajectory
+    default: true
+    joints:
+      - openarmx_robot3_left_joint1
+      - openarmx_robot3_left_joint2
+      - openarmx_robot3_left_joint3
+      - openarmx_robot3_left_joint4
+      - openarmx_robot3_left_joint5
+      - openarmx_robot3_left_joint6
+      - openarmx_robot3_left_joint7
+
+trajectory_execution:
+  moveit_manage_controllers: false
+  allowed_execution_duration_scaling: 1.2
+  allowed_goal_duration_margin: 0.5
+  allowed_start_tolerance: 0.01
