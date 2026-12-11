@@ -1135,7 +1135,7 @@ class PaintingWorkPage(QFrame):
         self.simulation3_start_button.setStyleSheet(
             "QPushButton { color:#07130D; background:#48D597; border:1px solid #48D597; "
             "border-radius:4px; font-weight:800; font-size:14px; }"
-            "QPushButton:disabled { color:#64736C; background:#26332D; border-color:#34443B; }"
+            "QPushButton:disabled { color:#E0E5EA; background:#3A424B; border-color:#77828D; }"
         )
         self.simulation3_start_button.clicked.connect(self.start_simulation3_conveyor)
         conveyor_controls_layout.addWidget(self.simulation3_start_button)
@@ -3716,12 +3716,28 @@ class PaintingWorkPage(QFrame):
             self._simulation3_conveyor_process is not None
             and self._simulation3_conveyor_process.state() != QProcess.ProcessState.NotRunning
         )
-        self.simulation3_start_button.setEnabled(
+        start_enabled = (
             self._three_robot_view_active
             and stl_ready
             and self._simulation3_conveyor_state != "RUNNING"
             and not conveyor_request_active
         )
+        if not self._three_robot_view_active:
+            start_text = "START"
+        elif self._simulation3_conveyor_state == "RUNNING":
+            start_text = "✓ CONVEYOR RUNNING"
+        elif self._product_stl_state == "LOADING":
+            start_text = "◌ LOADING STL — START LOCKED"
+        elif self._product_stl_state == "ERROR":
+            start_text = "⚠ STL LOAD FAILED"
+        elif not stl_ready:
+            start_text = "🔒 LOAD PRODUCT STL FIRST"
+        elif self._simulation3_conveyor_state == "PAUSED":
+            start_text = "▶ RESUME CONVEYOR"
+        else:
+            start_text = "▶ START CONVEYOR"
+        self.simulation3_start_button.setText(translate(start_text))
+        self.simulation3_start_button.setEnabled(start_enabled)
         self.simulation3_pause_button.setEnabled(
             self._three_robot_view_active and self._simulation3_conveyor_state == "RUNNING"
             and not conveyor_request_active
