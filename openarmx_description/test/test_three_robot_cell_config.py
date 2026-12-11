@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import yaml
@@ -28,7 +29,7 @@ def test_all_robot_placements_are_configurable_six_dof_poses():
     assert set(config["robots"]) == {"robot1", "robot2", "robot3"}
     for pose in config["robots"].values():
         assert set(pose) == {"x", "y", "z", "roll", "pitch", "yaw"}
-        assert all(float(value) == float(value) for value in pose.values())
+        assert all(math.isfinite(float(value)) for value in pose.values())
 
 
 def test_product_and_conveyor_geometry_are_single_world_definitions():
