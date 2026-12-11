@@ -6,10 +6,10 @@
 world_frame: world
 wall:
   # X and Z define the lower-left corner of the wall's X-Z outline.
-  # The wall center plane is at world Y=+0.75 m; the suspended product travel line is Y=0.
+  # The inner wall face is at world Y=+0.75 m; the suspended product travel line is Y=0.
   origin:
     x: 0.0
-    y: 0.75
+    y: 0.775
     z: 0.0
   size:
     x: 5.1
@@ -45,7 +45,7 @@ product:
     z: 0.10
 robots:
   robot1:
-    x: 1.0
+    x: 0.94
     y: 0.0
     z: 0.0
     roll: 0.0
