@@ -4,8 +4,8 @@
 import math
 
 import rclpy
-from moveit_msgs.msg import CollisionObject, PlanningScene
-from moveit_msgs.srv import ApplyPlanningScene
+from moveit_msgs.msg import CollisionObject, PlanningScene, PlanningSceneComponents
+from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
 from geometry_msgs.msg import Pose
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -58,6 +58,9 @@ class ThreeRobotMoveItWorld(Node):
         self.client = self.create_client(
             ApplyPlanningScene, "/apply_planning_scene"
         )
+        self.get_scene_client = self.create_client(
+            GetPlanningScene, "/get_planning_scene"
+        )
         self.pending = False
         self.ready = False
         self.last_attempt = 0.0
@@ -83,14 +86,33 @@ class ThreeRobotMoveItWorld(Node):
         return collision
 
     def _try_register(self):
-        if self.ready or self.pending or not self.client.service_is_ready():
+        if (
+            self.ready or self.pending
+            or not self.client.service_is_ready()
+            or not self.get_scene_client.service_is_ready()
+        ):
             return
         self.pending = True
-        wall_center = (
-            self.values["wall_origin_x"] + self.values["wall_size_x"] / 2.0,
-            self.values["wall_origin_y"],
-            self.values["wall_origin_z"] + self.values["wall_size_z"] / 2.0,
-        )
+        scene_request = GetPlanningScene.Request()
+        scene_request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
+        future = self.get_scene_client.call_async(scene_request)
+        future.add_done_callback(self._on_current_scene)
+
+    def _on_current_scene(self, future):
+        try:
+            response = future.result()
+            world_ids = {item.id for item in response.scene.world.collision_objects}
+        except Exception as error:
+            self.pending = False
+            self.get_logger().error(f"Could not inspect the current MoveIt world: {error}")
+            return
+        if "openarmx_environment_wall" not in world_ids:
+            self.pending = False
+            self.get_logger().info("Waiting for the existing world-model wall collision object.")
+            return
+        self._apply_conveyor_collision()
+
+    def _apply_conveyor_collision(self):
         conveyor_center = (
             self.values["conveyor_center_x"],
             self.values["conveyor_center_y"],
@@ -100,15 +122,6 @@ class ThreeRobotMoveItWorld(Node):
         scene.is_diff = True
         scene.world.collision_objects = [
             self._box(
-                "three_robot_cell_wall",
-                wall_center,
-                (
-                    self.values["wall_size_x"],
-                    self.values["wall_thickness"],
-                    self.values["wall_size_z"],
-                ),
-            ),
-            self._box(
                 "three_robot_cell_conveyor",
                 conveyor_center,
                 (
@@ -116,13 +129,12 @@ class ThreeRobotMoveItWorld(Node):
                     self.values["conveyor_width"],
                     self.values["conveyor_thickness"],
                 ),
-            ),
+            )
         ]
         request = ApplyPlanningScene.Request()
         request.scene = scene
         future = self.client.call_async(request)
         future.add_done_callback(self._on_applied)
-
     def _on_applied(self, future):
         self.pending = False
         try:
