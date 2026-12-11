@@ -231,7 +231,23 @@ class PumpProductVisualizer(Node):
             self.get_logger().error(f"Hanger collision registration failed: {error}")
     def publish_marker(self):
         self.marker.header.stamp = self.get_clock().now().to_msg()
-        self.publisher.publish(MarkerArray(markers=[self.marker]))
+        markers = [self.marker]
+        if self.hanger_mesh_path is not None and self.hanger_placement is not None:
+            hanger = Marker()
+            hanger.header.frame_id = "world"
+            hanger.header.stamp = self.marker.header.stamp
+            hanger.ns = "loaded_hanger"
+            hanger.id = 101
+            hanger.type = Marker.MESH_RESOURCE
+            hanger.action = Marker.ADD
+            hanger.mesh_resource = self.hanger_mesh_path.as_uri()
+            hanger.mesh_use_embedded_materials = False
+            hanger.pose.position.x, hanger.pose.position.y, hanger.pose.position.z = self.hanger_placement["translation"]
+            hanger.pose.orientation.x, hanger.pose.orientation.y, hanger.pose.orientation.z, hanger.pose.orientation.w = quaternion_from_rpy(*self.rpy)
+            hanger.scale.x = hanger.scale.y = hanger.scale.z = self.hanger_placement["scale"]
+            hanger.color.r, hanger.color.g, hanger.color.b, hanger.color.a = 0.15, 0.72, 0.95, 1.0
+            markers.append(hanger)
+        self.publisher.publish(MarkerArray(markers=markers))
 
 
 def main():
