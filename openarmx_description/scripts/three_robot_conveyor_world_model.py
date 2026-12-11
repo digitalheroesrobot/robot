@@ -244,7 +244,9 @@ class ConveyorWorldModel(Node):
         if self.publish_wall_collision_enabled:
             self.publish_wall_collision()
         else:
-            self.get_logger().info("Wall remains visible but is excluded from the MoveIt collision scene.")
+            self.get_logger().info(
+                "Wall remains visible but is excluded from the MoveIt collision scene."
+            )
 
     def start_conveyor(self, request, response):
         if self.moving:
