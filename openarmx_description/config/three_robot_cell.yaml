@@ -5,11 +5,11 @@
 
 world_frame: world
 wall:
-  # The origin is the lower-left corner of the wall's X-Z outline.
-  # Thickness is centered on world Y=0.
+  # X and Z define the lower-left corner of the wall's X-Z outline.
+  # The wall center plane is at world Y=+0.75 m; the suspended product travel line is Y=0.
   origin:
     x: 0.0
-    y: 0.0
+    y: 0.75
     z: 0.0
   size:
     x: 5.1
