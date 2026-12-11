@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile
 from sensor_msgs.msg import JointState
 
 
@@ -18,6 +18,7 @@ class ThreeRobotJointStateAggregator(Node):
         super().__init__("three_robot_joint_state_aggregator")
         self._latest = {}
         self._subscriptions = []
+        qos = QoSProfile(depth=10)
         for robot in self.ROBOTS:
             topic = f"/{robot}/joint_states"
             self._subscriptions.append(
@@ -25,11 +26,11 @@ class ThreeRobotJointStateAggregator(Node):
                     JointState,
                     topic,
                     lambda message, name=robot: self._on_joint_state(name, message),
-                    qos_profile_sensor_data,
+                    qos,
                 )
             )
         self._publisher = self.create_publisher(
-            JointState, "/joint_states", qos_profile_sensor_data
+            JointState, "/joint_states", qos
         )
         self._timer = self.create_timer(0.02, self._publish)
         self.get_logger().info(
