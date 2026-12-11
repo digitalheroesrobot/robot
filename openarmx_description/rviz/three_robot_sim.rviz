@@ -297,7 +297,7 @@ Visualization Manager:
       Value: true
       Visual Enabled: true
     - Class: rviz_default_plugins/TF
-      Enabled: true
+      Enabled: false
       Frame Timeout: 15
       Frames:
         All Enabled: false
@@ -414,6 +414,13 @@ Visualization Manager:
                             openarmx_robot3_left_link7_pico:
                               {}
       Update Interval: 0
+      Value: true
+    - Class: rviz_default_plugins/Axes
+      Enabled: true
+      Length: 0.35
+      Name: World Coordinate Axes
+      Radius: 0.015
+      Reference Frame: world
       Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
