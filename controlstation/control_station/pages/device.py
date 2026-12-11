@@ -1,5 +1,7 @@
 """Device discovery and CAN interface configuration page."""
 
+import math
+
 from PySide6.QtCore import QThread, Signal, QSettings
 
 from ..common import (
