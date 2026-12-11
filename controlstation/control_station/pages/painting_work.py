@@ -57,8 +57,6 @@ class PaintingWorkPage(QFrame):
     MONITOR_DIR = CONTROL_DIR / "monitor"
     PAINT_SCRIPTS = {
         "left": "openarmx_csv_tcp_path.py",
-        "right": "openarmx_csv_tcp_path_right.py",
-        "both": "openarmx_csv_tcp_path_both.py",
     }
 
     def __init__(self):
@@ -220,9 +218,8 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
         self.arm_selector = QComboBox()
         self.arm_selector.addItem("LEFT ARM", "left")
-        self.arm_selector.addItem("RIGHT ARM", "right")
-        self.arm_selector.addItem("BOTH ARMS", "both")
-        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"), ("RIGHT ARM", "right"), ("BOTH ARMS", "both")))
+        self.arm_selector.setEnabled(False)
+        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"),))
         panel.add_widget(self.arm_selector)
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
@@ -1141,7 +1138,7 @@ class PaintingWorkPage(QFrame):
         self._joint_telemetry_thread.start()
 
     def _joint_telemetry_loop(self):
-        """Read both arms from /joint_states and limits from robot_description."""
+        """Read the seven left-arm joints from /joint_states and robot_description."""
         node = None
         owns_ros_context = False
         try:
@@ -1779,7 +1776,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero...")
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking left-arm CAN1 and verifying all seven left-arm joints at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -2825,14 +2822,13 @@ class PaintingWorkPage(QFrame):
         if self._process_active("home_process") or "home_process" in self._stopping:
             return
 
-        arm_mode = self.arm_selector.currentData()
-        arms = ("left", "right") if arm_mode == "both" else (arm_mode,)
+        arms = ("left",)
         if self._environment_mode == "real":
             answer = QMessageBox.warning(
                 self,
                 translate("REAL ROBOT HOME MOTION"),
                 translate("Move") + " " + " and ".join(
-                    translate("LEFT ARM") if arm == "left" else translate("RIGHT ARM")
+                    translate("LEFT ARM")
                     for arm in arms
                 ) + " " + translate("to the home position?") + " "
                 + translate("Confirm the robot workspace is clear."),
