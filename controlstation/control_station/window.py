@@ -187,11 +187,6 @@ class MainWindow(QMainWindow):
             self.painting_page._process_active("environment_process")
             or self.painting_page._process_active("painting_process")
         ):
-            QMessageBox.warning(
-                self,
-                "Simulation 3 Unavailable",
-                "Stop the current Painting Work environment and painting job before starting Simulation 3.",
-            )
             return False
         self.tabs.setCurrentWidget(self.painting_page)
         return self.painting_page.start_three_robot_view()
