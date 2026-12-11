@@ -82,15 +82,15 @@ Exit criteria:
 
 ### Stage 5 — Shared conveyor and product world model
 
-Status: in progress on `feature/three-robot-sim-stage-5-world-model`.
+Status: implementation committed on `feature/three-robot-sim-stage-5-world-model`; target-workstation build and runtime verification are pending.
 
 - Keep `world` as the immutable cell reference frame. No robot-placement update may move or rotate `world`.
 - Keep conveyor travel on world `+X`; positive conveyor speed always means increasing world X.
-- Put all three robot base poses in a simulation-only configuration file (x, y, z, roll, pitch, yaw). The current 120-degree arrangement is only the initial configuration; changing these values must update the world-to-base transforms without changing `world` or conveyor direction.
-- Define the conveyor geometry once as a fixed object attached to `world`.
-- Define exactly one moving product state in `world`: initial pose, dimensions/orientation, and scalar conveyor speed. Enforce `0 <= speed <= 0.03 m/s` and publish one authoritative pose and velocity stream; do not create per-robot product copies.
-- Advance product world X by the configured positive speed using elapsed simulation time. Keep product Y, Z, and orientation unchanged unless a separately configured product motion is explicitly introduced.
-- Publish visualization from that same authoritative state so the conveyor and product seen in RViz cannot drift from the state used by later execution stages.
+- Implemented `openarmx_description/config/three_robot_cell.yaml` as the simulation-only source for all three robot base poses (x, y, z, roll, pitch, yaw). The current 120-degree arrangement is only the initial configuration; the launch reads each pose and publishes its world-to-base transform without changing `world` or conveyor direction.
+- Implemented one fixed conveyor geometry marker in `world`, with editable center and dimensions in the cell configuration.
+- Implemented one authoritative product state in `world`, with configurable initial pose, dimensions/orientation, and scalar conveyor speed. The node enforces `0 <= speed <= 0.03 m/s` and publishes `/cell/product/pose` and `/cell/product/twist`; it creates no per-robot product copies.
+- The world model advances product world X by configured positive speed using monotonic elapsed runtime. Product Y, Z, and orientation remain unchanged.
+- The world model publishes conveyor and product markers on `/cell_visualization` from the same authoritative state used for the pose/twist topics. The legacy one-robot snapshot preview is isolated on `/legacy_cell_visualization`.
 - Preserve the existing single-robot snapshot/CSV interface as a compatibility-only preview during Stage 5. Do not route it into the shared product state or alter the one-robot executor.
 - Stage 6 will consume the world product state and transform targets into each robot base/planning frame immediately before planning; Stage 5 itself does not send robot commands.
 
