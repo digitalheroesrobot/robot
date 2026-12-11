@@ -170,9 +170,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
         if self.development_mode:
             self.tabs.setTabEnabled(1, False)
-            self.tabs.setTabEnabled(2, False)
+            self.robot_control_page.set_development_mode(True)
             self.write_log(
-                "DEVELOPMENT MODE ACTIVE: CAN setup, motor calibration, and real-robot controls are disabled."
+                "DEVELOPMENT MODE ACTIVE: CAN setup and hardware-capable actions are disabled; simulation controls remain available."
             )
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.device_page.set_startup_calibration_callback(
