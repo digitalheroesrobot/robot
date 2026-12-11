@@ -92,6 +92,8 @@ class PaintingWorkPage(QFrame):
         self.painting_process = None
         self.visualization_process = None
         self.product_model_process = None
+        self._product_stl_state = "NOT_LOADED"
+        self._product_stl_path = None
         self._pending_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
@@ -1121,6 +1123,13 @@ class PaintingWorkPage(QFrame):
             "border-radius:3px; padding:7px; font-weight:700;"
         )
         conveyor_controls_layout.addWidget(self.simulation3_conveyor_status)
+        self.simulation3_stl_status = QLabel(translate("PRODUCT STL: NOT LOADED"))
+        self.simulation3_stl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.simulation3_stl_status.setStyleSheet(
+            "color:#FF8D8D; background:#24171A; border:1px solid #713B42; "
+            "border-radius:3px; padding:7px; font-weight:800;"
+        )
+        conveyor_controls_layout.addWidget(self.simulation3_stl_status)
         self.simulation3_start_button = QPushButton(translate("▶ START"))
         self.simulation3_start_button.setMinimumHeight(46)
         self.simulation3_start_button.setStyleSheet(
@@ -1615,6 +1624,36 @@ class PaintingWorkPage(QFrame):
         )
         for line in output.splitlines():
             self._log(line)
+            if "PRODUCT_AND_HANGER_STL_READY" in line:
+                if (
+                    self.product_model_process is process
+                    and process.state() != QProcess.ProcessState.NotRunning
+                ):
+                    self._product_stl_state = "READY"
+                    self._log("PRODUCT AND HANGER STL LOADED; MOVEIT COLLISION OBJECTS REGISTERED.")
+                    self._refresh_controls()
+
+    def _on_product_model_process_finished(self, exit_code, exit_status):
+        process = self.sender()
+        if process is self.product_model_process:
+            self.product_model_process = None
+            if self._product_stl_state != "READY" or exit_code != 0:
+                self._product_stl_state = "ERROR"
+                self._log(
+                    f"ERROR: product STL loading process ended before readiness (exit={exit_code})."
+                )
+            else:
+                self._product_stl_state = "NOT_LOADED"
+                self._log("Product STL visualization process stopped; conveyor start is disabled.")
+            self._refresh_controls()
+
+    def _on_product_model_process_error(self, error):
+        process = self.sender()
+        if process is self.product_model_process:
+            self.product_model_process = None
+            self._product_stl_state = "ERROR"
+            self._log(f"ERROR: product STL visualizer process failed to start or crashed ({error}).")
+            self._refresh_controls()
 
     def load_product_stl(self):
         filename, _selected_filter = QFileDialog.getOpenFileName(
@@ -1626,6 +1665,9 @@ class PaintingWorkPage(QFrame):
         if not filename:
             return
 
+        self._product_stl_state = "LOADING"
+        self._product_stl_path = None
+        self._refresh_controls()
         mesh_path = Path(filename).expanduser().resolve()
         if not mesh_path.is_file() or mesh_path.suffix.lower() != ".stl":
             QMessageBox.warning(
@@ -1698,13 +1740,13 @@ class PaintingWorkPage(QFrame):
         process = QProcess(self)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         process.readyReadStandardOutput.connect(self._read_product_model_output)
-        process.finished.connect(
-            lambda _code, _status:
-                self._log("Product STL visualization process stopped.")
-        )
+        process.finished.connect(self._on_product_model_process_finished)
+        process.errorOccurred.connect(self._on_product_model_process_error)
         self.product_model_process = process
         process.start("bash", ["-lc", command])
+        self._product_stl_path = mesh_path
         self._log("Loading product STL in the world frame: " + str(mesh_path))
+        self._refresh_controls()
         self._log(
             "Requested world orientation (degrees): "
             + ", ".join(
@@ -2686,6 +2728,12 @@ class PaintingWorkPage(QFrame):
     def start_conveyor_painting(self):
         """Toggle the Simulation 3 product conveyor, or start the normal paint job."""
         if self._three_robot_view_active:
+            if not self._product_stl_is_ready():
+                QMessageBox.warning(
+                    self, translate("PRODUCT STL NOT READY"),
+                    translate("Load the product STL and wait until the product and hanger collision meshes are registered in MoveIt."),
+                )
+                return
             self.start_simulation3_conveyor()
             return
         if self._product_arrival_pending or self._process_active("painting_process"):
@@ -2833,7 +2881,18 @@ class PaintingWorkPage(QFrame):
             process.deleteLater()
         self._refresh_controls()
 
+    def _product_stl_is_ready(self):
+        process = self.product_model_process
+        return (
+            self._product_stl_state == "READY"
+            and process is not None
+            and process.state() != QProcess.ProcessState.NotRunning
+        )
+
     def start_simulation3_conveyor(self):
+        if not self._product_stl_is_ready():
+            self._refresh_controls()
+            return
         self._call_simulation3_conveyor_service("start")
 
     def pause_simulation3_conveyor(self):
@@ -3610,6 +3669,33 @@ class PaintingWorkPage(QFrame):
             conveyor_status_text = "STATUS: STOPPED"
             conveyor_status_color = "#AAB8C4"
         self.simulation3_conveyor_status.setText(translate(conveyor_status_text))
+        stl_ready = self._product_stl_is_ready()
+        if stl_ready:
+            stl_status_text = "PRODUCT STL: LOADED AND MOVEIT-READY"
+            stl_status_color = "#48D597"
+            stl_status_background = "#10271D"
+            stl_status_border = "#287A54"
+        elif self._product_stl_state == "LOADING":
+            stl_status_text = "PRODUCT STL: LOADING / REGISTERING..."
+            stl_status_color = "#F2C14E"
+            stl_status_background = "#292313"
+            stl_status_border = "#8B6D28"
+        elif self._product_stl_state == "ERROR":
+            stl_status_text = "PRODUCT STL: LOAD FAILED"
+            stl_status_color = "#FF8D8D"
+            stl_status_background = "#24171A"
+            stl_status_border = "#713B42"
+        else:
+            stl_status_text = "PRODUCT STL: NOT LOADED"
+            stl_status_color = "#FF8D8D"
+            stl_status_background = "#24171A"
+            stl_status_border = "#713B42"
+        self.simulation3_stl_status.setText(translate(stl_status_text))
+        self.simulation3_stl_status.setStyleSheet(
+            f"color:{stl_status_color}; background:{stl_status_background}; "
+            f"border:1px solid {stl_status_border}; "
+            "border-radius:3px; padding:7px; font-weight:800;"
+        )
         self.simulation3_conveyor_status.setStyleSheet(
             f"color:{conveyor_status_color}; background:#101E27; border:1px solid #263D49; "
             "border-radius:3px; padding:7px; font-weight:700;"
@@ -3620,6 +3706,7 @@ class PaintingWorkPage(QFrame):
         )
         self.simulation3_start_button.setEnabled(
             self._three_robot_view_active
+            and stl_ready
             and self._simulation3_conveyor_state != "RUNNING"
             and not conveyor_request_active
         )
