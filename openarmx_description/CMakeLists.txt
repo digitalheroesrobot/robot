@@ -30,6 +30,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_v10_instance_prefix test/test_v10_instance_prefix.py)
   ament_add_pytest_test(test_three_robot_cell_config test/test_three_robot_cell_config.py)
+  ament_add_pytest_test(test_pump_product_world_placement test/test_pump_product_world_placement.py)
 endif()
 
 install(DIRECTORY launch meshes rviz urdf config
