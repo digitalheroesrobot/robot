@@ -36,9 +36,6 @@ def _prefixed_srdf(template_path):
                             "openarmx_", "openarmx_" + robot + "_", 1
                         )
             combined.append(item)
-    all_arms = ET.SubElement(combined, "group", {"name": "all_arms"})
-    for robot in ROBOTS:
-        ET.SubElement(all_arms, "group", {"name": robot + "_left_arm"})
     return ET.tostring(combined, encoding="unicode")
 
 
