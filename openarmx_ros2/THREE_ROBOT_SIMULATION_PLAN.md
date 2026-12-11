@@ -42,34 +42,39 @@ Exit criteria:
 
 ### Stage 3 — Independent simulated control stacks
 
-Status: implementation available for ROS 2 Humble workstation validation.
+Status: implementation merged in PR #142 and partially verified on the target ROS 2 Humble workstation.
 
-- Extend the three-robot simulation launch with one namespaced ros2_control controller manager per robot.
-- Generate each V10 description with ros2_control enabled and use_fake_hardware=true. The real OpenArmX hardware plugin is not selected.
-- Load a simulation-only controller parameter file with independent prefixed joint lists for robot1, robot2, and robot3.
-- Spawn one joint_state_broadcaster and one left_joint_trajectory_controller inside each robot namespace.
-- Keep the common world-to-base transforms and shared RViz instance from Stage 2.
-- The current implementation has not yet been run on the target ROS 2 Humble workstation. Controller-manager startup, plugin loading, namespace isolation, and trajectory execution still require local verification.
-
-Exit criteria:
-- Each robot publishes and accepts commands only within its own namespace.
-- Joint commands for one robot cannot move another simulated robot.
-- Controller startup and shutdown are deterministic.
+- Each V10 description uses ros2_control with use_fake_hardware=true; the real OpenArmX hardware plugin is not selected.
+- Each robot has its own namespaced controller manager, joint_state_broadcaster, and left_joint_trajectory_controller.
+- Controller configuration retains the known-good single-robot V10 trajectory-controller settings and uses unique prefixed joint names.
+- User verified all three controllers are active, all three follow_joint_trajectory action endpoints are distinct, and joint_states/dynamic_joint_states topics are namespaced per robot.
+- User verified each controller manager exposes only its own seven prefixed left-arm joints; each position command interface is claimed by its trajectory controller, while effort and velocity command interfaces remain unclaimed.
+- No real hardware driver, CAN interface, motor ID, calibration, or hardware launch is changed.
 
 Stage 3 exit criteria:
-- [ ] Each controller manager starts under its own robot namespace.
-- [ ] Each robot activates its own joint_state_broadcaster and left_joint_trajectory_controller.
-- [ ] Joint commands to one robot do not change the other two robots' joint states.
-- [ ] Stopping one simulation controller stack does not stop the other two.
-- [ ] The existing one-robot simulation launch still passes its regression test.
+- [x] Each controller manager starts under its own robot namespace.
+- [x] Each robot activates its own joint_state_broadcaster and left_joint_trajectory_controller.
+- [x] Joint-state topics and trajectory action endpoints are isolated by robot namespace.
+- [x] Each controller manager exposes its own prefixed seven-joint control interfaces.
+- [ ] A small trajectory sent to one robot is confirmed not to change the other two robots' joint states.
+- [ ] Stopping one simulation controller stack is confirmed not to stop the other two.
+- [ ] The existing one-robot simulation launch passes its workstation regression test.
 
 ### Stage 4 — One shared RViz scene
 
-Extend the Stage 2 shared RViz scene with conveyor/product, CSV waypoints, planned paths, and executed TCP paths while retaining the existing one-robot visualization unchanged.
+Status: shared-scene display configuration is being extended; runtime topic publishers and visualization validation remain pending.
+
+- Preserve the three robot models and the common `world` fixed frame.
+- Add separate RViz MarkerArray displays for shared conveyor/product geometry, each robot's CSV waypoints and planned TCP path, and each robot's executed TCP trail.
+- Keep visualization topics separate by robot so one robot's marker deletion or path reset cannot erase another robot's markers.
+- The configured topic contract is `/cell_visualization`, `/robotN/paint_visualization`, and `/robotN/actual_tcp_path` for N=1,2,3. These are display endpoints; they are not claimed to have active publishers until the corresponding visualization nodes are connected.
+- Reduce TF clutter by disabling frame names and arrows while retaining axes.
+- Do not modify the existing one-robot RViz files or embedded RenderPanel configuration.
 
 Exit criteria:
 - All three models remain visible simultaneously.
 - TF has no duplicate-frame errors.
+- Shared conveyor/product and robot-specific CSV/planned/executed path markers are visible in the same world frame.
 - Existing one-robot RViz and embedded RenderPanel configuration remain unchanged.
 
 ### Stage 5 — Shared conveyor and product world model
