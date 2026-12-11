@@ -180,6 +180,55 @@ class PumpProductVisualizer(Node):
         self.timer = self.create_timer(0.5, self.publish_marker)
         self.publish_marker()
 
+    def register_hanger_collision(self):
+        if self.hanger_mesh_path is None or self.hanger_collision_pending or self.hanger_collision_registered:
+            return
+        if not self.scene_client.service_is_ready():
+            return
+        collision = CollisionObject()
+        collision.header.frame_id = "world"
+        collision.header.stamp = self.get_clock().now().to_msg()
+        collision.id = "openarmx_hanger"
+        collision.operation = CollisionObject.ADD
+        mesh = Mesh()
+        scale = self.hanger_placement["scale"]
+        for triangle in self.hanger_triangles:
+            base = len(mesh.vertices)
+            for vertex in triangle:
+                point = Point()
+                point.x = float(vertex[0] * scale)
+                point.y = float(vertex[1] * scale)
+                point.z = float(vertex[2] * scale)
+                mesh.vertices.append(point)
+            face = MeshTriangle()
+            face.vertex_indices = [base, base + 1, base + 2]
+            mesh.triangles.append(face)
+        pose = Pose()
+        pose.position.x, pose.position.y, pose.position.z = self.hanger_placement["translation"]
+        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*self.rpy)
+        collision.meshes.append(mesh)
+        collision.mesh_poses.append(pose)
+        scene = PlanningScene()
+        scene.is_diff = True
+        scene.robot_state.is_diff = True
+        scene.world.collision_objects.append(collision)
+        request = ApplyPlanningScene.Request()
+        request.scene = scene
+        self.hanger_collision_pending = True
+        future = self.scene_client.call_async(request)
+        future.add_done_callback(self.hanger_collision_result)
+
+    def hanger_collision_result(self, future):
+        self.hanger_collision_pending = False
+        try:
+            result = future.result()
+            if result.success:
+                self.hanger_collision_registered = True
+                self.get_logger().info("HANGER COLLISION OBJECT REGISTERED: openarmx_hanger in world.")
+            else:
+                self.get_logger().error("MoveIt rejected the hanger collision object.")
+        except Exception as error:
+            self.get_logger().error(f"Hanger collision registration failed: {error}")
     def publish_marker(self):
         self.marker.header.stamp = self.get_clock().now().to_msg()
         self.publisher.publish(MarkerArray(markers=[self.marker]))
