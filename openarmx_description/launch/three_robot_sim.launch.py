@@ -228,6 +228,8 @@ def _launch_robots(context):
             name="three_robot_conveyor_world_model",
             output="screen",
             parameters=[world_parameters],
+            respawn=True,
+            respawn_delay=2.0,
         )
     )
     nodes.append(
