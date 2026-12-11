@@ -41,6 +41,8 @@ install(PROGRAMS
         scripts/three_robot_tcp_trail_visualizer.py
         scripts/three_robot_conveyor_world_model.py
         scripts/pump_product_rviz_visualizer.py
+        scripts/three_robot_joint_state_aggregator.py
+        scripts/three_robot_moveit_world.py
         DESTINATION lib/${PROJECT_NAME})
 
 ament_package()
