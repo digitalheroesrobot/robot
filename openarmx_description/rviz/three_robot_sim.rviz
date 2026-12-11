@@ -142,6 +142,33 @@ Visualization Manager:
         {}
       Queue Size: 10
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot1/actual_tcp_path
+      Name: Robot 1 Executed TCP Trail
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot2/actual_tcp_path
+      Name: Robot 2 Executed TCP Trail
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot3/actual_tcp_path
+      Name: Robot 3 Executed TCP Trail
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
   Enabled: true
   Global Options:
     Fixed Frame: world
