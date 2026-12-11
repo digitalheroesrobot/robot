@@ -91,6 +91,7 @@ class PaintingWorkPage(QFrame):
         self.home_process = None
         self.painting_process = None
         self.visualization_process = None
+        self.product_model_process = None
         self._pending_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
@@ -223,6 +224,14 @@ class PaintingWorkPage(QFrame):
         self.arm_selector.setEnabled(False)
         self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"),))
         panel.add_widget(self.arm_selector)
+
+        self.load_product_button = self._bind_translation(QPushButton(), "LOAD PRODUCT")
+        self.load_product_button.setMinimumHeight(42)
+        self.load_product_button.setStyleSheet(
+            f"color:{COLORS['cyan']}; border:1px solid {COLORS['cyan']};"
+        )
+        self.load_product_button.clicked.connect(self.load_product_stl)
+        panel.add_widget(self.load_product_button)
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
@@ -1533,6 +1542,89 @@ class PaintingWorkPage(QFrame):
         if minutes:
             return f"{minutes}m {seconds:02d}s"
         return f"{seconds}s"
+
+    def _read_product_model_output(self):
+        process = self.product_model_process
+        if process is None:
+            return
+        output = bytes(process.readAllStandardOutput()).decode(
+            "utf-8", errors="replace"
+        )
+        for line in output.splitlines():
+            self._log(line)
+
+    def load_product_stl(self):
+        filename, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD PRODUCT"),
+            str(self.csv_path.parent if self.csv_path else self.PAINT_DIR),
+            "STL files (*.stl);;All files (*)",
+        )
+        if not filename:
+            return
+
+        mesh_path = Path(filename).expanduser().resolve()
+        if not mesh_path.is_file() or mesh_path.suffix.lower() != ".stl":
+            QMessageBox.warning(
+                self, translate("INVALID PRODUCT MODEL"),
+                translate("Select a valid STL file."),
+            )
+            return
+
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        pose = {}
+        defaults = {"x": 0.0, "y": 0.0, "z": 1.4,
+                    "roll": 0.0, "pitch": 0.0, "yaw": 0.0}
+        try:
+            for key, default in defaults.items():
+                pose[key] = float(settings.value(
+                    f"pump_paint_sim/product_world_pose/{key}", default
+                ))
+                if not math.isfinite(pose[key]):
+                    raise ValueError(key + " must be finite")
+        except (TypeError, ValueError) as exc:
+            QMessageBox.critical(
+                self, translate("INVALID WORLD PRODUCT POSE"), str(exc)
+            )
+            return
+
+        if self.product_model_process is not None:
+            old_process = self.product_model_process
+            if old_process.state() != QProcess.ProcessState.NotRunning:
+                old_process.terminate()
+                if not old_process.waitForFinished(2000):
+                    old_process.kill()
+                    old_process.waitForFinished(1000)
+            self.product_model_process = None
+
+        command = (
+            "source " + shlex.quote(str(Path.home() / "openarmx_ws" / "install" / "setup.bash"))
+            + " && ros2 run openarmx_description pump_product_rviz_visualizer.py"
+            + " --mesh " + shlex.quote(str(mesh_path))
+            + "".join(
+                " --" + key + " " + shlex.quote(str(pose[key]))
+                for key in ("x", "y", "z", "roll", "pitch", "yaw")
+            )
+        )
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self._read_product_model_output)
+        process.finished.connect(
+            lambda _code, _status:
+                self._log("Product STL visualization process stopped.")
+        )
+        self.product_model_process = process
+        process.start("bash", ["-lc", command])
+        self._log("Loading product STL in the world frame: " + str(mesh_path))
+        self._log(
+            "Requested world orientation (degrees): "
+            + ", ".join(
+                f"{key.upper()}={pose[key]:.2f}"
+                for key in ("roll", "pitch", "yaw")
+            )
+        )
 
     def open_csv(self):
         start_dir = self.csv_path.parent if self.csv_path else self.PAINT_DIR
@@ -3555,7 +3647,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "product_model_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
