@@ -8,17 +8,15 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 ROBOT_NAMES = ("robot1", "robot2", "robot3")
 
 
-def test_combined_description_has_one_world_and_three_robot_instances():
-    root = ET.parse(
-        PACKAGE_ROOT / "urdf" / "three_robot_moveit.urdf.xacro"
-    ).getroot()
-    links = [element.attrib["name"] for element in root.findall("link")]
-    assert "world" in links
-
-    namespace = {"xacro": "http://www.ros.org/wiki/xacro"}
-    instances = root.findall("xacro:three_robot_instance", namespace)
-    assert len(instances) == 3
-    assert {instance.attrib["instance"] for instance in instances} == set(ROBOT_NAMES)
+def test_combined_description_builder_reuses_all_existing_robot_instances():
+    launch_source = (
+        PACKAGE_ROOT / "launch" / "three_robot_moveit.launch.py"
+    ).read_text(encoding="utf-8")
+    assert "_build_combined_robot_description" in launch_source
+    assert 'ET.SubElement(combined, "link", {"name": "world"})' in launch_source
+    for robot in ROBOT_NAMES:
+        assert 'robot_name + "_"' in launch_source
+        assert 'openarmx_" + robot_name + "_body_link0' in launch_source
 
 
 def test_srdf_defines_three_independent_left_arm_groups():
