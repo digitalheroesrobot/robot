@@ -16,7 +16,6 @@ import os
 import math
 import re
 import subprocess
-import time
 import xacro
 from ament_index_python.packages import (
     get_package_share_directory,
@@ -131,21 +130,6 @@ def robot_nodes_spawner(
     )
     return [robot_state_pub_node, control_node]
 
-def controller_spawner(context: LaunchContext, robot_controller):
-    robot_controller_str = context.perform_substitution(robot_controller)
-    if robot_controller_str == "forward_position_controller":
-        controller = "left_forward_position_controller"
-    elif robot_controller_str == "joint_trajectory_controller":
-        controller = "left_joint_trajectory_controller"
-    else:
-        raise ValueError(f"Unknown robot_controller: {robot_controller_str}")
-
-    return [Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[controller, "-c", "/controller_manager"],
-    )]
-
 def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
     """Verify the selected SocketCAN interface and left-arm motors without enabling torque."""
     fake_hardware = context.perform_substitution(use_fake_hardware).strip().lower()
@@ -185,14 +169,14 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
 
     first_line = can_output.splitlines()[0] if can_output.splitlines() else ""
     if (
-        not re.search(r"<[^>]*\bUP\\b", first_line)
-        and not re.search(r"\bstate\s+UP\\b", can_output)
+        not re.search(r"<[^>]*\bUP\b", first_line)
+        and not re.search(r"\bstate\s+UP\b", can_output)
     ):
         raise RuntimeError(
             f"SocketCAN interface {can_interface} is not UP."
         )
 
-    bitrate_match = re.search(r"\bbitrate\s+(\d+)\\b", can_output)
+    bitrate_match = re.search(r"\bbitrate\s+(\d+)\b", can_output)
     if not bitrate_match or int(bitrate_match.group(1)) != 1000000:
         actual_bitrate = bitrate_match.group(1) if bitrate_match else "unknown"
         raise RuntimeError(
@@ -200,7 +184,7 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
             f"detected {actual_bitrate}."
         )
 
-    fd_is_enabled = bool(re.search(r"\bfd\s+on\\b", can_output))
+    fd_is_enabled = bool(re.search(r"\bfd\s+on\b", can_output))
     if fd_is_enabled != can_fd_enabled:
         expected = "enabled" if can_fd_enabled else "disabled"
         detected = "enabled" if fd_is_enabled else "disabled"
