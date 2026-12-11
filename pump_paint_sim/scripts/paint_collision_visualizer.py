@@ -663,7 +663,7 @@ class PaintVisualizer(Node):
             line.type = Marker.LINE_STRIP
             line.action = Marker.ADD
 
-            line.scale.x = 0.003
+            line.scale.x = 0.002
 
             line.color.r = color[0]
             line.color.g = color[1]
@@ -679,6 +679,27 @@ class PaintVisualizer(Node):
                 line.points.append(p)
 
             array.markers.append(line)
+
+            # Green markers identify the individual CSV trajectory waypoints.
+            waypoints = Marker()
+            waypoints.header.frame_id = REFERENCE_FRAME
+            waypoints.header.stamp = self.get_clock().now().to_msg()
+            waypoints.ns = "paint_waypoints_" + group_id
+            waypoints.id = group_index
+            waypoints.type = Marker.SPHERE_LIST
+            waypoints.action = Marker.ADD
+            waypoints.scale.x = 0.006
+            waypoints.scale.y = 0.006
+            waypoints.scale.z = 0.006
+            waypoints.color.r = 0.0
+            waypoints.color.g = 1.0
+            waypoints.color.b = 0.0
+            waypoints.color.a = 1.0
+            for position, _ in path:
+                waypoint = Point()
+                waypoint.x, waypoint.y, waypoint.z = position
+                waypoints.points.append(waypoint)
+            array.markers.append(waypoints)
 
             # TCP arrows
             arrow_step = max(
@@ -732,8 +753,8 @@ class PaintVisualizer(Node):
                 arrow.pose.orientation.w = q[3]
 
                 arrow.scale.x = 0.025
-                arrow.scale.y = 0.004
-                arrow.scale.z = 0.004
+                arrow.scale.y = 0.0025
+                arrow.scale.z = 0.0025
 
                 arrow.color.r = color[0]
                 arrow.color.g = color[1]
