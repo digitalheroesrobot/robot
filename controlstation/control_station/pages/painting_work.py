@@ -2094,7 +2094,8 @@ class PaintingWorkPage(QFrame):
     def _on_renderpanel_embedded(self):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
-            self._stop_environment_rviz_process()
+            if not self._three_robot_view_active:
+                self._stop_environment_rviz_process()
             self.rviz_status_label.setText(
                 "RVIZ  /  THREE-ROBOT SIMULATION  /  EMBEDDED"
                 if self._three_robot_view_active
