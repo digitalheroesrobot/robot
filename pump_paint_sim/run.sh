@@ -30,8 +30,24 @@ for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$CSV_PATH";
   fi
 done
 
+ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer.py"
+if [[ ! -f "$ACTUAL_TCP_VISUALIZER" ]]; then
+  echo "Required TCP path visualizer not found: $ACTUAL_TCP_VISUALIZER" >&2
+  exit 1
+fi
+
 cd "$SCRIPT_DIR"
-exec nice -n 10 python3 "$VISUALIZER" \
+
+nice -n 10 python3 "$ACTUAL_TCP_VISUALIZER" &
+ACTUAL_TCP_PID=$!
+
+cleanup_visualizers() {
+  kill -INT "$ACTUAL_TCP_PID" 2>/dev/null || true
+  wait "$ACTUAL_TCP_PID" 2>/dev/null || true
+}
+trap cleanup_visualizers EXIT INT TERM
+
+nice -n 10 python3 "$VISUALIZER" \
   --mesh "$VISUAL_MESH" \
   --collision-mesh "$COLLISION_MESH" \
   --csv "$CSV_PATH" \
