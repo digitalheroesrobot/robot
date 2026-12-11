@@ -53,7 +53,7 @@ def test_instance_prefix_is_applied_to_body_arm_and_tcp(instance):
     assert f"openarmx_{instance}left_hand_tcp_joint" in joints
 
 
-def test_three_robot_descriptions_have_independent_roots_and_no_duplicate_names():
+def test_three_robot_descriptions_have_independent_roots_and_no_duplicates():
     prefixes = ("robot1_", "robot2_", "robot3_")
     descriptions = [
         _robot_description(prefix, body_connected_to="")
