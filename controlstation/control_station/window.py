@@ -165,7 +165,7 @@ class MainWindow(QMainWindow):
         )
         self.tabs.addTab(
             self.robot_control_page,
-            "03  ROBOT CONTROL (DISABLED)" if self.development_mode else "03  ROBOT CONTROL",
+            "03  ROBOT CONTROL (SIMULATION ONLY)" if self.development_mode else "03  ROBOT CONTROL",
         )
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
         if self.development_mode:
