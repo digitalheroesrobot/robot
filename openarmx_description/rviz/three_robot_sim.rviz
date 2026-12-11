@@ -47,7 +47,7 @@ Visualization Manager:
       Enabled: true
       Marker Topic:
         Value: /cell_visualization
-      Name: Conveyor and Product
+      Name: Product Pose in World
       Namespaces:
         {}
       Queue Size: 10
