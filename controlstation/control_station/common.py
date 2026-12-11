@@ -12,7 +12,7 @@
 # PURPOSE:
 #   Four-page control-station foundation.
 #   DEVICE CONNECTION provides PEAK USB detection and
-#   classic-CAN interface setup for can0/can1.
+#   classic-CAN interface setup for the left-arm can1 interface.
 #
 # SAFETY:
 #   This page configures Linux CAN network interfaces only.
