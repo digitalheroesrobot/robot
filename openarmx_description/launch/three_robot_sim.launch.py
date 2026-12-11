@@ -9,7 +9,8 @@ import xacro
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, TimerAction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -244,6 +245,16 @@ def _launch_robots(context):
             executable="three_robot_tcp_trail_visualizer.py",
             name="three_robot_tcp_trail_visualizer",
             output="screen",
+        )
+    )
+
+    moveit_launch = os.path.join(
+        package_share, "launch", "three_robot_moveit.launch.py"
+    )
+    nodes.append(
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(moveit_launch),
+            launch_arguments={"cell_config": config_path}.items(),
         )
     )
 
