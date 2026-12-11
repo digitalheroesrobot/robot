@@ -52,6 +52,9 @@ def _build_combined_robot_description(package_share, robot_poses):
             },
         )
         fragment = ET.fromstring(description.toxml())
+        for material in fragment.iter("material"):
+            if "name" in material.attrib:
+                material.set("name", robot_name + "_" + material.attrib["name"])
         for element in list(fragment):
             combined.append(element)
 
