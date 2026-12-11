@@ -497,7 +497,7 @@ def generate_launch_description():
             return [EmitEvent(event=Shutdown(
                 reason="Left joint trajectory controller failed to become active."
             ))]
-        return [moveit_nodes_func]
+        return [moveit_nodes_func, forward_effort_group]
 
     jsb_exit_handler = RegisterEventHandler(
         OnProcessExit(
@@ -566,6 +566,5 @@ def generate_launch_description():
             delayed_jsb,
             jsb_exit_handler,
             trajectory_exit_handler,
-            forward_effort_group,
         ]
     )
