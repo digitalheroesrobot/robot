@@ -5,7 +5,7 @@ import math
 import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import Pose, PoseStamped, TwistStamped
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -182,9 +182,6 @@ class ConveyorWorldModel(Node):
         box = SolidPrimitive()
         box.type = SolidPrimitive.BOX
         box.dimensions = list(self.wall_size)
-
-        pose = collision.primitive_poses.append
-        from geometry_msgs.msg import Pose
 
         wall_pose = Pose()
         wall_pose.position.x = self.wall_origin[0] + self.wall_size[0] / 2.0
