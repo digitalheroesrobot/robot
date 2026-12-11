@@ -35,18 +35,33 @@ Exit criteria:
 - [x] Existing default single-robot names remain covered by regression tests.
 - [x] A separate simulation-only launch and shared RViz configuration are implemented.
 - [x] Each robot description can be rooted independently for a common world TF tree.
-- [ ] All three expanded descriptions and the launch run successfully in ROS 2 Humble.
-- [ ] All three TF trees are observed in RViz with no duplicate-frame or missing-transform errors.
+- [x] User verified all three robot models in one RViz window and supplied a complete three-root TF graph.
+- [x] User verified all three TF trees and left TCP frames are connected under the shared world frame.
+- [ ] All three expanded descriptions and the launch run successfully in ROS 2 Humble with the updated fake-control configuration.
 - [ ] The provisional placement radius is adjusted to the actual simulation cell geometry.
 
 ### Stage 3 — Independent simulated control stacks
 
-Start three fake-hardware ros2_control instances, each under its own namespace and using its own prefixed joints. Start independent joint-state broadcasters and left-arm trajectory controllers. No hardware plugin or CAN transport is allowed in this launch.
+Status: implementation available for ROS 2 Humble workstation validation.
+
+- Extend the three-robot simulation launch with one namespaced ros2_control controller manager per robot.
+- Generate each V10 description with ros2_control enabled and use_fake_hardware=true. The real OpenArmX hardware plugin is not selected.
+- Load a simulation-only controller parameter file with independent prefixed joint lists for robot1, robot2, and robot3.
+- Spawn one joint_state_broadcaster and one left_joint_trajectory_controller inside each robot namespace.
+- Keep the common world-to-base transforms and shared RViz instance from Stage 2.
+- The current implementation has not yet been run on the target ROS 2 Humble workstation. Controller-manager startup, plugin loading, namespace isolation, and trajectory execution still require local verification.
 
 Exit criteria:
 - Each robot publishes and accepts commands only within its own namespace.
 - Joint commands for one robot cannot move another simulated robot.
 - Controller startup and shutdown are deterministic.
+
+Stage 3 exit criteria:
+- [ ] Each controller manager starts under its own robot namespace.
+- [ ] Each robot activates its own joint_state_broadcaster and left_joint_trajectory_controller.
+- [ ] Joint commands to one robot do not change the other two robots' joint states.
+- [ ] Stopping one simulation controller stack does not stop the other two.
+- [ ] The existing one-robot simulation launch still passes its regression test.
 
 ### Stage 4 — One shared RViz scene
 
