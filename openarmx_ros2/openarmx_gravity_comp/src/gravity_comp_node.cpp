@@ -22,21 +22,14 @@ static const std::vector<std::string> LEFT_JOINT_NAMES = {
     "openarmx_left_joint4", "openarmx_left_joint5", "openarmx_left_joint6",
     "openarmx_left_joint7"};
 
-static const std::vector<std::string> RIGHT_JOINT_NAMES = {
-    "openarmx_right_joint1", "openarmx_right_joint2", "openarmx_right_joint3",
-    "openarmx_right_joint4", "openarmx_right_joint5", "openarmx_right_joint6",
-    "openarmx_right_joint7"};
-
 // Per-joint torque safety limits [Nm]
 static const std::vector<double> TAU_LIMITS = {20.0, 20.0, 7.0, 7.0, 2.0, 2.0, 2.0};
 
 // Gravity vectors in each arm's link0 frame.
 // The arm base is mounted with rpy=(±1.5708, 0, 0) relative to world.
 // World gravity is -Z. After rotation:
-//   right arm (rpy=+1.5708 0 0): gravity in link0 = (0, +9.81, 0)
 //   left  arm (rpy=-1.5708 0 0): gravity in link0 = (0, -9.81, 0)
 // Direction correction (dir=-1) is handled by hardware write(), not here.
-static constexpr double RIGHT_ARM_GY = -9.81;
 static constexpr double LEFT_ARM_GY  = +9.81;
 
 class GravityCompNode : public rclcpp::Node
@@ -48,14 +41,12 @@ public:
         this->declare_parameter<std::string>("urdf_path", "");
         this->declare_parameter<double>("g_scale", 1.05);
         this->declare_parameter<bool>("enable_left", true);
-        this->declare_parameter<bool>("enable_right", true);
         this->declare_parameter<bool>("verbose", false);
         this->declare_parameter<bool>("enable_compensation", true);
 
         g_scale_             = this->get_parameter("g_scale").as_double();
         verbose_             = this->get_parameter("verbose").as_bool();
         enable_left_         = this->get_parameter("enable_left").as_bool();
-        enable_right_        = this->get_parameter("enable_right").as_bool();
         enable_compensation_ = this->get_parameter("enable_compensation").as_bool();
 
         std::string urdf_path = this->get_parameter("urdf_path").as_string();
@@ -64,7 +55,7 @@ public:
             throw std::runtime_error("urdf_path not set");
         }
 
-        // Init dynamics for both arms
+        // Initialize left-arm dynamics only.
         if (enable_left_) {
             left_dyn_ = std::make_unique<Dynamics>(
                 urdf_path, "openarmx_left_link0", "openarmx_left_link7");
@@ -77,28 +68,11 @@ public:
                         left_dyn_->NumJoints(), LEFT_ARM_GY);
         }
 
-        if (enable_right_) {
-            right_dyn_ = std::make_unique<Dynamics>(
-                urdf_path, "openarmx_right_link0", "openarmx_right_link7");
-            if (!right_dyn_->Init()) {
-                RCLCPP_FATAL(get_logger(), "Right arm KDL dynamics init failed");
-                throw std::runtime_error("Right dynamics init failed");
-            }
-            right_dyn_->SetGravityVector(0.0, RIGHT_ARM_GY, 0.0);
-            RCLCPP_INFO(get_logger(), "Right arm dynamics: %zu joints, gy=%.2f",
-                        right_dyn_->NumJoints(), RIGHT_ARM_GY);
-        }
-
         // Publishers to effort controllers
         if (enable_left_) {
             left_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
                 "/left_forward_effort_controller/commands", 10);
         }
-        if (enable_right_) {
-            right_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
-                "/right_forward_effort_controller/commands", 10);
-        }
-
         // Dynamic parameter callback for runtime g_scale tuning
         param_callback_ = this->add_on_set_parameters_callback(
             [this](const std::vector<rclcpp::Parameter> & params) {
@@ -131,9 +105,6 @@ private:
     {
         if (enable_left_ && left_dyn_) {
             publish_gravity_torques(msg, LEFT_JOINT_NAMES, *left_dyn_, left_pub_);
-        }
-        if (enable_right_ && right_dyn_) {
-            publish_gravity_torques(msg, RIGHT_JOINT_NAMES, *right_dyn_, right_pub_);
         }
     }
 
@@ -194,17 +165,14 @@ private:
     double g_scale_            = 1.05;
     bool verbose_              = false;
     bool enable_left_          = true;
-    bool enable_right_         = true;
     bool enable_compensation_  = true;
 
     // Dynamics
     std::unique_ptr<Dynamics> left_dyn_;
-    std::unique_ptr<Dynamics> right_dyn_;
 
     // ROS
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_state_sub_;
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr left_pub_;
-    rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr right_pub_;
     rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_callback_;
 };
 
