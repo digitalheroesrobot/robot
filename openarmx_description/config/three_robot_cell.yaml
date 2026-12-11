@@ -44,9 +44,11 @@ product:
     y: 0.15
     z: 0.10
 robots:
+  # The V10 body collision mesh base footprint spans local Y=-0.095..+0.095 m.
+  # With yaw=pi, local right side (-Y) faces world +Y; place its edge at wall inner face Y=0.75 m.
   robot1:
     x: 0.94
-    y: 0.0
+    y: 0.655
     z: 0.0
     roll: 0.0
     pitch: 0.0
