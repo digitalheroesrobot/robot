@@ -37,7 +37,6 @@ from launch.logging import get_logger
 from launch.substitutions import (
     LaunchConfiguration,
     PathJoinSubstitution,
-    PythonExpression,
 )
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -186,14 +185,14 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
 
     first_line = can_output.splitlines()[0] if can_output.splitlines() else ""
     if (
-        not re.search(r"<[^>]*\\bUP\\b", first_line)
-        and not re.search(r"\\bstate\\s+UP\\b", can_output)
+        not re.search(r"<[^>]*\bUP\\b", first_line)
+        and not re.search(r"\bstate\s+UP\\b", can_output)
     ):
         raise RuntimeError(
             f"SocketCAN interface {can_interface} is not UP."
         )
 
-    bitrate_match = re.search(r"\\bbitrate\\s+(\\d+)\\b", can_output)
+    bitrate_match = re.search(r"\bbitrate\s+(\d+)\\b", can_output)
     if not bitrate_match or int(bitrate_match.group(1)) != 1000000:
         actual_bitrate = bitrate_match.group(1) if bitrate_match else "unknown"
         raise RuntimeError(
@@ -201,7 +200,7 @@ def check_motor_status(context, left_can_interface, can_fd, use_fake_hardware):
             f"detected {actual_bitrate}."
         )
 
-    fd_is_enabled = bool(re.search(r"\\bfd\\s+on\\b", can_output))
+    fd_is_enabled = bool(re.search(r"\bfd\s+on\\b", can_output))
     if fd_is_enabled != can_fd_enabled:
         expected = "enabled" if can_fd_enabled else "disabled"
         detected = "enabled" if fd_is_enabled else "disabled"
