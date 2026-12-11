@@ -1614,10 +1614,19 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        hanger_mesh = workspace / "pump_paint_sim" / "meshes" / "hanger.STL"
+        if not hanger_mesh.is_file():
+            QMessageBox.critical(
+                self, translate("HANGER MODEL NOT FOUND"),
+                "Required hanger collision STL is missing:\\n" + str(hanger_mesh),
+            )
+            return
+
         command = (
             "source " + shlex.quote(str(setup_script))
             + " && python3 " + shlex.quote(str(visualizer_script))
             + " --mesh " + shlex.quote(str(mesh_path))
+            + " --hanger-mesh " + shlex.quote(str(hanger_mesh))
             + "".join(
                 " --" + key + " " + shlex.quote(str(pose[key]))
                 for key in ("x", "y", "z", "roll", "pitch", "yaw")
