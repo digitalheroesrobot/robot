@@ -206,6 +206,60 @@ class ParametersPage(QWidget):
         product_pose_panel.add_widget(product_pose_note)
         outer.addWidget(product_pose_panel)
 
+        product_world_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  RVIZ (WORLD)")
+        self.product_world_pose_widgets = {}
+        world_pose_defaults = {
+            "x": (0.0, -5.0, 5.0, 0.001, " m"),
+            "y": (0.0, -5.0, 5.0, 0.001, " m"),
+            "z": (1.4, -5.0, 5.0, 0.001, " m"),
+            "roll": (0.0, -360.0, 360.0, 0.1, " °"),
+            "pitch": (0.0, -360.0, 360.0, 0.1, " °"),
+            "yaw": (0.0, -360.0, 360.0, 0.1, " °"),
+        }
+        for row_keys, row_title in (
+            (("x", "y", "z"), "WORLD POSITION"),
+            (("roll", "pitch", "yaw"), "WORLD ORIENTATION / RPY"),
+        ):
+            pose_row = QHBoxLayout()
+            pose_row.addWidget(QLabel(row_title))
+            for key in row_keys:
+                default, minimum, maximum, step, suffix = world_pose_defaults[key]
+                spin = QDoubleSpinBox()
+                spin.setDecimals(3 if suffix == " m" else 2)
+                spin.setRange(minimum, maximum)
+                spin.setSingleStep(step)
+                spin.setSuffix(suffix)
+                spin.setKeyboardTracking(False)
+                spin.setMinimumWidth(118)
+                try:
+                    saved = float(self.calibration_settings.value(
+                        f"pump_paint_sim/product_world_pose/{key}", default
+                    ))
+                except (TypeError, ValueError):
+                    saved = default
+                spin.setValue(saved)
+                spin.valueChanged.connect(
+                    lambda value, setting_key=key:
+                        self._save_product_world_pose(setting_key, value)
+                )
+                self.product_world_pose_widgets[key] = spin
+                pose_row.addWidget(QLabel(key.upper()))
+                pose_row.addWidget(spin, 1)
+            product_world_pose_panel.add_layout(pose_row)
+
+        self.product_world_pose_status = QLabel("SAVED AUTOMATICALLY")
+        self.product_world_pose_status.setObjectName("Dim")
+        product_world_pose_panel.add_widget(self.product_world_pose_status)
+        product_world_pose_note = QLabel(
+            "Position and orientation are expressed in the fixed world frame. "
+            "Load Product uses this RPY as the model orientation, then translates "
+            "the STL so its highest point is exactly at world X=0, Y=0, Z=1.4 m."
+        )
+        product_world_pose_note.setObjectName("Dim")
+        product_world_pose_note.setWordWrap(True)
+        product_world_pose_panel.add_widget(product_world_pose_note)
+        outer.addWidget(product_world_pose_panel)
+
         conveyor_panel = HUDPanel("CONVEYOR TRACKING")
         conveyor_row = QHBoxLayout()
         conveyor_label = QLabel("CONVEYOR SPEED")
@@ -617,6 +671,13 @@ class ParametersPage(QWidget):
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Pump product pose saved: {key}={value:.3f}")
+
+    def _save_product_world_pose(self, key, value):
+        self.calibration_settings.setValue(
+            f"pump_paint_sim/product_world_pose/{key}", float(value)
+        )
+        self.product_world_pose_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Pump product world pose saved: {key}={value:.3f}")
 
     def _save_conveyor_speed(self, value):
         self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
