@@ -9,32 +9,35 @@ This plan adds a simulation-only three-robot environment for the conveyor painti
 - The conveyor carries the product in the world X direction at up to 0.03 m/s.
 - The shared cell uses one world coordinate frame. Each robot retains its own base frame, connected to the world by a fixed transform.
 - Each simulated robot has independent joint state, controller manager, trajectory controller, and namespace.
-- One RViz view displays all three robots, the conveyor, product pose, CSV waypoints, planned paths, and actual simulated TCP paths.
+- One RViz view displays all three robot models and their TF trees. Conveyor/product and painting paths are added in later stages.
 - No CAN interface, motor ID, real-hardware launch, hardware calibration, or physical robot configuration is changed by this work.
 
 ## Seven implementation stages
 
 ### Stage 1 — Architecture and regression boundary
 
-Record the simulation architecture, coordinate conventions, namespace rules, robot placement parameters, and explicit separation from the real-hardware launch. Inspect the existing Xacro, MoveIt, ros2_control, RViz, and painting visualization interfaces before changing them.
-
-Exit criteria:
-- The existing one-robot simulation and real-hardware launch paths remain untouched.
-- Three-robot simulation has a separate launch entry point and separate simulation configuration.
-- The world/base transform convention and topic ownership are documented.
+Status: complete. The architecture, coordinate convention, compatibility boundaries, and seven-stage sequence are documented.
 
 ### Stage 2 — Three uniquely identified robot models
 
-Status: Xacro instance-prefix support implemented and merged. The active V10 Xacro now accepts `instance_prefix` (for example, `robot1_`, `robot2_`, or `robot3_`) and applies it to the body, left-arm links/joints, ros2_control joint names, spray nozzle, and TCP frames. An empty prefix remains the default and preserves the established one-robot names. Pytest coverage checks default-name compatibility and pairwise uniqueness for three model instances.
+Status: implementation available for workstation validation.
 
-The 120-degree world placements and launch-time translation parameters are intentionally completed with the multi-robot simulation launch integration, rather than embedded as fixed values in the reusable robot description.
+- Xacro instance-prefix support is merged. An empty prefix preserves established one-robot link/joint names.
+- The V10 Xacro accepts an optional body_connected_to argument. The default remains world; the three-robot launch detaches each description root so the shared world transform can be published exactly once per robot.
+- three_robot_sim.launch.py expands three V10 descriptions with robot1_, robot2_, and robot3_ prefixes, starts one namespaced robot_state_publisher and joint_state_publisher per robot, and connects each unique body root to the common world frame.
+- Robot base origins are placed at 0, 120, and 240 degrees. Each robot yaw is directed toward the cell center.
+- placement_radius is a configurable simulation parameter. Its initial 1.0 m default is provisional for visualization only and must be adjusted to the actual simulated cell geometry before reachability or collision conclusions.
+- three_robot_sim.rviz displays all three robot descriptions and the common TF tree in one RViz instance.
+- The launch explicitly disables ros2_control in all three descriptions. It starts no hardware driver, CAN interface, or controller manager.
 
 Exit criteria:
 - [x] Xacro supports three unique model prefixes.
-- [x] The existing default single-robot names are covered by regression tests.
-- [ ] All three expanded robot descriptions load in ROS 2 Humble.
-- [ ] All three TF trees are verified in a shared world frame.
-- [ ] The 0/120/240-degree simulation placements are integrated and verified.
+- [x] Existing default single-robot names remain covered by regression tests.
+- [x] A separate simulation-only launch and shared RViz configuration are implemented.
+- [x] Each robot description can be rooted independently for a common world TF tree.
+- [ ] All three expanded descriptions and the launch run successfully in ROS 2 Humble.
+- [ ] All three TF trees are observed in RViz with no duplicate-frame or missing-transform errors.
+- [ ] The provisional placement radius is adjusted to the actual simulation cell geometry.
 
 ### Stage 3 — Independent simulated control stacks
 
@@ -47,7 +50,7 @@ Exit criteria:
 
 ### Stage 4 — One shared RViz scene
 
-Provide one RViz instance showing the three robot models and their TF trees in the common world frame. Add distinct displays for each robot's planned and executed TCP paths while retaining the existing CSV product/trajectory visualization topics.
+Extend the Stage 2 shared RViz scene with conveyor/product, CSV waypoints, planned paths, and executed TCP paths while retaining the existing one-robot visualization unchanged.
 
 Exit criteria:
 - All three models remain visible simultaneously.
@@ -59,7 +62,7 @@ Exit criteria:
 Represent the conveyor and product once in the world frame. Simulate conveyor motion up to 0.03 m/s and publish one authoritative product pose/velocity stream. Transform product pose and CSV waypoints into each robot's planning frame at execution time; do not create three independent drifting copies of the product.
 
 Exit criteria:
-- Product motion is continuous and consistent for all three robots.
+- Product motion is continuous and consistent for all robots.
 - The product crosses each robot's work region at the expected world pose.
 - Existing single-robot conveyor behavior remains unchanged.
 
@@ -83,23 +86,14 @@ Exit criteria:
 - The three-robot launch is explicitly labeled simulation-only.
 - Real multi-robot hardware integration remains a separate future project.
 
-## Repository findings at the start of Stage 1
-
-The current `openarmx_bimanual_moveit_config/launch/demo_sim.launch.py` starts one robot description, one `/controller_manager`, one left-arm trajectory controller, one MoveIt `move_group`, and one RViz process.
-
-The active `openarmx_description/urdf/robot/v10.urdf.xacro` uses the compatibility mapping `bimanual:=true` to generate the body and left arm. In that branch, the body frame and left-arm link naming are currently fixed (including `openarmx_body_link0` and `openarmx_left_...`). The existing launch's `arm_prefix` argument is not currently applied to that branch. This must be addressed deliberately in Stage 2 rather than trying to run three copies with duplicate frame names.
-
-The current MoveIt configuration is left-arm-only and uses the established `left_arm` planning group and TCP `openarmx_left_hand_tcp`. These names are compatibility-critical for the existing painting workflow and must remain the default for the one-robot path.
-
 ## Coordinate convention
 
-- `world`: fixed cell reference frame and conveyor reference.
-- `conveyor`: fixed conveyor geometry frame, attached to `world`.
-- `product`: one moving product frame, published relative to `world`.
-- `robot1/base`, `robot2/base`, `robot3/base`: each robot's base frame, connected to `world` by a fixed transform.
-- Robot joint and TCP frames: unique descendants of that robot's base frame.
-
-The conveyor's motion and product pose are world quantities. A robot's planning target is transformed from world into that robot's base frame immediately before planning/execution. Robot-local coordinates must not be used as the shared product coordinate system.
+- world: fixed cell reference frame and conveyor reference.
+- conveyor: fixed conveyor geometry frame, attached to world.
+- product: one moving product frame, published relative to world.
+- openarmx_robot1_body_link0, openarmx_robot2_body_link0, openarmx_robot3_body_link0: each robot's unique base/root frame, connected to world by a fixed transform.
+- Robot joint and TCP frames: unique descendants of that robot's body root.
+- The conveyor's motion and product pose are world quantities. A robot's planning target is transformed from world into that robot's base frame immediately before planning/execution. Robot-local coordinates must not be used as the shared product coordinate system.
 
 ## Safety and compatibility rules
 
