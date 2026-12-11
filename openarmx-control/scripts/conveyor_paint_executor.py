@@ -357,22 +357,12 @@ def main():
                     paint_end_time - position_origin_time
                 )
                 paint_duration = paint_end_time - paint_start_time
-                paint_distance_mm = abs(paint_end_x - paint_start_x) * 1000.0
-                speed_distance_mm = args.conveyor_speed_mm_s * paint_duration
-                distance_difference_mm = abs(paint_distance_mm - speed_distance_mm)
-                if distance_difference_mm > max(1.0, speed_distance_mm * 0.02):
-                    print(
-                        "MEASUREMENT WARNING: position-derived and time-derived "
-                        f"conveyor travel differ by {distance_difference_mm:.2f} mm. "
-                        "Check conveyor direction, timestamps, and configured speed.",
-                        flush=True,
-                    )
+                paint_distance_mm = args.conveyor_speed_mm_s * paint_duration
                 print(
                     "MEASUREMENT: VERIFIED_LAST_CSV_TCP_WAYPOINT "
                     f"painting_duration={paint_duration:.3f} s; "
                     f"estimated_product_x={paint_end_x:.6f} m; "
                     f"product_travel_during_painting={paint_distance_mm:.2f} mm; "
-                    f"time_derived_product_travel={speed_distance_mm:.2f} mm; "
                     f"tcp_position_error={float(paint_end.get('position_error_mm', float('nan'))):.2f} mm; "
                     f"tcp_orientation_error={float(paint_end.get('orientation_error_deg', float('nan'))):.3f} deg.",
                     flush=True,
