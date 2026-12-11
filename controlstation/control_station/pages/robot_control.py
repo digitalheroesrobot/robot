@@ -365,8 +365,8 @@ class RobotControlPage(PlaceholderPage):
             self.sim3_status,
             "SIMULATION 3",
             launch_command=(
-                "ros2 launch openarmx_description three_robot_sim.launch.py "
-                f"start_rviz:=false conveyor_speed:={conveyor_speed_m_s:.6f}"
+                "ros2 launch openarmx_description three_robot_moveit.launch.py "
+                f"conveyor_speed:={conveyor_speed_m_s:.6f}"
             ),
             working_directory=Path.home() / "openarmx_ws",
         )
