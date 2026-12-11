@@ -27,10 +27,10 @@ ompl:
 moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControllerManager
 moveit_simple_controller_manager:
   controller_names:
-    - robot1/left_joint_trajectory_controller
-    - robot2/left_joint_trajectory_controller
-    - robot3/left_joint_trajectory_controller
-  robot1/left_joint_trajectory_controller:
+    - robot1_left_joint_trajectory_controller
+    - robot2_left_joint_trajectory_controller
+    - robot3_left_joint_trajectory_controller
+  robot1_left_joint_trajectory_controller:
     type: FollowJointTrajectory
     action_ns: follow_joint_trajectory
     default: true
@@ -42,7 +42,7 @@ moveit_simple_controller_manager:
       - openarmx_robot1_left_joint5
       - openarmx_robot1_left_joint6
       - openarmx_robot1_left_joint7
-  robot2/left_joint_trajectory_controller:
+  robot2_left_joint_trajectory_controller:
     type: FollowJointTrajectory
     action_ns: follow_joint_trajectory
     default: true
@@ -54,7 +54,7 @@ moveit_simple_controller_manager:
       - openarmx_robot2_left_joint5
       - openarmx_robot2_left_joint6
       - openarmx_robot2_left_joint7
-  robot3/left_joint_trajectory_controller:
+  robot3_left_joint_trajectory_controller:
     type: FollowJointTrajectory
     action_ns: follow_joint_trajectory
     default: true
