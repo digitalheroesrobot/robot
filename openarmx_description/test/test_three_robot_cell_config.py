@@ -24,10 +24,12 @@ def test_conveyor_speed_is_within_stage_five_limit():
     assert 0.0 <= speed <= 0.03
 
 
-def test_wall_starts_at_world_origin_and_has_configurable_thickness():
+def test_wall_is_offset_from_product_travel_line_and_has_configurable_thickness():
     config = _cell_config()
     wall = config["wall"]
-    assert wall["origin"] == {"x": 0.0, "y": 0.0, "z": 0.0}
+    assert wall["origin"] == {"x": 0.0, "y": 0.75, "z": 0.0}
+    assert config["product"]["initial_pose"]["y"] == 0.0
+    assert config["conveyor"]["center"]["y"] == 0.0
     assert wall["size"]["x"] == 5.1
     assert wall["size"]["z"] == 2.2
     assert math.isfinite(float(wall["thickness"]))
