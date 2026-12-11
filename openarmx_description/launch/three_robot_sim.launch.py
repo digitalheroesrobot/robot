@@ -288,7 +288,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "publish_wall_collision",
             default_value="true",
-            description="Publish the wall to MoveIt collision checking; visualization is always retained.",
+            description=(
+                "Publish the wall to MoveIt collision checking; "
+                "visualization is always retained."
+            ),
         ),
         DeclareLaunchArgument(
             "start_rviz",
