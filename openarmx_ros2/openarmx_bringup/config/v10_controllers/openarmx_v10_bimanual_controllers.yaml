@@ -68,7 +68,6 @@ left_joint_trajectory_controller:
     state_interfaces:
       - position
       - velocity
-      - effort
     state_publish_rate: 50.0
     action_monitor_rate: 50.0
     allow_partial_joints_goal: false
