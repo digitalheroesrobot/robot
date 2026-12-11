@@ -4,7 +4,6 @@
   <xacro:macro name="openarmx-body-inertials" params="name inertials:=^">
       <xacro:unless value="${name in inertials}">${xacro.warning('No inertia properties defined for: ' + name)}</xacro:unless>
       <xacro:if value="${name in inertials}">
-        <!-- Access inertia properties of link 'name' -->
         <xacro:property name="link_inertials" value="${inertials[name]}" lazy_eval="false" />
         <inertial>
           <origin rpy="${link_inertials.origin.rpy}" xyz="${link_inertials.origin.xyz}" />
@@ -18,10 +17,9 @@
   </xacro:macro>
 
 
-  <xacro:macro name="body_link_with_sc" params="name no_prefix:='false' body_prefix:='' rpy:='0 0 0' kinematics_link">
-    <!-- <xacro:property name="prefix" value="${'' if no_prefix else body_prefix + body_type + '_'}" /> -->
-    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx' + '_' + body_prefix + 'body_'}" /> 
-    <link name="${prefix}${name}">
+  <xacro:macro name="body_link_with_sc" params="name link_name:='link0' no_prefix:='false' body_prefix:='' rpy:='0 0 0' kinematics_link">
+    <xacro:property name="prefix" value="${'' if no_prefix else 'openarmx' + '_' + body_prefix + 'body_'}" />
+    <link name="${prefix}${link_name}">
       <visual name="${prefix}${name}_visual">
         <xacro:openarmx-body-kinematics config="${kinematics_link}" name="${name}" />
         <geometry>
@@ -42,13 +40,12 @@
     <xacro:property name="kinematics" value="${config[name]['kinematic']}" lazy_eval="false" />
     <origin rpy="${kinematics.roll} ${kinematics.pitch} ${kinematics.yaw}"
           xyz="${kinematics.x} ${kinematics.y} ${kinematics.z}" />
-</xacro:macro>
+  </xacro:macro>
 
-<xacro:macro name="openarmx-body-kinematics-link" params="config name">
-  <xacro:property name="kinematics_link" value="${config[name]['kinematic']}" lazy_eval="false" />
-  <origin rpy="${kinematics_link.roll} ${kinematics_link.pitch} ${kinematics_link.yaw}"
+  <xacro:macro name="openarmx-body-kinematics-link" params="config name">
+    <xacro:property name="kinematics_link" value="${config[name]['kinematic']}" lazy_eval="false" />
+    <origin rpy="${kinematics_link.roll} ${kinematics_link.pitch} ${kinematics_link.yaw}"
           xyz="${kinematics_link.x} ${kinematics_link.y} ${kinematics_link.z}" />
-</xacro:macro>
-
+  </xacro:macro>
 
 </robot>
