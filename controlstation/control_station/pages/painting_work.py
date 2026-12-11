@@ -94,6 +94,7 @@ class PaintingWorkPage(QFrame):
         self._pending_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
+        self._three_robot_view_active = False
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
         self._environment_mode = None
@@ -1754,6 +1755,27 @@ class PaintingWorkPage(QFrame):
             )
         self._refresh_controls()
 
+    def start_three_robot_view(self):
+        """Show the three-robot simulation in the existing center 3D viewport."""
+        if self.rviz_renderpanel_widget is None:
+            self._log("ERROR: the embedded RViz viewport is not initialized.")
+            return False
+        if self._process_active("environment_process") or self._process_active("painting_process"):
+            return False
+        self._three_robot_view_active = True
+        self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
+        self.rviz_renderpanel_widget.start(mode="three_robot")
+        return True
+
+    def stop_three_robot_view(self):
+        """Stop only the embedded three-robot renderer; its ROS launch is managed separately."""
+        if not self._three_robot_view_active:
+            return
+        self._three_robot_view_active = False
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop_async()
+        self.rviz_status_label.setText(translate("RVIZ  /  ENVIRONMENT CONTROLLED"))
+
     def on_page_activated(self):
         """Operating modes are selected directly from the left sidebar."""
         self._refresh_controls()
@@ -2073,7 +2095,11 @@ class PaintingWorkPage(QFrame):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
             self._stop_environment_rviz_process()
-            self.rviz_status_label.setText(translate("RVIZ  /  EMBEDDED"))
+            self.rviz_status_label.setText(
+                "RVIZ  /  THREE-ROBOT SIMULATION  /  EMBEDDED"
+                if self._three_robot_view_active
+                else translate("RVIZ  /  EMBEDDED")
+            )
         except Exception as exc:
             self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
