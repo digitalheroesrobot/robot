@@ -229,11 +229,6 @@ class DevicePage(QWidget):
         adapter_row.addWidget(self.usb_status)
         visual_layout.addWidget(adapter_card)
 
-        branch = QLabel("┌───────────────────────┴───────────────────────┐")
-        branch.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        branch.setStyleSheet(f"color: {COLORS['cyan']}; font-size: 18px;")
-        visual_layout.addWidget(branch)
-
         can_grid = QGridLayout()
         can_grid.setSpacing(12)
         
@@ -271,31 +266,8 @@ class DevicePage(QWidget):
 
         main.addWidget(action_panel)
 
-        # Launch the original motor dashboard as a separate application.
-        self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
-        self.motor_button.setMinimumHeight(46)
-        self.motor_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
-            "font-size: 12px;"
-        )
-        self.motor_button.clicked.connect(self.open_motor_calibration)
-
-        # Launch the standalone OpenArmX Motor Manager using its dedicated
-        # Miniconda environment, with PYTHONPATH explicitly removed.
-        self.motor_manager_button = QPushButton("MOTOR MANAGER")
-        self.motor_manager_button.setMinimumHeight(46)
-        self.motor_manager_button.setStyleSheet(
-            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
-            "font-size: 12px;"
-        )
-        self.motor_manager_button.clicked.connect(self.open_motor_manager)
-
-        # Keep both launcher buttons on the same horizontal row.
-        motor_button_row = QHBoxLayout()
-        motor_button_row.setSpacing(10)
-        motor_button_row.addWidget(self.motor_button, 1)
-        motor_button_row.addWidget(self.motor_manager_button, 1)
-        main.addLayout(motor_button_row)
+        # Legacy dual-arm calibration and motor-manager launchers are intentionally
+        # not exposed by the left-arm-only Control Station.
 
         device_terminal_panel = HUDPanel("INTEGRATED DEVICE TERMINAL")
         self.terminal_output = EmbeddedTerminal(self)
@@ -356,7 +328,7 @@ class DevicePage(QWidget):
             )
         elif not self.can_ready:
             self.motor_zero_button.setToolTip(
-                "Connect CAN0 and CAN1 before zero calibration."
+                "Connect left-arm CAN1 before zero calibration."
             )
         elif worker_busy or self._home_in_progress:
             self.motor_zero_button.setToolTip("Motor initialization is already running.")
@@ -387,7 +359,7 @@ class DevicePage(QWidget):
             self,
             "MOTOR ZERO CALIBRATION",
             "Move the seven left-arm joints to factory zero now?\n\n"
-            "Both arms will move. Keep people and objects clear. "
+            "The left arm will move. Keep people and objects clear. "
             "After reaching zero, motor holding torque will be released; "
             "the arm may fall under gravity. Securely support the left arm "
             "before proceeding.",
