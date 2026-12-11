@@ -158,8 +158,17 @@ class ConveyorWorldModel(Node):
         self.planning_scene_publisher = self.create_publisher(
             PlanningScene, "/planning_scene", qos
         )
-        self.toggle_service = self.create_service(
-            Trigger, "/cell/conveyor/toggle", self.toggle_conveyor
+        self.start_service = self.create_service(
+            Trigger, "/cell/conveyor/start", self.start_conveyor
+        )
+        self.pause_service = self.create_service(
+            Trigger, "/cell/conveyor/pause", self.pause_conveyor
+        )
+        self.stop_service = self.create_service(
+            Trigger, "/cell/conveyor/stop", self.stop_conveyor
+        )
+        self.status_service = self.create_service(
+            Trigger, "/cell/conveyor/status", self.conveyor_status
         )
         self.timer = self.create_timer(
             1.0 / values["publish_rate"], self.publish_state
@@ -232,29 +241,58 @@ class ConveyorWorldModel(Node):
         )
         self.publish_wall_collision()
 
-    def toggle_conveyor(self, request, response):
+    def start_conveyor(self, request, response):
         if self.moving:
-            self.moving = False
             response.success = True
-            response.message = "Conveyor stopped."
-            self.get_logger().info("CONVEYOR STOPPED BY OPERATOR.")
-        else:
-            if self.speed <= 0.0:
-                response.success = False
-                response.message = "Conveyor speed must be greater than zero."
-                return response
-            if self.product_x >= self.stop_x - 1e-9:
-                self.product_x = self.initial_x
-                self.get_logger().info(
-                    "PRODUCT AND HANGER RESET TO THE CONFIGURED INITIAL POSITION."
-                )
-            self.moving = True
-            response.success = True
-            response.message = "Conveyor started."
+            response.message = "RUNNING"
+            return response
+        if self.speed <= 0.0:
+            response.success = False
+            response.message = "Conveyor speed must be greater than zero."
+            return response
+        if self.product_x >= self.stop_x - 1e-9:
+            self.product_x = self.initial_x
             self.get_logger().info(
-                f"CONVEYOR STARTED AT {self.speed:.4f} M/S ALONG WORLD +X."
+                "PRODUCT AND HANGER RESET TO THE CONFIGURED INITIAL POSITION."
             )
+        self.moving = True
         self.last_motion_time = time.monotonic()
+        response.success = True
+        response.message = "RUNNING"
+        self.get_logger().info(
+            f"CONVEYOR STARTED AT {self.speed:.4f} M/S ALONG WORLD +X."
+        )
+        return response
+
+    def pause_conveyor(self, request, response):
+        self.moving = False
+        self.last_motion_time = time.monotonic()
+        response.success = True
+        response.message = "PAUSED"
+        self.get_logger().info("CONVEYOR PAUSED BY OPERATOR.")
+        return response
+
+    def stop_conveyor(self, request, response):
+        self.moving = False
+        self.product_x = self.initial_x
+        self.last_motion_time = time.monotonic()
+        response.success = True
+        response.message = "STOPPED"
+        self.get_logger().info(
+            "CONVEYOR FULLY STOPPED; PRODUCT AND HANGER RESET TO INITIAL POSITION."
+        )
+        return response
+
+    def conveyor_status(self, request, response):
+        if self.moving:
+            response.message = "RUNNING"
+        elif self.product_x >= self.stop_x - 1e-9:
+            response.message = "COMPLETED"
+        elif abs(self.product_x - self.initial_x) <= 1e-9:
+            response.message = "STOPPED"
+        else:
+            response.message = "PAUSED"
+        response.success = True
         return response
 
     def publish_state(self):
