@@ -1,8 +1,19 @@
+import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from openarmx_description_three_robot_joint_state_aggregator import merge_joint_states
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "scripts"
+    / "three_robot_joint_state_aggregator.py"
+)
+SPEC = importlib.util.spec_from_file_location("three_robot_joint_state_aggregator", SCRIPT)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+merge_joint_states = MODULE.merge_joint_states
 
 
 def _joint_state(names, positions, stamp):
@@ -11,9 +22,7 @@ def _joint_state(names, positions, stamp):
         position=positions,
         velocity=[],
         effort=[],
-        header=SimpleNamespace(
-            stamp=SimpleNamespace(sec=stamp, nanosec=0)
-        ),
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=stamp, nanosec=0)),
     )
 
 
@@ -23,9 +32,7 @@ def test_merge_preserves_each_robot_joint_names_and_positions():
         "robot2": _joint_state(["openarmx_robot2_left_joint1"], [0.2], 11),
         "robot3": _joint_state(["openarmx_robot3_left_joint1"], [0.3], 9),
     }
-
     merged = merge_joint_states(messages)
-
     assert merged.name == [
         "openarmx_robot1_left_joint1",
         "openarmx_robot2_left_joint1",
