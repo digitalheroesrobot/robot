@@ -17,6 +17,7 @@ def test_combined_description_builder_reuses_all_existing_robot_instances():
     assert '"ros2_control": "false"' in launch_source
     assert '"body_connected_to": ""' in launch_source
     assert "world_to_" in launch_source
+    assert 'material.set("name", robot_name + "_" + material.attrib["name"])' in launch_source
     assert '{"link": "openarmx_" + robot_name + "_body_link0"}' in launch_source
 
 
@@ -36,7 +37,7 @@ def test_srdf_defines_three_independent_left_arm_groups():
     for robot in ROBOT_NAMES:
         assert groups[robot + "_left_arm"] == {
             "base_link": "openarmx_" + robot + "_body_link0",
-            "tip_link": "openarmx_" + robot + "_left_link7",
+            "tip_link": "openarmx_" + robot + "_left_hand_tcp",
         }
 
 
