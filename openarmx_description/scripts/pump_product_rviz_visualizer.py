@@ -140,6 +140,19 @@ class PumpProductVisualizer(Node):
         self.publisher = self.create_publisher(
             MarkerArray, "/cell_visualization", qos
         )
+        self.rpy = tuple(rpy)
+        self.hanger_mesh_path = hanger_mesh_path
+        self.hanger_placement = None
+        self.hanger_triangles = None
+        self.scene_client = self.create_client(ApplyPlanningScene, "/apply_planning_scene")
+        self.hanger_collision_pending = False
+        self.hanger_collision_registered = False
+        if hanger_mesh_path is not None:
+            self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
+            hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
+            self.hanger_placement = calculate_world_placement(hanger_vertices, TARGET, rpy)
+            self.hanger_collision_timer = self.create_timer(0.5, self.register_hanger_collision)
+            self.get_logger().info("HANGER HOOK POINT ALIGNED TO PRODUCT TOP: (0, 0, 1.4) m")
         self.marker = Marker()
         self.marker.header.frame_id = "world"
         self.marker.ns = "loaded_pump_product"
