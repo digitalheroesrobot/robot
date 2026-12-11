@@ -202,6 +202,14 @@ def _launch_robots(context):
         "conveyor_thickness": number(conveyor, "thickness", "conveyor"),
         "conveyor_speed": number(conveyor, "speed", "conveyor"),
     }
+    if not 0.0 <= world_parameters["conveyor_speed"] <= 0.03:
+        raise RuntimeError("Conveyor speed must be between 0 and 0.03 m/s")
+    for dimension in (
+        "product_size_x", "product_size_y", "product_size_z",
+        "conveyor_length", "conveyor_width", "conveyor_thickness",
+    ):
+        if world_parameters[dimension] <= 0.0:
+            raise RuntimeError(dimension + " must be positive")
     maximum_speed = number(conveyor, "maximum_speed", "conveyor")
     if abs(maximum_speed - 0.03) > 1e-12:
         raise RuntimeError("The Stage 5 conveyor speed limit is fixed at 0.03 m/s")
@@ -248,7 +256,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "cell_config",
             default_value=default_config,
-            description="Simulation-only world, conveyor, product, and robot placement configuration.",
+            description=(
+                "Simulation-only world, conveyor, product, and robot "
+                "placement configuration."
+            ),
         ),
         OpaqueFunction(function=_launch_robots),
     ])
