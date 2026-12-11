@@ -45,7 +45,7 @@ class ConveyorWorldModel(Node):
             "wall_color_g": 0.80,
             "wall_color_b": 0.84,
             "wall_color_a": 0.65,
-            "product_initial_x": -1.50,
+            "product_initial_x": 0.0,
             "product_initial_y": 0.0,
             "product_initial_z": 0.44,
             "product_roll": 0.0,
@@ -198,9 +198,18 @@ class ConveyorWorldModel(Node):
         self.planning_scene_publisher.publish(scene)
 
     def publish_static_geometry(self):
-        # Keep the conveyor motion model active without drawing a tabletop.
+        # Remove the old conveyor marker left by earlier versions of this node.
+        remove_conveyor = Marker()
+        remove_conveyor.header.frame_id = self.world_frame
+        remove_conveyor.header.stamp = self.get_clock().now().to_msg()
+        remove_conveyor.ns = "conveyor"
+        remove_conveyor.id = 0
+        remove_conveyor.action = Marker.DELETE
+
         self.static_markers = [self.make_wall_marker()]
-        self.marker_publisher.publish(MarkerArray(markers=self.static_markers))
+        self.marker_publisher.publish(
+            MarkerArray(markers=[remove_conveyor] + self.static_markers)
+        )
         self.publish_wall_collision()
 
     def publish_state(self):
