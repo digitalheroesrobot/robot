@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish the authoritative, read-only world-frame cell environment and product state."""
+"""Publish the world-frame cell environment and operator-controlled product state."""
 
 import math
 import time
