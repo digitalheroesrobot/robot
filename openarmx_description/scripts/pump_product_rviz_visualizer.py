@@ -11,27 +11,31 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
+from geometry_msgs.msg import Point, Pose
+from shape_msgs.msg import Mesh, MeshTriangle
+from moveit_msgs.msg import CollisionObject, PlanningScene
+from moveit_msgs.srv import ApplyPlanningScene
 
 
 TARGET = (0.0, 0.0, 1.4)
 
 
-def read_stl_vertices(path):
+def read_stl_triangles(path):
     data = path.read_bytes()
     if len(data) >= 84:
         triangle_count = struct.unpack_from("<I", data, 80)[0]
-        if 84 + triangle_count * 50 == len(data):
-            vertices = []
+        if triangle_count > 0 and 84 + triangle_count * 50 <= len(data):
+            triangles = []
             offset = 84
             for _ in range(triangle_count):
                 values = struct.unpack_from("<12fH", data, offset)
-                vertices.extend((
+                triangles.append((
                     (values[3], values[4], values[5]),
                     (values[6], values[7], values[8]),
                     (values[9], values[10], values[11]),
                 ))
                 offset += 50
-            return vertices
+            return triangles
 
     text = data.decode("utf-8-sig", errors="strict")
     vertices = [
@@ -42,9 +46,13 @@ def read_stl_vertices(path):
             flags=re.IGNORECASE,
         )
     ]
-    if not vertices:
-        raise ValueError("The selected STL contains no readable triangle vertices.")
-    return vertices
+    if not vertices or len(vertices) % 3:
+        raise ValueError("The selected STL contains no complete readable triangles.")
+    return [tuple(vertices[index:index + 3]) for index in range(0, len(vertices), 3)]
+
+
+def read_stl_vertices(path):
+    return [vertex for triangle in read_stl_triangles(path) for vertex in triangle]
 
 
 def rotate_rpy(point, roll, pitch, yaw):
