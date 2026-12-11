@@ -233,12 +233,14 @@ class RobotControlPage(PlaceholderPage):
         # particular, Real Robot and Left Servo must never share a widget.
         self.robot_terminal = EmbeddedTerminal(self)
         self.sim_terminal = EmbeddedTerminal(self)
+        self.sim3_terminal = EmbeddedTerminal(self)
         self.servo_terminal = EmbeddedTerminal(self)
         self.csv_terminal = EmbeddedTerminal(self)
 
         for terminal in (
             self.robot_terminal,
             self.sim_terminal,
+            self.sim3_terminal,
             self.servo_terminal,
             self.csv_terminal,
         ):
@@ -247,6 +249,7 @@ class RobotControlPage(PlaceholderPage):
         # Real Robot is deliberately the default/first visible terminal.
         self.terminal_tabs.addTab(self.robot_terminal, "REAL ROBOT")
         self.terminal_tabs.addTab(self.sim_terminal, "SIMULATION")
+        self.terminal_tabs.addTab(self.sim3_terminal, "SIMULATION 3")
         self.terminal_tabs.addTab(self.servo_terminal, "LEFT SERVO")
         self.terminal_tabs.addTab(self.csv_terminal, "CONTROL / CSV PLAYER")
         self.terminal_tabs.setCurrentIndex(0)
@@ -321,6 +324,8 @@ class RobotControlPage(PlaceholderPage):
         name = str(mode_name or "").upper()
         if "CSV" in name or "CONTROL" in name:
             return self.csv_terminal
+        if "SIMULATION 3" in name:
+            return self.sim3_terminal
         if "SIMULATION" in name:
             return self.sim_terminal
         if "SERVO" in name:
