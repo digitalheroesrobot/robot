@@ -130,7 +130,7 @@ def calculate_world_placement(vertices, initial_position, rpy):
 
 
 class PumpProductVisualizer(Node):
-    def __init__(self, mesh_path, placement, rpy):
+    def __init__(self, mesh_path, placement, rpy, hanger_mesh_path=None):
         super().__init__("pump_product_rviz_visualizer")
         qos = QoSProfile(
             depth=1,
@@ -175,6 +175,7 @@ class PumpProductVisualizer(Node):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mesh", required=True)
+    parser.add_argument("--hanger-mesh", default=None)
     for name, default in (
         ("x", 0.0), ("y", 0.0), ("z", 1.4),
         ("roll", 0.0), ("pitch", 0.0), ("yaw", 0.0),
@@ -218,10 +219,14 @@ def main():
     )
     print("Hook point aligned to world X=0.000000, Y=0.000000, Z=1.400000 m.", flush=True)
 
+    hanger_mesh_path = Path(args.hanger_mesh).expanduser().resolve() if args.hanger_mesh else None
+    if hanger_mesh_path is not None and not hanger_mesh_path.is_file():
+        raise FileNotFoundError("The hanger STL does not exist: " + str(hanger_mesh_path))
+
     rclpy.init()
     node = None
     try:
-        node = PumpProductVisualizer(mesh_path, placement, rpy)
+        node = PumpProductVisualizer(mesh_path, placement, rpy, hanger_mesh_path)
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
