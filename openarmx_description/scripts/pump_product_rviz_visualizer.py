@@ -134,6 +134,64 @@ def calculate_world_placement(vertices, initial_position, rpy):
     }
 
 
+def calculate_vertical_hanger_placement(triangles, product_top, product_yaw):
+    vertices = [vertex for triangle in triangles for vertex in triangle]
+    if not vertices:
+        raise ValueError("The hanger STL has no vertices.")
+    if not all(math.isfinite(value) for point in vertices for value in point):
+        raise ValueError("The hanger STL contains non-finite vertex coordinates.")
+
+    minimum = tuple(min(point[axis] for point in vertices) for axis in range(3))
+    maximum = tuple(max(point[axis] for point in vertices) for axis in range(3))
+    extent = max(maximum[axis] - minimum[axis] for axis in range(3))
+    mesh_scale = 0.001 if extent > 10.0 else 1.0
+
+    # The hanger STL's long axis is local +Y; its local -Y end is the mounting end.
+    anchor_tolerance = max(1e-6, (maximum[1] - minimum[1]) * 1e-5)
+    anchor_vertices = [
+        point for point in vertices
+        if point[1] <= minimum[1] + anchor_tolerance
+    ]
+    anchor_local = tuple(
+        sum(point[axis] for point in anchor_vertices) / len(anchor_vertices)
+        for axis in range(3)
+    )
+
+    # Rotate local +Y onto world +Z. Only product yaw is retained; product roll
+    # and pitch must never tilt the hanger away from world vertical.
+    hanger_rpy = (math.pi / 2.0, 0.0, product_yaw)
+    rotated_anchor = rotate_rpy(anchor_local, *hanger_rpy)
+    translation = tuple(
+        product_top[axis] - rotated_anchor[axis] * mesh_scale
+        for axis in range(3)
+    )
+    rotated_vertices = [
+        rotate_rpy(point, *hanger_rpy) for point in vertices
+    ]
+    bounds_min = tuple(
+        min(point[axis] * mesh_scale for point in rotated_vertices)
+        for axis in range(3)
+    )
+    bounds_max = tuple(
+        max(point[axis] * mesh_scale for point in rotated_vertices)
+        for axis in range(3)
+    )
+    center = tuple(
+        translation[axis] + (bounds_min[axis] + bounds_max[axis]) / 2.0
+        for axis in range(3)
+    )
+    return {
+        "scale": mesh_scale,
+        "translation": translation,
+        "center": center,
+        "rpy": hanger_rpy,
+        "anchor_local": anchor_local,
+        "anchor_world": product_top,
+        "bounds_min": bounds_min,
+        "bounds_max": bounds_max,
+    }
+
+
 class PumpProductVisualizer(Node):
     def __init__(self, mesh_path, placement, rpy, hanger_mesh_path=None):
         super().__init__("pump_product_rviz_visualizer")
@@ -158,9 +216,15 @@ class PumpProductVisualizer(Node):
         if hanger_mesh_path is not None:
             self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
             hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
-            self.hanger_placement = calculate_world_placement(hanger_vertices, TARGET, rpy)
+            self.hanger_placement = calculate_vertical_hanger_placement(
+                self.hanger_triangles, TARGET, rpy[2]
+            )
+            self.hanger_rpy = self.hanger_placement["rpy"]
             self.collision_timer = self.create_timer(0.5, self.register_collision_objects)
-            self.get_logger().info("HANGER HOOK POINT ALIGNED TO PRODUCT TOP: (0, 0, 1.4) m")
+            self.get_logger().info(
+                "HANGER MOUNTING END ALIGNED TO PRODUCT TOP; HANGER EXTENDS "
+                "VERTICALLY ALONG WORLD +Z."
+            )
             self.get_logger().info("Product and hanger collision registration enabled.")
         self.product_placement = placement
         self.marker = Marker()
@@ -216,7 +280,7 @@ class PumpProductVisualizer(Node):
         )
         pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = placement["translation"]
-        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*self.rpy)
+        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*placement.get("rpy", self.rpy))
         collision.mesh_poses.append(pose)
         return collision
 
@@ -333,7 +397,7 @@ class PumpProductVisualizer(Node):
             hanger.mesh_resource = self.hanger_mesh_path.as_uri()
             hanger.mesh_use_embedded_materials = False
             hanger.pose.position.x, hanger.pose.position.y, hanger.pose.position.z = self.hanger_placement["translation"]
-            hanger.pose.orientation.x, hanger.pose.orientation.y, hanger.pose.orientation.z, hanger.pose.orientation.w = quaternion_from_rpy(*self.rpy)
+            hanger.pose.orientation.x, hanger.pose.orientation.y, hanger.pose.orientation.z, hanger.pose.orientation.w = quaternion_from_rpy(*self.hanger_rpy)
             hanger.scale.x = hanger.scale.y = hanger.scale.z = self.hanger_placement["scale"]
             hanger.color.r, hanger.color.g, hanger.color.b, hanger.color.a = 0.15, 0.72, 0.95, 1.0
             markers.append(hanger)
