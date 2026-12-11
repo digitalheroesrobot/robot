@@ -1111,58 +1111,42 @@ class PaintingWorkPage(QFrame):
         conveyor_controls_layout = QVBoxLayout(self.simulation3_conveyor_panel)
         conveyor_controls_layout.setContentsMargins(8, 8, 8, 8)
         conveyor_controls_layout.setSpacing(7)
-        self.simulation3_conveyor_heading = QLabel(translate("SIMULATION 3 CONVEYOR"))
-        self.simulation3_conveyor_heading.setStyleSheet(
-            "color:#D8E2EA; font-size:12px; font-weight:700; border:none;"
-        )
-        conveyor_controls_layout.addWidget(self.simulation3_conveyor_heading)
-        self.simulation3_conveyor_status = QLabel(translate("STATUS: STOPPED"))
-        self.simulation3_conveyor_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.simulation3_conveyor_status.setStyleSheet(
-            "color:#AAB8C4; background:#101E27; border:1px solid #263D49; "
-            "border-radius:3px; padding:7px; font-weight:700;"
-        )
-        conveyor_controls_layout.addWidget(self.simulation3_conveyor_status)
-        self.simulation3_stl_status = QLabel(translate("PRODUCT STL: NOT LOADED"))
-        self.simulation3_stl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.simulation3_stl_status.setStyleSheet(
-            "color:#FF8D8D; background:#24171A; border:1px solid #713B42; "
-            "border-radius:3px; padding:7px; font-weight:800;"
-        )
-        conveyor_controls_layout.addWidget(self.simulation3_stl_status)
-        self.simulation3_start_button = QPushButton(translate("▶ START"))
-        self.simulation3_start_button.setMinimumHeight(46)
+        self.simulation3_conveyor_heading = QLabel(translate("CONVEYOR"))
+        self.simulation3_conveyor_heading.hide()
+        self.simulation3_conveyor_status = QLabel(translate("STOPPED"))
+        self.simulation3_conveyor_status.hide()
+        self.simulation3_stl_status = QLabel(translate("STL NOT LOADED"))
+        self.simulation3_stl_status.hide()
+
+        self.simulation3_start_button = QPushButton(translate("START"))
+        self.simulation3_start_button.setMinimumHeight(52)
         self.simulation3_start_button.setStyleSheet(
             "QPushButton { color:#07130D; background:#48D597; border:1px solid #48D597; "
-            "border-radius:4px; font-weight:800; font-size:14px; }"
+            "border-radius:4px; font-weight:800; font-size:16px; }"
             "QPushButton:disabled { color:#E0E5EA; background:#3A424B; border-color:#77828D; }"
         )
         self.simulation3_start_button.clicked.connect(self.start_simulation3_conveyor)
         conveyor_controls_layout.addWidget(self.simulation3_start_button)
-        self.simulation3_pause_button = QPushButton(translate("Ⅱ MOMENTARY PAUSE"))
-        self.simulation3_pause_button.setMinimumHeight(46)
+
+        self.simulation3_pause_button = QPushButton(translate("PAUSE"))
+        self.simulation3_pause_button.setMinimumHeight(52)
         self.simulation3_pause_button.setStyleSheet(
             "QPushButton { color:#171204; background:#F2C14E; border:1px solid #F2C14E; "
-            "border-radius:4px; font-weight:800; font-size:13px; }"
+            "border-radius:4px; font-weight:800; font-size:16px; }"
             "QPushButton:disabled { color:#77705B; background:#393426; border-color:#514832; }"
         )
-        self.simulation3_pause_button.clicked.connect(self.pause_simulation3_conveyor)
+        self.simulation3_pause_button.clicked.connect(self.toggle_simulation3_pause_resume)
         conveyor_controls_layout.addWidget(self.simulation3_pause_button)
-        self.simulation3_stop_button = QPushButton(translate("■ FULL STOP / RESET"))
-        self.simulation3_stop_button.setMinimumHeight(46)
+
+        self.simulation3_stop_button = QPushButton(translate("FULL STOP"))
+        self.simulation3_stop_button.setMinimumHeight(52)
         self.simulation3_stop_button.setStyleSheet(
             "QPushButton { color:#FFFFFF; background:#C83F4B; border:1px solid #E45A65; "
-            "border-radius:4px; font-weight:800; font-size:13px; }"
+            "border-radius:4px; font-weight:800; font-size:16px; }"
             "QPushButton:disabled { color:#8B7476; background:#40282B; border-color:#604044; }"
         )
         self.simulation3_stop_button.clicked.connect(self.stop_simulation3_conveyor)
         conveyor_controls_layout.addWidget(self.simulation3_stop_button)
-        conveyor_controls_layout.addWidget(QLabel(
-            translate("START is enabled only after both STL meshes are loaded and registered in MoveIt.")
-        ))
-        conveyor_controls_layout.addWidget(QLabel(
-            translate("PAUSE keeps the current position. FULL STOP resets the product and hanger.")
-        ))
         panel.add_widget(self.simulation3_conveyor_panel)
         self.simulation3_conveyor_panel.hide()
 
@@ -2910,6 +2894,12 @@ class PaintingWorkPage(QFrame):
     def pause_simulation3_conveyor(self):
         self._call_simulation3_conveyor_service("pause")
 
+    def toggle_simulation3_pause_resume(self):
+        if self._simulation3_conveyor_state == "PAUSED":
+            self._call_simulation3_conveyor_service("start")
+        elif self._simulation3_conveyor_state == "RUNNING":
+            self._call_simulation3_conveyor_service("pause")
+
     def stop_simulation3_conveyor(self):
         self._call_simulation3_conveyor_service("stop")
 
@@ -3736,14 +3726,21 @@ class PaintingWorkPage(QFrame):
             start_text = "▶ RESUME CONVEYOR"
         else:
             start_text = "▶ START CONVEYOR"
-        self.simulation3_start_button.setText(translate(start_text))
+        self.simulation3_start_button.setText(translate("START"))
         self.simulation3_start_button.setEnabled(start_enabled)
+        self.simulation3_pause_button.setText(
+            translate("RESUME") if self._simulation3_conveyor_state == "PAUSED"
+            else translate("PAUSE")
+        )
         self.simulation3_pause_button.setEnabled(
-            self._three_robot_view_active and self._simulation3_conveyor_state == "RUNNING"
+            self._three_robot_view_active
+            and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
             and not conveyor_request_active
         )
+        self.simulation3_stop_button.setText(translate("FULL STOP"))
         self.simulation3_stop_button.setEnabled(
-            self._three_robot_view_active and self._simulation3_conveyor_state != "STOPPED"
+            self._three_robot_view_active
+            and self._simulation3_conveyor_state != "STOPPED"
             and not conveyor_request_active
         )
         calibration_active = (
