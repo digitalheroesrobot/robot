@@ -36,6 +36,7 @@ class ConveyorWorldModel(Node):
         super().__init__("three_robot_conveyor_world_model")
         defaults = {
             "world_frame": "world",
+            "publish_wall_collision": True,
             "wall_origin_x": 0.0,
             "wall_origin_y": 0.75,
             "wall_origin_z": 0.0,
@@ -71,7 +72,8 @@ class ConveyorWorldModel(Node):
         if self.world_frame != "world":
             raise ValueError("world_frame is immutable and must be 'world'")
 
-        numeric_names = set(defaults) - {"world_frame"}
+        self.publish_wall_collision_enabled = bool(values["publish_wall_collision"])
+        numeric_names = set(defaults) - {"world_frame", "publish_wall_collision"}
         for name in numeric_names:
             values[name] = float(values[name])
             if not math.isfinite(values[name]):
@@ -239,7 +241,10 @@ class ConveyorWorldModel(Node):
                 remove_conveyor, remove_product
             ] + self.static_markers)
         )
-        self.publish_wall_collision()
+        if self.publish_wall_collision_enabled:
+            self.publish_wall_collision()
+        else:
+            self.get_logger().info("Wall remains visible but is excluded from the MoveIt collision scene.")
 
     def start_conveyor(self, request, response):
         if self.moving:
