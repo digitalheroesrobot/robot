@@ -102,7 +102,7 @@ class RobotControlPage(PlaceholderPage):
         )
         sim3_description.setObjectName("Dim")
         sim3_description.setWordWrap(True)
-        sim_panel.add_widget(sim3_description)
+        sim3_description.hide()
 
         self.sim3_button = QPushButton("START SIMULATION 3")
         self.sim3_button.setMinimumHeight(48)
@@ -111,10 +111,10 @@ class RobotControlPage(PlaceholderPage):
             "font-size: 12px; font-weight: bold;"
         )
         self.sim3_button.clicked.connect(self.toggle_three_robot_simulation)
-        sim_panel.add_widget(self.sim3_button)
+        self.sim3_button.hide()
         self.sim3_status = QLabel("STATUS: STANDBY")
         self.sim3_status.setObjectName("Dim")
-        sim_panel.add_widget(self.sim3_status)
+        self.sim3_status.hide()
         grid.addWidget(sim_panel, 0, 0)
 
         real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
