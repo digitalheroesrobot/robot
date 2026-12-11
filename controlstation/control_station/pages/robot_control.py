@@ -51,6 +51,7 @@ class RobotControlPage(PlaceholderPage):
         )
 
         self.sim_process = None
+        self.sim3_process = None
         self.real_process = None
         self.servo_process = None
         self.csv_process = None
@@ -68,6 +69,8 @@ class RobotControlPage(PlaceholderPage):
         self._pgid_registration_attempts = {}
         self._stopping = set()
         self._closing = False
+        self._start_three_robot_view_callback = None
+        self._stop_three_robot_view_callback = None
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -91,6 +94,18 @@ class RobotControlPage(PlaceholderPage):
         self.sim_status = QLabel("STATUS: STANDBY")
         self.sim_status.setObjectName("Dim")
         sim_panel.add_widget(self.sim_status)
+
+        self.sim3_button = QPushButton("START SIMULATION 3")
+        self.sim3_button.setMinimumHeight(48)
+        self.sim3_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.sim3_button.clicked.connect(self.toggle_three_robot_simulation)
+        sim_panel.add_widget(self.sim3_button)
+        self.sim3_status = QLabel("STATUS: STANDBY")
+        self.sim3_status.setObjectName("Dim")
+        sim_panel.add_widget(self.sim3_status)
         grid.addWidget(sim_panel, 0, 0)
 
         real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
@@ -248,6 +263,51 @@ class RobotControlPage(PlaceholderPage):
 
         self.write_terminal("ROBOT CONTROL PAGE READY — four independent process terminals enabled (REAL ROBOT selected by default).")
 
+    def set_three_robot_view_callbacks(self, start_callback, stop_callback):
+        self._start_three_robot_view_callback = start_callback
+        self._stop_three_robot_view_callback = stop_callback
+
+    def _notify_three_robot_view_stop(self):
+        callback = self._stop_three_robot_view_callback
+        if callback is not None:
+            callback()
+
+    def toggle_three_robot_simulation(self):
+        if self._process_is_active(self.sim3_process) or "sim3_process" in self._stopping:
+            self._stop_moveit("sim3_process")
+            self._notify_three_robot_view_stop()
+            return
+
+        conflicting = (
+            "sim_process", "sim3_process", "real_process", "servo_process",
+            "csv_process", "home_process",
+        )
+        if any(self._process_is_active(getattr(self, name)) for name in conflicting):
+            QMessageBox.warning(
+                self,
+                "Simulation 3 Unavailable",
+                "Stop the other Robot Control jobs before starting the three-robot simulation.",
+            )
+            return
+
+        start_view = self._start_three_robot_view_callback
+        if start_view is None or not start_view():
+            QMessageBox.warning(
+                self,
+                "Simulation 3 View Unavailable",
+                "The central 3D viewport is not available. Stop the current Painting Work environment and try again.",
+            )
+            return
+
+        self._launch_moveit(
+            None,
+            "sim3_process",
+            self.sim3_status,
+            "SIMULATION 3",
+            launch_command="ros2 launch openarmx_description three_robot_sim.launch.py start_rviz:=false",
+            working_directory=Path.home() / "openarmx_ws",
+        )
+
     def _terminal_for_mode(self, mode_name=None):
         name = str(mode_name or "").upper()
         if "CSV" in name or "CONTROL" in name:
@@ -330,6 +390,7 @@ class RobotControlPage(PlaceholderPage):
     def _process_info(self, process_attribute):
         mapping = {
             "sim_process": (self.sim_status, "SIMULATION"),
+            "sim3_process": (self.sim3_status, "SIMULATION 3"),
             "real_process": (self.real_status, "REAL ROBOT"),
             "servo_process": (self.servo_status, "LEFT SERVO"),
             "csv_process": (
@@ -343,6 +404,7 @@ class RobotControlPage(PlaceholderPage):
     def _process_button(self, process_attribute):
         buttons = {
             "sim_process": self.sim_button,
+            "sim3_process": self.sim3_button,
             "real_process": self.real_button,
             "servo_process": self.servo_button,
         }
@@ -525,6 +587,8 @@ class RobotControlPage(PlaceholderPage):
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
             self.sim_button.setText("STOP SIMULATION" if running else "START SIMULATION")
+        elif process_attribute == "sim3_process":
+            self.sim3_button.setText("STOP SIMULATION 3" if running else "START SIMULATION 3")
         elif process_attribute == "real_process":
             self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
         elif process_attribute == "servo_process":
@@ -748,6 +812,8 @@ class RobotControlPage(PlaceholderPage):
             f"Managed command finished: exit_code={exit_code}, status={exit_status}.",
             mode_name
         )
+        if process_attribute == "sim3_process":
+            self._notify_three_robot_view_stop()
 
         if process_attribute in self._stopping:
             status_label.setText("STATUS: VERIFYING PROCESS GROUP EXIT...")
@@ -797,6 +863,8 @@ class RobotControlPage(PlaceholderPage):
     def _process_error(self, process_attribute, error):
         status_label, mode_name = self._process_info(process_attribute)
         self.write_terminal(f"EXTERNAL TERMINAL PROCESS ERROR: {error}.", mode_name)
+        if process_attribute == "sim3_process":
+            self._notify_three_robot_view_stop()
         pgid = self._read_process_group(process_attribute)
         if pgid:
             self._stopping.add(process_attribute)
@@ -817,7 +885,7 @@ class RobotControlPage(PlaceholderPage):
         self._closing = True
         attributes = (
             "csv_process", "home_process", "servo_process",
-            "real_process", "sim_process"
+            "real_process", "sim_process", "sim3_process"
         )
 
         # Give just-started commands a short opportunity to publish their process ID.
