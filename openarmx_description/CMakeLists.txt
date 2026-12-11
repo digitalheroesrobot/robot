@@ -34,4 +34,7 @@ endif()
 install(DIRECTORY launch meshes rviz urdf config
         DESTINATION share/${PROJECT_NAME})
 
+install(PROGRAMS scripts/three_robot_cell_visualizer.py
+        DESTINATION lib/${PROJECT_NAME})
+
 ament_package()
