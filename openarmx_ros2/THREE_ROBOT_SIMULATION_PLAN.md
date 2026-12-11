@@ -87,10 +87,10 @@ Status: shared conveyor/product model was verified by the user. The configurable
 - Keep `world` as the immutable cell reference frame. No robot-placement update may move or rotate `world`.
 - Keep conveyor travel on world `+X`; positive conveyor speed always means increasing world X.
 - Implemented `openarmx_description/config/three_robot_cell.yaml` as the simulation-only source for all three robot base poses (x, y, z, roll, pitch, yaw). The current 120-degree arrangement is only the initial configuration; the launch reads each pose and publishes its world-to-base transform without changing `world` or conveyor direction.
-- Implemented a configurable wall in `world`: its X-Z outline starts at `(0, 0, 0)`, extends 5.1 m along +X and 2.2 m along +Z, and has an editable thickness centered on the world Y=0 plane. Its light-gray RViz marker and `moveit_msgs/PlanningScene` collision box are generated from the same configuration.
+- Implemented a configurable wall in `world`: its X-Z outline starts at X=0, Z=0, extends 5.1 m along +X and 2.2 m along +Z, and its center plane is at world Y=+0.75 m with editable thickness. The suspended product travel centerline is world Y=0. Its light-gray RViz marker and `moveit_msgs/PlanningScene` collision box are generated from the same configuration.
 - Implemented one fixed conveyor geometry marker in `world`, with editable center and dimensions in the cell configuration.
 - Implemented one authoritative product state in `world`, with configurable initial pose, dimensions/orientation, and scalar conveyor speed. The node enforces `0 <= speed <= 0.03 m/s` and publishes `/cell/product/pose` and `/cell/product/twist`; it creates no per-robot product copies.
-- The world model advances product world X by configured positive speed using monotonic elapsed runtime. Product Y, Z, and orientation remain unchanged.
+- The world model advances product world X by configured positive speed using monotonic elapsed runtime. Product remains on the suspended travel centerline at world Y=0; its Z and orientation remain unchanged.
 - The world model publishes wall, conveyor, and product markers on `/cell_visualization` from the shared world configuration and authoritative product state. The static wall collision box is published as a `PlanningScene` diff on `/planning_scene` for a MoveIt planning-scene consumer. The current three-robot launch does not start a shared MoveIt planner; coordinated collision checking remains part of Stage 6. The legacy one-robot snapshot preview is isolated on `/legacy_cell_visualization`.
 - Preserve the existing single-robot snapshot/CSV interface as a compatibility-only preview during Stage 5. Do not route it into the shared product state or alter the one-robot executor.
 - Stage 6 will consume the world product state and transform targets into each robot base/planning frame immediately before planning; Stage 5 itself does not send robot commands.
@@ -131,7 +131,7 @@ Exit criteria:
 
 - world: immutable fixed cell reference frame and conveyor reference. Robot placement changes must never redefine or move this frame.
 - conveyor: fixed conveyor geometry frame, attached to world; its positive travel axis is world +X.
-- product: one authoritative moving product frame, published relative to world; its nominal translation is along world +X.
+- product: one authoritative moving product frame, published relative to world; its suspended travel centerline is world Y=0 and its nominal translation is along world +X.
 - openarmx_robot1_body_link0, openarmx_robot2_body_link0, openarmx_robot3_body_link0: each robot's unique base/root frame, connected to world by a fixed transform.
 - Robot joint and TCP frames: unique descendants of that robot's body root.
 - The conveyor's motion and product pose are world quantities. A robot's planning target is transformed from world into that robot's base frame immediately before planning/execution. Robot-local coordinates must not be used as the shared product coordinate system.
