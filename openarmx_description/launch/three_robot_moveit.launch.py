@@ -179,10 +179,7 @@ def _launch_cell(context):
         }
     parameters.update(controller_manager)
 
-    cell_world = cell.get("wall", {})
     conveyor = cell.get("conveyor", {})
-    wall_origin = cell_world.get("origin", {})
-    wall_size = cell_world.get("size", {})
     conveyor_center = conveyor.get("center", {})
     world_parameters = {
         "conveyor_center_x": float(conveyor_center["x"]),
