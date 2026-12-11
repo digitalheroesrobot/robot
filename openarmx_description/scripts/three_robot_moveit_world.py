@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Register fixed cell obstacles in the combined three-robot MoveIt scene."""
+"""Register the conveyor after verifying the shared world-model wall."""
 
 import math
 import time
@@ -15,7 +15,7 @@ from std_msgs.msg import Bool
 
 
 class ThreeRobotMoveItWorld(Node):
-    """Apply the wall and conveyor as world-frame MoveIt collision objects."""
+    """Verify the existing wall and apply the conveyor collision object."""
 
     def __init__(self):
         super().__init__("three_robot_moveit_world")
@@ -36,7 +36,6 @@ class ThreeRobotMoveItWorld(Node):
         if not all(math.isfinite(value) for value in self.values.values()):
             raise ValueError("All cell collision geometry values must be finite.")
         for name in (
-            "wall_size_x", "wall_thickness", "wall_size_z",
             "conveyor_length", "conveyor_width", "conveyor_thickness",
         ):
             if self.values[name] <= 0.0:
