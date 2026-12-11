@@ -106,6 +106,42 @@ Visualization Manager:
         {}
       Queue Size: 10
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /cell_visualization
+      Name: Product Pose in World
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot1/paint_visualization
+      Name: Robot 1 CSV Waypoints and Planned TCP Path
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot2/paint_visualization
+      Name: Robot 2 CSV Waypoints and Planned TCP Path
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Marker Topic:
+        Value: /robot3/paint_visualization
+      Name: Robot 3 CSV Waypoints and Planned TCP Path
+      Namespaces:
+        {}
+      Queue Size: 10
+      Value: true
   Enabled: true
   Global Options:
     Fixed Frame: world
