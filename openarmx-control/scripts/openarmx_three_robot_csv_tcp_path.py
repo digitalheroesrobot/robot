@@ -165,9 +165,25 @@ class IndependentRobotCSVController(OriginalController):
 
     def _publish_csv_preview(self):
         """Publish this robot's assigned CSV centerline in the shared world frame."""
-        transform = self.tf_buffer.lookup_transform(
-            "world", self.base_frame, Time()
-        )
+        deadline = time.monotonic() + 20.0
+        transform = None
+        while rclpy.ok() and transform is None:
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    "world", self.base_frame, Time()
+                )
+            except (
+                tf2_ros.LookupException,
+                tf2_ros.ConnectivityException,
+                tf2_ros.ExtrapolationException,
+            ):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Timed out waiting for world transform of {self.base_frame}."
+                    )
+                rclpy.spin_once(self, timeout_sec=0.05)
+        if transform is None:
+            raise RuntimeError("ROS stopped before the CSV preview transform became available.")
         translation = transform.transform.translation
         rotation = transform.transform.rotation
         points = []
