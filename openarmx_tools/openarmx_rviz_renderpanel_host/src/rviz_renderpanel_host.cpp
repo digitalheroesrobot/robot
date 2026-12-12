@@ -14,6 +14,7 @@
 #include <QWidget>
 
 #include <rclcpp/rclcpp.hpp>
+#include <geometry_msgs/msg/point.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
@@ -232,7 +233,7 @@ private:
     world_axes_timer_->setInterval(500);
     QObject::connect(
       world_axes_timer_, &QTimer::timeout, this,
-      [this, node]() {
+      [this]() {
         if (!world_axes_publisher_) {
           return;
         }
