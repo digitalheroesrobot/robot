@@ -29,6 +29,7 @@ from .common import (
 from .i18n import current_language, set_language, translate
 from .pages.device import DevicePage
 from .pages.parameters import ParametersPage
+from .pages.parameters2 import Parameters2Page
 from .pages.painting_work import PaintingWorkPage
 from .pages.robot_control import RobotControlPage
 from .shutdown import (
@@ -150,10 +151,7 @@ class MainWindow(QMainWindow):
             robot_control_page=self.robot_control_page,
             device_page=self.device_page,
         )
-        self.parameters2_page = ParametersPage(
-            settings_group="robot2",
-            robot2_mode=True,
-        )
+        self.parameters2_page = Parameters2Page()
         self.painting_page = PaintingWorkPage(parameters2_page=self.parameters2_page)
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
@@ -309,9 +307,6 @@ class MainWindow(QMainWindow):
         parameter_jobs = (
             self.parameters_page.active_process_names()
             if hasattr(self, "parameters_page") else []
-        ) + (
-            self.parameters2_page.active_process_names()
-            if hasattr(self, "parameters2_page") else []
         )
         active = painting_jobs + robot_jobs + device_jobs + parameter_jobs
         if active:
@@ -366,8 +361,6 @@ class MainWindow(QMainWindow):
             shutdown_step(4, "[4/8] Stopping parameter and build processes...")
             if hasattr(self, "parameters_page"):
                 self.parameters_page.shutdown_all()
-            if hasattr(self, "parameters2_page"):
-                self.parameters2_page.shutdown_all()
 
             # Retry the complete ROS/RViz shutdown sequence automatically.
             # Some launch processes need more than one pass to exit cleanly.
