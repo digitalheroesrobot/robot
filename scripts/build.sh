@@ -1,3 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
 cd ~/openarmx_ws
 
 source /opt/ros/humble/setup.bash
@@ -9,5 +12,6 @@ colcon build \
   --parallel-workers 4 \
   --event-handlers console_direct+
 
-source /opt/ros/humble/setup.bash
-source ~/openarmx_ws/install/setup.bash
+source install/setup.bash
+
+echo "OpenArmX workspace build completed successfully."
