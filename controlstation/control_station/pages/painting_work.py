@@ -2892,7 +2892,7 @@ class PaintingWorkPage(QFrame):
         )
         self._log(
             f"ROBOT {robot_id} CSV PREVIEW REQUESTED: {source.name}; "
-            "world-frame path and per-group product X labels; no motion commanded."
+            "raw CSV waypoints in the assigned robot base frame; no world transform or motion commanded."
         )
 
     def _start_three_robot_csv(self, robot_id, mode):
