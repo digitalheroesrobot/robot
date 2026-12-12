@@ -111,7 +111,7 @@ class Parameters2Page(QWidget):
         }
         self.world_pose_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.world_pose_file.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(values, indent=2) + "\\n", encoding="utf-8")
+        temporary.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
         temporary.replace(self.world_pose_file)
 
     def _add_pose_panel(self, parent_layout, title, prefix, defaults, note_text):
