@@ -136,47 +136,6 @@ def _launch_robots(context):
                 "filename",
                 "package://openarmx_description/meshes/arm/v10/visual/link7_robot1.dae",
             )
-            nozzle_link = fragment.find(
-                "./link[@name='openarmx_robot1_left_hand']"
-            )
-            nozzle_joint = fragment.find(
-                "./joint[@name='robot1_left_openarmx_hand_joint']"
-            )
-            tcp_joint = fragment.find(
-                "./joint[@name='openarmx_robot1_left_hand_tcp_joint']"
-            )
-            if nozzle_link is None or nozzle_joint is None or tcp_joint is None:
-                raise RuntimeError(
-                    "Robot 1 spray nozzle links or joints are missing from the V10 model"
-                )
-
-            # Keep the simulation and MoveIt Robot 1 nozzle model identical.
-            nozzle_origin = nozzle_joint.find("origin")
-            tcp_origin = tcp_joint.find("origin")
-            if nozzle_origin is None or tcp_origin is None:
-                raise RuntimeError("Robot 1 spray nozzle fixed-joint origin is missing")
-            nozzle_origin.set("xyz", "0 0 0.073")
-            nozzle_origin.set("rpy", "0 1.5708 0")
-            tcp_origin.set("xyz", "0 0 0.1")
-            tcp_origin.set("rpy", "0 0 0")
-
-            for geometry_tag in ("visual", "collision"):
-                geometry_block = nozzle_link.find(geometry_tag)
-                if geometry_block is None:
-                    raise RuntimeError(
-                        "Robot 1 nozzle is missing its " + geometry_tag + " geometry"
-                    )
-                geometry_origin = geometry_block.find("origin")
-                cylinder = geometry_block.find("./geometry/cylinder")
-                if geometry_origin is None or cylinder is None:
-                    raise RuntimeError(
-                        "Robot 1 nozzle " + geometry_tag + " geometry is incomplete"
-                    )
-                geometry_origin.set("xyz", "0 0 0.05")
-                geometry_origin.set("rpy", "0 0 0")
-                cylinder.set("radius", "0.0127")
-                cylinder.set("length", "0.1")
-
             description = ET.tostring(fragment, encoding="unicode")
 
         robot_description_param = {"robot_description": description}
