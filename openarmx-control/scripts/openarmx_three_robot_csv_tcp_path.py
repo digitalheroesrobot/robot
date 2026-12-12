@@ -4,6 +4,7 @@
 import argparse
 import csv
 import importlib.util
+import json
 import math
 import os
 import sys
@@ -72,7 +73,10 @@ class IndependentRobotCSVController(OriginalController):
         self.robot_config = ROBOT_CONFIG[self.robot_id]
         self.mode = options.mode
         self.trigger_tolerance = float(options.trigger_tolerance)
-        self.product_x_local = self._validate_robot_csv(options.csv_file, self.robot_id)
+        self.product_schedule = self._validate_robot_csv(options.csv_file, self.robot_id)
+        self.product_x_start_world = self.product_schedule[0]["product_x"]
+        self._product_schedule_start_monotonic = None
+        self._product_schedule_audit_index = 0
 
         super().__init__(
             csv_file=options.csv_file,
@@ -102,6 +106,10 @@ class IndependentRobotCSVController(OriginalController):
             self._product_pose_callback,
             10,
         )
+        self._product_schedule_audit_timer = self.create_timer(
+            0.01, self._audit_product_schedule
+        )
+        self._product_schedule_audit_timer.cancel()
         self.get_logger().info(
             f"Robot {self.robot_id} selected; "
             f"group={self.group_name}, base={self.base_frame}, "
@@ -114,8 +122,9 @@ class IndependentRobotCSVController(OriginalController):
         if not path.is_file():
             raise FileNotFoundError("Assigned CSV file does not exist: " + str(path))
 
-        product_x_values = []
+        schedule = []
         robot_ids = set()
+        previous_t = None
         with path.open("r", newline="", encoding="utf-8-sig") as stream:
             reader = csv.DictReader(stream)
             required = {
@@ -131,23 +140,37 @@ class IndependentRobotCSVController(OriginalController):
             for row_number, row in enumerate(reader, start=2):
                 raw_robot_id = (row.get("robot_id") or "").strip()
                 if not raw_robot_id:
-                    raise ValueError(
-                        f"CSV row {row_number} has an empty robot_id."
-                    )
+                    raise ValueError(f"CSV row {row_number} has an empty robot_id.")
                 robot_ids.add(raw_robot_id)
-                try:
-                    value = float((row.get("product_x") or "").strip())
-                except (TypeError, ValueError):
-                    raise ValueError(
-                        f"CSV row {row_number} has an invalid product_x."
-                    )
-                if not math.isfinite(value):
-                    raise ValueError(
-                        f"CSV row {row_number} has a non-finite product_x."
-                    )
-                product_x_values.append(value)
 
-        if not product_x_values:
+                values = {}
+                for column in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
+                    try:
+                        value = float((row.get(column) or "").strip())
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"CSV row {row_number} has an invalid {column} value."
+                        )
+                    if not math.isfinite(value):
+                        raise ValueError(
+                            f"CSV row {row_number} has a non-finite {column} value."
+                        )
+                    values[column] = value
+
+                if previous_t is not None and values["t"] <= previous_t:
+                    raise ValueError(
+                        f"CSV row {row_number}: t must increase strictly; "
+                        "CSV timestamps are the execution timeline."
+                    )
+                previous_t = values["t"]
+                schedule.append({
+                    "row": row_number,
+                    "t": values["t"],
+                    "product_x": values["product_x"],
+                    "group_id": (row.get("group_id") or "").strip(),
+                })
+
+        if not schedule:
             raise ValueError("CSV contains no trajectory rows.")
         if len(robot_ids) != 1:
             raise ValueError("CSV must contain exactly one robot_id.")
@@ -156,12 +179,7 @@ class IndependentRobotCSVController(OriginalController):
                 "CSV robot_id does not match the selected robot "
                 f"{expected_robot_id}."
             )
-        reference = product_x_values[0]
-        if any(abs(value - reference) > 1e-6 for value in product_x_values[1:]):
-            raise ValueError(
-                "product_x must remain constant throughout one robot's CSV."
-            )
-        return reference
+        return schedule
 
     def _publish_csv_preview(self):
         """Publish this robot's assigned CSV centerline in the shared world frame."""
@@ -249,16 +267,46 @@ class IndependentRobotCSVController(OriginalController):
         )
 
     def get_product_trigger_world_x(self):
-        transform = self.tf_buffer.lookup_transform(
-            "world", self.base_frame, Time()
-        )
-        local_point = (self.product_x_local, 0.0, 0.0)
-        rotated = self._rotate_point(
-            transform.transform.rotation, local_point
-        )
-        return (
-            float(transform.transform.translation.x) + rotated[0]
-        )
+        """The first CSV product_x is already expressed in the world frame."""
+        return float(self.product_x_start_world)
+
+    def _audit_product_schedule(self):
+        if self._product_schedule_start_monotonic is None:
+            return
+        elapsed = time.monotonic() - self._product_schedule_start_monotonic
+        while self._product_schedule_audit_index < len(self.product_schedule):
+            item = self.product_schedule[self._product_schedule_audit_index]
+            if item["t"] > elapsed:
+                break
+            self._product_schedule_audit_index += 1
+            pose = self._product_pose
+            received_at = self._product_pose_received_at
+            actual_x = None
+            error_m = None
+            if pose is not None and received_at is not None and time.monotonic() - received_at <= 0.5:
+                actual_x = float(pose.pose.position.x)
+                error_m = actual_x - item["product_x"]
+            audit = {
+                "robot_id": self.robot_id,
+                "csv_row": item["row"],
+                "group_id": item["group_id"],
+                "t_s": item["t"],
+                "expected_product_x_world_m": item["product_x"],
+                "actual_product_x_world_m": actual_x,
+                "position_error_m": error_m,
+                "elapsed_since_trigger_s": elapsed,
+                "use_for_motion_trigger": False,
+            }
+            self.get_logger().info(
+                "PRODUCT_X_AUDIT " + json.dumps(audit, sort_keys=True)
+            )
+            self._emit_status(
+                "PRODUCT_X_AUDIT",
+                f"Robot {self.robot_id} CSV row {item['row']} product position audit.",
+                extra=json.dumps(audit, sort_keys=True),
+            )
+        if self._product_schedule_audit_index >= len(self.product_schedule):
+            self._product_schedule_audit_timer.cancel()
 
     def wait_for_product_arrival(self):
         self._emit_status(
@@ -284,16 +332,16 @@ class IndependentRobotCSVController(OriginalController):
                 rclpy.spin_once(self, timeout_sec=0.05)
 
         self.get_logger().info(
-            f"Robot {self.robot_id} product trigger: local_x="
-            f"{self.product_x_local:.6f} m -> world_x={target_world_x:.6f} m."
+            f"Robot {self.robot_id} first-row product trigger: "
+            f"world_x={target_world_x:.6f} m; later product_x values are audit-only."
         )
         self._emit_status(
             "PRODUCT_WAIT_TARGET",
             f"Robot {self.robot_id} waiting at world X={target_world_x:.6f} m.",
             extra=(
                 '{"robot_id":"' + self.robot_id
-                + '","product_x_local":' + f"{self.product_x_local:.9f}"
-                + ',"target_world_x":' + f"{target_world_x:.9f}" + "}"
+                + '","first_product_x_world":' + f"{target_world_x:.9f}"
+                + ',"later_product_x_values_are_audit_only":true' + "}"
             ),
         )
 
@@ -309,6 +357,9 @@ class IndependentRobotCSVController(OriginalController):
             if not math.isfinite(product_world_x):
                 continue
             if product_world_x >= target_world_x - self.trigger_tolerance:
+                self._product_schedule_start_monotonic = time.monotonic()
+                self._product_schedule_audit_index = 0
+                self._product_schedule_audit_timer.reset()
                 self._emit_status(
                     "PRODUCT_ARRIVED",
                     f"Robot {self.robot_id} reached its independent world-X trigger.",
