@@ -14,6 +14,8 @@
 #include <QWidget>
 
 #include <rclcpp/rclcpp.hpp>
+#include <visualization_msgs/msg/marker.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include <rviz_common/display.hpp>
 #include <rviz_common/panel_dock_widget.hpp>
@@ -104,11 +106,11 @@ public:
 
     manager_->setFixedFrame("world");
 
-    addWorldAxesDisplay();
     addDisplay("rviz_default_plugins/Grid", "Grid");
     addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
     addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
     addMarkerArrayDisplay("CSV Product and Trajectory", "/paint_visualization");
+    startWorldAxesPublisher(node);
 
     auto * move_camera =
       manager_->getToolManager()->addTool("rviz_default_plugins/MoveCamera");
@@ -217,6 +219,101 @@ private:
       "Created enabled World Coordinate Axes display: frame=world, length=0.65 m, radius=0.015 m");
   }
 
+  void startWorldAxesPublisher(const rclcpp::Node::SharedPtr & node)
+  {
+    world_axes_publisher_ =
+      node->create_publisher<visualization_msgs::msg::MarkerArray>(
+      "/openarmx_embedded_world_axes", rclcpp::QoS(10));
+
+    addMarkerArrayDisplay(
+      "World Coordinate Axes", "/openarmx_embedded_world_axes");
+
+    world_axes_timer_ = new QTimer(this);
+    world_axes_timer_->setInterval(500);
+    QObject::connect(
+      world_axes_timer_, &QTimer::timeout, this,
+      [this, node]() {
+        if (!world_axes_publisher_) {
+          return;
+        }
+
+        visualization_msgs::msg::MarkerArray array;
+        const auto make_arrow = [](
+          int id, const geometry_msgs::msg::Point & end,
+          float red, float green, float blue) {
+            visualization_msgs::msg::Marker marker;
+            marker.header.frame_id = "world";
+            marker.ns = "embedded_world_coordinate_axes";
+            marker.id = id;
+            marker.type = visualization_msgs::msg::Marker::ARROW;
+            marker.action = visualization_msgs::msg::Marker::ADD;
+            geometry_msgs::msg::Point start;
+            marker.points = {start, end};
+            marker.scale.x = 0.012;
+            marker.scale.y = 0.030;
+            marker.scale.z = 0.040;
+            marker.color.r = red;
+            marker.color.g = green;
+            marker.color.b = blue;
+            marker.color.a = 1.0;
+            marker.frame_locked = true;
+            return marker;
+          };
+
+        geometry_msgs::msg::Point x_end;
+        x_end.x = 0.65;
+        geometry_msgs::msg::Point y_end;
+        y_end.y = 0.65;
+        geometry_msgs::msg::Point z_end;
+        z_end.z = 0.65;
+
+        array.markers.push_back(make_arrow(0, x_end, 1.0F, 0.0F, 0.0F));
+        array.markers.push_back(make_arrow(1, y_end, 0.0F, 1.0F, 0.0F));
+        array.markers.push_back(make_arrow(2, z_end, 0.0F, 0.35F, 1.0F));
+
+        const auto make_label = [](
+          int id, const geometry_msgs::msg::Point & position,
+          const std::string & label, float red, float green, float blue) {
+            visualization_msgs::msg::Marker marker;
+            marker.header.frame_id = "world";
+            marker.ns = "embedded_world_coordinate_axes_labels";
+            marker.id = id;
+            marker.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+            marker.action = visualization_msgs::msg::Marker::ADD;
+            marker.pose.position = position;
+            marker.pose.orientation.w = 1.0;
+            marker.scale.z = 0.075;
+            marker.color.r = red;
+            marker.color.g = green;
+            marker.color.b = blue;
+            marker.color.a = 1.0;
+            marker.text = label;
+            marker.frame_locked = true;
+            return marker;
+          };
+
+        geometry_msgs::msg::Point x_label;
+        x_label.x = 0.72;
+        x_label.z = 0.025;
+        geometry_msgs::msg::Point y_label;
+        y_label.y = 0.72;
+        y_label.z = 0.025;
+        geometry_msgs::msg::Point z_label;
+        z_label.z = 0.72;
+
+        array.markers.push_back(make_label(0, x_label, "X", 1.0F, 0.2F, 0.2F));
+        array.markers.push_back(make_label(1, y_label, "Y", 0.2F, 1.0F, 0.2F));
+        array.markers.push_back(make_label(2, z_label, "Z", 0.3F, 0.55F, 1.0F));
+
+        world_axes_publisher_->publish(array);
+      });
+    world_axes_timer_->start();
+
+    RCLCPP_INFO(
+      node->get_logger(),
+      "Publishing persistent embedded World Coordinate Axes on /openarmx_embedded_world_axes in frame world.");
+  }
+
   void addMarkerArrayDisplay(
     const QString & display_name, const QString & topic_name)
   {
@@ -239,6 +336,8 @@ private:
       topic_name.toStdString().c_str());
   }
 
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr world_axes_publisher_;
+  QTimer * world_axes_timer_{nullptr};
   rviz_common::RenderPanel * render_panel_{nullptr};
   rviz_common::VisualizationManager * manager_{nullptr};
   std::shared_ptr<rviz_common::ros_integration::RosNodeAbstraction> ros_node_;
