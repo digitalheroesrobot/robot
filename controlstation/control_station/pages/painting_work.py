@@ -2905,7 +2905,7 @@ class PaintingWorkPage(QFrame):
         ):
             self._log(f"Robot {robot_id} CSV process is already active.")
             return False
-        script = self.PAINT_DIR / "openarmx_three_robot_csv_tcp_path.py"
+        script = self.PAINT_DIR / "openarmx_csv_tcp_path.py"
         if not script.is_file():
             QMessageBox.critical(
                 self, translate("PAINT PROGRAM NOT FOUND"), str(script)
@@ -2915,7 +2915,8 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"python3 {shlex.quote(str(script))} "
-            f"--robot-id {robot_id} --mode {mode} --csv {shlex.quote(str(source))}"
+            f"--robot-id {robot_id} --csv {shlex.quote(str(source))} "
+            "--velocity-scale 1.0 --acceleration-scale 0.8"
         )
         self._launch_managed_process(
             attribute, command, self.CONTROL_DIR,
