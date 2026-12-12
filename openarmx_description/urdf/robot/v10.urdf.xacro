@@ -74,6 +74,8 @@
   arm_connected_to="base"
   body_connected_to="world"
   bimanual="$(arg bimanual)"
+  xyz="$(arg xyz)"
+  rpy="$(arg rpy)"
   left_arm_base_xyz="$(arg left_arm_base_xyz)"
   left_arm_base_rpy="$(arg left_arm_base_rpy)"
   can_fd="$(arg can_fd)"
