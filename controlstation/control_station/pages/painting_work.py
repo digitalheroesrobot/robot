@@ -68,6 +68,7 @@ class PaintingWorkPage(QFrame):
         self._combo_translation_bindings = []
         self.csv_path = None
         self._source_csv_path = None
+        self._three_robot_csv_paths = {1: None, 2: None, 3: None}
         self._product_wait_armed = False
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
@@ -1189,6 +1190,48 @@ class PaintingWorkPage(QFrame):
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
         panel.add_widget(self.original_csv_button)
+
+        self.three_robot_csv_panel = QFrame()
+        self.three_robot_csv_panel.setObjectName("ThreeRobotCSVPanel")
+        self.three_robot_csv_panel.setStyleSheet(
+            "QFrame#ThreeRobotCSVPanel { background:#09151D; "
+            "border:1px solid #31505E; border-radius:5px; }"
+        )
+        three_csv_layout = QVBoxLayout(self.three_robot_csv_panel)
+        three_csv_layout.setContentsMargins(8, 8, 8, 8)
+        three_csv_layout.setSpacing(6)
+        three_csv_title = QLabel(translate("THREE ROBOT CSV ASSIGNMENT"))
+        three_csv_title.setStyleSheet("color:#55E6D2;font-weight:800;")
+        three_csv_layout.addWidget(three_csv_title)
+        self.three_robot_csv_rows = {}
+        for robot_id in (1, 2, 3):
+            row = QHBoxLayout()
+            name = QLabel(f"ROBOT {robot_id}")
+            name.setMinimumWidth(66)
+            path_label = QLabel(translate("NO CSV"))
+            path_label.setMinimumWidth(0)
+            path_label.setStyleSheet("color:#AAB8C4;")
+            path_label.setToolTip("")
+            choose = QPushButton(translate("SELECT"))
+            choose.setMaximumWidth(76)
+            choose.clicked.connect(
+                lambda checked=False, rid=robot_id: self.select_three_robot_csv(rid)
+            )
+            run = QPushButton(translate("RUN"))
+            run.setMaximumWidth(62)
+            run.clicked.connect(
+                lambda checked=False, rid=robot_id: self.run_three_robot_csv(rid)
+            )
+            row.addWidget(name)
+            row.addWidget(path_label, 1)
+            row.addWidget(choose)
+            row.addWidget(run)
+            three_csv_layout.addLayout(row)
+            self.three_robot_csv_rows[robot_id] = {
+                "path": path_label, "select": choose, "run": run,
+            }
+        panel.add_widget(self.three_robot_csv_panel)
+        self.three_robot_csv_panel.hide()
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
@@ -2699,6 +2742,121 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
+    def select_three_robot_csv(self, robot_id):
+        """Assign and validate one robot-specific trajectory CSV."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, translate(f"SELECT ROBOT {robot_id} CSV"),
+            str(self.CONTROL_DIR / "scripts"), "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        source = Path(path).expanduser()
+        try:
+            with source.open("r", newline="", encoding="utf-8-sig") as stream:
+                reader = csv.DictReader(stream)
+                required = {
+                    "t", "x", "y", "z", "qx", "qy", "qz", "qw",
+                    "group_id", "product_x", "robot_id",
+                }
+                if reader.fieldnames is None or not required.issubset(reader.fieldnames):
+                    missing = sorted(required.difference(reader.fieldnames or []))
+                    raise ValueError("Missing required columns: " + ", ".join(missing))
+                rows = list(reader)
+            if not rows:
+                raise ValueError("CSV contains no trajectory rows.")
+            ids = {str(row.get("robot_id", "")).strip() for row in rows}
+            if ids != {str(robot_id)}:
+                raise ValueError(f"CSV robot_id must be {robot_id}; found {sorted(ids)}.")
+            product_x = [float(row["product_x"]) for row in rows]
+            if not all(math.isfinite(value) for value in product_x):
+                raise ValueError("product_x contains a non-finite value.")
+            if max(product_x) - min(product_x) > 1e-6:
+                raise ValueError("product_x must be constant within one robot CSV.")
+            for row in rows:
+                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
+                    value = float(row[key])
+                    if not math.isfinite(value):
+                        raise ValueError(f"Invalid {key} value in CSV.")
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"), str(exc)
+            )
+            return
+
+        self._three_robot_csv_paths[robot_id] = source
+        label = self.three_robot_csv_rows[robot_id]["path"]
+        label.setText(source.name)
+        label.setToolTip(str(source))
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue(f"simulation3/robot{robot_id}_csv", str(source))
+        self._log(f"ROBOT {robot_id} CSV ASSIGNED: {source}")
+
+    def _start_three_robot_csv(self, robot_id, mode):
+        source = self._three_robot_csv_paths.get(robot_id)
+        if source is None or not source.is_file():
+            return False
+        attribute = f"robot{robot_id}_csv_process"
+        if self._process_active(attribute) or terminal_process_group_exists(
+            self._process_groups.get(attribute)
+        ):
+            self._log(f"Robot {robot_id} CSV process is already active.")
+            return False
+        script = self.PAINT_DIR / "openarmx_three_robot_csv_tcp_path.py"
+        if not script.is_file():
+            QMessageBox.critical(
+                self, translate("PAINT PROGRAM NOT FOUND"), str(script)
+            )
+            return False
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"python3 {shlex.quote(str(script))} "
+            f"--robot-id {robot_id} --mode {mode} --csv {shlex.quote(str(source))}"
+        )
+        self._launch_managed_process(
+            attribute, command, self.CONTROL_DIR,
+            f"ROBOT {robot_id} CSV {mode.upper()}",
+            output_callback=lambda text, rid=robot_id: self._log(
+                f"[ROBOT {rid}] {text}"
+            ),
+        )
+        self._log(f"ROBOT {robot_id} CSV {mode.upper()} PROCESS STARTED.")
+        return True
+
+    def run_three_robot_csv(self, robot_id):
+        """Run one selected robot CSV immediately, independent of other robots."""
+        if not self._three_robot_view_active:
+            QMessageBox.warning(
+                self, translate("SIMULATION 3 REQUIRED"),
+                translate("Start Simulation 3 before running an assigned robot CSV."),
+            )
+            return
+        if self._simulation3_conveyor_state == "RUNNING":
+            QMessageBox.warning(
+                self, translate("CONVEYOR RUNNING"),
+                translate("Pause the conveyor before a manual CSV run."),
+            )
+            return
+        if self._three_robot_csv_paths.get(robot_id) is None:
+            self.select_three_robot_csv(robot_id)
+            if self._three_robot_csv_paths.get(robot_id) is None:
+                return
+        self._start_three_robot_csv(robot_id, "manual")
+
+    def _start_assigned_three_robot_csvs(self):
+        started = []
+        for robot_id in (1, 2, 3):
+            if self._three_robot_csv_paths.get(robot_id) is not None:
+                if self._start_three_robot_csv(robot_id, "auto"):
+                    started.append(robot_id)
+        if not started:
+            self._log("No robot CSVs are assigned; no robot execution process was started.")
+        else:
+            self._log(
+                "Independent product-trigger waiting started for robots: "
+                + ", ".join(str(value) for value in started)
+            )
+
     def run_original_csv(self):
         """Run the loaded source CSV unchanged, without waiting for MegaPose."""
         if self._product_wait_armed or self._product_arrival_pending:
@@ -3066,6 +3224,7 @@ class PaintingWorkPage(QFrame):
         self._simulation3_conveyor_state = "RUNNING"
         self._refresh_controls()
         self._call_simulation3_conveyor_service("start")
+        self._start_assigned_three_robot_csvs()
 
     def pause_simulation3_conveyor(self):
         if self._simulation3_conveyor_state == "RUNNING":
@@ -3087,6 +3246,12 @@ class PaintingWorkPage(QFrame):
         self._simulation3_conveyor_state = "STOPPED"
         self._refresh_controls()
         self._call_simulation3_conveyor_service("stop")
+        for robot_id in (1, 2, 3):
+            attribute = f"robot{robot_id}_csv_process"
+            if self._process_active(attribute) or terminal_process_group_exists(
+                self._process_groups.get(attribute)
+            ):
+                self._request_stop(attribute)
 
     def toggle_painting(self):
         if not self._product_arrival_pending:
@@ -3812,6 +3977,19 @@ class PaintingWorkPage(QFrame):
 
         self.paint_button.setVisible(not self._three_robot_view_active)
         self.simulation3_conveyor_panel.setVisible(self._three_robot_view_active)
+        self.three_robot_csv_panel.setVisible(self._three_robot_view_active)
+        for robot_id, widgets in self.three_robot_csv_rows.items():
+            assigned = self._three_robot_csv_paths.get(robot_id) is not None
+            running = self._process_active(f"robot{robot_id}_csv_process")
+            widgets["run"].setEnabled(
+                self._three_robot_view_active and assigned and not running
+                and self._simulation3_conveyor_state != "RUNNING"
+            )
+            widgets["select"].setEnabled(
+                self._three_robot_view_active
+                and self._simulation3_conveyor_state != "RUNNING"
+                and not running
+            )
         if self._simulation3_conveyor_state == "RUNNING":
             conveyor_status_text = "STATUS: RUNNING"
             conveyor_status_color = "#48D597"
