@@ -37,7 +37,7 @@ JOINT_NAMES = [
 ]
 GROUP_NAME = "left_arm"
 TCP_LINK = "openarmx_left_hand_tcp"
-BASE_FRAME = "world"
+BASE_FRAME = "openarmx_body_link0"
 ELBOW_JOINT = "openarmx_left_joint4"
 REQUIRED_COLUMNS = ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id")
 

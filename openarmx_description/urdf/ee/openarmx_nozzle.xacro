@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <!-- Left spray nozzle: diameter 25.4 mm, length 100 mm -->
+  <!-- Left spray nozzle: diameter 25.4 mm, length 200 mm -->
   <xacro:macro name="openarmx_nozzle" params="connected_to">
 
     <!-- Nozzle body -->
