@@ -307,18 +307,30 @@ private:
     }
     if (topic == nullptr) {
       throw std::runtime_error(
-              "RViz MarkerArray display has no Marker Topic property: " +
+              "RViz MarkerArray display has no Topic property: " +
               display_name.toStdString());
     }
 
-    topic->setValue(topic_name);
+    // RosTopicProperty stores the selected topic in its nested Value property.
+    auto * topic_value = topic->subProp("Value");
+    if (topic_value != nullptr) {
+      topic_value->setValue(topic_name);
+    } else {
+      topic->setValue(topic_name);
+    }
+
+    // Re-enable after setting the topic so the display creates its ROS subscription.
+    display->setEnabled(false);
     display->setEnabled(true);
 
     RCLCPP_INFO(
       rclcpp::get_logger("openarmx_rviz_renderpanel"),
-      "Created enabled MarkerArray display: %s on %s",
+      "Created enabled MarkerArray display: %s on %s (property value: %s)",
       display_name.toStdString().c_str(),
-      topic_name.toStdString().c_str());
+      topic_name.toStdString().c_str(),
+      topic_value != nullptr ?
+      topic_value->getValue().toString().toStdString().c_str() :
+      topic->getValue().toString().toStdString().c_str());
   }
 
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr world_axes_publisher_;
