@@ -117,6 +117,18 @@ def _launch_robots(context):
         ).toxml()
         if robot_name == "robot1":
             fragment = ET.fromstring(description)
+            robot1_wrist_link = fragment.find(
+                "./link[@name='openarmx_robot1_left_link7']"
+            )
+            if robot1_wrist_link is None:
+                raise RuntimeError("Robot 1 left wrist link is missing from the V10 model")
+            wrist_visual_mesh = robot1_wrist_link.find("./visual/geometry/mesh")
+            if wrist_visual_mesh is None:
+                raise RuntimeError("Robot 1 left wrist visual mesh is missing")
+            wrist_visual_mesh.set(
+                "filename",
+                "package://openarmx_description/meshes/arm/v10/visual/link7_robot1.dae",
+            )
             nozzle_link = fragment.find(
                 "./link[@name='openarmx_robot1_left_hand']"
             )
