@@ -10,7 +10,6 @@ Panels:
         - /MotionPlanning1/Planned Path1
         - /MarkerArray1
         - /World Coordinate Axes1
-        - /World Wall1
       Splitter Ratio: 0.5
     Tree Height: 353
   - Class: rviz_common/Help
@@ -273,18 +272,6 @@ Visualization Manager:
       Velocity_Scaling_Factor: 0.1
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: World Wall
-      Namespaces:
-        environment_wall: true
-      Topic:
-        Depth: 1
-        Durability Policy: Transient Local
-        History Policy: Keep Last
-        Reliability Policy: Reliable
-        Value: /environment_visualization
-      Value: true
-    - Class: rviz_default_plugins/MarkerArray
-      Enabled: true
       Name: Actual TCP Path
       Namespaces:
         actual_tcp_path_left: true
@@ -324,16 +311,16 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 7.0
+      Distance: 1.36
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 2.55
-        Y: 0.75
-        Z: 1.10
+        X: 0.047
+        Y: 0.072
+        Z: 0.324
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
