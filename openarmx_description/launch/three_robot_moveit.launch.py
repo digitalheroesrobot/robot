@@ -93,9 +93,9 @@ def _build_combined_robot_description(package_share, robot_poses):
             tcp_origin = tcp_joint.find("origin")
             if nozzle_origin is None or tcp_origin is None:
                 raise RuntimeError("Robot 1 spray nozzle fixed-joint origin is missing")
-            nozzle_origin.set("xyz", "0 0 0.0585")
+            nozzle_origin.set("xyz", "0.0286 0 -0.0176")
             nozzle_origin.set("rpy", "0 1.5707 0")
-            tcp_origin.set("xyz", "0 0 0.1801")
+            tcp_origin.set("xyz", "0 0 0.1")
             tcp_origin.set("rpy", "0 0 0")
 
             for geometry_tag in ("visual", "collision"):
@@ -110,10 +110,10 @@ def _build_combined_robot_description(package_share, robot_poses):
                     raise RuntimeError(
                         "Robot 1 nozzle " + geometry_tag + " geometry is incomplete"
                     )
-                geometry_origin.set("xyz", "0 0 0.09005")
+                geometry_origin.set("xyz", "0 0 0.05")
                 geometry_origin.set("rpy", "0 0 0")
                 cylinder.set("radius", "0.0127")
-                cylinder.set("length", "0.1801")
+                cylinder.set("length", "0.1")
 
         for material in fragment.iter("material"):
             if "name" in material.attrib:
