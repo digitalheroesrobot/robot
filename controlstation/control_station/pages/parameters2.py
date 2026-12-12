@@ -17,6 +17,7 @@ class Parameters2Page(QWidget):
             Path.home() / ".local" / "share" / "OpenArmXControlStation"
             / "robot2_world_pose.json"
         )
+        self._migrate_robot2_world_height()
         self._seed_robot2_settings_from_robot1()
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -43,7 +44,7 @@ class Parameters2Page(QWidget):
             {
                 "x": (0.3945, -5.0, 5.0, 0.001, " m"),
                 "y": (-0.5000, -5.0, 5.0, 0.001, " m"),
-                "z": (0.8000, -5.0, 5.0, 0.001, " m"),
+                "z": (0.5000, -5.0, 5.0, 0.001, " m"),
                 "roll": (0.0, -360.0, 360.0, 0.1, " °"),
                 "pitch": (0.0, -360.0, 360.0, 0.1, " °"),
                 "yaw": (60.0, -360.0, 360.0, 0.1, " °"),
@@ -78,6 +79,18 @@ class Parameters2Page(QWidget):
         layout.addWidget(motion)
         layout.addStretch(1)
         self._write_world_pose_file()
+
+    def _migrate_robot2_world_height(self):
+        """Move the existing default Robot 2 world height from 0.8 m to 0.5 m."""
+        key = "robot2/world_pose/z"
+        raw = self.settings.value(key)
+        try:
+            current = float(raw) if raw is not None else 0.8
+        except (TypeError, ValueError):
+            current = 0.8
+        if raw is None or abs(current - 0.8) < 1e-9:
+            self.settings.setValue(key, 0.5)
+            self.settings.sync()
 
     def _seed_robot2_settings_from_robot1(self):
         """Copy current Robot 1 settings once; Robot 2 remains independently editable."""
