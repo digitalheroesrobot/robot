@@ -69,6 +69,8 @@ class PaintingWorkPage(QFrame):
         self.csv_path = None
         self._source_csv_path = None
         self._three_robot_csv_paths = {1: None, 2: None, 3: None}
+        self._three_robot_preview_paths = {1: None, 2: None, 3: None}
+        self._pending_three_robot_preview_paths = {}
         self._product_wait_armed = False
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
@@ -2092,6 +2094,9 @@ class PaintingWorkPage(QFrame):
         self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
         self.rviz_renderpanel_widget.start(mode="three_robot")
         self._refresh_controls()
+        for robot_id in (1, 2, 3):
+            if self._three_robot_csv_paths.get(robot_id) is not None:
+                self._start_three_robot_csv_preview(robot_id)
         self._poll_simulation3_conveyor_status()
         return True
 
@@ -2815,6 +2820,45 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.setValue(f"simulation3/robot{robot_id}_csv", str(source))
         self._log(f"ROBOT {robot_id} CSV ASSIGNED: {source}")
+        if self._three_robot_view_active:
+            self._start_three_robot_csv_preview(robot_id)
+
+    def _start_three_robot_csv_preview(self, robot_id):
+        """Publish the assigned CSV immediately without starting robot motion."""
+        source = self._three_robot_csv_paths.get(robot_id)
+        if source is None or not source.is_file() or not self._three_robot_view_active:
+            return
+        attribute = f"robot{robot_id}_csv_preview_process"
+        if self._process_active(attribute) or terminal_process_group_exists(
+            self._process_groups.get(attribute)
+        ):
+            if self._three_robot_preview_paths.get(robot_id) == source:
+                return
+            self._pending_three_robot_preview_paths[robot_id] = source
+            self._request_stop(attribute)
+            return
+        script = self.WORKSPACE / "openarmx_description" / "scripts" / "three_robot_csv_preview.py"
+        if not script.is_file():
+            self._log("ERROR: three_robot_csv_preview.py was not found: " + str(script))
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"python3 {shlex.quote(str(script))} "
+            f"--robot-id {robot_id} --csv {shlex.quote(str(source))}"
+        )
+        self._three_robot_preview_paths[robot_id] = source
+        self._launch_managed_process(
+            attribute, command, self.CONTROL_DIR,
+            f"ROBOT {robot_id} CSV PREVIEW",
+            output_callback=lambda output, rid=robot_id: self._log(
+                f"[ROBOT {rid} PREVIEW] {output}"
+            ),
+        )
+        self._log(
+            f"ROBOT {robot_id} CSV PREVIEW REQUESTED: {source.name}; "
+            "world-frame path and per-group product X labels; no motion commanded."
+        )
 
     def _start_three_robot_csv(self, robot_id, mode):
         source = self._three_robot_csv_paths.get(robot_id)
@@ -3899,6 +3943,18 @@ class PaintingWorkPage(QFrame):
                 )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
+        if attribute.startswith("robot") and attribute.endswith("_csv_preview_process"):
+            try:
+                robot_id = int(attribute[5])
+            except (ValueError, IndexError):
+                robot_id = None
+            if robot_id in (1, 2, 3):
+                pending = self._pending_three_robot_preview_paths.pop(robot_id, None)
+                if pending is not None and not self._closing:
+                    self._three_robot_csv_paths[robot_id] = pending
+                    QTimer.singleShot(
+                        0, lambda rid=robot_id: self._start_three_robot_csv_preview(rid)
+                    )
 
         self._refresh_controls()
 
