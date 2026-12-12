@@ -155,8 +155,8 @@ def _launch_robots(context):
             tcp_origin = tcp_joint.find("origin")
             if nozzle_origin is None or tcp_origin is None:
                 raise RuntimeError("Robot 1 spray nozzle fixed-joint origin is missing")
-            nozzle_origin.set("xyz", "0.0286 0 -0.0176")
-            nozzle_origin.set("rpy", "0 1.5707 0")
+            nozzle_origin.set("xyz", "0.000019 -0.0345 0.016584")
+            nozzle_origin.set("rpy", "1.5708 0 0")
             tcp_origin.set("xyz", "0 0 0.1")
             tcp_origin.set("rpy", "0 0 0")
 
