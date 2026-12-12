@@ -86,7 +86,7 @@ def _setup(context):
         "OpenArmXControlStation", "robot2_world_pose.json",
     )
     world_pose = {
-        "x": 0.3945, "y": -0.5000, "z": 0.8000,
+        "x": 0.3945, "y": -0.5000, "z": 0.5000,
         "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
     }
     if os.path.isfile(world_pose_path):
