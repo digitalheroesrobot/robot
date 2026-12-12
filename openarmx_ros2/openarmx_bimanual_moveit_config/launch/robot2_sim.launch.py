@@ -63,7 +63,6 @@ def _setup(context):
     control_node = Node(
         package="controller_manager",
         executable="ros2_control_node",
-        name="controller_manager",
         namespace="/robot2",
         output="screen",
         parameters=[
