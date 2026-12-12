@@ -168,8 +168,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "product_initial_x",
-            default_value="0.0",
-            description="Initial world-X position of the product and attached hanger in meters.",
+            default_value="",
+            description="Optional initial world-X position of the product and attached hanger in meters.",
         ),
         OpaqueFunction(function=_launch_shared_moveit),
     ])
