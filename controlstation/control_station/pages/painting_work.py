@@ -424,6 +424,8 @@ class PaintingWorkPage(QFrame):
         view3d_layout.setContentsMargins(8, 8, 8, 8)
         rviz_toolbar = QHBoxLayout()
         rviz_toolbar.setContentsMargins(0, 0, 0, 4)
+        self.rviz_status_label = QLabel()
+        self.rviz_status_label.hide()
         initial_x_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         self._initial_product_x_max_mm = 4975
         self.initial_product_x_label = self._bind_translation(QLabel(), "INITIAL PRODUCT X")
