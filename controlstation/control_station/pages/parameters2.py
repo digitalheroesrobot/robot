@@ -72,7 +72,12 @@ class Parameters2Page(QWidget):
         self._add_value_row(motion, "JOINT ACCELERATION LIMIT", "robot2/motion/joint_acceleration_limit", 1.0, 1.0, 10.0, 1.0, " rad/s²", decimals=0)
         self._add_value_row(motion, "TCP POSITION TOLERANCE", "robot2/tcp_verification/position_tolerance_mm", 10.0, 0.1, 50.0, 0.5, " mm")
         self._add_value_row(motion, "TCP ORIENTATION TOLERANCE", "robot2/tcp_verification/orientation_tolerance_degrees", 3.0, 0.1, 180.0, 0.5, " °")
-        note = QLabel("Robot 2 simulation and CSV execution use these independent values. Changes are saved automatically.")
+        note = QLabel(
+            "Robot 2 CSV execution uses only Robot 2 motion scales and TCP tolerances. "
+            "Its joint acceleration limit is applied to all seven MoveIt joints when "
+            "the simulation starts; restart the simulation after changing that limit. "
+            "Changes are saved automatically."
+        )
         note.setObjectName("Dim")
         note.setWordWrap(True)
         motion.add_widget(note)
