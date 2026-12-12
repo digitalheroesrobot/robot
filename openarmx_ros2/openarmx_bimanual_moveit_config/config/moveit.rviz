@@ -41,8 +41,8 @@ Visualization Manager:
       Reference Frame: <Fixed Frame>
       Value: true
     - Alpha: 1
-      Axes Length: 0.5
-      Axes Radius: 0.012
+      Axes Length: 0.65
+      Axes Radius: 0.015
       Class: rviz_default_plugins/Axes
       Enabled: true
       Name: World Coordinate Axes
@@ -311,16 +311,16 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 1.36
+      Distance: 2.20
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 0.047
-        Y: 0.072
-        Z: 0.324
+        X: 0.470
+        Y: 0.328
+        Z: 0.200
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
@@ -332,16 +332,16 @@ Visualization Manager:
       Yaw: 5.360193729400635
     Saved:
       - Class: rviz_default_plugins/Orbit
-        Distance: 1.36
+        Distance: 2.20
         Enable Stereo Rendering:
           Stereo Eye Separation: 0.05999999865889549
           Stereo Focal Distance: 1
           Swap Stereo Eyes: false
           Value: false
         Focal Point:
-          X: 0.047
-          Y: 0.072
-          Z: 0.324
+          X: 0.470
+          Y: 0.328
+          Z: 0.200
         Focal Shape Fixed Size: true
         Focal Shape Size: 0.05000000074505806
         Invert Z Axis: false
