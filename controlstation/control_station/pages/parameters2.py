@@ -1,5 +1,8 @@
 """Independent simulation parameters for Robot 2."""
 
+from pathlib import Path
+import json
+
 from PySide6.QtCore import QSettings, Qt
 from ..common import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox, QScrollArea, COLORS, HUDPanel
 
@@ -10,6 +13,11 @@ class Parameters2Page(QWidget):
     def __init__(self):
         super().__init__()
         self.settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        self.world_pose_file = (
+            Path.home() / ".local" / "share" / "OpenArmXControlStation"
+            / "robot2_world_pose.json"
+        )
+        self._seed_robot2_settings_from_robot1()
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         scroll = QScrollArea(self)
@@ -69,6 +77,42 @@ class Parameters2Page(QWidget):
         motion.add_widget(note)
         layout.addWidget(motion)
         layout.addStretch(1)
+        self._write_world_pose_file()
+
+    def _seed_robot2_settings_from_robot1(self):
+        """Copy current Robot 1 settings once; Robot 2 remains independently editable."""
+        pairs = {
+            "robot2/product_pose/x": "pump_paint_sim/product_pose/x",
+            "robot2/product_pose/y": "pump_paint_sim/product_pose/y",
+            "robot2/product_pose/z": "pump_paint_sim/product_pose/z",
+            "robot2/product_pose/roll": "pump_paint_sim/product_pose/roll",
+            "robot2/product_pose/pitch": "pump_paint_sim/product_pose/pitch",
+            "robot2/product_pose/yaw": "pump_paint_sim/product_pose/yaw",
+            "robot2/painting_motion/velocity_scale": "painting_motion/velocity_scale",
+            "robot2/painting_motion/acceleration_scale": "painting_motion/acceleration_scale",
+            "robot2/motion/joint_acceleration_limit": "motion/joint_acceleration_limit",
+            "robot2/tcp_verification/position_tolerance_mm": "tcp_verification/position_tolerance_mm",
+            "robot2/tcp_verification/orientation_tolerance_degrees": "tcp_verification/orientation_tolerance_degrees",
+        }
+        for robot2_key, robot1_key in pairs.items():
+            if not self.settings.contains(robot2_key):
+                source_value = self.settings.value(robot1_key)
+                if source_value is not None:
+                    self.settings.setValue(robot2_key, source_value)
+        self.settings.sync()
+
+    def _write_world_pose_file(self):
+        values = {
+            key: float(self.settings.value(f"robot2/world_pose/{key}", default))
+            for key, default in {
+                "x": 0.3945, "y": -0.5000, "z": 0.8000,
+                "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+            }.items()
+        }
+        self.world_pose_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.world_pose_file.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(values, indent=2) + "\\n", encoding="utf-8")
+        temporary.replace(self.world_pose_file)
 
     def _add_pose_panel(self, parent_layout, title, prefix, defaults, note_text):
         panel = HUDPanel(title)
@@ -133,6 +177,13 @@ class Parameters2Page(QWidget):
     def _save(self, key, value):
         self.settings.setValue(key, float(value))
         self.settings.sync()
+        if key.startswith("robot2/world_pose/"):
+            try:
+                self._write_world_pose_file()
+            except (OSError, TypeError, ValueError) as error:
+                status = self.status_labels.get("robot2/world_pose")
+                if status is not None:
+                    status.setText(f"SAVE FAILED: {error}")
         prefix = key.rsplit("/", 1)[0]
         if prefix in self.status_labels:
             self.status_labels[prefix].setText("SAVED AUTOMATICALLY")
