@@ -11,6 +11,7 @@ find_package(rclcpp REQUIRED)
 find_package(rviz_common REQUIRED)
 find_package(rviz_rendering REQUIRED)
 find_package(rviz_default_plugins REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(Qt5 REQUIRED COMPONENTS Widgets)
 
 add_executable(rviz_renderpanel_host
@@ -26,6 +27,7 @@ ament_target_dependencies(rviz_renderpanel_host
   rviz_common
   rviz_rendering
   rviz_default_plugins
+  visualization_msgs
 )
 
 install(TARGETS rviz_renderpanel_host
