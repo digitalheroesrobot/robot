@@ -38,7 +38,7 @@ def test_merge_preserves_each_robot_joint_names_and_positions():
         "openarmx_robot2_left_joint1",
         "openarmx_robot3_left_joint1",
     ]
-    assert merged.position == [0.1, 0.2, 0.3]
+    assert list(merged.position) == [0.1, 0.2, 0.3]
     assert merged.header.stamp.sec == 11
 
 
