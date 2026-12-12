@@ -4,12 +4,12 @@
   <!-- Left spray nozzle: diameter 25.4 mm, length 180.1 mm -->
   <xacro:macro name="openarmx_nozzle" params="connected_to arm_prefix:='left_'">
 
-    <!-- Nozzle body; origin is joint-7 frame -->
+    <!-- Nozzle body -->
     <link name="${'openarmx_' + arm_prefix}hand">
       <visual>
         <origin xyz="0 0 0.09005" rpy="0 0 0"/>
         <geometry>
-          <cylinder radius="0.0127" length="0.1801"/>
+          <cylinder radius="0.0127" length="0.1"/>
         </geometry>
         <material name="nozzle_metal">
           <color rgba="0.65 0.67 0.70 1.0"/>
@@ -19,27 +19,27 @@
       <collision>
         <origin xyz="0 0 0.09005" rpy="0 0 0"/>
         <geometry>
-          <cylinder radius="0.0127" length="0.1801"/>
+          <cylinder radius="0.0127" length="0.1"/>
         </geometry>
       </collision>
     </link>
 
+    <!-- Attach nozzle to the selected robot's left arm link7 -->
     <joint name="${arm_prefix}openarmx_hand_joint" type="fixed">
       <parent link="${connected_to}"/>
       <child link="${'openarmx_' + arm_prefix}hand"/>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="-0.03 0 0.08" rpy="0 1.5707 0"/>
     </joint>
 
-    <!-- Preserve the original left TCP frame and exact tip position -->
+    <!-- Nozzle TCP -->
     <link name="${'openarmx_' + arm_prefix}hand_tcp"/>
 
     <joint name="${'openarmx_' + arm_prefix}hand_tcp_joint" type="fixed">
       <parent link="${'openarmx_' + arm_prefix}hand"/>
       <child link="${'openarmx_' + arm_prefix}hand_tcp"/>
-      <origin xyz="0 0 0.1801" rpy="0 0 0"/>
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
     </joint>
 
-    <!-- The spray nozzle has no gripper links or finger joints. -->
-
   </xacro:macro>
+
 </robot>
