@@ -102,6 +102,7 @@ class PaintingWorkPage(QFrame):
         self._simulation3_conveyor_status_process = None
         self._simulation3_conveyor_state = "STOPPED"
         self._simulation3_conveyor_command_queue = []
+        self._simulation3_conveyor_command_generation = 0
         self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -2834,6 +2835,7 @@ class PaintingWorkPage(QFrame):
         """Queue conveyor commands so rapid operator input is executed in order."""
         if not self._three_robot_view_active or self._closing:
             return
+        self._simulation3_conveyor_command_generation += 1
         self._simulation3_conveyor_command_queue.append(action)
         self._start_next_simulation3_conveyor_command()
 
@@ -2915,6 +2917,7 @@ class PaintingWorkPage(QFrame):
         process = self._simulation3_conveyor_status_process
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             return
+        generation = self._simulation3_conveyor_command_generation
         process = QProcess(self)
         self._simulation3_conveyor_status_process = process
         process.setProgram("/bin/bash")
@@ -2932,13 +2935,22 @@ class PaintingWorkPage(QFrame):
                 self._simulation3_conveyor_process is not None
                 or bool(self._simulation3_conveyor_command_queue)
             )
-            if code == 0 and not command_active:
+            if (
+                code == 0
+                and not command_active
+                and generation == self._simulation3_conveyor_command_generation
+            ):
                 for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
                     if f"message='{state}'" in output or f'message="{state}"' in output:
                         self._simulation3_conveyor_state = state
                         break
             p.deleteLater()
             self._refresh_controls()
+            if (
+                not command_active
+                and generation != self._simulation3_conveyor_command_generation
+            ):
+                QTimer.singleShot(0, self._poll_simulation3_conveyor_status)
 
         def status_failed_to_start(error, p=process):
             if error != QProcess.ProcessError.FailedToStart:
