@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Publish a read-only world-frame preview of one assigned robot CSV."""
+"""Publish CSV waypoints unchanged in the assigned robot base frame."""
 
 import argparse
 import csv
 import math
-import time
 
 import rclpy
-import tf2_ros
 from geometry_msgs.msg import Point
-from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -49,10 +45,7 @@ class CsvPreview(Node):
         self.publisher = self.create_publisher(
             MarkerArray, f"/robot{robot_id}/paint_visualization", qos
         )
-        self.buffer = tf2_ros.Buffer()
-        self.listener = tf2_ros.TransformListener(self.buffer, self, spin_thread=False)
         self.markers = self._build_markers()
-        self._first_publish = True
         self.timer = self.create_timer(1.0, self._publish)
         self._publish()
         self.get_logger().info(
@@ -88,6 +81,7 @@ class CsvPreview(Node):
         # CSV x/y/z values are already expressed in this robot's base frame.
         # Publish them unchanged; do not query TF or apply world/product offsets.
         base_frame = f"openarmx_robot{self.robot_id}_body_link0"
+        self.base_frame = base_frame
         grouped = []
         current_group = None
         current_points = []
@@ -149,15 +143,7 @@ class CsvPreview(Node):
         stamp = self.get_clock().now().to_msg()
         for marker in self.markers:
             marker.header.stamp = stamp
-        markers = list(self.markers)
-        if self._first_publish:
-            delete = Marker()
-            delete.header.frame_id = "world"
-            delete.header.stamp = stamp
-            delete.action = Marker.DELETEALL
-            markers.insert(0, delete)
-            self._first_publish = False
-        self.publisher.publish(MarkerArray(markers=markers))
+        self.publisher.publish(MarkerArray(markers=list(self.markers)))
 
 
 def main():
