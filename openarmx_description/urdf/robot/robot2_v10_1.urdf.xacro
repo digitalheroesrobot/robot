@@ -3,6 +3,8 @@
 
   <xacro:include filename="$(find openarmx_description)/urdf/robot/openarmx_robot.xacro"/>
   <xacro:include filename="$(find openarmx_description)/urdf/ros2_control/openarmx.ros2_control.xacro"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/arm/openarmx_arm.xacro"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body.xacro"/>
 
   <xacro:openarmx_arm_ros2_control
     arm_type="v10_1"
