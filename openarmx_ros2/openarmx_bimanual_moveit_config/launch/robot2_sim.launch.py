@@ -107,6 +107,10 @@ def _setup(context):
         arguments=[
             "robot2_left_joint_trajectory_controller",
             "--controller-manager", "/robot2/controller_manager",
+            "--param-file", os.path.join(
+                config_share, "config",
+                "robot2_left_joint_trajectory_controller.yaml",
+            ),
         ],
     )
     actions = [robot_state_publisher, control_node, move_group, world_tf, jsb, arm]
