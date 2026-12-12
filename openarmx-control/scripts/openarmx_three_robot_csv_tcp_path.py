@@ -94,42 +94,14 @@ class IndependentRobotCSVController(OriginalController):
             self.robot_config["joint_prefix"] + str(index)
             for index in range(1, 8)
         ]
-        self._world_from_base = self._lookup_world_from_base()
-        for item in self.product_schedule:
-            item["product_x_robot"] = float(item["product_x"])
-            rotated = self._rotate_point(
-                self._world_from_base.transform.rotation,
-                (item["product_x_robot"], 0.0, 0.0),
-            )
-            item["product_x"] = (
-                float(self._world_from_base.transform.translation.x) + rotated[0]
-            )
-        self.product_x_start_world = self.product_schedule[0]["product_x"]
-        self.get_logger().info(
-            f"CSV_FIRST_PRODUCT_X_WORLD robot={self.robot_id} "
-            f"robot_frame_x={self.product_schedule[0]['product_x_robot']:.6f} m "
-            f"world_x={self.product_x_start_world:.6f} m"
-        )
         self.preview_publisher = self.create_publisher(
             MarkerArray, f"/robot{self.robot_id}/paint_visualization", 10
         )
         self._publish_csv_preview()
-        self._product_pose = None
-        self._product_pose_received_at = None
-        self._product_pose_sub = self.create_subscription(
-            PoseStamped,
-            "/cell/product/pose",
-            self._product_pose_callback,
-            10,
-        )
-        self._product_schedule_audit_timer = self.create_timer(
-            0.01, self._audit_product_schedule
-        )
-        self._product_schedule_audit_timer.cancel()
         self.get_logger().info(
-            f"Robot {self.robot_id} selected; "
-            f"group={self.group_name}, base={self.base_frame}, "
-            f"TCP={self.tcp_link}, mode={self.mode}."
+            f"Robot {self.robot_id} selected; group={self.group_name}, "
+            f"base={self.base_frame}, TCP={self.tcp_link}. "
+            "CSV poses are direct robot-base targets; product position is ignored."
         )
 
     @staticmethod
@@ -210,209 +182,62 @@ class IndependentRobotCSVController(OriginalController):
             )
         return schedule
 
-    def _lookup_world_from_base(self):
-        """Wait for the transform from this robot's base frame into world."""
-        deadline = time.monotonic() + 20.0
-        while rclpy.ok():
-            try:
-                return self.tf_buffer.lookup_transform(
-                    "world", self.base_frame, Time()
-                )
-            except (
-                tf2_ros.LookupException,
-                tf2_ros.ConnectivityException,
-                tf2_ros.ExtrapolationException,
-            ):
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        f"Timed out waiting for world transform of {self.base_frame}."
-                    )
-                rclpy.spin_once(self, timeout_sec=0.05)
-        raise RuntimeError("ROS stopped before the robot-to-world transform became available.")
-
     def _publish_csv_preview(self):
-        """Publish this robot's assigned CSV centerline in the shared world frame."""
-        transform = self._world_from_base
-        translation = transform.transform.translation
-        rotation = transform.transform.rotation
+        """Publish raw CSV TCP waypoints in this robot's base frame."""
         points = []
-        with Path(self.csv_file).expanduser().open(
-            "r", newline="", encoding="utf-8-sig"
-        ) as stream:
-            for row in csv.DictReader(stream):
-                local = (float(row["x"]), float(row["y"]), float(row["z"]))
-                rotated = self._rotate_point(rotation, local)
+        with Path(self.csv_file).expanduser().open("r", newline="", encoding="utf-8-sig") as stream:
+            for row_number, row in enumerate(csv.DictReader(stream), start=2):
                 point = Point()
-                point.x = float(translation.x) + rotated[0]
-                point.y = float(translation.y) + rotated[1]
-                point.z = float(translation.z) + rotated[2]
+                point.x, point.y, point.z = (float(row[k]) for k in ("x", "y", "z"))
+                if not all(math.isfinite(v) for v in (point.x, point.y, point.z)):
+                    raise ValueError(f"CSV row {row_number} contains a non-finite waypoint.")
                 points.append(point)
         if len(points) < 2:
             raise ValueError("CSV preview requires at least two TCP waypoints.")
-
-        first_world_point = points[0]
-        self.get_logger().info(
-            f"CSV_FIRST_WAYPOINT_WORLD robot={self.robot_id} "
-            f"file={Path(self.csv_file).expanduser()} csv_row=2 "
-            f"x={first_world_point.x:.6f} m "
-            f"y={first_world_point.y:.6f} m "
-            f"z={first_world_point.z:.6f} m"
-        )
-
+        stamp = self.get_clock().now().to_msg()
         line = Marker()
-        line.header.frame_id = "world"
-        line.header.stamp = self.get_clock().now().to_msg()
+        line.header.frame_id = self.base_frame
+        line.header.stamp = stamp
         line.ns = f"robot{self.robot_id}_assigned_csv"
         line.id = 0
         line.type = Marker.LINE_STRIP
         line.action = Marker.ADD
         line.pose.orientation.w = 1.0
         line.scale.x = 0.006
-        palette = {
-            "1": (0.15, 0.85, 1.0),
-            "2": (0.25, 1.0, 0.45),
-            "3": (1.0, 0.65, 0.15),
-        }
+        palette = {"1": (0.15, 0.85, 1.0), "2": (0.25, 1.0, 0.45), "3": (1.0, 0.65, 0.15)}
         line.color.r, line.color.g, line.color.b = palette[self.robot_id]
         line.color.a = 1.0
         line.points = points
-        marker_array = MarkerArray()
-        marker_array.markers.append(line)
-        self.preview_publisher.publish(marker_array)
+        dots = Marker()
+        dots.header.frame_id = self.base_frame
+        dots.header.stamp = stamp
+        dots.ns = f"robot{self.robot_id}_assigned_csv_points"
+        dots.id = 0
+        dots.type = Marker.SPHERE_LIST
+        dots.action = Marker.ADD
+        dots.pose.orientation.w = 1.0
+        dots.scale.x = dots.scale.y = dots.scale.z = 0.014
+        dots.color.r, dots.color.g, dots.color.b, dots.color.a = 1.0, 0.85, 0.15, 1.0
+        dots.points = points
+        self.preview_publisher.publish(MarkerArray(markers=[line, dots]))
+        first = points[0]
         self.get_logger().info(
-            f"Robot {self.robot_id} CSV preview published with {len(points)} waypoints."
+            f"Robot {self.robot_id} CSV preview in {self.base_frame}: {len(points)} raw waypoints; "
+            f"first=({first.x:.6f}, {first.y:.6f}, {first.z:.6f}) m."
         )
 
-    def _product_pose_callback(self, message):
-        self._product_pose = message
-        self._product_pose_received_at = time.monotonic()
-
-    @staticmethod
-    def _rotate_point(quaternion, point):
-        x, y, z, w = (
-            float(quaternion.x), float(quaternion.y),
-            float(quaternion.z), float(quaternion.w),
-        )
-        norm = math.sqrt(x * x + y * y + z * z + w * w)
-        if norm < 1e-12:
-            raise ValueError("Robot base transform contains an invalid quaternion.")
-        x, y, z, w = x / norm, y / norm, z / norm, w / norm
-        px, py, pz = point
-        tx = 2.0 * (y * pz - z * py)
-        ty = 2.0 * (z * px - x * pz)
-        tz = 2.0 * (x * py - y * px)
-        return (
-            px + w * tx + (y * tz - z * ty),
-            py + w * ty + (z * tx - x * tz),
-            pz + w * tz + (x * ty - y * tx),
-        )
-
-    def get_product_trigger_world_x(self):
-        """Return the first product X transformed from robot base frame into world."""
-        return float(self.product_x_start_world)
-
-    def _audit_product_schedule(self):
+    def _start_csv_timeline(self):
         if self._product_schedule_start_monotonic is None:
-            return
-        elapsed = time.monotonic() - self._product_schedule_start_monotonic
-        while self._product_schedule_audit_index < len(self.product_schedule):
-            item = self.product_schedule[self._product_schedule_audit_index]
-            if item["t"] > elapsed:
-                break
-            self._product_schedule_audit_index += 1
-            pose = self._product_pose
-            received_at = self._product_pose_received_at
-            actual_x = None
-            error_m = None
-            if pose is not None and received_at is not None and time.monotonic() - received_at <= 0.5:
-                actual_x = float(pose.pose.position.x)
-                error_m = actual_x - item["product_x"]
-            audit = {
-                "robot_id": self.robot_id,
-                "csv_row": item["row"],
-                "group_id": item["group_id"],
-                "t_s": item["t"],
-                "expected_product_x_world_m": item["product_x"],
-                "actual_product_x_world_m": actual_x,
-                "position_error_m": error_m,
-                "elapsed_since_trigger_s": elapsed,
-                "use_for_motion_trigger": False,
-            }
+            self._product_schedule_start_monotonic = time.monotonic()
+            self._product_schedule_audit_index = len(self.product_schedule)
+            self._product_arrival_confirmed = True
             self.get_logger().info(
-                "PRODUCT_X_AUDIT " + json.dumps(audit, sort_keys=True)
+                f"Robot {self.robot_id} CSV timeline started; product position is ignored."
             )
-            self._emit_status(
-                "PRODUCT_X_AUDIT",
-                f"Robot {self.robot_id} CSV row {item['row']} product position audit.",
-                extra=json.dumps(audit, sort_keys=True),
-            )
-        if self._product_schedule_audit_index >= len(self.product_schedule):
-            self._product_schedule_audit_timer.cancel()
 
     def wait_for_product_arrival(self):
-        self._emit_status(
-            "PRODUCT_WAIT_START",
-            f"Robot {self.robot_id} is waiting independently for its assigned product_x.",
-        )
-        deadline = time.monotonic() + 30.0
-        target_world_x = None
-        while rclpy.ok() and target_world_x is None:
-            try:
-                target_world_x = self.get_product_trigger_world_x()
-            except (
-                tf2_ros.LookupException,
-                tf2_ros.ConnectivityException,
-                tf2_ros.ExtrapolationException,
-                ValueError,
-            ):
-                if time.monotonic() >= deadline:
-                    self.get_logger().error(
-                        "Timed out waiting for the robot-to-world transform."
-                    )
-                    return False
-                rclpy.spin_once(self, timeout_sec=0.05)
-
-        self.get_logger().info(
-            f"Robot {self.robot_id} first-row product trigger: "
-            f"world_x={target_world_x:.6f} m; later product_x values are audit-only."
-        )
-        self._emit_status(
-            "PRODUCT_WAIT_TARGET",
-            f"Robot {self.robot_id} waiting at world X={target_world_x:.6f} m.",
-            extra=(
-                '{"robot_id":"' + self.robot_id
-                + '","first_product_x_world":' + f"{target_world_x:.9f}"
-                + ',"later_product_x_values_are_audit_only":true' + "}"
-            ),
-        )
-
-        while rclpy.ok():
-            rclpy.spin_once(self, timeout_sec=0.05)
-            pose = self._product_pose
-            received_at = self._product_pose_received_at
-            if pose is None or received_at is None:
-                continue
-            if time.monotonic() - received_at > 0.5:
-                continue
-            product_world_x = float(pose.pose.position.x)
-            if not math.isfinite(product_world_x):
-                continue
-            if product_world_x >= target_world_x - self.trigger_tolerance:
-                self._product_schedule_start_monotonic = time.monotonic()
-                self._product_schedule_audit_index = 0
-                self._product_arrival_confirmed = True
-                self._product_schedule_audit_timer.reset()
-                self._emit_status(
-                    "PRODUCT_ARRIVED",
-                    f"Robot {self.robot_id} reached its independent world-X trigger.",
-                    extra=(
-                        '{"robot_id":"' + self.robot_id
-                        + '","target_world_x":' + f"{target_world_x:.9f}"
-                        + ',"product_world_x":' + f"{product_world_x:.9f}" + "}"
-                    ),
-                )
-                return True
-        return False
+        self._start_csv_timeline()
+        return True
 
     def execute_trajectory(
         self, trajectory, label, timeline_waypoints=None, timeline_start_wp=None
@@ -423,21 +248,7 @@ class IndependentRobotCSVController(OriginalController):
             and timeline_start_wp is not None
         )
         if is_csv_segment and self._product_schedule_start_monotonic is None:
-            if self.mode == "auto":
-                if not self.wait_for_product_arrival():
-                    self._emit_status(
-                        "ROBOT_STOP",
-                        f"Robot {self.robot_id} product wait ended before CSV execution.",
-                    )
-                    return False
-            else:
-                self._product_schedule_start_monotonic = time.monotonic()
-                self._product_schedule_audit_index = 0
-                self._product_arrival_confirmed = True
-                self._product_schedule_audit_timer.reset()
-                self.get_logger().info(
-                    f"Robot {self.robot_id} manual CSV timeline started."
-                )
+            self._start_csv_timeline()
 
         if is_csv_segment:
             start_index = int(timeline_start_wp)
