@@ -8,6 +8,7 @@ import rclpy
 from geometry_msgs.msg import Pose, PoseStamped, TwistStamped
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from std_srvs.srv import Trigger
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from shape_msgs.msg import SolidPrimitive
@@ -142,6 +143,9 @@ class ConveyorWorldModel(Node):
         )
         if self.initial_x > self.stop_x:
             raise ValueError("The initial product position is already beyond the wall boundary")
+        if self.initial_x < 0.0:
+            raise ValueError("The initial product position must be at or beyond world X=0")
+        self.add_on_set_parameters_callback(self._validate_runtime_parameters)
 
         qos = QoSProfile(
             depth=1,
@@ -172,6 +176,7 @@ class ConveyorWorldModel(Node):
         self.status_service = self.create_service(
             Trigger, "/cell/conveyor/status", self.conveyor_status
         )
+        self.add_post_set_parameters_callback(self._apply_runtime_parameters)
         self.timer = self.create_timer(
             1.0 / values["publish_rate"], self.publish_state
         )
@@ -180,6 +185,33 @@ class ConveyorWorldModel(Node):
             "World wall and conveyor model ready; product moves only along world +X."
         )
 
+    def _validate_runtime_parameters(self, parameters):
+        for parameter in parameters:
+            if parameter.name != "product_initial_x":
+                continue
+            value = float(parameter.value)
+            if not math.isfinite(value) or not 0.0 <= value <= self.stop_x:
+                return SetParametersResult(
+                    successful=False,
+                    reason=f"product_initial_x must be between 0 and {self.stop_x:.6f} m",
+                )
+            if self.moving:
+                return SetParametersResult(
+                    successful=False,
+                    reason="Product initial position cannot change while the conveyor is running",
+                )
+        return SetParametersResult(successful=True)
+
+    def _apply_runtime_parameters(self, parameters):
+        for parameter in parameters:
+            if parameter.name == "product_initial_x":
+                value = float(parameter.value)
+                self.initial_x = value
+                self.product_x = value
+                self.last_motion_time = time.monotonic()
+                self.get_logger().info(
+                    f"PRODUCT AND HANGER INITIAL X POSITION SET TO {value:.4f} M."
+                )
     def make_wall_marker(self):
         marker = Marker()
         marker.header.frame_id = self.world_frame
