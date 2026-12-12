@@ -338,9 +338,11 @@ class PaintVisualizer(Node):
         self.collision_registered = False
         self.collision_pending = False
         self.collision_pose_dirty = True
+        self.collision_pose_revision = 0
+        self.collision_request_revision = -1
         self.service_wait_logged = False
         self.collision_timer = self.create_timer(
-            1.0,
+            0.1,
             self.register_collision_object,
         )
 
@@ -355,7 +357,7 @@ class PaintVisualizer(Node):
             self.publish_visualization
         )
         self.snapshot_timer = self.create_timer(
-            0.25,
+            0.05,
             self.refresh_dynamic_snapshot
         )
 
@@ -366,8 +368,26 @@ class PaintVisualizer(Node):
 
 
     def create_collision_object(self):
-        collision_mesh = Mesh()
+        collision_object = CollisionObject()
+        collision_object.header.frame_id = REFERENCE_FRAME
+        collision_object.header.stamp = self.get_clock().now().to_msg()
+        collision_object.id = COLLISION_OBJECT_ID
 
+        pose = Pose()
+        pose.position.x = self.product_position[0]
+        pose.position.y = self.product_position[1]
+        pose.position.z = self.product_position[2]
+        pose.orientation.x = self.product_quaternion[0]
+        pose.orientation.y = self.product_quaternion[1]
+        pose.orientation.z = self.product_quaternion[2]
+        pose.orientation.w = self.product_quaternion[3]
+        collision_object.mesh_poses.append(pose)
+
+        if self.collision_registered:
+            collision_object.operation = CollisionObject.MOVE
+            return collision_object
+
+        collision_mesh = Mesh()
         for vertex in self.collision_stl_mesh.vertices:
             point = Point()
             point.x = float(vertex[0] * MESH_SCALE)
@@ -384,21 +404,7 @@ class PaintVisualizer(Node):
             ]
             collision_mesh.triangles.append(triangle)
 
-        collision_object = CollisionObject()
-        collision_object.header.frame_id = REFERENCE_FRAME
-        collision_object.header.stamp = self.get_clock().now().to_msg()
-        collision_object.id = COLLISION_OBJECT_ID
         collision_object.meshes.append(collision_mesh)
-
-        pose = Pose()
-        pose.position.x = self.product_position[0]
-        pose.position.y = self.product_position[1]
-        pose.position.z = self.product_position[2]
-        pose.orientation.x = self.product_quaternion[0]
-        pose.orientation.y = self.product_quaternion[1]
-        pose.orientation.z = self.product_quaternion[2]
-        pose.orientation.w = self.product_quaternion[3]
-        collision_object.mesh_poses.append(pose)
         collision_object.operation = CollisionObject.ADD
         return collision_object
 
@@ -425,11 +431,9 @@ class PaintVisualizer(Node):
             request = ApplyPlanningScene.Request()
             request.scene = scene
             self.collision_pending = True
+            self.collision_request_revision = self.collision_pose_revision
             future = self.scene_client.call_async(request)
             future.add_done_callback(self.collision_result)
-            self.get_logger().info(
-                "Sending product collision mesh to MoveIt Planning Scene."
-            )
         except Exception as error:
             self.get_logger().error(
                 f"Collision registration error: {error}"
@@ -440,12 +444,16 @@ class PaintVisualizer(Node):
         try:
             result = future.result()
             if result.success:
+                first_registration = not self.collision_registered
                 self.collision_registered = True
-                self.collision_pose_dirty = False
-                self.get_logger().info(
-                    f"COLLISION OBJECT REGISTERED: {COLLISION_OBJECT_ID} "
-                    f"in {REFERENCE_FRAME}."
+                self.collision_pose_dirty = (
+                    self.collision_request_revision != self.collision_pose_revision
                 )
+                if first_registration:
+                    self.get_logger().info(
+                        f"COLLISION OBJECT REGISTERED: {COLLISION_OBJECT_ID} "
+                        f"in {REFERENCE_FRAME}."
+                    )
             else:
                 self.get_logger().error(
                     "MoveIt rejected the Planning Scene request."
@@ -477,22 +485,25 @@ class PaintVisualizer(Node):
                 raise FileNotFoundError(str(csv_path))
             points = read_csv_points(str(csv_path))
             quaternion = normalize_quaternion(quaternion_from_rpy(*rpy))
-            self.points = points
-            self.csv_path = csv_path
-            self.product_position = position
-            self.product_quaternion = quaternion
-            self.collision_pose_dirty = True
+            pose_changed = (
+                any(abs(a - b) > 1e-5 for a, b in zip(self.product_position, position))
+                or abs(sum(a * b for a, b in zip(self.product_quaternion, quaternion))) < 0.9999999
+            )
+            path_changed = csv_path != self.csv_path
+            if path_changed:
+                self.points = points
+                self.csv_path = csv_path
+            if pose_changed:
+                self.product_position = position
+                self.product_quaternion = quaternion
+                self.collision_pose_revision += 1
+                self.collision_pose_dirty = True
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
             self.publish_visualization()
-            self.get_logger().info(
-                f"RViz snapshot updated: sequence={self.snapshot_sequence}, "
-                f"CSV={csv_path.name}, waypoints={len(points)}; RViz visualization refreshed."
-            )
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            self.get_logger().warning(
-                f"RViz snapshot update skipped; robot control is independent: {error}"
-            )
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            # Snapshot refresh is RViz-only; skip this frame without flooding runtime logs.
+            return
 
     # ==================================================
     # 9. RVIZ VISUALIZATION
@@ -652,7 +663,7 @@ class PaintVisualizer(Node):
             line.type = Marker.LINE_STRIP
             line.action = Marker.ADD
 
-            line.scale.x = 0.003
+            line.scale.x = 0.002
 
             line.color.r = color[0]
             line.color.g = color[1]
@@ -668,6 +679,27 @@ class PaintVisualizer(Node):
                 line.points.append(p)
 
             array.markers.append(line)
+
+            # Green markers identify the individual CSV trajectory waypoints.
+            waypoints = Marker()
+            waypoints.header.frame_id = REFERENCE_FRAME
+            waypoints.header.stamp = self.get_clock().now().to_msg()
+            waypoints.ns = "paint_waypoints_" + group_id
+            waypoints.id = group_index
+            waypoints.type = Marker.SPHERE_LIST
+            waypoints.action = Marker.ADD
+            waypoints.scale.x = 0.006
+            waypoints.scale.y = 0.006
+            waypoints.scale.z = 0.006
+            waypoints.color.r = 0.0
+            waypoints.color.g = 1.0
+            waypoints.color.b = 0.0
+            waypoints.color.a = 1.0
+            for position, _ in path:
+                waypoint = Point()
+                waypoint.x, waypoint.y, waypoint.z = position
+                waypoints.points.append(waypoint)
+            array.markers.append(waypoints)
 
             # TCP arrows
             arrow_step = max(
@@ -721,8 +753,8 @@ class PaintVisualizer(Node):
                 arrow.pose.orientation.w = q[3]
 
                 arrow.scale.x = 0.025
-                arrow.scale.y = 0.004
-                arrow.scale.z = 0.004
+                arrow.scale.y = 0.0025
+                arrow.scale.z = 0.0025
 
                 arrow.color.r = color[0]
                 arrow.color.g = color[1]

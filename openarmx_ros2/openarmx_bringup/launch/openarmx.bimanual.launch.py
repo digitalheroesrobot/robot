@@ -36,7 +36,7 @@ def namespace_from_context(context, arm_prefix):
 
 
 def generate_robot_description(context: LaunchContext, description_package, description_file,
-                               arm_type, use_fake_hardware, can_fd, right_can_interface, left_can_interface, control_mode, arm_prefix):
+                               arm_type, use_fake_hardware, can_fd, left_can_interface, control_mode, arm_prefix):
     """Generate robot description using xacro processing."""
 
     description_package_str = context.perform_substitution(description_package)
@@ -44,7 +44,6 @@ def generate_robot_description(context: LaunchContext, description_package, desc
     arm_type_str = context.perform_substitution(arm_type)
     use_fake_hardware_str = context.perform_substitution(use_fake_hardware)
     can_fd_str = context.perform_substitution(can_fd)
-    right_can_interface_str = context.perform_substitution(right_can_interface)
     left_can_interface_str = context.perform_substitution(left_can_interface)
     control_mode_str = context.perform_substitution(control_mode)
     arm_prefix_str = context.perform_substitution(arm_prefix)
@@ -64,7 +63,6 @@ def generate_robot_description(context: LaunchContext, description_package, desc
             "use_fake_hardware": use_fake_hardware_str,
             "ros2_control": "true",
             "can_fd": can_fd_str,
-            "right_can_interface": right_can_interface_str,
             "left_can_interface": left_can_interface_str,
             "control_mode": control_mode_str,
             "node_namespace": node_namespace_str,
@@ -75,12 +73,12 @@ def generate_robot_description(context: LaunchContext, description_package, desc
 
 
 def robot_nodes_spawner(context: LaunchContext, description_package, description_file,
-                        arm_type, use_fake_hardware, controllers_file, can_fd, right_can_interface, left_can_interface, arm_prefix, control_mode):
+                        arm_type, use_fake_hardware, controllers_file, can_fd, left_can_interface, arm_prefix, control_mode):
     """Spawn both robot state publisher and control nodes with shared robot description."""
     namespace = namespace_from_context(context, arm_prefix)
 
     robot_description = generate_robot_description(
-        context, description_package, description_file, arm_type, use_fake_hardware, can_fd, right_can_interface, left_can_interface, control_mode, arm_prefix,
+        context, description_package, description_file, arm_type, use_fake_hardware, can_fd, left_can_interface, control_mode, arm_prefix,
     )
 
     controllers_file_str = context.perform_substitution(controllers_file)
@@ -112,35 +110,27 @@ def robot_nodes_spawner(context: LaunchContext, description_package, description
 
 
 def controller_spawner(context: LaunchContext, robot_controller, arm_prefix):
-    """Spawn controller based on robot_controller argument."""
     namespace = namespace_from_context(context, arm_prefix)
+    controller_manager_ref = (
+        f"/{namespace}/controller_manager" if namespace else "/controller_manager"
+    )
+    controller_type = context.perform_substitution(robot_controller)
 
-    controller_manager_ref = f"/{namespace}/controller_manager" if namespace else "/controller_manager"
-
-    robot_controller_str = context.perform_substitution(robot_controller)
-
-    if robot_controller_str == "forward_position_controller":
-        robot_controller_left = "left_forward_position_controller"
-        robot_controller_right = "right_forward_position_controller"
-    elif robot_controller_str == "joint_trajectory_controller":
-        robot_controller_left = "left_joint_trajectory_controller"
-        robot_controller_right = "right_joint_trajectory_controller"
+    if controller_type == "forward_position_controller":
+        controller = "left_forward_position_controller"
+    elif controller_type == "joint_trajectory_controller":
+        controller = "left_joint_trajectory_controller"
     else:
-        raise ValueError(f"Unknown robot_controller: {robot_controller_str}")
+        raise ValueError(f"Unknown robot_controller: {controller_type}")
 
-    robot_controller_spawner = Node(
+    return [Node(
         package="controller_manager",
         executable="spawner",
         namespace=namespace,
-        arguments=[robot_controller_left,
-                   robot_controller_right, "-c", controller_manager_ref],
-    )
-
-    return [robot_controller_spawner]
-
+        arguments=[controller, "-c", controller_manager_ref],
+    )]
 
 def effort_controller_spawner(context: LaunchContext, arm_prefix):
-    """Spawn effort controllers for gravity compensation feedforward."""
     namespace = namespace_from_context(context, arm_prefix)
     controller_manager_ref = (
         f"/{namespace}/controller_manager" if namespace else "/controller_manager"
@@ -151,27 +141,25 @@ def effort_controller_spawner(context: LaunchContext, arm_prefix):
         namespace=namespace,
         arguments=[
             "left_forward_effort_controller",
-            "right_forward_effort_controller",
             "-c", controller_manager_ref,
         ],
     )]
 
-
 def gravity_comp_node_launcher(context: LaunchContext, description_package,
                                 description_file, arm_type, use_fake_hardware,
-                                can_fd, right_can_interface, left_can_interface,
+                                can_fd, left_can_interface,
                                 control_mode, arm_prefix):
     """Write URDF to /tmp and launch gravity_comp_node."""
     namespace = namespace_from_context(context, arm_prefix)
 
     robot_description = generate_robot_description(
         context, description_package, description_file, arm_type,
-        use_fake_hardware, can_fd, right_can_interface, left_can_interface,
+        use_fake_hardware, can_fd, left_can_interface,
         control_mode, arm_prefix,
     )
 
     # Write URDF to a temp file so gravity_comp_node can load it via KDL
-    urdf_path = "/tmp/v10_bimanual_gravity.urdf"
+    urdf_path = "/tmp/v10_left_arm_gravity.urdf"
     with open(urdf_path, "w") as f:
         f.write(robot_description)
 
@@ -185,7 +173,6 @@ def gravity_comp_node_launcher(context: LaunchContext, description_package,
             "urdf_path": urdf_path,
             "g_scale": 1.05,
             "enable_left": True,
-            "enable_right": True,
             "verbose": False,
         }],
     )]
@@ -234,11 +221,6 @@ def generate_launch_description():
             description="Prefix for the arm for topic namespacing.",
         ),
         DeclareLaunchArgument(
-            "right_can_interface",
-            default_value="can0",
-            description="CAN interface to use for the right arm.",
-        ),
-        DeclareLaunchArgument(
             "left_can_interface",
             default_value="can1",
             description="CAN interface to use for the left arm.",
@@ -251,7 +233,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "can_fd",
             default_value="false",
-            description="Enable CAN-FD for both arms (true) or use classic CAN (false).",
+            description="Enable CAN-FD for the left arm (true) or use classic CAN (false).",
         ),
         DeclareLaunchArgument(
             "control_mode",
@@ -274,7 +256,6 @@ def generate_launch_description():
     robot_controller = LaunchConfiguration("robot_controller")
     runtime_config_package = LaunchConfiguration("runtime_config_package")
     controllers_file = LaunchConfiguration("controllers_file")
-    rightcan_interface = LaunchConfiguration("right_can_interface")
     left_can_interface = LaunchConfiguration("left_can_interface")
     arm_prefix = LaunchConfiguration("arm_prefix")
     can_fd = LaunchConfiguration("can_fd")
@@ -289,7 +270,7 @@ def generate_launch_description():
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[description_package, description_file, arm_type,
-              use_fake_hardware, controllers_file, can_fd, rightcan_interface, left_can_interface, arm_prefix, control_mode]
+              use_fake_hardware, controllers_file, can_fd, left_can_interface, arm_prefix, control_mode]
     )
 
     rviz_config_file = PathJoinSubstitution(
@@ -327,36 +308,23 @@ def generate_launch_description():
         args=[robot_controller, arm_prefix]
     )
 
-    def gripper_controller_spawner_func(context):
-        """只有在非forward_position_controller模式下才启动gripper_controller"""
-        robot_controller_str = context.perform_substitution(robot_controller)
-
-        # 如果是forward_position_controller，夹爪已经在手臂控制器中，不需要单独启动
-        if robot_controller_str == "forward_position_controller":
-            return []
-
-        # 其他模式（如joint_trajectory_controller）需要启动gripper_controller
-        return [Node(
-            package="controller_manager",
-            executable="spawner",
-            namespace=namespace_from_context(context, arm_prefix),
-            arguments=["left_gripper_controller",
-                       "right_gripper_controller", "-c",
-                       f"/{namespace_from_context(context, arm_prefix)}/controller_manager" if namespace_from_context(context, arm_prefix) else "/controller_manager"],
-        )]
-
-    gripper_controller_spawner = OpaqueFunction(function=gripper_controller_spawner_func)
-
     effort_controller_spawner_func = OpaqueFunction(
         function=effort_controller_spawner,
-        args=[arm_prefix]
+        args=[arm_prefix],
     )
 
     gravity_comp_func = OpaqueFunction(
         function=gravity_comp_node_launcher,
-        args=[description_package, description_file, arm_type,
-              use_fake_hardware, can_fd, rightcan_interface,
-              left_can_interface, control_mode, arm_prefix]
+        args=[
+            description_package,
+            description_file,
+            arm_type,
+            use_fake_hardware,
+            can_fd,
+            left_can_interface,
+            control_mode,
+            arm_prefix,
+        ],
     )
 
     # Timing and sequencing
@@ -369,10 +337,6 @@ def generate_launch_description():
     delayed_robot_controller = TimerAction(
         period=LAUNCH_DELAY_SECONDS,
         actions=[controller_spawner_func],
-    )
-    delayed_gripper_controller = TimerAction(
-        period=LAUNCH_DELAY_SECONDS,
-        actions=[gripper_controller_spawner],
     )
 
     delayed_effort_controller = TimerAction(
@@ -401,7 +365,6 @@ def generate_launch_description():
         [
             delayed_joint_state_broadcaster,
             delayed_robot_controller,
-            delayed_gripper_controller,
             forward_effort_group,
         ]
     )

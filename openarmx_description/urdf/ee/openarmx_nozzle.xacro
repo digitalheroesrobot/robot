@@ -2,10 +2,10 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!-- Left spray nozzle: diameter 25.4 mm, length 180.1 mm -->
-  <xacro:macro name="openarmx_nozzle" params="connected_to">
+  <xacro:macro name="openarmx_nozzle" params="connected_to arm_prefix:='left_'">
 
     <!-- Nozzle body; origin is joint-7 frame -->
-    <link name="openarmx_left_hand">
+    <link name="${'openarmx_' + arm_prefix}hand">
       <visual>
         <origin xyz="0 0 0.09005" rpy="0 0 0"/>
         <geometry>
@@ -24,18 +24,18 @@
       </collision>
     </link>
 
-    <joint name="left_openarmx_hand_joint" type="fixed">
+    <joint name="${arm_prefix}openarmx_hand_joint" type="fixed">
       <parent link="${connected_to}"/>
-      <child link="openarmx_left_hand"/>
+      <child link="${'openarmx_' + arm_prefix}hand"/>
       <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
 
     <!-- Preserve the original left TCP frame and exact tip position -->
-    <link name="openarmx_left_hand_tcp"/>
+    <link name="${'openarmx_' + arm_prefix}hand_tcp"/>
 
-    <joint name="openarmx_left_hand_tcp_joint" type="fixed">
-      <parent link="openarmx_left_hand"/>
-      <child link="openarmx_left_hand_tcp"/>
+    <joint name="${'openarmx_' + arm_prefix}hand_tcp_joint" type="fixed">
+      <parent link="${'openarmx_' + arm_prefix}hand"/>
+      <child link="${'openarmx_' + arm_prefix}hand_tcp"/>
       <origin xyz="0 0 0.1801" rpy="0 0 0"/>
     </joint>
 

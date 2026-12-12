@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -51,14 +52,13 @@ OpenArmX_v10HW::~OpenArmX_v10HW() {
 }
 
 bool OpenArmX_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
-  // Parse CAN interface (default: can0)
+  // Parse CAN interface (default: can1)
   auto it = info.hardware_parameters.find("can_interface");
-  can_interface_ = (it != info.hardware_parameters.end()) ? it->second : "can0";
+  can_interface_ = (it != info.hardware_parameters.end()) ? it->second : "can1";
 
-  // Parse arm prefix (default: empty for single arm, "left_" or "right_" for
-  // bimanual)
+  // Parse arm prefix (default: left_ for the left-arm-only V10 system)
   it = info.hardware_parameters.find("arm_prefix");
-  arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "";
+  arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "left_";
 
   // Parse node_namespace (launch-level prefix, e.g. "robot1" for multi-robot)
   it = info.hardware_parameters.find("node_namespace");
@@ -311,8 +311,11 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
 
     // 1) Disable all motors
     if (!openarmx->disable_all()) {
-      RCLCPP_WARN(rclcpp::get_logger("OpenArmX_v10HW"),
-                  "Some motors failed to disable, but continuing with configuration...");
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Motor disable verification failed; refusing hardware activation.");
+      openarmx->disable_all();
+      openarmx->recv_all();
+      return CallbackReturn::ERROR;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -353,7 +356,9 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
     // 4) Enable all motors
     if (!openarmx->enable_all()) {
       RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
-                   "Failed to enable all motors in MIT mode");
+                   "Failed to enable all motors in MIT mode; attempting to disable all motors.");
+      openarmx->disable_all();
+      openarmx->recv_all();
       return CallbackReturn::ERROR;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
@@ -362,8 +367,31 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
 
     ////////////////////////////////////  初始化命令为当前位置，避免自动回零 ////////////////////////////////
     const auto direction_multipliers = get_motor_direction_multipliers();
-    for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
-      pos_commands_[i] = arm_motors[i]->get_position() * direction_multipliers[i];
+    if (arm_motors.size() != ARM_DOF ||
+        direction_multipliers.size() != ARM_DOF) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Expected exactly seven left-arm motors and direction mappings; disabling motors.");
+      openarmx->disable_all();
+      openarmx->recv_all();
+      return CallbackReturn::ERROR;
+    }
+    for (size_t i = 0; i < ARM_DOF; ++i) {
+      if (arm_motors[i] == nullptr) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                     "Left-arm motor %zu is unavailable; disabling motors.", i + 1);
+        openarmx->disable_all();
+        openarmx->recv_all();
+        return CallbackReturn::ERROR;
+      }
+      const double measured_position = arm_motors[i]->get_position();
+      if (!std::isfinite(measured_position)) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                     "Left-arm motor %zu returned an invalid position; disabling motors.", i + 1);
+        openarmx->disable_all();
+        openarmx->recv_all();
+        return CallbackReturn::ERROR;
+      }
+      pos_commands_[i] = measured_position * direction_multipliers[i];
     }
     if (hand_) {
       auto gripper_motors = openarmx->get_gripper().get_motors();
@@ -386,8 +414,11 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
 
     // 1) Disable all motors
     if (!openarmx->disable_all()) {
-      RCLCPP_WARN(rclcpp::get_logger("OpenArmX_v10HW"),
-                  "Some motors failed to disable, but continuing with configuration...");
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Motor disable verification failed; refusing hardware activation.");
+      openarmx->disable_all();
+      openarmx->recv_all();
+      return CallbackReturn::ERROR;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -428,7 +459,9 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
     // 4) Enable all motors
     if (!openarmx->enable_all()) {
       RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
-                   "Failed to enable all motors in CSP mode");
+                   "Failed to enable all motors in CSP mode; attempting to disable all motors.");
+      openarmx->disable_all();
+      openarmx->recv_all();
       return CallbackReturn::ERROR;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -436,8 +469,31 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_activate(
 
     ////////////////////////////////////  初始化命令为当前位置，避免自动回零 ////////////////////////////////
     const auto direction_multipliers = get_motor_direction_multipliers();
-    for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
-      pos_commands_[i] = arm_motors[i]->get_position() * direction_multipliers[i];
+    if (arm_motors.size() != ARM_DOF ||
+        direction_multipliers.size() != ARM_DOF) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Expected exactly seven left-arm motors and direction mappings; disabling motors.");
+      openarmx->disable_all();
+      openarmx->recv_all();
+      return CallbackReturn::ERROR;
+    }
+    for (size_t i = 0; i < ARM_DOF; ++i) {
+      if (arm_motors[i] == nullptr) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                     "Left-arm motor %zu is unavailable; disabling motors.", i + 1);
+        openarmx->disable_all();
+        openarmx->recv_all();
+        return CallbackReturn::ERROR;
+      }
+      const double measured_position = arm_motors[i]->get_position();
+      if (!std::isfinite(measured_position)) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                     "Left-arm motor %zu returned an invalid position; disabling motors.", i + 1);
+        openarmx->disable_all();
+        openarmx->recv_all();
+        return CallbackReturn::ERROR;
+      }
+      pos_commands_[i] = measured_position * direction_multipliers[i];
     }
     if (hand_) {
       auto g_motors = openarmx->get_gripper().get_all_motors();
@@ -461,13 +517,18 @@ hardware_interface::CallbackReturn OpenArmX_v10HW::on_deactivate(
               "Deactivating OpenArmX V10...");
 
   // Disable all motors (like full_arm.cpp exit)
-  if (!openarmx->disable_all()) {
-    RCLCPP_WARN(rclcpp::get_logger("OpenArmX_v10HW"),
-                "Some motors failed to disable during deactivation");
+  const bool motors_disabled = openarmx->disable_all();
+  if (!motors_disabled) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                 "Motor disable verification failed during deactivation.");
+    openarmx->disable_all();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   openarmx->recv_all();
 
+  if (!motors_disabled) {
+    return CallbackReturn::ERROR;
+  }
   RCLCPP_INFO(rclcpp::get_logger("OpenArmX_v10HW"), "OpenArmX V10 deactivated");
   return CallbackReturn::SUCCESS;
 }
@@ -482,10 +543,27 @@ hardware_interface::return_type OpenArmX_v10HW::read(
   // joint1 -> motor[0] (CAN ID 1), joint7 -> motor[6] (CAN ID 7)
   auto arm_motors = openarmx->get_arm().get_motors();
   const auto direction_multipliers = get_motor_direction_multipliers();
-  for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
+  if (arm_motors.size() != ARM_DOF ||
+      direction_multipliers.size() != ARM_DOF) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                 "Expected exactly seven left-arm motors and direction mappings during read().");
+    return hardware_interface::return_type::ERROR;
+  }
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (arm_motors[i] == nullptr) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Left-arm motor %zu is unavailable during read().", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
     const double raw_pos = arm_motors[i]->get_position();
     const double raw_vel = arm_motors[i]->get_velocity();
     const double raw_tau = arm_motors[i]->get_torque();
+    if (!std::isfinite(raw_pos) || !std::isfinite(raw_vel) ||
+        !std::isfinite(raw_tau)) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Left-arm motor %zu returned non-finite feedback.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
     const double sign = direction_multipliers[i];
     pos_states_[i] = raw_pos * sign;
     vel_states_[i] = raw_vel * sign;
@@ -568,6 +646,25 @@ void OpenArmX_v10HW::configure_motor_mit_mode(
 hardware_interface::return_type OpenArmX_v10HW::write(
     const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
   const auto direction_multipliers = get_motor_direction_multipliers();
+  if (direction_multipliers.size() != ARM_DOF) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                 "Invalid left-arm direction mapping; refusing motor commands.");
+    return hardware_interface::return_type::ERROR;
+  }
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (!std::isfinite(pos_commands_[i])) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Non-finite position command for left joint %zu.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
+    if (control_mode_ == ControlMode::MIT &&
+        (!std::isfinite(vel_commands_[i]) ||
+         !std::isfinite(tau_commands_[i]))) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmX_v10HW"),
+                   "Non-finite MIT command for left joint %zu.", i + 1);
+      return hardware_interface::return_type::ERROR;
+    }
+  }
   if (control_mode_ == ControlMode::MIT) {
     // Motion control path (MIT)
     std::vector<openarmx::robstride_motor::MotionControlParam> arm_params(ARM_DOF);

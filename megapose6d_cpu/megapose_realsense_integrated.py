@@ -9,6 +9,7 @@ The inference path exchanges immutable in-memory (frame, ROI) snapshots.
 
 
 import os
+import sys
 import cv2
 import json
 import time
@@ -31,6 +32,32 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 # ============================================================
 
 ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
+
+# Resolve local datasets and the BOP toolkit from the source workspace.
+os.environ.setdefault("MEGAPOSE_DATA_DIR", str(ROOT / "local_data"))
+BOP_TOOLKIT_ROOT = ROOT / "deps" / "bop_toolkit_challenge"
+if not BOP_TOOLKIT_ROOT.is_dir():
+    raise RuntimeError(
+        "BOP toolkit submodule is missing. Run "
+        "'git submodule update --init --recursive' in the workspace."
+    )
+# This process runs in the Python 3.9 Conda environment. Do not allow
+# ROS 2 Humble's Python 3.10 site-packages to shadow Conda dependencies.
+PYTHON3_10_PATH_MARKERS = ("/python3.10/", "/python310/", "/opt/ros/humble/")
+sys.path[:] = [
+    entry for entry in sys.path
+    if not any(marker in entry for marker in PYTHON3_10_PATH_MARKERS)
+]
+
+MEGAPOSE_SOURCE_ROOT = ROOT / "src"
+if not (MEGAPOSE_SOURCE_ROOT / "megapose").is_dir():
+    raise RuntimeError(f"MegaPose source package not found: {MEGAPOSE_SOURCE_ROOT}")
+
+sys.path.insert(0, str(BOP_TOOLKIT_ROOT))
+sys.path.insert(0, str(MEGAPOSE_SOURCE_ROOT))
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    (str(MEGAPOSE_SOURCE_ROOT), str(BOP_TOOLKIT_ROOT))
+)
 
 # Control Station file bridge. The estimator and filtering pipeline remain unchanged.
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")

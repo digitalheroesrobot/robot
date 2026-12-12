@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Independent three-robot CSV execution using the existing TCP controller."""
+
+import argparse
+import csv
+import importlib.util
+import json
+import math
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import rclpy
+import tf2_ros
+from geometry_msgs.msg import Point, PoseStamped
+from visualization_msgs.msg import Marker, MarkerArray
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+
+
+WORKSPACE = Path.home() / "openarmx_ws"
+ORIGINAL_SCRIPT = (
+    WORKSPACE / "openarmx-control" / "scripts" / "openarmx_csv_tcp_path.py"
+)
+ROBOT_CONFIG = {
+    "1": {
+        "base_frame": "openarmx_robot1_body_link0",
+        "tcp_link": "openarmx_robot1_left_hand_tcp",
+        "group_name": "robot1_left_arm",
+        "joint_prefix": "openarmx_robot1_left_joint",
+    },
+    "2": {
+        "base_frame": "openarmx_robot2_body_link0",
+        "tcp_link": "openarmx_robot2_left_hand_tcp",
+        "group_name": "robot2_left_arm",
+        "joint_prefix": "openarmx_robot2_left_joint",
+    },
+    "3": {
+        "base_frame": "openarmx_robot3_body_link0",
+        "tcp_link": "openarmx_robot3_left_hand_tcp",
+        "group_name": "robot3_left_arm",
+        "joint_prefix": "openarmx_robot3_left_joint",
+    },
+}
+
+
+def load_original_controller():
+    if not ORIGINAL_SCRIPT.is_file():
+        raise FileNotFoundError(
+            "The preserved original CSV controller was not found: "
+            + str(ORIGINAL_SCRIPT)
+        )
+    spec = importlib.util.spec_from_file_location(
+        "openarmx_original_csv_tcp_path", ORIGINAL_SCRIPT
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load the original CSV controller module.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.OpenArmXCSVCircle
+
+
+OriginalController = load_original_controller()
+
+
+class IndependentRobotCSVController(OriginalController):
+    """Apply a robot-specific frame/group to the preserved controller."""
+
+    def __init__(self, options):
+        self.robot_id = str(options.robot_id)
+        self.robot_config = ROBOT_CONFIG[self.robot_id]
+        self.mode = options.mode
+        self.trigger_tolerance = float(options.trigger_tolerance)
+        self.product_schedule = self._validate_robot_csv(options.csv_file, self.robot_id)
+        self._product_schedule_start_monotonic = None
+        self._product_schedule_audit_index = 0
+        self._product_arrival_confirmed = False
+
+        super().__init__(
+            csv_file=options.csv_file,
+            velocity_scale=options.velocity_scale,
+            acceleration_scale=options.acceleration_scale,
+            verify_position_tolerance_mm=options.verify_position_tolerance_mm,
+            verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
+            executed_csv_file=options.executed_csv,
+        )
+
+        self.base_frame = self.robot_config["base_frame"]
+        self.tcp_link = self.robot_config["tcp_link"]
+        self.group_name = self.robot_config["group_name"]
+        self.expected_joint_names = [
+            self.robot_config["joint_prefix"] + str(index)
+            for index in range(1, 8)
+        ]
+        self.preview_publisher = self.create_publisher(
+            MarkerArray, f"/robot{self.robot_id}/paint_visualization", 10
+        )
+        self._publish_csv_preview()
+        self.get_logger().info(
+            f"Robot {self.robot_id} selected; group={self.group_name}, "
+            f"base={self.base_frame}, TCP={self.tcp_link}. "
+            "CSV poses are direct robot-base targets; product position is ignored."
+        )
+
+    @staticmethod
+    def _validate_robot_csv(csv_file, expected_robot_id):
+        path = Path(csv_file).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError("Assigned CSV file does not exist: " + str(path))
+
+        schedule = []
+        robot_ids = set()
+        previous_t = None
+        previous_group_id = None
+        closed_groups = set()
+        with path.open("r", newline="", encoding="utf-8-sig") as stream:
+            reader = csv.DictReader(stream)
+            required = {
+                "t", "x", "y", "z", "qx", "qy", "qz", "qw",
+                "group_id",
+            }
+            if reader.fieldnames is None:
+                raise ValueError("CSV file has no header.")
+            missing = sorted(required.difference(reader.fieldnames))
+            if missing:
+                raise ValueError("Missing CSV columns: " + ", ".join(missing))
+
+            for row_number, row in enumerate(reader, start=2):
+                raw_robot_id = (row.get("robot_id") or "").strip()
+                if raw_robot_id:
+                    robot_ids.add(raw_robot_id)
+                group_id = (row.get("group_id") or "").strip()
+                if not group_id:
+                    raise ValueError(f"CSV row {row_number} has an empty group_id.")
+                if group_id != previous_group_id:
+                    if group_id in closed_groups:
+                        raise ValueError(
+                            f"CSV group_id {group_id} is split across non-contiguous rows."
+                        )
+                    if previous_group_id is not None:
+                        closed_groups.add(previous_group_id)
+                    previous_group_id = group_id
+
+                values = {}
+                for column in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
+                    try:
+                        value = float((row.get(column) or "").strip())
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"CSV row {row_number} has an invalid {column} value."
+                        )
+                    if not math.isfinite(value):
+                        raise ValueError(
+                            f"CSV row {row_number} has a non-finite {column} value."
+                        )
+                    values[column] = value
+
+                if previous_t is not None and values["t"] <= previous_t:
+                    raise ValueError(
+                        f"CSV row {row_number}: t must increase strictly; "
+                        "CSV timestamps are the execution timeline."
+                    )
+                previous_t = values["t"]
+                schedule.append({
+                    "row": row_number,
+                    "t": values["t"],
+                    "group_id": group_id,
+                })
+
+        if not schedule:
+            raise ValueError("CSV contains no trajectory rows.")
+        if robot_ids and robot_ids != {str(expected_robot_id)}:
+            raise ValueError(
+                "CSV robot_id does not match the selected robot "
+                f"{expected_robot_id}."
+            )
+        return schedule
+
+    def _publish_csv_preview(self):
+        """Publish raw CSV TCP waypoints in this robot's base frame."""
+        points = []
+        with Path(self.csv_file).expanduser().open("r", newline="", encoding="utf-8-sig") as stream:
+            for row_number, row in enumerate(csv.DictReader(stream), start=2):
+                point = Point()
+                point.x, point.y, point.z = (float(row[k]) for k in ("x", "y", "z"))
+                if not all(math.isfinite(v) for v in (point.x, point.y, point.z)):
+                    raise ValueError(f"CSV row {row_number} contains a non-finite waypoint.")
+                points.append(point)
+        if len(points) < 2:
+            raise ValueError("CSV preview requires at least two TCP waypoints.")
+        stamp = self.get_clock().now().to_msg()
+        line = Marker()
+        line.header.frame_id = self.base_frame
+        line.header.stamp = stamp
+        line.ns = f"robot{self.robot_id}_assigned_csv"
+        line.id = 0
+        line.type = Marker.LINE_STRIP
+        line.action = Marker.ADD
+        line.pose.orientation.w = 1.0
+        line.scale.x = 0.006
+        palette = {"1": (0.15, 0.85, 1.0), "2": (0.25, 1.0, 0.45), "3": (1.0, 0.65, 0.15)}
+        line.color.r, line.color.g, line.color.b = palette[self.robot_id]
+        line.color.a = 1.0
+        line.points = points
+        dots = Marker()
+        dots.header.frame_id = self.base_frame
+        dots.header.stamp = stamp
+        dots.ns = f"robot{self.robot_id}_assigned_csv_points"
+        dots.id = 0
+        dots.type = Marker.SPHERE_LIST
+        dots.action = Marker.ADD
+        dots.pose.orientation.w = 1.0
+        dots.scale.x = dots.scale.y = dots.scale.z = 0.014
+        dots.color.r, dots.color.g, dots.color.b, dots.color.a = 1.0, 0.85, 0.15, 1.0
+        dots.points = points
+        self.preview_publisher.publish(MarkerArray(markers=[line, dots]))
+        first = points[0]
+        self.get_logger().info(
+            f"Robot {self.robot_id} CSV preview in {self.base_frame}: {len(points)} raw waypoints; "
+            f"first=({first.x:.6f}, {first.y:.6f}, {first.z:.6f}) m."
+        )
+
+    def _start_csv_timeline(self):
+        if self._product_schedule_start_monotonic is None:
+            self._product_schedule_start_monotonic = time.monotonic()
+            self._product_schedule_audit_index = len(self.product_schedule)
+            self._product_arrival_confirmed = True
+            self.get_logger().info(
+                f"Robot {self.robot_id} CSV timeline started; product position is ignored."
+            )
+
+    def wait_for_product_arrival(self):
+        self._start_csv_timeline()
+        return True
+
+    def execute_trajectory(
+        self, trajectory, label, timeline_waypoints=None, timeline_start_wp=None
+    ):
+        is_csv_segment = (
+            timeline_waypoints is not None
+            and len(timeline_waypoints) >= 2
+            and timeline_start_wp is not None
+        )
+        if is_csv_segment and self._product_schedule_start_monotonic is None:
+            self._start_csv_timeline()
+
+        if is_csv_segment:
+            start_index = int(timeline_start_wp)
+            end_index = start_index + len(timeline_waypoints) - 1
+            if end_index >= len(self.product_schedule):
+                self.get_logger().error(
+                    f"{label}: CSV time schedule index is outside the loaded CSV."
+                )
+                return False
+
+            start_t = self.product_schedule[start_index]["t"]
+            end_t = self.product_schedule[end_index]["t"]
+            segment_duration = end_t - start_t
+            if segment_duration <= 0.0:
+                self.get_logger().error(
+                    f"{label}: CSV segment has a non-positive scheduled duration."
+                )
+                return False
+
+            scheduled_start = self._product_schedule_start_monotonic + start_t
+            remaining = scheduled_start - time.monotonic()
+            if remaining < -0.020:
+                lateness = -remaining
+                self._emit_status(
+                    "CSV_TIMING_MISS",
+                    f"{label}: execution is {lateness:.4f}s late; refusing to shift the CSV timeline.",
+                    extra=json.dumps({
+                        "start_waypoint_index": start_index,
+                        "scheduled_start_t": start_t,
+                        "lateness_s": lateness,
+                        "motion_started": False,
+                    }),
+                )
+                return False
+            while remaining > 0.0 and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=min(0.005, remaining))
+                remaining = scheduled_start - time.monotonic()
+
+            points = trajectory.joint_trajectory.points
+            if len(points) < 2:
+                self.get_logger().error(
+                    f"{label}: planned trajectory has fewer than two timed points."
+                )
+                return False
+
+            waypoint_times = [
+                self.product_schedule[start_index + offset]["t"]
+                for offset in range(len(timeline_waypoints))
+            ]
+            previous_ns = 0
+            point_count = len(points)
+            for point_index, point in enumerate(points):
+                progress = (
+                    point_index * (len(waypoint_times) - 1)
+                    / float(point_count - 1)
+                )
+                left = int(math.floor(progress))
+                right = min(left + 1, len(waypoint_times) - 1)
+                fraction = progress - left
+                target_t = (
+                    waypoint_times[left]
+                    + (waypoint_times[right] - waypoint_times[left]) * fraction
+                )
+                relative_ns = int(round((target_t - start_t) * 1e9))
+                relative_ns = max(previous_ns + 1, relative_ns)
+                point.time_from_start.sec = relative_ns // 1000000000
+                point.time_from_start.nanosec = relative_ns % 1000000000
+                previous_ns = relative_ns
+
+            self.get_logger().info(
+                f"{label}: retimed {point_count} joint trajectory points to "
+                f"CSV t={start_t:.6f}..{end_t:.6f}s."
+            )
+            self._emit_status(
+                "CSV_TIMING_APPLIED",
+                f"{label}: joint trajectory time_from_start mapped to CSV timestamps.",
+                extra=json.dumps({
+                    "start_waypoint_index": start_index,
+                    "end_waypoint_index": end_index,
+                    "start_t_s": start_t,
+                    "end_t_s": end_t,
+                    "joint_trajectory_points": point_count,
+                    "timing_mapping": "piecewise_linear_by_waypoint_order",
+                }),
+            )
+
+        return super().execute_trajectory(
+            trajectory, label,
+            timeline_waypoints=timeline_waypoints,
+            timeline_start_wp=timeline_start_wp,
+        )
+
+    def run(self):
+        if self.mode == "manual":
+            self.get_logger().info(
+                f"Robot {self.robot_id} manual mode: product position is ignored."
+            )
+        return super().run()
+
+
+def main(args=None):
+    parser = argparse.ArgumentParser(
+        description="Execute one robot's assigned CSV using the original OpenArmX TCP controller."
+    )
+    parser.add_argument("--robot-id", required=True, choices=("1", "2", "3"))
+    parser.add_argument("--csv", dest="csv_file", required=True)
+    parser.add_argument("--mode", choices=("auto", "manual"), default="manual")
+    parser.add_argument("--executed-csv", default=None)
+    parser.add_argument("--velocity-scale", type=float, default=1.0)
+    parser.add_argument("--acceleration-scale", type=float, default=0.8)
+    parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
+    parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
+    parser.add_argument("--trigger-tolerance", type=float, default=0.005)
+    options, ros_args = parser.parse_known_args(args)
+    if options.trigger_tolerance < 0.0 or not math.isfinite(options.trigger_tolerance):
+        parser.error("--trigger-tolerance must be a finite non-negative value")
+
+    rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
+    node = None
+    exit_code = 0
+    try:
+        node = IndependentRobotCSVController(options)
+        if not node.run():
+            node._emit_status("ROBOT_STOP", "Independent CSV execution failed.")
+            exit_code = 1
+    except KeyboardInterrupt:
+        if node is not None:
+            node._emit_status("ROBOT_STOP", "User interrupt received.")
+        exit_code = 130
+    except Exception as error:
+        if node is not None:
+            node._emit_status("ROBOT_STOP", f"Unexpected error: {error}")
+            node.get_logger().error(f"Unexpected error: {error}")
+        traceback.print_exc()
+        exit_code = 1
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

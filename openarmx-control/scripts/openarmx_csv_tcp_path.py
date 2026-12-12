@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import copy
 import csv
 import json
 import math
@@ -88,7 +89,7 @@ class OpenArmXCSVCircle(Node):
             float(verify_orientation_tolerance_degrees)
         )
 
-        self.max_step = 0.0025
+        self.max_step = 0.0010
         self.jump_threshold = 0.0
         self.minimum_fraction = 0.999
 
@@ -135,7 +136,6 @@ class OpenArmXCSVCircle(Node):
         self._current_group_id = ''
         self._current_group_waypoints = []
         self._current_group_start_wp = 0
-        self._painting_started = False
         self._recovery_skipped_waypoints = 0
         self._last_cartesian_failure = None
         self.executed_csv_file = executed_csv_file
@@ -1644,13 +1644,6 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error(f'{label}: execution rejected.')
             return False
 
-        if label.startswith("Cartesian TCP group") and not self._painting_started:
-            self._painting_started = True
-            self._emit_status(
-                "PAINTING_START",
-                "First painting trajectory execution accepted by MoveIt."
-            )
-
         result_future = goal_handle.get_result_async()
         try:
             rclpy.spin_until_future_complete(
@@ -1752,7 +1745,55 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # Verification
     # ------------------------------------------------------------------
-    def verify_pose(self, target_pose, label):
+    def _record_conveyor_pose_event(
+        self, event_name, target_pose, actual_pose,
+        position_error, orientation_error, label,
+    ):
+        event_path = os.environ.get("OPENARMX_CONVEYOR_EVENT_LOG")
+        if not event_path:
+            return
+
+        payload = {
+            "event": str(event_name),
+            "wall_time_unix": time.time(),
+            "monotonic_seconds": time.monotonic(),
+            "trajectory_label": str(label),
+            "tcp_pose_verified": True,
+            "target_position_m": [
+                float(target_pose.position.x),
+                float(target_pose.position.y),
+                float(target_pose.position.z),
+            ],
+            "actual_position_m": [
+                float(actual_pose.position.x),
+                float(actual_pose.position.y),
+                float(actual_pose.position.z),
+            ],
+            "target_orientation_xyzw": [
+                float(target_pose.orientation.x),
+                float(target_pose.orientation.y),
+                float(target_pose.orientation.z),
+                float(target_pose.orientation.w),
+            ],
+            "actual_orientation_xyzw": [
+                float(actual_pose.orientation.x),
+                float(actual_pose.orientation.y),
+                float(actual_pose.orientation.z),
+                float(actual_pose.orientation.w),
+            ],
+            "position_error_mm": float(position_error * 1000.0),
+            "orientation_error_deg": float(math.degrees(orientation_error)),
+        }
+        try:
+            with open(event_path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(payload, sort_keys=True) + "\n")
+                stream.flush()
+        except OSError as error:
+            self.get_logger().error(
+                f"Could not write conveyor measurement event: {error}"
+            )
+
+    def verify_pose(self, target_pose, label, measurement_event=None):
         self.get_logger().info(f'Verifying TCP pose: {label}')
         current_pose = self.get_current_tcp_pose()
         if current_pose is None:
@@ -1804,6 +1845,19 @@ class OpenArmXCSVCircle(Node):
             return False
 
         self.get_logger().info(f'{label}: pose verification passed.')
+        if measurement_event:
+            self._record_conveyor_pose_event(
+                measurement_event,
+                target_pose,
+                current_pose,
+                position_error,
+                orientation_error,
+                label,
+            )
+            self._emit_status(
+                measurement_event,
+                f'{measurement_event}: TCP reached and verified at the CSV waypoint.',
+            )
         return True
 
     def recover_single_pose(self, target_pose, label):
@@ -1912,59 +1966,199 @@ class OpenArmXCSVCircle(Node):
             )
             return None
 
-        request = GetPositionIK.Request()
-        ik = request.ik_request
-        ik.group_name = self.group_name
-        ik.ik_link_name = self.tcp_link
-        ik.pose_stamped = PoseStamped()
-        ik.pose_stamped.header.frame_id = self.base_frame
-        ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
-        ik.pose_stamped.pose = self.copy_pose(target_pose)
-        ik.avoid_collisions = True
-        # PositionIKRequest has no attempts field in ROS 2 Humble.
-        # Keep collision checking enabled and bound the single IK service request.
-        ik.timeout = Duration(seconds=2.0).to_msg()
-        ik.robot_state = start_state
+        start_positions = dict(zip(
+            start_state.joint_state.name,
+            start_state.joint_state.position,
+        ))
+        if any(name not in start_positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: detour start state is missing one or more left-arm joints.'
+            )
+            return None
+
+        # Seed endpoint IK from the last valid Cartesian sample when available.
+        # The original start_state is still retained as the OMPL path start.
+        seed_state = copy.deepcopy(start_state)
+        partial = self._last_cartesian_failure or {}
+        partial_names = partial.get('partial_joint_names') or []
+        partial_positions = partial.get('partial_endpoint_positions_rad') or []
+        partial_seed_used = False
+        if (
+            len(partial_names) == len(partial_positions)
+            and all(name in partial_names for name in self.expected_joint_names)
+        ):
+            partial_map = dict(zip(partial_names, partial_positions))
+            if all(
+                math.isfinite(float(partial_map[name]))
+                for name in self.expected_joint_names
+            ):
+                seed_positions = dict(zip(
+                    seed_state.joint_state.name,
+                    seed_state.joint_state.position,
+                ))
+                seed_positions.update({
+                    name: float(partial_map[name])
+                    for name in self.expected_joint_names
+                })
+                seed_state.joint_state.position = [
+                    float(seed_positions[name]) for name in seed_state.joint_state.name
+                ]
+                partial_seed_used = True
+
+        reference_positions = dict(zip(
+            seed_state.joint_state.name,
+            seed_state.joint_state.position,
+        ))
+        if any(name not in reference_positions for name in self.expected_joint_names):
+            self.get_logger().error(
+                f'{label}: IK continuation seed is missing one or more left-arm joints.'
+            )
+            return None
+
+        # Deterministic redundant-joint exploration around the last valid sample.
+        # Joint 7 is the primary redundancy axis; joints 6, 5, and 4 provide
+        # additional nearby branches without changing the requested TCP pose.
+        seed_offsets = [
+            (0.00, 0.00, 0.00, 0.00),
+            (0.20, 0.00, 0.00, 0.00),
+            (-0.20, 0.00, 0.00, 0.00),
+            (0.40, 0.00, 0.00, 0.00),
+            (-0.40, 0.00, 0.00, 0.00),
+            (0.60, 0.00, 0.00, 0.00),
+            (-0.60, 0.00, 0.00, 0.00),
+            (0.00, 0.20, 0.00, 0.00),
+            (0.00, -0.20, 0.00, 0.00),
+            (0.00, 0.40, 0.00, 0.00),
+            (0.00, -0.40, 0.00, 0.00),
+            (0.00, 0.00, 0.20, 0.00),
+            (0.00, 0.00, -0.20, 0.00),
+            (0.00, 0.00, 0.40, 0.00),
+            (0.00, 0.00, -0.40, 0.00),
+            (0.00, 0.00, 0.00, 0.20),
+            (0.00, 0.00, 0.00, -0.20),
+            (0.25, 0.20, 0.00, 0.00),
+            (-0.25, -0.20, 0.00, 0.00),
+            (0.25, 0.00, 0.20, 0.00),
+            (-0.25, 0.00, -0.20, 0.00),
+        ]
+        best_state = None
+        best_score = float('inf')
+        successful_candidates = 0
+        failed_candidates = []
+
+        for candidate_index, offsets in enumerate(seed_offsets, 1):
+            joint7_offset, joint6_offset, joint5_offset, joint4_offset = offsets
+            seed = copy.deepcopy(seed_state)
+            seed_positions = dict(zip(
+                seed.joint_state.name,
+                seed.joint_state.position,
+            ))
+            for joint_index, offset in (
+                (6, joint7_offset),
+                (5, joint6_offset),
+                (4, joint5_offset),
+                (3, joint4_offset),
+            ):
+                joint_name = self.expected_joint_names[joint_index]
+                seed_positions[joint_name] = (
+                    float(reference_positions[joint_name]) + offset
+                )
+            seed.joint_state.position = [
+                float(seed_positions[name]) for name in seed.joint_state.name
+            ]
+
+            request = GetPositionIK.Request()
+            ik = request.ik_request
+            ik.group_name = self.group_name
+            ik.ik_link_name = self.tcp_link
+            ik.pose_stamped = PoseStamped()
+            ik.pose_stamped.header.frame_id = self.base_frame
+            ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+            ik.pose_stamped.pose = self.copy_pose(target_pose)
+            ik.avoid_collisions = True
+            ik.timeout = Duration(seconds=1.20).to_msg()
+            ik.robot_state = seed
+
+            future = self.ik_client.call_async(request)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+            if not future.done():
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
+                    'reason': 'service_call_timeout',
+                })
+                continue
+
+            response = future.result()
+            if response is None or response.error_code.val != 1:
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
+                    'reason': (
+                        'empty_service_response' if response is None
+                        else self._moveit_error_name(response.error_code.val)
+                    ),
+                })
+                continue
+
+            solution_positions = dict(zip(
+                response.solution.joint_state.name,
+                response.solution.joint_state.position,
+            ))
+            if any(name not in solution_positions for name in self.expected_joint_names):
+                failed_candidates.append({
+                    'candidate': candidate_index,
+                    'offsets_rad': list(offsets),
+                    'reason': 'incomplete_left_arm_solution',
+                })
+                continue
+
+            deltas = [
+                float(solution_positions[name]) - float(reference_positions[name])
+                for name in self.expected_joint_names
+            ]
+            maximum_joint_delta = max(abs(value) for value in deltas)
+            score = sum(value * value for value in deltas) + 0.25 * maximum_joint_delta ** 2
+            successful_candidates += 1
+
+            if score < best_score:
+                best_score = score
+                state = RobotState()
+                state.joint_state.name = list(self.expected_joint_names)
+                state.joint_state.position = [
+                    float(solution_positions[name]) for name in self.expected_joint_names
+                ]
+                state.is_diff = True
+                best_state = state
+
+        self._emit_status(
+            'TCP_DETOUR_IK_SEED_SEARCH',
+            f'{label}: endpoint IK continuation search completed with collision checking enabled.',
+            extra=json.dumps({
+                'seed_candidates': len(seed_offsets),
+                'successful_candidates': successful_candidates,
+                'failed_candidates': failed_candidates,
+                'partial_cartesian_seed_used': partial_seed_used,
+                'partial_cartesian_points': partial.get('partial_point_count'),
+                'selected_objective': best_score if best_state is not None else None,
+                'collision_checking': True,
+                'joint_limit_enforcement': 'MoveIt robot model',
+                'original_detour_start_state_preserved': True,
+            }),
+        )
+        if best_state is None:
+            self.get_logger().error(
+                f'{label}: all {len(seed_offsets)} collision-checked endpoint IK '
+                'continuation candidates failed.'
+            )
+            return None
 
         self.get_logger().info(
-            f'{label}: solving the exact original endpoint pose with collision checking enabled.'
+            f'{label}: selected the smoothest of {successful_candidates} '
+            'collision-checked endpoint IK solutions; '
+            f'partial Cartesian seed used={partial_seed_used}.'
         )
-        future = self.ik_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
-        if not future.done():
-            self.get_logger().error(
-                f'{label}: collision-checked goal IK timed out.'
-            )
-            return None
-
-        response = future.result()
-        if response is None or response.error_code.val != 1:
-            code = (
-                int(response.error_code.val)
-                if response is not None else None
-            )
-            self.get_logger().error(
-                f'{label}: collision-checked goal IK failed; error_code={code}.'
-            )
-            return None
-
-        solution = response.solution
-        positions = dict(zip(
-            solution.joint_state.name, solution.joint_state.position
-        ))
-        if any(name not in positions for name in self.expected_joint_names):
-            self.get_logger().error(
-                f'{label}: goal IK did not return all seven left-arm joints.'
-            )
-            return None
-
-        state = RobotState()
-        state.joint_state.name = list(self.expected_joint_names)
-        state.joint_state.position = [
-            float(positions[name]) for name in self.expected_joint_names
-        ]
-        state.is_diff = True
-        return state
+        return best_state
 
     def _get_tcp_fk(self, state, label):
         if not self.fk_client.wait_for_service(timeout_sec=5.0):
@@ -2383,9 +2577,9 @@ class OpenArmXCSVCircle(Node):
         best_score = float('inf')
         best_metrics = {}
         valid_candidate_count = 0
-        candidate_count = 3
-        goal.request.num_planning_attempts = 5
-        goal.request.allowed_planning_time = 12.0
+        candidate_count = 5
+        goal.request.num_planning_attempts = 8
+        goal.request.allowed_planning_time = 15.0
 
         for candidate_index in range(candidate_count):
             self._emit_status(
@@ -3017,7 +3211,9 @@ class OpenArmXCSVCircle(Node):
                     )
                     return False
                 if not self.verify_pose(
-                    item['target_pose'], 'Initial TCP approach'
+                    item['target_pose'],
+                    'Initial TCP approach',
+                    measurement_event='PAINTING_START',
                 ):
                     self._emit_status(
                         'RECOVERY_TRIGGERED',
@@ -3032,6 +3228,16 @@ class OpenArmXCSVCircle(Node):
                         )
                         return False
 
+                    if not self.verify_pose(
+                        item['target_pose'],
+                        'Initial TCP approach after recovery',
+                        measurement_event='PAINTING_START',
+                    ):
+                        self._emit_status(
+                            'ROBOT_STOP',
+                            'Initial TCP approach remained outside verification tolerance after recovery; painting will not start.',
+                        )
+                        return False
                     measured_state = self.build_measured_start_state()
                     if measured_state is None:
                         self._emit_status(
@@ -3110,8 +3316,17 @@ class OpenArmXCSVCircle(Node):
                         f'{item["label"]}: execution failed; remaining motion is blocked.',
                     )
                     return False
+                is_final_csv_waypoint = (
+                    int(item.get('timeline_start_wp', -1))
+                    + len(segment_waypoints) - 1
+                    == total_waypoints - 1
+                )
                 if not self.verify_pose(
-                    segment_waypoints[-1], f'{item["label"]} endpoint'
+                    segment_waypoints[-1],
+                    f'{item["label"]} endpoint',
+                    measurement_event=(
+                        'PAINTING_END' if is_final_csv_waypoint else None
+                    ),
                 ):
                     self._emit_status(
                         'EXEC_FAIL',
@@ -3197,6 +3412,10 @@ def main(args=None):
         help='CSV trajectory file (defaults to the bundled 84.csv).',
     )
     parser.add_argument(
+        '--robot-id', choices=('1', '2', '3'), default='1',
+        help='Robot whose independent base frame, TCP link, and left-arm group are used.',
+    )
+    parser.add_argument(
         '--executed-csv', default=None,
         help='Optional output path for the measured, successfully executed TCP trace CSV.',
     )
@@ -3241,6 +3460,17 @@ def main(args=None):
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
+        )
+        robot_config = {
+            '1': ('openarmx_robot1_body_link0', 'openarmx_robot1_left_hand_tcp', 'robot1_left_arm', 'openarmx_robot1_left_joint'),
+            '2': ('openarmx_robot2_body_link0', 'openarmx_robot2_left_hand_tcp', 'robot2_left_arm', 'openarmx_robot2_left_joint'),
+            '3': ('openarmx_robot3_body_link0', 'openarmx_robot3_left_hand_tcp', 'robot3_left_arm', 'openarmx_robot3_left_joint'),
+        }
+        node.base_frame, node.tcp_link, node.group_name, joint_prefix = robot_config[options.robot_id]
+        node.expected_joint_names = [joint_prefix + str(index) for index in range(1, 8)]
+        node.get_logger().info(
+            f"Robot {options.robot_id} selected: base={node.base_frame}, "
+            f"TCP={node.tcp_link}, group={node.group_name}."
         )
         success = node.run()
         if success:

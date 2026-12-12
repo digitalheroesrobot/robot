@@ -46,7 +46,7 @@ public:
   explicit RenderPanelHost()
   {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
-    setWindowTitle("OpenArmX RViz RenderPanel Test");
+    setWindowTitle("OpenArmX RViz RenderPanel");
     const char * width_value = std::getenv("OPENARMX_RVIZ_WIDTH");
     const char * height_value = std::getenv("OPENARMX_RVIZ_HEIGHT");
     const int initial_width =
@@ -104,9 +104,28 @@ public:
 
     manager_->setFixedFrame("world");
 
-    addDisplay("rviz_default_plugins/Grid", "Grid");
-    addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
-    addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
+    const char * mode_value = std::getenv("OPENARMX_RVIZ_MODE");
+    const bool three_robot_mode =
+      mode_value != nullptr && std::string(mode_value) == "three_robot";
+
+    addDisplay("rviz_default_plugins/Grid", "World Grid");
+    if (three_robot_mode) {
+      addRobotModelDisplay("OpenArmX Robot 1", "/robot1/robot_description");
+      addRobotModelDisplay("OpenArmX Robot 2", "/robot2/robot_description");
+      addRobotModelDisplay("OpenArmX Robot 3", "/robot3/robot_description");
+      addWorldAxesDisplay();
+      addMarkerArrayDisplay("Wall and Authoritative Product", "/cell_visualization");
+      addMarkerArrayDisplay("Robot 1 CSV Waypoints and Planned TCP Path", "/robot1/paint_visualization");
+      addMarkerArrayDisplay("Robot 2 CSV Waypoints and Planned TCP Path", "/robot2/paint_visualization");
+      addMarkerArrayDisplay("Robot 3 CSV Waypoints and Planned TCP Path", "/robot3/paint_visualization");
+      addMarkerArrayDisplay("Robot 1 Executed TCP Trail", "/robot1/actual_tcp_path");
+      addMarkerArrayDisplay("Robot 2 Executed TCP Trail", "/robot2/actual_tcp_path");
+      addMarkerArrayDisplay("Robot 3 Executed TCP Trail", "/robot3/actual_tcp_path");
+    } else {
+      addRobotModelDisplay("Robot Model", "/robot_description");
+      addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
+      addMarkerArrayDisplay("CSV Product and Trajectory", "/paint_visualization");
+    }
 
     auto * move_camera =
       manager_->getToolManager()->addTool("rviz_default_plugins/MoveCamera");
@@ -116,7 +135,18 @@ public:
     if (auto * view = manager_->getViewManager()->getCurrent()) {
       auto * distance = view->subProp("Distance");
       if (distance != nullptr) {
-        distance->setValue(2.5);
+        distance->setValue(three_robot_mode ? 6.5 : 2.5);
+      }
+      if (three_robot_mode) {
+        auto * focal_point = view->subProp("Focal Point");
+        if (focal_point != nullptr) {
+          auto * focal_x = focal_point->subProp("X");
+          auto * focal_y = focal_point->subProp("Y");
+          auto * focal_z = focal_point->subProp("Z");
+          if (focal_x != nullptr) focal_x->setValue(0.9);
+          if (focal_y != nullptr) focal_y->setValue(0.0);
+          if (focal_z != nullptr) focal_z->setValue(0.45);
+        }
       }
       auto * target_frame = view->subProp("Target Frame");
       if (target_frame != nullptr) {
@@ -173,17 +203,59 @@ private:
       "Created enabled RViz display: %s",
       display_name.toStdString().c_str());
 
-    if (display_name == "Robot Model") {
-      auto * description_source = display->subProp("Description Source");
-      if (description_source != nullptr) {
-        description_source->setValue("Topic");
-      }
+  }
 
-      auto * description_topic = display->subProp("Description Topic");
-      if (description_topic != nullptr) {
-        description_topic->setValue("/robot_description");
-      }
+  void addRobotModelDisplay(
+    const QString & display_name, const QString & description_topic)
+  {
+    auto * display = manager_->createDisplay(
+      "rviz_default_plugins/RobotModel", display_name, true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+        "RViz could not load RobotModel display: " + display_name.toStdString());
     }
+
+    auto * description_source = display->subProp("Description Source");
+    if (description_source != nullptr) {
+      description_source->setValue("Topic");
+    }
+    auto * description = display->subProp("Description Topic");
+    if (description != nullptr) {
+      description->setValue(description_topic);
+    }
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created enabled RobotModel display: %s from %s",
+      display_name.toStdString().c_str(),
+      description_topic.toStdString().c_str());
+  }
+
+  void addWorldAxesDisplay()
+  {
+    auto * display = manager_->createDisplay(
+      "rviz_default_plugins/Axes", "World Coordinate Axes", true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+        "RViz could not load the world Axes display plugin.");
+    }
+
+    auto * reference_frame = display->subProp("Reference Frame");
+    if (reference_frame != nullptr) {
+      reference_frame->setValue("world");
+    }
+    auto * length = display->subProp("Length");
+    if (length != nullptr) {
+      length->setValue(0.35);
+    }
+    auto * radius = display->subProp("Radius");
+    if (radius != nullptr) {
+      radius->setValue(0.015);
+    }
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created world-only coordinate axes in frame: world");
   }
 
   void addMarkerArrayDisplay(

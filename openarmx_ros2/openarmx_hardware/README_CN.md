@@ -30,7 +30,7 @@ source install/setup.bash
 <ros2_control name="openarmx" type="system">
   <hardware>
     <plugin>openarmx_hardware/OpenArmX_v10HW</plugin>
-    <param name="can_interface">can0</param>
+    <param name="can_interface">can1</param>
     <param name="arm_prefix"></param>        <!-- 如双臂可设 left_ / right_ -->
     <param name="hand">true</param>          <!-- 是否启用夹爪 -->
     <param name="can_fd">false</param>       <!-- 总线支持时可开启 CAN-FD -->
@@ -41,8 +41,8 @@ source install/setup.bash
 ```
 
 硬件参数（hardware 标签）：
-- `can_interface`（字符串，默认 `can0`）：CAN 口名称。
-- `arm_prefix`（字符串，默认空）：关节名前缀，便于多机械臂区分。
+- `can_interface`（字符串，默认 `can1`）：CAN 口名称。
+- `arm_prefix`（字符串，默认 `left_`）：关节名前缀，便于多机械臂区分。
 - `hand`（布尔，默认 `true`）：是否包含夹爪。
 - `can_fd`（布尔，默认 `false`）：是否以 CAN-FD 初始化。
 - `control_mode`（字符串，默认 `mit`）：`mit` 走运动控制，`csp` 发送 CiA402 位置参考。

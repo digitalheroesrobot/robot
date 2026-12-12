@@ -24,20 +24,15 @@ from control_msgs.action import FollowJointTrajectory, GripperCommand
 LEFT_JOINTS = [
     f"openarmx_left_joint{i}" for i in range(1, 8)
 ]
-RIGHT_JOINTS = [
-    f"openarmx_right_joint{i}" for i in range(1, 8)
-]
 
 LEFT_GRIPPER = "openarmx_left_finger_joint1"
-RIGHT_GRIPPER = "openarmx_right_finger_joint1"
 
-# ALL_JOINTS = LEFT_JOINTS + RIGHT_JOINTS + [
-#     LEFT_GRIPPER, RIGHT_GRIPPER
+# ALL_JOINTS = list(LEFT_JOINTS) + [
 # ]
 
-ALL_JOINTS = LEFT_JOINTS + RIGHT_JOINTS
+ALL_JOINTS = list(LEFT_JOINTS)
 
-# Position limits from the generated bimanual V10 URDF.
+# Position limits for the seven left-arm V10 joints.
 LIMITS = {
     "openarmx_left_joint1": (-3.344396, 0.905604),
     "openarmx_left_joint2": (-3.2707963268, 0.1292036732),
@@ -47,16 +42,7 @@ LIMITS = {
     "openarmx_left_joint6": (-0.75, 0.75),
     "openarmx_left_joint7": (-1.4, 1.4),
 
-    "openarmx_right_joint1": (-1.25, 3.0),
-    "openarmx_right_joint2": (-0.1292036732, 3.2707963268),
-    "openarmx_right_joint3": (-1.57, 1.57),
-    "openarmx_right_joint4": (0.0, 1.8),
-    "openarmx_right_joint5": (-1.5, 1.5),
-    "openarmx_right_joint6": (-0.75, 0.75),
-    "openarmx_right_joint7": (-1.4, 1.4),
-
     # LEFT_GRIPPER: (0.0, 0.044),
-    # RIGHT_GRIPPER: (0.0, 0.044),
 }
 
 # Default trajectory duration. Increase this for slower movement.
@@ -109,24 +95,11 @@ class OpenArmNode:
             10
         )
 
-        self.right_state_sub = self.node.create_subscription(
-            JointTrajectoryControllerState,
-            "/right_joint_trajectory_controller/state",
-            lambda msg: self.controller_callback(msg),
-            10
-        )
-
         # Arm trajectory actions
         self.left_arm_client = ActionClient(
             self.node,
             FollowJointTrajectory,
             "/left_joint_trajectory_controller/follow_joint_trajectory"
-        )
-
-        self.right_arm_client = ActionClient(
-            self.node,
-            FollowJointTrajectory,
-            "/right_joint_trajectory_controller/follow_joint_trajectory"
         )
 
         # Gripper actions
@@ -136,65 +109,53 @@ class OpenArmNode:
         #     "/left_gripper_controller/gripper_cmd"
         # )
 
-        # self.right_gripper_client = ActionClient(
         #     self.node,
         #     GripperCommand,
-        #     "/right_gripper_controller/gripper_cmd"
         # )
 
         # ARM action state
         self.arm_busy = {
             "left": False,
-            "right": False
         }
 
         # Currently active action handle
         self.active_arm_handles = {
             "left": None,
-            "right": None
         }
 
         # Whether a goal transmission request has not received a response
         self.arm_request_in_flight = {
             "left": False,
-            "right": False
         }
 
         # Latest goal waiting to be transmitted
         # Multiple rapid SET requests update the latest request
         self.pending_arm_goals = {
             "left": None,
-            "right": None
         }
 
         # Used to distinguish stale action callbacks
         self.arm_generation = {
             "left": 0,
-            "right": 0
         }
         self.requested_arm_targets = {
             "left": {},
-            "right": {}
         }
 
         self.accepted_arm_targets = {
             "left": {},
-            "right": {}
         }
 
         self.arm_target_valid = {
             "left": False,
-            "right": False
         }
 
         # self.gripper_target_valid = {
         #     LEFT_GRIPPER: False,
-        #     RIGHT_GRIPPER: False
         # }
 
         # self.gripper_generation = {
         #     LEFT_GRIPPER: 0,
-        #     RIGHT_GRIPPER: 0
         # }
         
     def joint_callback(self, msg):
@@ -215,7 +176,6 @@ class OpenArmNode:
             self.last_feedback_time = time.monotonic()
 
             # # Initialize gripper command display from measured position.
-            # for name in (LEFT_GRIPPER, RIGHT_GRIPPER):
             #     if name in positions and name not in self.gripper_commands:
             #         self.gripper_commands[name] = float(positions[name])
 
@@ -242,6 +202,8 @@ class OpenArmNode:
 
 
     def send_arm(self, side, joints, targets, duration):
+        if side != "left":
+            raise ValueError("Only the left arm is available.")
 
         targets = {
             name: float(targets[name])
@@ -271,14 +233,10 @@ class OpenArmNode:
 
 
     def zero_position(self, duration=DEFAULT_DURATION):
-        """Command all 14 arm joints to zero using the dashboard trajectory path."""
+        """Command the seven left-arm joints to zero using the dashboard trajectory path."""
         self.send_arm(
             "left", LEFT_JOINTS,
             {name: 0.0 for name in LEFT_JOINTS}, duration
-        )
-        self.send_arm(
-            "right", RIGHT_JOINTS,
-            {name: 0.0 for name in RIGHT_JOINTS}, duration
         )
 
     def _dispatch_pending_arm_goal(self, side):
@@ -298,10 +256,11 @@ class OpenArmNode:
 
         joints, targets, duration, generation = pending
 
-        client = (
-            self.left_arm_client if side == "left"
-            else self.right_arm_client
-        )
+        if side != "left":
+            self.events.put("ERROR: Only the left arm is available.")
+            return
+
+        client = self.left_arm_client
 
         if not client.server_is_ready():
 
@@ -473,10 +432,7 @@ class OpenArmNode:
 
                         self.requested_arm_targets[side] = {}
 
-                        for name in (
-                            LEFT_JOINTS if side == "left"
-                            else RIGHT_JOINTS
-                        ):
+                        for name in LEFT_JOINTS:
                             self.command_targets.pop(name, None)
 
                     if (
@@ -495,7 +451,6 @@ class OpenArmNode:
 
         # client = (
         #     self.left_gripper_client if side == "left"
-        #     else self.right_gripper_client
         # )
 
         if not client.server_is_ready():
@@ -677,8 +632,7 @@ class Dashboard:
         scrollbar.pack(side="right", fill="y")
 
         self.add_group("LEFT ARM", LEFT_JOINTS)
-        self.add_group("RIGHT ARM", RIGHT_JOINTS)
-        self.add_group("GRIPPERS", [LEFT_GRIPPER, RIGHT_GRIPPER])
+        self.add_group("GRIPPER", [LEFT_GRIPPER])
 
         # Trajectory duration
         duration_row = ttk.Frame(main)
@@ -750,7 +704,7 @@ class Dashboard:
             main,
             text=(
                 "SAFETY: Check the robot workspace before moving. "
-                "The zero button commands all 14 arm joints to 0 rad; "
+                "The zero button commands all seven left-arm joints to 0 rad; "
                 "grippers are not moved. Keep the physical emergency stop "
                 "accessible. URDF limits do not guarantee "
                 "collision-free motion."
@@ -851,7 +805,7 @@ class Dashboard:
                 self.actual_vars[name].set("—")
 
             # Display the command
-            if name in (LEFT_GRIPPER, RIGHT_GRIPPER):
+            if name == LEFT_GRIPPER:
 
                 # Last transmitted gripper target value
                 command = gripper_commands.get(name, actual.get(name))
@@ -963,16 +917,10 @@ class Dashboard:
                 self.ros.requested_arm_targets["left"]
             )
 
-            right_previous = dict(
-                self.ros.requested_arm_targets["right"]
-            )
-
             command_targets = dict(self.ros.command_targets)
             gripper_commands = dict(self.ros.gripper_commands)
             left_valid = self.ros.arm_target_valid["left"]
-            right_valid = self.ros.arm_target_valid["right"]
             # left_gripper_valid = self.ros.gripper_target_valid[LEFT_GRIPPER]
-            # right_gripper_valid = self.ros.gripper_target_valid[RIGHT_GRIPPER]
 
         # LEFT ARM
         left_targets = {}
@@ -1002,34 +950,6 @@ class Dashboard:
                 duration
             )
 
-        # RIGHT ARM
-        right_targets = {}
-        right_changed = False
-
-        for name in RIGHT_JOINTS:
-
-            previous = right_previous.get(
-                name,
-                command_targets.get(name, actual[name])
-            )
-
-            if (
-                not right_valid
-                or abs(targets[name] - previous) > 0.001
-            ):
-                right_changed = True
-
-            right_targets[name] = targets[name]
-
-        if right_changed:
-
-            self.ros.send_arm(
-                "right",
-                RIGHT_JOINTS,
-                right_targets,
-                duration
-            )
-
         # # LEFT GRIPPER
         # previous = gripper_commands.get(
         #     LEFT_GRIPPER,
@@ -1046,21 +966,7 @@ class Dashboard:
         #         targets[LEFT_GRIPPER]
         #     )
 
-        # # RIGHT GRIPPER
-        # previous = gripper_commands.get(
-        #     RIGHT_GRIPPER,
-        #     actual[RIGHT_GRIPPER]
-        # )
 
-        # if (
-        #     not right_gripper_valid
-        #     or abs(targets[RIGHT_GRIPPER] - previous) > 0.001
-        # ):
-        #     self.ros.send_gripper(
-        #         "right",
-        #         RIGHT_GRIPPER,
-        #         targets[RIGHT_GRIPPER]
-        #     )
 
 
     def set_positions(self):
@@ -1108,7 +1014,7 @@ class Dashboard:
 
         if not messagebox.askyesno(
             "Confirm ZERO POSITION",
-            "Move all 14 arm joints to 0 radians?\n\n"
+            "Move all seven left-arm joints to 0 radians?\n\n"
             "The grippers are not moved by this operation. "
             "Check the robot workspace before continuing."
         ):
@@ -1141,18 +1047,15 @@ class Dashboard:
 
         if not messagebox.askyesno(
             "Confirm HANDS UP",
-            "Move both arms to HANDS UP position?\n\n"
-            "Left joint 4  = 0.2 rad\n"
-            "Right joint 4 = 0.2 rad\n"
-            "All other arm joints = 0 rad\n"
-            "Both grippers = 0 rad (closed)"
+            "Move the left arm to HANDS UP position?\n\n"
+            "Left joint 4 = 0.2 rad\n"
+            "All other left-arm joints = 0 rad"
         ):
             return
 
         targets = {name: 0.0 for name in ALL_JOINTS}
 
         targets["openarmx_left_joint4"] = 0.2
-        targets["openarmx_right_joint4"] = 0.2
 
         for name in ALL_JOINTS:
             self.target_vars[name].set(f"{targets[name]:.5f}")
@@ -1306,7 +1209,7 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                         print(
                             "[AUTO ZERO] SUCCESS: LEFT ARM joints 1-7 "
                             f"verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
-                            "RIGHT ARM was not commanded or checked.",
+                            "Only left-arm joints were commanded and verified.",
                             flush=True,
                         )
                         return 0

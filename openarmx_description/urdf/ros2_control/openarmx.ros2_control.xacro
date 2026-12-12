@@ -17,12 +17,12 @@
         <hardware>
           <param name="arm_type">${arm_type}</param>
           <param name="prefix">${arm_prefix}</param>
-          <xacro:if value="${use_fake_hardware}">
+          <xacro:if value="${use_fake_hardware == True or use_fake_hardware == 'true' or use_fake_hardware == '1'}">
             <plugin>fake_components/GenericSystem</plugin>
             <param name="fake_sensor_commands">${fake_sensor_commands}</param>
             <param name="state_following_offset">0.0</param>
           </xacro:if>
-          <xacro:if value="${use_fake_hardware == 0}">
+          <xacro:if value="${use_fake_hardware == False or use_fake_hardware == 'false' or use_fake_hardware == '0'}">
             <plugin>openarmx_hardware/OpenArmX_${arm_type}HW</plugin>
             <param name="can_interface">${can_interface}</param>
             <param name="arm_prefix">${arm_prefix}</param>

@@ -12,7 +12,7 @@
 # PURPOSE:
 #   Four-page control-station foundation.
 #   DEVICE CONNECTION provides PEAK USB detection and
-#   classic-CAN interface setup for can0/can1.
+#   classic-CAN interface setup for the left-arm can1 interface.
 #
 # SAFETY:
 #   This page configures Linux CAN network interfaces only.
@@ -50,6 +50,7 @@ from PySide6.QtWidgets import QScrollArea
 
 from PySide6.QtCore import Qt, QTimer, QProcess, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
+from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -517,7 +518,7 @@ class EmbeddedTerminal(QPlainTextEdit):
         register_widget(self)
 
     def append_output(self, text):
-        if not text:
+        if not text or not isValid(self):
             return
         combined = self._pending_text + str(text)
         lines = combined.splitlines(keepends=True)

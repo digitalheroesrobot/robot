@@ -38,6 +38,7 @@ from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
 from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QSlider, QDoubleSpinBox
 import json
 
 
@@ -57,8 +58,6 @@ class PaintingWorkPage(QFrame):
     MONITOR_DIR = CONTROL_DIR / "monitor"
     PAINT_SCRIPTS = {
         "left": "openarmx_csv_tcp_path.py",
-        "right": "openarmx_csv_tcp_path_right.py",
-        "both": "openarmx_csv_tcp_path_both.py",
     }
 
     def __init__(self):
@@ -69,12 +68,16 @@ class PaintingWorkPage(QFrame):
         self._combo_translation_bindings = []
         self.csv_path = None
         self._source_csv_path = None
+        self._three_robot_csv_paths = {1: None, 2: None, 3: None}
+        self._three_robot_preview_paths = {1: None, 2: None, 3: None}
+        self._pending_three_robot_preview_paths = {}
         self._product_wait_armed = False
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
         self._last_megapose_x = None
         self._product_arrival_pending = False
+        self._conveyor_job_config = None
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -92,9 +95,20 @@ class PaintingWorkPage(QFrame):
         self.home_process = None
         self.painting_process = None
         self.visualization_process = None
+        self.product_model_process = None
+        self._product_stl_state = "NOT_LOADED"
+        self._product_stl_path = None
         self._pending_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
+        self._three_robot_view_active = False
+        self._simulation3_conveyor_process = None
+        self._product_position_process = None
+        self._simulation3_conveyor_status_process = None
+        self._simulation3_conveyor_state = "STOPPED"
+        self._simulation3_conveyor_command_queue = []
+        self._simulation3_conveyor_command_generation = 0
+        self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
         self._environment_mode = None
@@ -151,6 +165,18 @@ class PaintingWorkPage(QFrame):
         self._build_left_sidebar(root)
         self._build_center_workspace(root)
         self._build_right_sidebar(root)
+
+        # Restore saved CSV assignments only after the three-robot rows exist.
+        csv_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        for robot_id in (1, 2, 3):
+            saved_csv = csv_settings.value(f"simulation3/robot{robot_id}_csv", "")
+            if saved_csv:
+                saved_path = Path(str(saved_csv)).expanduser()
+                if saved_path.is_file():
+                    self._three_robot_csv_paths[robot_id] = saved_path
+                    row_widgets = self.three_robot_csv_rows[robot_id]
+                    row_widgets["path"].setText(saved_path.name)
+                    row_widgets["path"].setToolTip(str(saved_path))
         self._create_startup_overlay()
         if self.DEVELOPMENT_MODE:
             self._startup_overlay.hide()
@@ -158,6 +184,13 @@ class PaintingWorkPage(QFrame):
             self.environment_status.setText(
                 translate("DEVELOPMENT MODE — CAN / MOTOR ZERO CALIBRATION DISABLED; SIMULATION ONLY")
             )
+
+        self._simulation3_conveyor_status_timer = QTimer(self)
+        self._simulation3_conveyor_status_timer.setInterval(1000)
+        self._simulation3_conveyor_status_timer.timeout.connect(
+            self._poll_simulation3_conveyor_status
+        )
+        self._simulation3_conveyor_status_timer.start()
 
         self._joint_telemetry_timer = QTimer(self)
         self._joint_telemetry_timer.setInterval(500)
@@ -219,10 +252,17 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
         self.arm_selector = QComboBox()
         self.arm_selector.addItem("LEFT ARM", "left")
-        self.arm_selector.addItem("RIGHT ARM", "right")
-        self.arm_selector.addItem("BOTH ARMS", "both")
-        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"), ("RIGHT ARM", "right"), ("BOTH ARMS", "both")))
+        self.arm_selector.setEnabled(False)
+        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"),))
         panel.add_widget(self.arm_selector)
+
+        self.load_product_button = self._bind_translation(QPushButton(), "LOAD PRODUCT")
+        self.load_product_button.setMinimumHeight(42)
+        self.load_product_button.setStyleSheet(
+            f"color:{COLORS['cyan']}; border:1px solid {COLORS['cyan']};"
+        )
+        self.load_product_button.clicked.connect(self.load_product_stl)
+        panel.add_widget(self.load_product_button)
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
@@ -355,15 +395,19 @@ class PaintingWorkPage(QFrame):
         self.simulation_button.clicked.connect(lambda: self._toggle_environment("simulation"))
         panel.add_widget(self.simulation_button)
 
+        self.simulation3_button = self._bind_translation(QPushButton(), "SIMULATION 3")
+        self.simulation3_button.setMinimumHeight(48)
+        self.simulation3_button.setStyleSheet(
+            f"color:{COLORS['green']}; background:#0B1820; "
+            f"border:1px solid {COLORS['green']}; font-weight:600; padding:4px 12px;"
+        )
+        self.simulation3_button.clicked.connect(self._toggle_three_robot_simulation)
+        panel.add_widget(self.simulation3_button)
+
         self.real_robot_button = self._bind_translation(QPushButton(), "REAL ROBOT")
         self.real_robot_button.setMinimumHeight(48)
         self.real_robot_button.clicked.connect(lambda: self._toggle_environment("real"))
         panel.add_widget(self.real_robot_button)
-
-        self.environment_status = self._bind_translation(QLabel(), "STATUS: WAITING FOR STARTUP CALIBRATION")
-        self.environment_status.setObjectName("Dim")
-        self.environment_status.setWordWrap(True)
-        panel.add_widget(self.environment_status)
 
         panel.layout.addStretch(1)
         self.environment_status = self._bind_translation(QLabel(), "STATUS: STANDBY")
@@ -395,9 +439,58 @@ class PaintingWorkPage(QFrame):
         view3d_layout.setContentsMargins(8, 8, 8, 8)
         rviz_toolbar = QHBoxLayout()
         rviz_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.rviz_status_label = self._bind_translation(QLabel(), "RVIZ  /  ENVIRONMENT CONTROLLED")
-        self.rviz_status_label.setObjectName("Dim")
-        rviz_toolbar.addWidget(self.rviz_status_label)
+        self.rviz_status_label = QLabel()
+        self.rviz_status_label.hide()
+        initial_x_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        self._initial_product_x_max_mm = 4975
+        self.initial_product_x_label = self._bind_translation(QLabel(), "INITIAL PRODUCT X")
+        self.initial_product_x_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(self.initial_product_x_label)
+        self.initial_product_x_slider = QSlider(Qt.Orientation.Horizontal)
+        self.initial_product_x_slider.setRange(0, self._initial_product_x_max_mm)
+        self.initial_product_x_slider.setSingleStep(10)
+        self.initial_product_x_slider.setPageStep(100)
+        self.initial_product_x_slider.setMinimumWidth(150)
+        self.initial_product_x_slider.setMaximumWidth(320)
+        saved_initial_x = initial_x_settings.value("conveyor/initial_product_x_m", 0.0)
+        try:
+            saved_initial_x_mm = int(round(float(saved_initial_x) * 1000.0))
+        except (TypeError, ValueError):
+            saved_initial_x_mm = 0
+        self.initial_product_x_slider.setValue(max(0, min(self._initial_product_x_max_mm, saved_initial_x_mm)))
+        self.initial_product_x_value = QDoubleSpinBox()
+        self.initial_product_x_value.setRange(
+            0.0, self._initial_product_x_max_mm / 1000.0
+        )
+        self.initial_product_x_value.setDecimals(3)
+        self.initial_product_x_value.setSingleStep(0.001)
+        self.initial_product_x_value.setSuffix(" m")
+        self.initial_product_x_value.setKeyboardTracking(False)
+        self.initial_product_x_value.setFixedWidth(104)
+        self.initial_product_x_value.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.initial_product_x_value.setStyleSheet(
+            "QDoubleSpinBox { color:#55E6D2; background:#08131B; "
+            "border:1px solid #286071; border-radius:3px; "
+            "font-weight:700; font-family:monospace; padding:4px; }"
+            "QDoubleSpinBox:focus { border:1px solid #55E6D2; }"
+        )
+        self.initial_product_x_slider.valueChanged.connect(
+            self._update_initial_product_x_label
+        )
+        self.initial_product_x_value.valueChanged.connect(
+            lambda value: self.initial_product_x_slider.setValue(
+                int(round(value * 1000.0))
+            )
+        )
+        self.initial_product_x_slider.sliderReleased.connect(
+            self._apply_initial_product_x
+        )
+        self.initial_product_x_value.editingFinished.connect(
+            self._apply_initial_product_x
+        )
+        rviz_toolbar.addWidget(self.initial_product_x_slider, 1)
+        rviz_toolbar.addWidget(self.initial_product_x_value)
+        self._update_initial_product_x_label(self.initial_product_x_slider.value())
         rviz_toolbar.addStretch(1)
 
         self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
@@ -490,11 +583,6 @@ class PaintingWorkPage(QFrame):
             self._reset_megapose_camera_state
         )
         camera_toolbar.addWidget(self.megapose_camera_reset_button)
-        self.product_arrived_button = self._bind_translation(QPushButton(), "PRODUCT ARRIVED")
-        self.product_arrived_button.setMinimumHeight(30)
-        self.product_arrived_button.setEnabled(False)
-        self.product_arrived_button.clicked.connect(self.product_arrived)
-        camera_toolbar.addWidget(self.product_arrived_button)
         camera_layout.addLayout(camera_toolbar)
 
         camera_controls_hint = self._bind_translation(
@@ -517,9 +605,6 @@ class PaintingWorkPage(QFrame):
         )
         self.megapose_camera_widget.stopped.connect(
             self._on_megapose_camera_stopped
-        )
-        self.megapose_camera_widget.pose_updated.connect(
-            self._on_megapose_pose_updated
         )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
@@ -1081,10 +1166,58 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / LIVE PATH")
+        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
         self.paint_button.setMinimumHeight(48)
-        self.paint_button.clicked.connect(self.toggle_painting)
+        self.paint_button.clicked.connect(self.start_conveyor_painting)
         panel.add_widget(self.paint_button)
+
+        self.simulation3_conveyor_panel = QFrame()
+        self.simulation3_conveyor_panel.setObjectName("Simulation3ConveyorControls")
+        self.simulation3_conveyor_panel.setStyleSheet(
+            "QFrame#Simulation3ConveyorControls { background:#09151D; "
+            "border:1px solid #31505E; border-radius:5px; }"
+        )
+        conveyor_controls_layout = QVBoxLayout(self.simulation3_conveyor_panel)
+        conveyor_controls_layout.setContentsMargins(8, 8, 8, 8)
+        conveyor_controls_layout.setSpacing(7)
+        self.simulation3_conveyor_heading = QLabel(translate("CONVEYOR"))
+        self.simulation3_conveyor_heading.hide()
+        self.simulation3_conveyor_status = QLabel(translate("STOPPED"))
+        self.simulation3_conveyor_status.hide()
+        self.simulation3_stl_status = QLabel(translate("STL NOT LOADED"))
+        self.simulation3_stl_status.hide()
+
+        self.simulation3_start_button = QPushButton(translate("START"))
+        self.simulation3_start_button.setMinimumHeight(52)
+        self.simulation3_start_button.setStyleSheet(
+            "QPushButton { color:#07130D; background:#48D597; border:1px solid #48D597; "
+            "border-radius:4px; font-weight:800; font-size:16px; }"
+            "QPushButton:disabled { color:#E0E5EA; background:#3A424B; border-color:#77828D; }"
+        )
+        self.simulation3_start_button.clicked.connect(self.start_simulation3_conveyor)
+        conveyor_controls_layout.addWidget(self.simulation3_start_button)
+
+        self.simulation3_pause_button = QPushButton(translate("PAUSE"))
+        self.simulation3_pause_button.setMinimumHeight(52)
+        self.simulation3_pause_button.setStyleSheet(
+            "QPushButton { color:#171204; background:#F2C14E; border:1px solid #F2C14E; "
+            "border-radius:4px; font-weight:800; font-size:16px; }"
+            "QPushButton:disabled { color:#77705B; background:#393426; border-color:#514832; }"
+        )
+        self.simulation3_pause_button.clicked.connect(self.toggle_simulation3_pause_resume)
+        conveyor_controls_layout.addWidget(self.simulation3_pause_button)
+
+        self.simulation3_stop_button = QPushButton(translate("FULL STOP"))
+        self.simulation3_stop_button.setMinimumHeight(52)
+        self.simulation3_stop_button.setStyleSheet(
+            "QPushButton { color:#FFFFFF; background:#C83F4B; border:1px solid #E45A65; "
+            "border-radius:4px; font-weight:800; font-size:16px; }"
+            "QPushButton:disabled { color:#8B7476; background:#40282B; border-color:#604044; }"
+        )
+        self.simulation3_stop_button.clicked.connect(self.stop_simulation3_conveyor)
+        conveyor_controls_layout.addWidget(self.simulation3_stop_button)
+        panel.add_widget(self.simulation3_conveyor_panel)
+        self.simulation3_conveyor_panel.hide()
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
@@ -1095,6 +1228,48 @@ class PaintingWorkPage(QFrame):
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
         panel.add_widget(self.original_csv_button)
+
+        self.three_robot_csv_panel = QFrame()
+        self.three_robot_csv_panel.setObjectName("ThreeRobotCSVPanel")
+        self.three_robot_csv_panel.setStyleSheet(
+            "QFrame#ThreeRobotCSVPanel { background:#09151D; "
+            "border:1px solid #31505E; border-radius:5px; }"
+        )
+        three_csv_layout = QVBoxLayout(self.three_robot_csv_panel)
+        three_csv_layout.setContentsMargins(8, 8, 8, 8)
+        three_csv_layout.setSpacing(6)
+        three_csv_title = QLabel(translate("THREE ROBOT CSV ASSIGNMENT"))
+        three_csv_title.setStyleSheet("color:#55E6D2;font-weight:800;")
+        three_csv_layout.addWidget(three_csv_title)
+        self.three_robot_csv_rows = {}
+        for robot_id in (1, 2, 3):
+            row = QHBoxLayout()
+            name = QLabel(f"ROBOT {robot_id}")
+            name.setMinimumWidth(66)
+            path_label = QLabel(translate("NO CSV"))
+            path_label.setMinimumWidth(0)
+            path_label.setStyleSheet("color:#AAB8C4;")
+            path_label.setToolTip("")
+            choose = QPushButton(translate("SELECT"))
+            choose.setMaximumWidth(76)
+            choose.clicked.connect(
+                lambda checked=False, rid=robot_id: self.select_three_robot_csv(rid)
+            )
+            run = QPushButton(translate("RUN"))
+            run.setMaximumWidth(62)
+            run.clicked.connect(
+                lambda checked=False, rid=robot_id: self.run_three_robot_csv(rid)
+            )
+            row.addWidget(name)
+            row.addWidget(path_label, 1)
+            row.addWidget(choose)
+            row.addWidget(run)
+            three_csv_layout.addLayout(row)
+            self.three_robot_csv_rows[robot_id] = {
+                "path": path_label, "select": choose, "run": run,
+            }
+        panel.add_widget(self.three_robot_csv_panel)
+        self.three_robot_csv_panel.hide()
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
@@ -1153,7 +1328,7 @@ class PaintingWorkPage(QFrame):
         self._joint_telemetry_thread.start()
 
     def _joint_telemetry_loop(self):
-        """Read both arms from /joint_states and limits from robot_description."""
+        """Read the seven left-arm joints from /joint_states and robot_description."""
         node = None
         owns_ros_context = False
         try:
@@ -1538,6 +1713,155 @@ class PaintingWorkPage(QFrame):
             return f"{minutes}m {seconds:02d}s"
         return f"{seconds}s"
 
+    def _read_product_model_output(self):
+        process = self.product_model_process
+        if process is None:
+            return
+        output = bytes(process.readAllStandardOutput()).decode(
+            "utf-8", errors="replace"
+        )
+        for line in output.splitlines():
+            self._log(line)
+            if "PRODUCT_AND_HANGER_STL_READY" in line:
+                if (
+                    self.product_model_process is process
+                    and process.state() != QProcess.ProcessState.NotRunning
+                ):
+                    self._product_stl_state = "READY"
+                    self._log("PRODUCT AND HANGER STL LOADED; MOVEIT COLLISION OBJECTS REGISTERED.")
+                    self._refresh_controls()
+
+    def _on_product_model_process_finished(self, exit_code, exit_status):
+        process = self.sender()
+        if process is self.product_model_process:
+            self.product_model_process = None
+            if self._product_stl_state != "READY" or exit_code != 0:
+                self._product_stl_state = "ERROR"
+                self._log(
+                    f"ERROR: product STL loading process ended before readiness (exit={exit_code})."
+                )
+            else:
+                self._product_stl_state = "NOT_LOADED"
+                self._log("Product STL visualization process stopped; conveyor start is disabled.")
+            self._refresh_controls()
+
+    def _on_product_model_process_error(self, error):
+        process = self.sender()
+        if process is self.product_model_process:
+            self.product_model_process = None
+            self._product_stl_state = "ERROR"
+            self._log(f"ERROR: product STL visualizer process failed to start or crashed ({error}).")
+            self._refresh_controls()
+
+    def load_product_stl(self):
+        filename, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD PRODUCT"),
+            str(self.csv_path.parent if self.csv_path else self.PAINT_DIR),
+            "STL files (*.stl);;All files (*)",
+        )
+        if not filename:
+            return
+
+        self._product_stl_state = "LOADING"
+        self._product_stl_path = None
+        self._refresh_controls()
+        mesh_path = Path(filename).expanduser().resolve()
+        if not mesh_path.is_file() or mesh_path.suffix.lower() != ".stl":
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
+            QMessageBox.warning(
+                self, translate("INVALID PRODUCT MODEL"),
+                translate("Select a valid STL file."),
+            )
+            return
+
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        pose = {}
+        defaults = {"x": 0.0, "y": 0.0, "z": 1.4,
+                    "roll": 0.0, "pitch": 0.0, "yaw": 0.0}
+        try:
+            for key, default in defaults.items():
+                pose[key] = float(settings.value(
+                    f"pump_paint_sim/product_world_pose/{key}", default
+                ))
+                if not math.isfinite(pose[key]):
+                    raise ValueError(key + " must be finite")
+        except (TypeError, ValueError) as exc:
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
+            QMessageBox.critical(
+                self, translate("INVALID WORLD PRODUCT POSE"), str(exc)
+            )
+            return
+
+        if self.product_model_process is not None:
+            old_process = self.product_model_process
+            if old_process.state() != QProcess.ProcessState.NotRunning:
+                old_process.terminate()
+                if not old_process.waitForFinished(2000):
+                    old_process.kill()
+                    old_process.waitForFinished(1000)
+            self.product_model_process = None
+
+        self._product_stl_state = "LOADING"
+        workspace = Path.home() / "openarmx_ws"
+        setup_script = workspace / "install" / "setup.bash"
+        visualizer_script = (
+            workspace / "openarmx_description" / "scripts"
+            / "pump_product_rviz_visualizer.py"
+        )
+        if not setup_script.is_file() or not visualizer_script.is_file():
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
+            QMessageBox.critical(
+                self,
+                translate("PRODUCT VISUALIZER NOT FOUND"),
+                "Required ROS setup or product visualizer script is missing:\\n"
+                + str(setup_script if not setup_script.is_file() else visualizer_script),
+            )
+            return
+
+        hanger_mesh = workspace / "pump_paint_sim" / "meshes" / "hanger.STL"
+        if not hanger_mesh.is_file():
+            self._product_stl_state = "ERROR"
+            self._refresh_controls()
+            QMessageBox.critical(
+                self, translate("HANGER MODEL NOT FOUND"),
+                "Required hanger collision STL is missing:\\n" + str(hanger_mesh),
+            )
+            return
+
+        command = (
+            "source " + shlex.quote(str(setup_script))
+            + " && python3 " + shlex.quote(str(visualizer_script))
+            + " --mesh " + shlex.quote(str(mesh_path))
+            + " --hanger-mesh " + shlex.quote(str(hanger_mesh))
+            + "".join(
+                " --" + key + " " + shlex.quote(str(pose[key]))
+                for key in ("x", "y", "z", "roll", "pitch", "yaw")
+            )
+        )
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(self._read_product_model_output)
+        process.finished.connect(self._on_product_model_process_finished)
+        process.errorOccurred.connect(self._on_product_model_process_error)
+        self.product_model_process = process
+        process.start("bash", ["-lc", command])
+        self._product_stl_path = mesh_path
+        self._log("Loading product STL in the world frame: " + str(mesh_path))
+        self._refresh_controls()
+        self._log(
+            "Requested world orientation (degrees): "
+            + ", ".join(
+                f"{key.upper()}={pose[key]:.2f}"
+                for key in ("roll", "pitch", "yaw")
+            )
+        )
+
     def open_csv(self):
         start_dir = self.csv_path.parent if self.csv_path else self.PAINT_DIR
         # Use a non-native dialog so the file grid can be enlarged reliably.
@@ -1642,7 +1966,7 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(path)
         self._refresh_controls()
 
-    def _start_csv_visualization(self, csv_path):
+    def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
         csv_path = Path(csv_path).resolve()
         if self._closing:
@@ -1684,6 +2008,8 @@ class PaintingWorkPage(QFrame):
             key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
             for key, default in pose_defaults.items()
         }
+        if product_x is not None:
+            pose_values["x"] = float(product_x)
         pose_arguments = (
             "--product-position "
             + " ".join(
@@ -1767,6 +2093,49 @@ class PaintingWorkPage(QFrame):
             )
         self._refresh_controls()
 
+    def set_simulation3_toggle_callback(self, callback):
+        """Connect the Painting Work control to the managed three-robot launcher."""
+        self._simulation3_toggle_callback = callback
+
+    def _toggle_three_robot_simulation(self):
+        callback = self._simulation3_toggle_callback
+        if callback is None:
+            self._log("ERROR: the Simulation 3 launcher is not connected.")
+            return
+        callback()
+
+    def start_three_robot_view(self):
+        """Show the three-robot simulation in the existing center 3D viewport."""
+        if self.rviz_renderpanel_widget is None:
+            self._log("ERROR: the embedded RViz viewport is not initialized.")
+            return False
+        if any(
+            self._process_active(attribute)
+            or terminal_process_group_exists(self._process_groups.get(attribute))
+            or attribute in self._stopping
+            for attribute in ("environment_process", "painting_process")
+        ):
+            return False
+        self._three_robot_view_active = True
+        self.rviz_status_label.setText("RVIZ  /  THREE-ROBOT SIMULATION")
+        self.rviz_renderpanel_widget.start(mode="three_robot")
+        self._refresh_controls()
+        for robot_id in (1, 2, 3):
+            if self._three_robot_csv_paths.get(robot_id) is not None:
+                self._start_three_robot_csv_preview(robot_id)
+        self._poll_simulation3_conveyor_status()
+        return True
+
+    def stop_three_robot_view(self):
+        """Stop only the embedded three-robot renderer; its ROS launch is managed separately."""
+        if not self._three_robot_view_active:
+            return
+        self._three_robot_view_active = False
+        if self.rviz_renderpanel_widget is not None:
+            self.rviz_renderpanel_widget.stop_async()
+        self.rviz_status_label.setText(translate("RVIZ  /  ENVIRONMENT CONTROLLED"))
+        self._refresh_controls()
+
     def on_page_activated(self):
         """Operating modes are selected directly from the left sidebar."""
         self._refresh_controls()
@@ -1789,7 +2158,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero...")
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking left-arm CAN1 and verifying all seven left-arm joints at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -2085,8 +2454,13 @@ class PaintingWorkPage(QFrame):
     def _on_renderpanel_embedded(self):
         self._log("RViz 3D render surface embedded into the Control Station.")
         try:
-            self._stop_environment_rviz_process()
-            self.rviz_status_label.setText(translate("RVIZ  /  EMBEDDED"))
+            if not self._three_robot_view_active:
+                self._stop_environment_rviz_process()
+            self.rviz_status_label.setText(
+                "RVIZ  /  THREE-ROBOT SIMULATION  /  EMBEDDED"
+                if self._three_robot_view_active
+                else translate("RVIZ  /  EMBEDDED")
+            )
         except Exception as exc:
             self._log(f"Could not close the original RViz window after embedding: {exc}")
         self._refresh_controls()
@@ -2409,6 +2783,180 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
+    def select_three_robot_csv(self, robot_id):
+        """Assign and validate one robot-specific trajectory CSV."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, translate(f"SELECT ROBOT {robot_id} CSV"),
+            str(self.CONTROL_DIR / "scripts"), "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        source = Path(path).expanduser()
+        try:
+            with source.open("r", newline="", encoding="utf-8-sig") as stream:
+                reader = csv.DictReader(stream)
+                required = {
+                    "t", "x", "y", "z", "qx", "qy", "qz", "qw",
+                    "group_id",
+                }
+                if reader.fieldnames is None or not required.issubset(reader.fieldnames):
+                    missing = sorted(required.difference(reader.fieldnames or []))
+                    raise ValueError("Missing required columns: " + ", ".join(missing))
+                rows = list(reader)
+            if not rows:
+                raise ValueError("CSV contains no trajectory rows.")
+            ids = {
+                str(row.get("robot_id", "")).strip()
+                for row in rows
+                if str(row.get("robot_id", "")).strip()
+            }
+            if ids and ids != {str(robot_id)}:
+                raise ValueError(f"CSV robot_id must be {robot_id}; found {sorted(ids)}.")
+            previous_t = None
+            previous_group_id = None
+            closed_groups = set()
+            for row_number, row in enumerate(rows, start=2):
+                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
+                    value = float(row[key])
+                    if not math.isfinite(value):
+                        raise ValueError(f"Invalid {key} value at CSV row {row_number}.")
+                group_id = str(row.get("group_id", "")).strip()
+                if not group_id:
+                    raise ValueError(f"Empty group_id at CSV row {row_number}.")
+                if group_id != previous_group_id:
+                    if group_id in closed_groups:
+                        raise ValueError(
+                            f"CSV group_id {group_id} is split across non-contiguous rows."
+                        )
+                    if previous_group_id is not None:
+                        closed_groups.add(previous_group_id)
+                    previous_group_id = group_id
+                current_t = float(row["t"])
+                if previous_t is not None and current_t <= previous_t:
+                    raise ValueError(
+                        f"CSV row {row_number}: t must increase strictly."
+                    )
+                previous_t = current_t
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"), str(exc)
+            )
+            return
+
+        self._three_robot_csv_paths[robot_id] = source
+        label = self.three_robot_csv_rows[robot_id]["path"]
+        label.setText(source.name)
+        label.setToolTip(str(source))
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue(f"simulation3/robot{robot_id}_csv", str(source))
+        self._log(f"ROBOT {robot_id} CSV ASSIGNED: {source}")
+        if self._three_robot_view_active:
+            self._start_three_robot_csv_preview(robot_id)
+
+    def _start_three_robot_csv_preview(self, robot_id):
+        """Publish the assigned CSV immediately without starting robot motion."""
+        source = self._three_robot_csv_paths.get(robot_id)
+        if source is None or not source.is_file() or not self._three_robot_view_active:
+            return
+        attribute = f"robot{robot_id}_csv_preview_process"
+        if self._process_active(attribute) or terminal_process_group_exists(
+            self._process_groups.get(attribute)
+        ):
+            if self._three_robot_preview_paths.get(robot_id) == source:
+                return
+            self._pending_three_robot_preview_paths[robot_id] = source
+            self._request_stop(attribute)
+            return
+        script = Path.home() / "openarmx_ws" / "openarmx_description" / "scripts" / "three_robot_csv_preview.py"
+        if not script.is_file():
+            self._log("ERROR: three_robot_csv_preview.py was not found: " + str(script))
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"python3 {shlex.quote(str(script))} "
+            f"--robot-id {robot_id} --csv {shlex.quote(str(source))}"
+        )
+        self._three_robot_preview_paths[robot_id] = source
+        self._launch_managed_process(
+            attribute, command, self.CONTROL_DIR,
+            f"ROBOT {robot_id} CSV PREVIEW",
+            output_callback=lambda output, rid=robot_id: self._log(
+                f"[ROBOT {rid} PREVIEW] {output}"
+            ),
+        )
+        self._log(
+            f"ROBOT {robot_id} CSV PREVIEW REQUESTED: {source.name}; "
+            "raw CSV waypoints in the assigned robot base frame; no world transform or motion commanded."
+        )
+
+    def _start_three_robot_csv(self, robot_id, mode):
+        source = self._three_robot_csv_paths.get(robot_id)
+        if source is None or not source.is_file():
+            return False
+        attribute = f"robot{robot_id}_csv_process"
+        if self._process_active(attribute) or terminal_process_group_exists(
+            self._process_groups.get(attribute)
+        ):
+            self._log(f"Robot {robot_id} CSV process is already active.")
+            return False
+        script = self.PAINT_DIR / "openarmx_three_robot_csv_tcp_path.py"
+        if not script.is_file():
+            QMessageBox.critical(
+                self, translate("PAINT PROGRAM NOT FOUND"), str(script)
+            )
+            return False
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"python3 {shlex.quote(str(script))} "
+            f"--robot-id {robot_id} --csv {shlex.quote(str(source))} "
+            "--velocity-scale 1.0 --acceleration-scale 0.8"
+        )
+        self._launch_managed_process(
+            attribute, command, self.CONTROL_DIR,
+            f"ROBOT {robot_id} CSV {mode.upper()}",
+            output_callback=lambda text, rid=robot_id: self._log(
+                f"[ROBOT {rid}] {text}"
+            ),
+        )
+        self._log(f"ROBOT {robot_id} CSV {mode.upper()} PROCESS STARTED.")
+        return True
+
+    def run_three_robot_csv(self, robot_id):
+        """Run one selected robot CSV immediately, independent of other robots."""
+        if not self._three_robot_view_active:
+            QMessageBox.warning(
+                self, translate("SIMULATION 3 REQUIRED"),
+                translate("Start Simulation 3 before running an assigned robot CSV."),
+            )
+            return
+        if self._simulation3_conveyor_state == "RUNNING":
+            QMessageBox.warning(
+                self, translate("CONVEYOR RUNNING"),
+                translate("Pause the conveyor before a manual CSV run."),
+            )
+            return
+        if self._three_robot_csv_paths.get(robot_id) is None:
+            self.select_three_robot_csv(robot_id)
+            if self._three_robot_csv_paths.get(robot_id) is None:
+                return
+        self._start_three_robot_csv(robot_id, "manual")
+
+    def _start_assigned_three_robot_csvs(self):
+        started = []
+        for robot_id in (1, 2, 3):
+            if self._three_robot_csv_paths.get(robot_id) is not None:
+                if self._start_three_robot_csv(robot_id, "auto"):
+                    started.append(robot_id)
+        if not started:
+            self._log("No robot CSVs are assigned; no robot execution process was started.")
+        else:
+            self._log(
+                "Independent product-trigger waiting started for robots: "
+                + ", ".join(str(value) for value in started)
+            )
+
     def run_original_csv(self):
         """Run the loaded source CSV unchanged, without waiting for MegaPose."""
         if self._product_wait_armed or self._product_arrival_pending:
@@ -2461,39 +3009,354 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_pending = True
         self.toggle_painting()
 
+    def start_conveyor_painting(self):
+        """Toggle the Simulation 3 product conveyor, or start the normal paint job."""
+        if self._three_robot_view_active:
+            if not self._product_stl_is_ready():
+                QMessageBox.warning(
+                    self, translate("PRODUCT STL NOT READY"),
+                    translate("Load the product STL and wait until the product and hanger collision meshes are registered in MoveIt."),
+                )
+                return
+            self.start_simulation3_conveyor()
+            return
+        if self._product_arrival_pending or self._process_active("painting_process"):
+            return
+        if not self._process_active("environment_process"):
+            QMessageBox.warning(
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment first."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until automatic ZERO POSITION has completed and all seven left-arm joint positions have been verified."),
+            )
+            return
+        if self.csv_path is None or not self.csv_path.is_file():
+            QMessageBox.warning(
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a CSV trajectory before starting conveyor painting."),
+            )
+            return
+        if self._process_active("home_process"):
+            QMessageBox.warning(
+                self, translate("HOME MOTION IN PROGRESS"),
+                translate("Wait for the home motion to finish before starting painting."),
+            )
+            return
+
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        try:
+            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
+            target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.12))
+            product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.725))
+            product_z = float(settings.value("pump_paint_sim/product_pose/z", 0.44))
+            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
+            product_rpy = [
+                float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+                for key, default in (("roll", 118.83), ("pitch", 16.25), ("yaw", -93.64))
+            ]
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR PARAMETERS"),
+                translate("Conveyor and product pose parameters must be numeric."),
+            )
+            return
+        values = [initial_x, target_x, product_y, product_z, conveyor_speed, *product_rpy]
+        if not all(math.isfinite(value) for value in values):
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR PARAMETERS"),
+                translate("Conveyor parameters contain a non-finite value."),
+            )
+            return
+        if not 0.0 <= conveyor_speed <= 30.0:
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR SPEED"),
+                translate("Conveyor speed must be between 0 and 30 mm/s."),
+            )
+            return
+        if abs(initial_x - target_x) > 1e-6 and conveyor_speed <= 0.0:
+            QMessageBox.warning(
+                self, translate("CONVEYOR SPEED REQUIRED"),
+                translate("Set a positive conveyor speed before waiting for the product."),
+            )
+            return
+
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(self.csv_path)
+        except (OSError, ValueError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"The selected CSV failed validation: {exc}"),
+            )
+            return
+
+        self.csv_waypoints = total
+        self.csv_groups = group_count
+        self.csv_estimated_seconds = estimated_seconds
+        self._update_csv_status()
+        self._conveyor_job_config = {
+            "initial_x": initial_x,
+            "target_x": target_x,
+            "product_y": product_y,
+            "product_z": product_z,
+            "conveyor_speed_mm_s": conveyor_speed,
+            "product_rpy": product_rpy,
+        }
+        self._accepted_product_snapshot = None
+        self._start_csv_visualization(self.csv_path, product_x=initial_x)
+        self._product_arrival_pending = True
+        self._log(
+            "CAMERA-INDEPENDENT CONVEYOR MODE: "
+            f"initial_x={initial_x:.4f} m, target_x={target_x:.4f} m, "
+            f"speed={conveyor_speed:.2f} mm/s, relative_tcp_speed=50.00 mm/s. "
+            "Configured conveyor speed is open-loop; no encoder feedback is used."
+        )
+        self.toggle_painting()
+
+    def _update_initial_product_x_label(self, value):
+        self.initial_product_x_value.blockSignals(True)
+        self.initial_product_x_value.setValue(float(value) / 1000.0)
+        self.initial_product_x_value.blockSignals(False)
+
+    def _apply_initial_product_x(self):
+        value_m = self.initial_product_x_slider.value() / 1000.0
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        previous_value = float(settings.value("conveyor/initial_product_x_m", 0.0))
+        if self._simulation3_conveyor_state == "RUNNING":
+            self.initial_product_x_slider.blockSignals(True)
+            self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+            self.initial_product_x_slider.blockSignals(False)
+            self._update_initial_product_x_label(self.initial_product_x_slider.value())
+            QMessageBox.warning(
+                self, translate("CONVEYOR ACTIVE"),
+                translate("Pause or stop the conveyor before changing the product position."),
+            )
+            return
+        if not self._three_robot_view_active:
+            settings.setValue("conveyor/initial_product_x_m", value_m)
+            self._log(
+                f"INITIAL PRODUCT X SAVED: {value_m:.3f} m; it will be applied when Simulation 3 starts."
+            )
+            return
+        if self._product_position_process is not None and self._product_position_process.state() != QProcess.ProcessState.NotRunning:
+            self.initial_product_x_slider.blockSignals(True)
+            self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+            self.initial_product_x_slider.blockSignals(False)
+            self._update_initial_product_x_label(self.initial_product_x_slider.value())
+            return
+        process = QProcess(self)
+        self._product_position_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && source ~/openarmx_ws/install/setup.bash && "
+            f"ros2 param set /three_robot_conveyor_world_model product_initial_x {value_m:.3f}"
+        ])
+        process.readyReadStandardOutput.connect(
+            lambda p=process: self._log(bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").rstrip())
+        )
+        process.readyReadStandardError.connect(
+            lambda p=process: self._log(bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip())
+        )
+        def finished(code, status, p=process):
+            if self._product_position_process is p:
+                self._product_position_process = None
+            if code == 0:
+                settings.setValue("conveyor/initial_product_x_m", value_m)
+                self._log(f"PRODUCT AND HANGER INITIAL X UPDATED: {value_m:.3f} m.")
+            else:
+                self.initial_product_x_slider.blockSignals(True)
+                self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+                self.initial_product_x_slider.blockSignals(False)
+                self._update_initial_product_x_label(self.initial_product_x_slider.value())
+                self._log("ERROR: failed to update the product initial position.")
+            p.deleteLater()
+        process.finished.connect(finished)
+        process.start()
+
+    def _call_simulation3_conveyor_service(self, action):
+        """Queue conveyor commands so rapid operator input is executed in order."""
+        if not self._three_robot_view_active or self._closing:
+            return
+        self._simulation3_conveyor_command_generation += 1
+        self._simulation3_conveyor_command_queue.append(action)
+        self._start_next_simulation3_conveyor_command()
+
+    def _start_next_simulation3_conveyor_command(self):
+        if (
+            self._simulation3_conveyor_process is not None
+            or not self._simulation3_conveyor_command_queue
+            or self._closing
+        ):
+            return
+        action = self._simulation3_conveyor_command_queue.pop(0)
+        process = QProcess(self)
+        self._simulation3_conveyor_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            f"ros2 service call /cell/conveyor/{action} std_srvs/srv/Trigger \"{{}}\"",
+        ])
+        process.readyReadStandardOutput.connect(
+            lambda p=process: self._log(
+                bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").rstrip()
+            )
+        )
+        process.readyReadStandardError.connect(
+            lambda p=process: self._log(
+                bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip()
+            )
+        )
+
+        def finished(code, status, p=process, requested_action=action):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            if code == 0:
+                self._log(
+                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST COMPLETED."
+                )
+            else:
+                self._log(
+                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST FAILED "
+                    f"(exit={code})."
+                )
+                self._log(output.rstrip())
+                QMessageBox.warning(
+                    self, translate("CONVEYOR COMMAND FAILED"),
+                    translate("The Simulation 3 conveyor command failed. Check the ROS 2 service log.")
+                )
+                self._poll_simulation3_conveyor_status()
+            p.deleteLater()
+            self._start_next_simulation3_conveyor_command()
+            if not self._simulation3_conveyor_command_queue:
+                self._poll_simulation3_conveyor_status()
+            self._refresh_controls()
+
+        def failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
+            p.deleteLater()
+            self._start_next_simulation3_conveyor_command()
+            if not self._simulation3_conveyor_command_queue:
+                self._poll_simulation3_conveyor_status()
+
+        process.errorOccurred.connect(failed_to_start)
+        process.finished.connect(finished)
+        process.start()
+
+    def _poll_simulation3_conveyor_status(self):
+        """Poll status only when no operator command is queued or executing."""
+        if (
+            not self._three_robot_view_active
+            or self._simulation3_conveyor_process is not None
+            or self._simulation3_conveyor_command_queue
+        ):
+            return
+        process = self._simulation3_conveyor_status_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            return
+        generation = self._simulation3_conveyor_command_generation
+        process = QProcess(self)
+        self._simulation3_conveyor_status_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{}\"", 
+        ])
+
+        def finished(code, status, p=process):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            command_active = (
+                self._simulation3_conveyor_process is not None
+                or bool(self._simulation3_conveyor_command_queue)
+            )
+            if (
+                code == 0
+                and not command_active
+                and generation == self._simulation3_conveyor_command_generation
+            ):
+                for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
+                    if f"message='{state}'" in output or f'message="{state}"' in output:
+                        self._simulation3_conveyor_state = state
+                        break
+            p.deleteLater()
+            self._refresh_controls()
+            if (
+                not command_active
+                and generation != self._simulation3_conveyor_command_generation
+            ):
+                QTimer.singleShot(0, self._poll_simulation3_conveyor_status)
+
+        def status_failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            p.deleteLater()
+
+        process.errorOccurred.connect(status_failed_to_start)
+        process.finished.connect(finished)
+        process.start()
+
+    def _product_stl_is_ready(self):
+        process = self.product_model_process
+        return (
+            self._product_stl_state == "READY"
+            and process is not None
+            and process.state() != QProcess.ProcessState.NotRunning
+        )
+
+    def start_simulation3_conveyor(self):
+        if (
+            not self._product_stl_is_ready()
+            or self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
+        ):
+            return
+        self._simulation3_conveyor_state = "RUNNING"
+        self._refresh_controls()
+        self._call_simulation3_conveyor_service("start")
+        self._start_assigned_three_robot_csvs()
+
+    def pause_simulation3_conveyor(self):
+        if self._simulation3_conveyor_state == "RUNNING":
+            self._simulation3_conveyor_state = "PAUSED"
+            self._refresh_controls()
+            self._call_simulation3_conveyor_service("pause")
+
+    def toggle_simulation3_pause_resume(self):
+        if self._simulation3_conveyor_state == "PAUSED":
+            self._simulation3_conveyor_state = "RUNNING"
+            self._refresh_controls()
+            self._call_simulation3_conveyor_service("start")
+        elif self._simulation3_conveyor_state == "RUNNING":
+            self.pause_simulation3_conveyor()
+
+    def stop_simulation3_conveyor(self):
+        if not self._three_robot_view_active:
+            return
+        self._simulation3_conveyor_state = "STOPPED"
+        self._refresh_controls()
+        self._call_simulation3_conveyor_service("stop")
+        for robot_id in (1, 2, 3):
+            attribute = f"robot{robot_id}_csv_process"
+            if self._process_active(attribute) or terminal_process_group_exists(
+                self._process_groups.get(attribute)
+            ):
+                self._request_stop(attribute)
+
     def toggle_painting(self):
         if not self._product_arrival_pending:
-            if self._product_wait_armed:
-                self._product_wait_armed = False
-                self._product_wait_armed_at = None
-                self._product_arrival_auto_triggered = False
-                self._last_megapose_sequence = None
-                self._last_megapose_x = None
-                self._log("PRODUCT WAITING MODE CANCELLED.")
-                self._refresh_controls()
-                return
-            if not self._process_active("environment_process"):
-                QMessageBox.warning(
-                    self, translate("ROBOT ENVIRONMENT REQUIRED"),
-                    translate("Start the simulation or real robot environment first."),
-                )
-                return
-            if not self._zero_calibration_completed:
-                QMessageBox.warning(
-                    self, translate("ZERO CALIBRATION REQUIRED"),
-                    translate("Wait until automatic ZERO POSITION has completed and all ")
-                    + translate("seven left-arm joint positions have been verified."),
-                )
-                return
-            self._product_wait_armed = True
-            self._product_wait_armed_at = time.monotonic()
-            self._product_arrival_auto_triggered = False
-            self._last_megapose_sequence = None
-            self._last_megapose_x = None
-            self._log(
-                "ARMED: WAITING FOR PRODUCT X POSITION TO CROSS THE TARGET."
-            )
-            self._refresh_controls()
             return
         self._product_arrival_pending = False
         if self._process_active("painting_process") or terminal_process_group_exists(
@@ -2637,18 +3500,51 @@ class PaintingWorkPage(QFrame):
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
 
-        command = (
-            "source /opt/ros/humble/setup.bash && "
-            "source ~/openarmx_ws/install/setup.bash && "
-            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-            "unset GTK_PATH && "
-            f"exec python3 {shlex.quote(script_name)} "
-            f"--csv {shlex.quote(str(self.csv_path))} "
-            f"--velocity-scale {velocity_scale:.2f} "
-            f"--acceleration-scale {acceleration_scale:.2f} "
-            f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-            f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
-        )
+        if self._conveyor_job_config is not None:
+            conveyor = self._conveyor_job_config
+            executor_path = self.PAINT_DIR / "conveyor_paint_executor.py"
+            if not executor_path.is_file():
+                QMessageBox.critical(
+                    self, translate("CONVEYOR EXECUTOR NOT FOUND"),
+                    translate(f"Cannot find conveyor executor: {executor_path}"),
+                )
+                self._product_arrival_pending = False
+                self._conveyor_job_config = None
+                return
+            rpy_args = " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                "unset GTK_PATH && "
+                f"exec python3 {shlex.quote(str(executor_path))} "
+                f"--csv {shlex.quote(str(self.csv_path))} "
+                f"--executor {shlex.quote(str(script_path))} "
+                f"--initial-x {conveyor['initial_x']:.6f} "
+                f"--target-x {conveyor['target_x']:.6f} "
+                f"--product-y {conveyor['product_y']:.6f} "
+                f"--product-z {conveyor['product_z']:.6f} "
+                f"--product-rpy {rpy_args} "
+                f"--conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f} "
+                "--relative-tcp-speed-mm-s 50.0 "
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
+        else:
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                "unset GTK_PATH && "
+                f"exec python3 {shlex.quote(script_name)} "
+                f"--csv {shlex.quote(str(self.csv_path))} "
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
@@ -2671,6 +3567,7 @@ class PaintingWorkPage(QFrame):
             "painting_process", command, self.PAINT_DIR, "PAINTING",
             output_callback=self._handle_painting_output,
         )
+        self._conveyor_job_config = None
         self._refresh_controls()
 
     def _handle_painting_output(self, output):
@@ -2698,6 +3595,7 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
         self._last_megapose_x = None
+        self._conveyor_job_config = None
         self._refresh_controls()
         if self._process_active("painting_process") or terminal_process_group_exists(
             self._process_groups.get("painting_process")
@@ -2733,14 +3631,13 @@ class PaintingWorkPage(QFrame):
         if self._process_active("home_process") or "home_process" in self._stopping:
             return
 
-        arm_mode = self.arm_selector.currentData()
-        arms = ("left", "right") if arm_mode == "both" else (arm_mode,)
+        arms = ("left",)
         if self._environment_mode == "real":
             answer = QMessageBox.warning(
                 self,
                 translate("REAL ROBOT HOME MOTION"),
                 translate("Move") + " " + " and ".join(
-                    translate("LEFT ARM") if arm == "left" else translate("RIGHT ARM")
+                    translate("LEFT ARM")
                     for arm in arms
                 ) + " " + translate("to the home position?") + " "
                 + translate("Confirm the robot workspace is clear."),
@@ -3079,6 +3976,18 @@ class PaintingWorkPage(QFrame):
                 )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
+        if attribute.startswith("robot") and attribute.endswith("_csv_preview_process"):
+            try:
+                robot_id = int(attribute[5])
+            except (ValueError, IndexError):
+                robot_id = None
+            if robot_id in (1, 2, 3):
+                pending = self._pending_three_robot_preview_paths.pop(robot_id, None)
+                if pending is not None and not self._closing:
+                    self._three_robot_csv_paths[robot_id] = pending
+                    QTimer.singleShot(
+                        0, lambda rid=robot_id: self._start_three_robot_csv_preview(rid)
+                    )
 
         self._refresh_controls()
 
@@ -3180,10 +4089,104 @@ class PaintingWorkPage(QFrame):
             )
         )
 
-        self.paint_button.setText(
-            translate("CANCEL PRODUCT WAIT") if self._product_wait_armed
-            else translate("WAIT FOR PRODUCT / LIVE PATH")
+        self.paint_button.setVisible(not self._three_robot_view_active)
+        self.simulation3_conveyor_panel.setVisible(self._three_robot_view_active)
+        self.three_robot_csv_panel.setVisible(self._three_robot_view_active)
+        for robot_id, widgets in self.three_robot_csv_rows.items():
+            assigned = self._three_robot_csv_paths.get(robot_id) is not None
+            running = self._process_active(f"robot{robot_id}_csv_process")
+            widgets["run"].setEnabled(
+                self._three_robot_view_active and assigned and not running
+                and self._simulation3_conveyor_state != "RUNNING"
+            )
+            widgets["select"].setEnabled(
+                self._three_robot_view_active
+                and self._simulation3_conveyor_state != "RUNNING"
+                and not running
+            )
+        if self._simulation3_conveyor_state == "RUNNING":
+            conveyor_status_text = "STATUS: RUNNING"
+            conveyor_status_color = "#48D597"
+        elif self._simulation3_conveyor_state == "PAUSED":
+            conveyor_status_text = "STATUS: PAUSED — POSITION HELD"
+            conveyor_status_color = "#F2C14E"
+        elif self._simulation3_conveyor_state == "COMPLETED":
+            conveyor_status_text = "STATUS: AUTO-STOPPED AT WALL"
+            conveyor_status_color = "#F2C14E"
+        else:
+            conveyor_status_text = "STATUS: STOPPED"
+            conveyor_status_color = "#AAB8C4"
+        self.simulation3_conveyor_status.setText(translate(conveyor_status_text))
+        stl_ready = self._product_stl_is_ready()
+        if stl_ready:
+            stl_status_text = "PRODUCT STL: LOADED AND MOVEIT-READY"
+            stl_status_color = "#48D597"
+            stl_status_background = "#10271D"
+            stl_status_border = "#287A54"
+        elif self._product_stl_state == "LOADING":
+            stl_status_text = "PRODUCT STL: LOADING / REGISTERING..."
+            stl_status_color = "#F2C14E"
+            stl_status_background = "#292313"
+            stl_status_border = "#8B6D28"
+        elif self._product_stl_state == "ERROR":
+            stl_status_text = "PRODUCT STL: LOAD FAILED"
+            stl_status_color = "#FF8D8D"
+            stl_status_background = "#24171A"
+            stl_status_border = "#713B42"
+        else:
+            stl_status_text = "PRODUCT STL: NOT LOADED"
+            stl_status_color = "#FF8D8D"
+            stl_status_background = "#24171A"
+            stl_status_border = "#713B42"
+        self.simulation3_stl_status.setText(translate(stl_status_text))
+        self.simulation3_stl_status.setStyleSheet(
+            f"color:{stl_status_color}; background:{stl_status_background}; "
+            f"border:1px solid {stl_status_border}; "
+            "border-radius:3px; padding:7px; font-weight:800;"
         )
+        self.simulation3_conveyor_status.setStyleSheet(
+            f"color:{conveyor_status_color}; background:#101E27; border:1px solid #263D49; "
+            "border-radius:3px; padding:7px; font-weight:700;"
+        )
+        controls_ready = (
+            self._three_robot_view_active
+            and stl_ready
+            and not self._closing
+        )
+        # Reflect operator commands immediately; status polling never drives button flicker.
+        start_button_text = translate("START")
+        if self.simulation3_start_button.text() != start_button_text:
+            self.simulation3_start_button.setText(start_button_text)
+        start_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state not in ("RUNNING", "PAUSED")
+        )
+        if self.simulation3_start_button.isEnabled() != start_enabled:
+            self.simulation3_start_button.setEnabled(start_enabled)
+
+        pause_button_text = (
+            translate("RESUME") if self._simulation3_conveyor_state == "PAUSED"
+            else translate("PAUSE")
+        )
+        if self.simulation3_pause_button.text() != pause_button_text:
+            self.simulation3_pause_button.setText(pause_button_text)
+        pause_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
+        )
+        if self.simulation3_pause_button.isEnabled() != pause_enabled:
+            self.simulation3_pause_button.setEnabled(pause_enabled)
+
+        stop_button_text = translate("FULL STOP")
+        if self.simulation3_stop_button.text() != stop_button_text:
+            self.simulation3_stop_button.setText(stop_button_text)
+        stop_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
+        )
+        if self.simulation3_stop_button.isEnabled() != stop_enabled:
+            self.simulation3_stop_button.setEnabled(stop_enabled)
+
         calibration_active = (
             self._process_active("zero_calibration_process")
             or terminal_process_group_exists(
@@ -3206,20 +4209,18 @@ class PaintingWorkPage(QFrame):
             translate("🛑 STOPPING...") if paint_stopping
             else translate("🛑 STOP PAINTING")
         )
-        self.paint_button.setEnabled(
-            env_active and self._zero_calibration_completed
-            and not calibration_active and not env_stopping
-            and not paint_active and not paint_stopping and not home_active
-            and self._live_trajectory_process is None
-        )
-        self.product_arrived_button.setEnabled(
-            self._product_wait_armed
-            and env_active and self._zero_calibration_completed
-            and not calibration_active and not env_stopping
-            and self.megapose_camera_widget.is_running
-            and not paint_active and not paint_stopping and not home_active
-            and self._live_trajectory_process is None
+        simulation3_conveyor_ready = (
+            self._three_robot_view_active
             and not self._closing
+            and self._simulation3_conveyor_process is None
+        )
+        self.paint_button.setEnabled(
+            simulation3_conveyor_ready or (
+                env_active and self._zero_calibration_completed
+                and not calibration_active and not env_stopping
+                and not paint_active and not paint_stopping and not home_active
+                and self._live_trajectory_process is None
+            )
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
@@ -3419,6 +4420,7 @@ class PaintingWorkPage(QFrame):
         self._closing = True
         self._save_painting_session_records()
         self._joint_telemetry_timer.stop()
+        self._simulation3_conveyor_status_timer.stop()
         self._rviz_status_timer.stop()
         self._joint_telemetry_stop_event.set()
         if self.rviz_renderpanel_widget is not None:
@@ -3426,7 +4428,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "monitor_process", "home_process", "visualization_process", "product_model_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 

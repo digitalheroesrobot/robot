@@ -8,7 +8,6 @@ from ..common import (
     time,
     signal,
     shutil,
-    subprocess,
     datetime,
     Path,
     QTimer,
@@ -18,7 +17,6 @@ from ..common import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
-    QGridLayout,
     QLabel,
     QPushButton,
     QMessageBox,
@@ -207,6 +205,129 @@ class ParametersPage(QWidget):
         product_pose_note.setWordWrap(True)
         product_pose_panel.add_widget(product_pose_note)
         outer.addWidget(product_pose_panel)
+
+        product_world_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  RVIZ (WORLD)")
+        self.product_world_pose_widgets = {}
+        world_pose_defaults = {
+            "x": (0.0, -5.0, 5.0, 0.001, " m"),
+            "y": (0.0, -5.0, 5.0, 0.001, " m"),
+            "z": (1.4, -5.0, 5.0, 0.001, " m"),
+            "roll": (0.0, -360.0, 360.0, 0.1, " °"),
+            "pitch": (0.0, -360.0, 360.0, 0.1, " °"),
+            "yaw": (0.0, -360.0, 360.0, 0.1, " °"),
+        }
+        for row_keys, row_title in (
+            (("x", "y", "z"), "WORLD POSITION"),
+            (("roll", "pitch", "yaw"), "WORLD ORIENTATION / RPY"),
+        ):
+            pose_row = QHBoxLayout()
+            pose_row.addWidget(QLabel(row_title))
+            for key in row_keys:
+                default, minimum, maximum, step, suffix = world_pose_defaults[key]
+                spin = QDoubleSpinBox()
+                spin.setDecimals(3 if suffix == " m" else 2)
+                spin.setRange(minimum, maximum)
+                spin.setSingleStep(step)
+                spin.setSuffix(suffix)
+                spin.setKeyboardTracking(False)
+                spin.setMinimumWidth(118)
+                try:
+                    saved = float(self.calibration_settings.value(
+                        f"pump_paint_sim/product_world_pose/{key}", default
+                    ))
+                except (TypeError, ValueError):
+                    saved = default
+                spin.setValue(saved)
+                spin.valueChanged.connect(
+                    lambda value, setting_key=key:
+                        self._save_product_world_pose(setting_key, value)
+                )
+                self.product_world_pose_widgets[key] = spin
+                pose_row.addWidget(QLabel(key.upper()))
+                pose_row.addWidget(spin, 1)
+            product_world_pose_panel.add_layout(pose_row)
+
+        self.product_world_pose_status = QLabel("SAVED AUTOMATICALLY")
+        self.product_world_pose_status.setObjectName("Dim")
+        product_world_pose_panel.add_widget(self.product_world_pose_status)
+        product_world_pose_note = QLabel(
+            "Position and orientation are expressed in the fixed world frame. "
+            "Load Product uses this RPY as the model orientation, then translates "
+            "the STL so its highest point is exactly at world X=0, Y=0, Z=1.4 m."
+        )
+        product_world_pose_note.setObjectName("Dim")
+        product_world_pose_note.setWordWrap(True)
+        product_world_pose_panel.add_widget(product_world_pose_note)
+        outer.addWidget(product_world_pose_panel)
+
+        conveyor_panel = HUDPanel("CONVEYOR TRACKING")
+        conveyor_row = QHBoxLayout()
+        conveyor_label = QLabel("CONVEYOR SPEED")
+        conveyor_label.setObjectName("Dim")
+        self.conveyor_speed_spin = QDoubleSpinBox()
+        self.conveyor_speed_spin.setDecimals(1)
+        self.conveyor_speed_spin.setRange(0.0, 30.0)
+        self.conveyor_speed_spin.setSingleStep(0.5)
+        self.conveyor_speed_spin.setSuffix(" mm/s")
+        self.conveyor_speed_spin.setKeyboardTracking(False)
+        self.conveyor_speed_spin.setMinimumWidth(132)
+        try:
+            conveyor_speed = float(
+                self.calibration_settings.value("conveyor/speed_mm_s", 2.0)
+            )
+        except (TypeError, ValueError):
+            conveyor_speed = 0.0
+        if not 0.0 <= conveyor_speed <= 30.0:
+            conveyor_speed = 0.0
+        self.conveyor_speed_spin.setValue(conveyor_speed)
+        self.conveyor_speed_spin.valueChanged.connect(
+            self._save_conveyor_speed
+        )
+        self.conveyor_speed_status = QLabel("SAVED AUTOMATICALLY")
+        self.conveyor_speed_status.setObjectName("Dim")
+        conveyor_row.addWidget(conveyor_label, 1)
+        conveyor_row.addWidget(self.conveyor_speed_spin)
+        conveyor_row.addWidget(self.conveyor_speed_status)
+        conveyor_panel.add_layout(conveyor_row)
+
+        initial_x_row = QHBoxLayout()
+        initial_x_label = QLabel("INITIAL PRODUCT X POSITION")
+        initial_x_label.setObjectName("Dim")
+        self.initial_product_x_spin = QDoubleSpinBox()
+        self.initial_product_x_spin.setDecimals(3)
+        self.initial_product_x_spin.setRange(-5.0, 5.0)
+        self.initial_product_x_spin.setSingleStep(0.01)
+        self.initial_product_x_spin.setSuffix(" m")
+        self.initial_product_x_spin.setKeyboardTracking(False)
+        self.initial_product_x_spin.setMinimumWidth(132)
+        try:
+            initial_product_x = float(
+                self.calibration_settings.value(
+                    "conveyor/initial_product_x_m", 0.0
+                )
+            )
+        except (TypeError, ValueError):
+            initial_product_x = 0.0
+        if not -5.0 <= initial_product_x <= 5.0:
+            initial_product_x = 0.0
+        self.initial_product_x_spin.setValue(initial_product_x)
+        self.initial_product_x_spin.valueChanged.connect(
+            self._save_initial_product_x
+        )
+        initial_x_row.addWidget(initial_x_label, 1)
+        initial_x_row.addWidget(self.initial_product_x_spin)
+        conveyor_panel.add_layout(initial_x_row)
+
+        conveyor_note = QLabel(
+            "Set the product's initial X position in meters. Initial Y and Z "
+            "are taken from Pump Product Pose. The product starts stationary "
+            "at this position before Wait for Product is pressed. "
+            "Conveyor speed is limited to 30 mm/s."
+        )
+        conveyor_note.setObjectName("Dim")
+        conveyor_note.setWordWrap(True)
+        conveyor_panel.add_widget(conveyor_note)
+        outer.addWidget(conveyor_panel)
 
         motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
         self.painting_scale_widgets = {}
@@ -482,6 +603,15 @@ class ParametersPage(QWidget):
                 )
 
             self.calibration_settings.setValue(
+                "conveyor/speed_mm_s",
+                float(self.conveyor_speed_spin.value()),
+            )
+            self.calibration_settings.setValue(
+                "conveyor/initial_product_x_m",
+                float(self.initial_product_x_spin.value()),
+            )
+
+            self.calibration_settings.setValue(
                 "motion/joint_acceleration_limit",
                 int(self.joint_acceleration_combo.currentData()),
             )
@@ -498,6 +628,7 @@ class ParametersPage(QWidget):
             self.zero_tolerance_status.setText("SAVED")
             self.zero_duration_status.setText("SAVED")
             self.product_pose_status.setText("SAVED")
+            self.conveyor_speed_status.setText("SAVED")
             self.painting_scale_status.setText("SAVED")
             self.painting_scale_status.setStyleSheet("")
             self.painting_scale_invalid_values.clear()
@@ -507,7 +638,7 @@ class ParametersPage(QWidget):
             self.status.setText("STATUS: ALL CURRENT PARAMETERS SAVED")
             self._log(
                 "All current Parameters values saved: zero calibration, "
-                "product pose, and painting motion scales."
+                "product pose, conveyor speed, and painting motion scales."
             )
             QMessageBox.information(
                 self,
@@ -540,6 +671,25 @@ class ParametersPage(QWidget):
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Pump product pose saved: {key}={value:.3f}")
+
+    def _save_product_world_pose(self, key, value):
+        self.calibration_settings.setValue(
+            f"pump_paint_sim/product_world_pose/{key}", float(value)
+        )
+        self.product_world_pose_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Pump product world pose saved: {key}={value:.3f}")
+
+    def _save_conveyor_speed(self, value):
+        self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
+        self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Conveyor speed saved: {value:.1f} mm/s.")
+
+    def _save_initial_product_x(self, value):
+        self.calibration_settings.setValue(
+            "conveyor/initial_product_x_m", float(value)
+        )
+        self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"Initial product X position saved: {value:.3f} m.")
 
     def _save_painting_motion_scale(self, key, value):
         self.calibration_settings.setValue(

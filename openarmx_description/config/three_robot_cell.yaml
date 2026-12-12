@@ -1,0 +1,69 @@
+# Simulation-only three-robot cell configuration.
+# All poses are expressed in the immutable world frame.
+# Conveyor travel is always world +X; do not rotate the world frame.
+# Initial geometry values are visualization defaults; measure and tune them for the cell.
+
+world_frame: world
+wall:
+  # X and Z define the lower-left corner of the wall's X-Z outline.
+  # The inner wall face is at world Y=+0.75 m; the suspended product travel line is Y=0.
+  origin:
+    x: 0.0
+    y: 0.775
+    z: 0.0
+  size:
+    x: 5.1
+    z: 2.2
+  thickness: 0.05
+  color:
+    r: 0.78
+    g: 0.80
+    b: 0.84
+    a: 0.65
+conveyor:
+  center:
+    x: 0.0
+    y: 0.0
+    z: 0.35
+  length: 4.0
+  width: 0.80
+  thickness: 0.08
+  travel_axis: world_x
+  maximum_speed: 0.03
+  speed: 0.03
+product:
+  initial_pose:
+    x: 0.0
+    y: 0.0
+    z: 0.44
+    roll: 0.0
+    pitch: 0.0
+    yaw: 0.0
+  size:
+    x: 0.25
+    y: 0.15
+    z: 0.10
+robots:
+  # The V10 body collision mesh base footprint spans local Y=-0.095..+0.095 m.
+  # With yaw=pi, local right side (-Y) faces world +Y; place its edge at wall inner face Y=0.75 m.
+  robot1:
+    x: 0.94
+    y: 0.655
+    z: 0.30
+    roll: 0.0
+    pitch: 0.0
+    yaw: 3.141592653589793
+  robot2:
+    x: 1.4855
+    y: -0.5
+    z: 0.8
+    roll: 0.0
+    pitch: 0.0
+    yaw: 2.0943951023931953
+  robot3:
+    x: 0.3945
+    y: -0.5
+    z: 0.8
+    roll: 0.0
+    pitch: 0.0
+    yaw: 1.0471975511965976

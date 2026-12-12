@@ -22,6 +22,6 @@ def main() -> int:
         return 0
 
     window = MainWindow()
-    # Use the full display area for the operator's work surface.
-    window.showFullScreen()
+    # Maximize the window while keeping the desktop title bar controls visible.
+    window.showMaximized()
     return app.exec()

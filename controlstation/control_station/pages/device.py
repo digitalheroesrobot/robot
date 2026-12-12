@@ -1,5 +1,7 @@
 """Device discovery and CAN interface configuration page."""
 
+import math
+
 from PySide6.QtCore import QThread, Signal, QSettings
 
 from ..common import (
@@ -41,7 +43,7 @@ class DeviceStatusWorker(QThread):
 
     def run(self):
         usb_count, usb_info = DevicePage.detect_peak_usb()
-        interfaces = {name: DevicePage.inspect_can_interface(name) for name in ("can0", "can1")}
+        interfaces = {name: DevicePage.inspect_can_interface(name) for name in ("can1",)}
         self.finished_status.emit({"usb_count": usb_count, "usb_info": usb_info, "interfaces": interfaces})
 
 
@@ -90,52 +92,43 @@ class MotorStartupWorker(QThread):
                 self.message = str(exc)
             return
 
-        robot = None
-        arms = []
-        original_motor_ids = []
+        arm = None
         try:
-            from openarmx_arm_driver import Robot
+            from openarmx_arm_driver.robot import Arm
 
-            robot = Robot(right_can_channel="can0", left_can_channel="can1")
-            right_arm = getattr(robot, "right_arm", None)
-            left_arm = getattr(robot, "left_arm", None)
-            if (
-                right_arm is None or left_arm is None
-                or not hasattr(right_arm, "motor_ids")
-                or not hasattr(left_arm, "motor_ids")
-            ):
+            arm = Arm(
+                can_channel="can1",
+                side="left",
+                motor_ids=list(range(1, 8)),
+                auto_enable_can=False,
+                bitrate=DevicePage.CAN_BITRATE,
+            )
+            if list(arm.motor_ids) != list(range(1, 8)):
                 raise RuntimeError(
-                    "Cannot verify both arm motor lists; startup motion was blocked."
+                    "Left-arm motor list is not restricted to IDs 1-7."
                 )
-
-            arms = [("right", right_arm), ("left", left_arm)]
-            original_motor_ids = [(arm, list(arm.motor_ids)) for _, arm in arms]
-
-            # ID 8 is the gripper on each arm. Restrict all Robot-level
-            # mode/enable/disable operations to the 14 arm joints only.
-            for _, arm in arms:
-                arm.motor_ids = list(range(1, 8))
-                if list(arm.motor_ids) != list(range(1, 8)):
-                    raise RuntimeError(
-                        "Could not safely restrict both arms to motor IDs 1-7."
-                    )
 
             if self.task == "check":
                 failures = []
-                for arm_name, arm in arms:
-                    for motor_id in range(1, 8):
-                        try:
-                            if not arm.get_status(motor_id):
-                                failures.append(f"{arm_name} motor {motor_id}")
-                        except Exception as exc:
-                            failures.append(f"{arm_name} motor {motor_id}: {exc}")
+                for motor_id in range(1, 8):
+                    try:
+                        status = arm.get_status(motor_id, timeout=0.5)
+                        if (
+                            not isinstance(status, dict)
+                            or "angle" not in status
+                            or not math.isfinite(float(status["angle"]))
+                        ):
+                            failures.append(f"left motor {motor_id}: invalid feedback")
+                    except Exception as exc:
+                        failures.append(f"left motor {motor_id}: {exc}")
                 if failures:
                     raise RuntimeError(
-                        "Motor communication is not ready: " + ", ".join(failures)
+                        "Left-arm motor communication is not ready: "
+                        + ", ".join(failures)
                     )
                 self.success = True
                 self.message = (
-                    "All 14 arm joints responded (right 1-7, left 1-7; grippers excluded)."
+                    "All seven left-arm motors responded (CAN1, IDs 1-7)."
                 )
                 return
 
@@ -144,13 +137,11 @@ class MotorStartupWorker(QThread):
             self.success = False
             self.message = str(exc)
         finally:
-            if robot is not None:
+            if arm is not None:
                 try:
-                    robot.shutdown()
+                    arm.close()
                 except Exception:
                     pass
-            for arm, motor_ids in original_motor_ids:
-                arm.motor_ids = motor_ids
 
 
 class DevicePage(QWidget):
@@ -222,9 +213,9 @@ class DevicePage(QWidget):
         adapter_row.addWidget(self.usb_icon)
 
         adapter_identity = QVBoxLayout()
-        adapter_title = QLabel("DUAL-CAN FD ADAPTER")
+        adapter_title = QLabel("USB-CAN FD ADAPTER")
         adapter_title.setStyleSheet("font-size: 15px; font-weight: bold; color: #e6edf3;")
-        adapter_subtitle = QLabel("1 USB CONNECTION  →  2 CAN CHANNELS")
+        adapter_subtitle = QLabel("LEFT ARM CONNECTION  ·  CAN1  ·  1 Mbps")
         adapter_subtitle.setObjectName("Dim")
         adapter_identity.addWidget(adapter_title)
         adapter_identity.addWidget(adapter_subtitle)
@@ -238,15 +229,10 @@ class DevicePage(QWidget):
         adapter_row.addWidget(self.usb_status)
         visual_layout.addWidget(adapter_card)
 
-        branch = QLabel("┌───────────────────────┴───────────────────────┐")
-        branch.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        branch.setStyleSheet(f"color: {COLORS['cyan']}; font-size: 18px;")
-        visual_layout.addWidget(branch)
-
         can_grid = QGridLayout()
         can_grid.setSpacing(12)
-        can_grid.addWidget(self.create_can_panel("can0", "RIGHT ARM"), 0, 0)
-        can_grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 1)
+        
+        can_grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 0)
         visual_layout.addLayout(can_grid)
         connection_panel.add_layout(visual_layout)
         main.addWidget(connection_panel)
@@ -268,7 +254,7 @@ class DevicePage(QWidget):
             "QPushButton:disabled { color: #77818B; border: 1px solid #39434D; }"
         )
         self.motor_zero_button.setToolTip(
-            "Move both arms to factory zero. Disabled during painting or simulation."
+            "Move the seven left-arm joints to factory zero. Disabled during painting or simulation."
         )
         self.motor_zero_button.clicked.connect(self.manual_motor_zero)
 
@@ -280,31 +266,8 @@ class DevicePage(QWidget):
 
         main.addWidget(action_panel)
 
-        # Launch the original motor dashboard as a separate application.
-        self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
-        self.motor_button.setMinimumHeight(46)
-        self.motor_button.setStyleSheet(
-            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
-            "font-size: 12px;"
-        )
-        self.motor_button.clicked.connect(self.open_motor_calibration)
-
-        # Launch the standalone OpenArmX Motor Manager using its dedicated
-        # Miniconda environment, with PYTHONPATH explicitly removed.
-        self.motor_manager_button = QPushButton("MOTOR MANAGER")
-        self.motor_manager_button.setMinimumHeight(46)
-        self.motor_manager_button.setStyleSheet(
-            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
-            "font-size: 12px;"
-        )
-        self.motor_manager_button.clicked.connect(self.open_motor_manager)
-
-        # Keep both launcher buttons on the same horizontal row.
-        motor_button_row = QHBoxLayout()
-        motor_button_row.setSpacing(10)
-        motor_button_row.addWidget(self.motor_button, 1)
-        motor_button_row.addWidget(self.motor_manager_button, 1)
-        main.addLayout(motor_button_row)
+        # Legacy dual-arm calibration and motor-manager launchers are intentionally
+        # not exposed by the left-arm-only Control Station.
 
         device_terminal_panel = HUDPanel("INTEGRATED DEVICE TERMINAL")
         self.terminal_output = EmbeddedTerminal(self)
@@ -365,20 +328,20 @@ class DevicePage(QWidget):
             )
         elif not self.can_ready:
             self.motor_zero_button.setToolTip(
-                "Connect CAN0 and CAN1 before zero calibration."
+                "Connect left-arm CAN1 before zero calibration."
             )
         elif worker_busy or self._home_in_progress:
             self.motor_zero_button.setToolTip("Motor initialization is already running.")
         else:
             self.motor_zero_button.setToolTip(
-                "Move both arms to factory zero. Motor holding torque is released afterward."
+                "Move the seven left-arm joints to factory zero. Motor holding torque is released afterward."
             )
 
     def manual_motor_zero(self):
         if not self.can_ready:
             QMessageBox.warning(
                 self, "CAN CONNECTION REQUIRED",
-                "Connect both CAN channels before motor zero calibration."
+                "Connect left-arm CAN1 before motor zero calibration."
             )
             return
         blocked_reason = self._motor_calibration_block_reason()
@@ -395,10 +358,10 @@ class DevicePage(QWidget):
         answer = QMessageBox.warning(
             self,
             "MOTOR ZERO CALIBRATION",
-            "Move both arms to the factory zero position now?\n\n"
-            "Both arms will move. Keep people and objects clear. "
+            "Move the seven left-arm joints to factory zero now?\n\n"
+            "The left arm will move. Keep people and objects clear. "
             "After reaching zero, motor holding torque will be released; "
-            "the arms may fall under gravity. Securely support both arms "
+            "the arm may fall under gravity. Securely support the left arm "
             "before proceeding.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -703,7 +666,7 @@ class DevicePage(QWidget):
                 f"color: {COLORS['red']}; border: 2px solid {COLORS['red']}; "
                 "border-radius: 6px; font-size: 18px; font-weight: bold;"
             )
-            for interface in ("can0", "can1"):
+            for interface in ("can1",):
                 self.set_can_display(interface, False, "USB CHECK FAILED")
             self.can_ready = False
             self._show_connection_error(f"USB inspection error: {error_text}")
@@ -725,7 +688,7 @@ class DevicePage(QWidget):
             "border-radius: 6px; font-size: 18px; font-weight: bold;"
         )
 
-        for interface in ("can0", "can1"):
+        for interface in ("can1",):
             info = interfaces.get(interface, {})
             ready = usb_present and self.can_interface_ready(info)
             state = info.get("can_state") or "UNKNOWN"
@@ -742,7 +705,7 @@ class DevicePage(QWidget):
 
         self.can_ready = (
             usb_present and
-            all(self.can_interface_ready(interfaces.get(name, {})) for name in ("can0", "can1"))
+            all(self.can_interface_ready(interfaces.get(name, {})) for name in ("can1",))
         )
         if self.can_ready:
             self.last_connection_error = None
@@ -759,7 +722,7 @@ class DevicePage(QWidget):
             return
 
         failures = []
-        for name in ("can0", "can1"):
+        for name in ("can1",):
             info = interfaces.get(name, {})
             if not self.can_interface_ready(info):
                 state = info.get("can_state") or "UNKNOWN"
@@ -803,7 +766,7 @@ class DevicePage(QWidget):
             QMessageBox.warning(
                 self, "MOTOR ZERO CALIBRATION UNAVAILABLE",
                 "Motor zero calibration cannot start now. "
-                + (blocked_reason or "Both CAN channels must be connected.")
+                + (blocked_reason or "Left-arm CAN1 must be connected.")
             )
             return
         self._home_in_progress = True
@@ -823,7 +786,7 @@ class DevicePage(QWidget):
             lambda w=worker: self._on_motor_startup_worker_finished(w)
         )
         self.write_terminal(
-            "Operator approved factory homing. Keep clear of both arms; holding torque "
+            "Operator approved factory homing. Keep clear of the left arm; holding torque "
             "will be released after homing."
         )
         worker.start()
@@ -926,7 +889,7 @@ class DevicePage(QWidget):
             return
 
         self.auto_retry_timer.stop()
-        self.set_can_display("can0", False, "CAN CONNECTION / RECOVERY IN PROGRESS", usb_present=True)
+        
         self.set_can_display("can1", False, "CAN CONNECTION / RECOVERY IN PROGRESS", usb_present=True)
         self.connect_button.setEnabled(False)
         self.connect_button.setText("RECONNECTING...")
@@ -934,7 +897,7 @@ class DevicePage(QWidget):
         try:
             # A narrowly-scoped root helper is installed once by
             # controlstation/scripts/install_can_helper.sh. It configures only
-            # can0/can1 at the fixed project bitrate. -n prevents GUI password
+            # can1 at the fixed project bitrate. -n prevents GUI password
             # dialogs; the operator authenticates only during one-time setup.
             helper = "/usr/local/sbin/openarmx-configure-can"
             sudo = shutil.which("sudo")

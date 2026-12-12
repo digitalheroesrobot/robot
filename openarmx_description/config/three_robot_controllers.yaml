@@ -1,0 +1,42 @@
+# Per-robot controller configuration template for the three-robot fake simulation.
+# The launch file writes one expanded copy per controller-manager process.
+# Controller-node parameters use a wildcard because controllers are created
+# dynamically by controller_manager after ros2_control_node starts.
+__ROBOT_NS__/controller_manager:
+  ros__parameters:
+    update_rate: 40
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    left_forward_position_controller:
+      type: forward_command_controller/ForwardCommandController
+    left_forward_velocity_controller:
+      type: forward_command_controller/ForwardCommandController
+    left_joint_trajectory_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+    left_forward_effort_controller:
+      type: forward_command_controller/ForwardCommandController
+
+/**/joint_state_broadcaster:
+  ros__parameters: {}
+
+/**/left_joint_trajectory_controller:
+  ros__parameters:
+    joints:
+      - openarmx___JOINT_PREFIX__left_joint1
+      - openarmx___JOINT_PREFIX__left_joint2
+      - openarmx___JOINT_PREFIX__left_joint3
+      - openarmx___JOINT_PREFIX__left_joint4
+      - openarmx___JOINT_PREFIX__left_joint5
+      - openarmx___JOINT_PREFIX__left_joint6
+      - openarmx___JOINT_PREFIX__left_joint7
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    state_publish_rate: 50.0
+    action_monitor_rate: 50.0
+    allow_partial_joints_goal: false
+    constraints:
+      stopped_velocity_tolerance: 0.01
+      goal_time: 0.0

@@ -29,7 +29,7 @@ Declare the plugin in your URDF/xacro hardware block:
 <ros2_control name="openarmx" type="system">
   <hardware>
     <plugin>openarmx_hardware/OpenArmX_v10HW</plugin>
-    <param name="can_interface">can0</param>
+    <param name="can_interface">can1</param>
     <param name="arm_prefix"></param>        <!-- e.g., left_ / right_ for bimanual -->
     <param name="hand">true</param>          <!-- enable gripper -->
     <param name="can_fd">false</param>       <!-- enable CAN-FD if the bus supports it -->
@@ -40,8 +40,8 @@ Declare the plugin in your URDF/xacro hardware block:
 ```
 
 Configuration parameters (hardware tag):
-- `can_interface` (string, default `can0`): CAN socket name.
-- `arm_prefix` (string, default empty): prepended to joint names for multi-arm setups.
+- `can_interface` (string, default `can1`): CAN socket name.
+- `arm_prefix` (string, default `left_`): prepended to joint names for multi-arm setups.
 - `hand` (bool, default `true`): include the gripper joint.
 - `can_fd` (bool, default `false`): toggles CAN-FD initialization.
 - `control_mode` (string, default `mit`): `mit` uses motion control with KP/KD; `csp` sends CiA402 target positions.
