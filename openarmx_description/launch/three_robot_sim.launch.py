@@ -4,6 +4,7 @@
 import math
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 
 import xacro
 import yaml
