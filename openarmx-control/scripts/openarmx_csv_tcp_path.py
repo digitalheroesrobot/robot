@@ -3412,6 +3412,10 @@ def main(args=None):
         help='CSV trajectory file (defaults to the bundled 84.csv).',
     )
     parser.add_argument(
+        '--robot-id', choices=('1', '2', '3'), default='1',
+        help='Robot whose independent base frame, TCP link, and left-arm group are used.',
+    )
+    parser.add_argument(
         '--executed-csv', default=None,
         help='Optional output path for the measured, successfully executed TCP trace CSV.',
     )
@@ -3456,6 +3460,17 @@ def main(args=None):
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
+        )
+        robot_config = {
+            '1': ('openarmx_robot1_body_link0', 'openarmx_robot1_left_hand_tcp', 'robot1_left_arm', 'openarmx_robot1_left_joint'),
+            '2': ('openarmx_robot2_body_link0', 'openarmx_robot2_left_hand_tcp', 'robot2_left_arm', 'openarmx_robot2_left_joint'),
+            '3': ('openarmx_robot3_body_link0', 'openarmx_robot3_left_hand_tcp', 'robot3_left_arm', 'openarmx_robot3_left_joint'),
+        }
+        node.base_frame, node.tcp_link, node.group_name, joint_prefix = robot_config[options.robot_id]
+        node.expected_joint_names = [joint_prefix + str(index) for index in range(1, 8)]
+        node.get_logger().info(
+            f"Robot {options.robot_id} selected: base={node.base_frame}, "
+            f"TCP={node.tcp_link}, group={node.group_name}."
         )
         success = node.run()
         if success:
