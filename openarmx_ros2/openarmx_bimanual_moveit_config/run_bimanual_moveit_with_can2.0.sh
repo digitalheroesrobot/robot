@@ -45,6 +45,22 @@ else
     exit 1
 fi
 
+WALL_VISUALIZER="$WORKSPACE_ROOT/pump_paint_sim/scripts/world_wall_visualizer.py"
+if [[ ! -f "$WALL_VISUALIZER" ]]; then
+    echo "ERROR: World wall visualizer not found: $WALL_VISUALIZER" >&2
+    exit 1
+fi
+python3 -u "$WALL_VISUALIZER" &
+WALL_VISUALIZER_PID=$!
+cleanup_world_wall_visualizer() {
+    if kill -0 "$WALL_VISUALIZER_PID" 2>/dev/null; then
+        kill "$WALL_VISUALIZER_PID" 2>/dev/null || true
+        wait "$WALL_VISUALIZER_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup_world_wall_visualizer EXIT INT TERM
+echo "World wall visualization started (visualization only)."
+
 JOINT_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-1}"
 if [[ ! "${JOINT_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
     echo "Error: Joint acceleration limit must be an integer from 1 to 10." >&2
