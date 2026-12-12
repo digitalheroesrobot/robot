@@ -248,11 +248,10 @@ class PaintVisualizer(Node):
         product_position=PRODUCT_POSITION,
         product_rpy=PRODUCT_RPY,
         snapshot_file="/tmp/openarmx_paint_visualization_snapshot.json",
+        node_name="paint_collision_visualizer",
     ):
 
-        super().__init__(
-            "paint_collision_visualizer"
-        )
+        super().__init__(node_name)
 
         # ------------------------------------------
         # File validation
@@ -805,6 +804,11 @@ def main():
         default="/tmp/openarmx_paint_visualization_snapshot.json",
         help="Optional RViz-only dynamic work snapshot JSON file",
     )
+    parser.add_argument("--reference-frame", default=REFERENCE_FRAME)
+    parser.add_argument("--visualization-topic", default=VISUALIZATION_TOPIC)
+    parser.add_argument("--collision-object-id", default=COLLISION_OBJECT_ID)
+    parser.add_argument("--apply-scene-service", default=APPLY_SCENE_SERVICE)
+    parser.add_argument("--node-name", default="paint_collision_visualizer")
     parser.add_argument(
         "--product-rpy",
         nargs=3,
@@ -815,6 +819,12 @@ def main():
     )
 
     args = parser.parse_args()
+
+    global REFERENCE_FRAME, VISUALIZATION_TOPIC, COLLISION_OBJECT_ID, APPLY_SCENE_SERVICE
+    REFERENCE_FRAME = args.reference_frame
+    VISUALIZATION_TOPIC = args.visualization_topic
+    COLLISION_OBJECT_ID = args.collision_object_id
+    APPLY_SCENE_SERVICE = args.apply_scene_service
 
     rclpy.init()
 
@@ -829,6 +839,7 @@ def main():
             args.product_position,
             args.product_rpy,
             args.snapshot_file,
+            args.node_name,
         )
 
         rclpy.spin(node)
