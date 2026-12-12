@@ -301,10 +301,18 @@ private:
         "RViz could not load MarkerArray display: " + display_name.toStdString());
     }
 
-    auto * topic = display->subProp("Topic");
-    if (topic != nullptr) {
-      topic->setValue(topic_name);
+    auto * topic = display->subProp("Marker Topic");
+    if (topic == nullptr) {
+      topic = display->subProp("Topic");
     }
+    if (topic == nullptr) {
+      throw std::runtime_error(
+              "RViz MarkerArray display has no Marker Topic property: " +
+              display_name.toStdString());
+    }
+
+    topic->setValue(topic_name);
+    display->setEnabled(true);
 
     RCLCPP_INFO(
       rclcpp::get_logger("openarmx_rviz_renderpanel"),
