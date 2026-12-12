@@ -96,8 +96,10 @@ class PaintingWorkPage(QFrame):
         self.painting_process = None
         self.visualization_process = None
         self.robot2_painting_process = None
+        self.robot2_home_process = None
         self.robot2_visualization_process = None
         self.robot3_painting_process = None
+        self.robot3_home_process = None
         self.robot3_visualization_process = None
         self._pending_visualization_csv = None
         self._pending_robot2_visualization_csv = None
@@ -1148,6 +1150,13 @@ class PaintingWorkPage(QFrame):
         )
         panel.add_widget(self.robot2_stop_paint_button)
 
+        self.robot2_home_button = self._bind_translation(
+            QPushButton(), "⌂ RETURN TO HOME 2"
+        )
+        self.robot2_home_button.setMinimumHeight(44)
+        self.robot2_home_button.clicked.connect(self.return_to_home2)
+        panel.add_widget(self.robot2_home_button)
+
         self.robot3_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 3"
         )
@@ -1166,6 +1175,13 @@ class PaintingWorkPage(QFrame):
             lambda: self._request_stop("robot3_painting_process")
         )
         panel.add_widget(self.robot3_stop_paint_button)
+
+        self.robot3_home_button = self._bind_translation(
+            QPushButton(), "⌂ RETURN TO HOME 3"
+        )
+        self.robot3_home_button.setMinimumHeight(44)
+        self.robot3_home_button.clicked.connect(self.return_to_home3)
+        panel.add_widget(self.robot3_home_button)
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
@@ -2047,6 +2063,66 @@ class PaintingWorkPage(QFrame):
             "ROBOT 3 CSV PAINTING",
         )
         self._refresh_controls()
+
+    def _return_robot_to_home(self, robot_number):
+        """Move one simulation-only robot to its independently verified home pose."""
+        if self._environment_mode != "simulation" or not (
+            self._process_active("environment_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("environment_process")
+            )
+        ):
+            QMessageBox.warning(
+                self, translate("SIMULATION ENVIRONMENT REQUIRED"),
+                translate(f"Start the simulation environment before returning Robot {robot_number} home."),
+            )
+            return
+
+        paint_attribute = f"robot{robot_number}_painting_process"
+        home_attribute = f"robot{robot_number}_home_process"
+        if (
+            self._process_active(paint_attribute)
+            or terminal_process_group_exists(self._process_groups.get(paint_attribute))
+            or paint_attribute in self._stopping
+        ):
+            QMessageBox.warning(
+                self, translate("ROBOT MOTION IN PROGRESS"),
+                translate(f"Stop Robot {robot_number} painting before returning it home."),
+            )
+            return
+        if (
+            self._process_active(home_attribute)
+            or terminal_process_group_exists(self._process_groups.get(home_attribute))
+            or home_attribute in self._stopping
+        ):
+            return
+
+        script = self.PAINT_DIR / f"backhome{robot_number}.py"
+        if not script.is_file():
+            QMessageBox.critical(
+                self, translate("HOME PROGRAM NOT FOUND"),
+                translate(f"Cannot find Robot {robot_number} home program: {script}"),
+            )
+            return
+
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            f"exec python3 {shlex.quote(str(script))} --arm left --duration 5"
+        )
+        self._log(f"Starting independent Robot {robot_number} return-to-home motion.")
+        self._launch_managed_process(
+            home_attribute, command, self.PAINT_DIR,
+            f"ROBOT {robot_number} RETURN TO HOME",
+        )
+        self._refresh_controls()
+
+    def return_to_home2(self):
+        self._return_robot_to_home(2)
+
+    def return_to_home3(self):
+        self._return_robot_to_home(3)
 
     def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
@@ -3733,6 +3809,35 @@ class PaintingWorkPage(QFrame):
             self._process_active("robot3_painting_process")
             or terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
         )
+        for robot_number in (2, 3):
+            home_attribute = f"robot{robot_number}_home_process"
+            paint_attribute = f"robot{robot_number}_painting_process"
+            home_active = (
+                self._process_active(home_attribute)
+                or terminal_process_group_exists(self._process_groups.get(home_attribute))
+                or home_attribute in self._stopping
+            )
+            paint_active = (
+                self._process_active(paint_attribute)
+                or terminal_process_group_exists(self._process_groups.get(paint_attribute))
+                or paint_attribute in self._stopping
+            )
+            home_button = getattr(self, f"robot{robot_number}_home_button")
+            home_button.setText(
+                translate(f"⌂ RETURNING HOME {robot_number}...")
+                if home_active else translate(f"⌂ RETURN TO HOME {robot_number}")
+            )
+            home_button.setEnabled(
+                env_active and self._environment_mode == "simulation"
+                and not paint_active and not home_active and not self._closing
+            )
+            self._apply_state_button_style(
+                home_button, COLORS["cyan"], home_active
+            )
+            csv_button = getattr(self, f"robot{robot_number}_original_csv_button")
+            csv_button.setEnabled(
+                csv_button.isEnabled() and not home_active
+            )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
@@ -3917,6 +4022,14 @@ class PaintingWorkPage(QFrame):
             or "robot3_painting_process" in self._stopping
         ):
             active.append("ROBOT 3 CSV TCP PAINTING")
+        for robot_number in (2, 3):
+            attribute = f"robot{robot_number}_home_process"
+            if (
+                self._process_active(attribute)
+                or terminal_process_group_exists(self._process_groups.get(attribute))
+                or attribute in self._stopping
+            ):
+                active.append(f"ROBOT {robot_number} RETURN TO HOME")
         if (
             self._process_active("robot2_visualization_process")
             or terminal_process_group_exists(self._process_groups.get("robot2_visualization_process"))
@@ -3983,7 +4096,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "robot2_home_process", "robot3_home_process", "visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
