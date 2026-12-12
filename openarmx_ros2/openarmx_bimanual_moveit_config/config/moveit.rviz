@@ -10,6 +10,7 @@ Panels:
         - /MotionPlanning1/Planned Path1
         - /MarkerArray1
         - /World Coordinate Axes1
+        - /World Wall1
       Splitter Ratio: 0.5
     Tree Height: 353
   - Class: rviz_common/Help
@@ -270,6 +271,18 @@ Visualization Manager:
         Show Robot Visual: true
       Value: true
       Velocity_Scaling_Factor: 0.1
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: World Wall
+      Namespaces:
+        environment_wall: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /environment_visualization
+      Value: true
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Actual TCP Path
