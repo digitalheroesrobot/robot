@@ -66,6 +66,13 @@ def _build_combined_robot_description(package_share, robot_poses):
                 "filename",
                 "package://openarmx_description/meshes/arm/v10/visual/link7_robot1.dae",
             )
+            wrist_collision_mesh = robot1_wrist_link.find("./collision/geometry/mesh")
+            if wrist_collision_mesh is None:
+                raise RuntimeError("Robot 1 left wrist collision mesh is missing")
+            wrist_collision_mesh.set(
+                "filename",
+                "package://openarmx_description/meshes/arm/v10/visual/link7_robot1.dae",
+            )
 
             nozzle_link = fragment.find(
                 "./link[@name='openarmx_robot1_left_hand']"
