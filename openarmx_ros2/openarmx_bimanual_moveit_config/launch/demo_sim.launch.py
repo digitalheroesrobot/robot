@@ -241,10 +241,10 @@ def controller_spawner(context: LaunchContext, robot_controller):
 
 
 def generate_launch_description():
-    print("\\033[92m" + "="*60)
+    print("\033[92m" + "="*60)
     print("  OpenArmX Left-Arm MoveIt Demo - SIMULATION MODE")
     print("  Running with fake hardware (no real robot required)")
-    print("="*60 + "\\033[0m")
+    print("="*60 + "\033[0m")
 
     declared_arguments = [
         DeclareLaunchArgument(
@@ -259,7 +259,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "description_file",
             default_value="v10.urdf.xacro",
-            description="Xacro file name",
+            description="URDF/Xacro file name",
         ),
         DeclareLaunchArgument(
             "arm_type",
@@ -337,6 +337,8 @@ def generate_launch_description():
          "v10_controllers", controllers_file]
     )
 
+    # MoveIt semantic and planning configuration. Its robot_description
+    # is replaced at runtime with the exact Xacro XML used by the robot nodes.
     moveit_config = MoveItConfigsBuilder(
         "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
     ).to_moveit_configs()
@@ -348,6 +350,7 @@ def generate_launch_description():
         "moveit.rviz"
     )
 
+    # Create all robot-model consumers together so they share one description.
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[
@@ -365,6 +368,7 @@ def generate_launch_description():
         ],
     )
 
+    # Joint state broadcaster spawner
     jsb_spawner = Node(
         package="controller_manager",
         executable="spawner",
@@ -372,11 +376,16 @@ def generate_launch_description():
                    "--controller-manager", "/controller_manager"],
     )
 
+    # Arm controller spawner
     controller_spawner_func = OpaqueFunction(
         function=controller_spawner,
         args=[robot_controller]
     )
 
+    # The painting simulation starts only the left-arm trajectory controller.
+    # The optional gripper controller depends on a separate controller plugin
+    # that is not required by the spray-painting workflow.
+    # Delayed spawners to ensure proper initialization order
     delayed_jsb = TimerAction(period=2.0, actions=[jsb_spawner])
     delayed_arm_ctrl = TimerAction(period=3.0, actions=[controller_spawner_func])
 
