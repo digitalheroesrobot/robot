@@ -2905,7 +2905,7 @@ class PaintingWorkPage(QFrame):
         ):
             self._log(f"Robot {robot_id} CSV process is already active.")
             return False
-        script = self.PAINT_DIR / "openarmx_csv_tcp_path.py"
+        script = self.PAINT_DIR / "openarmx_three_robot_csv_tcp_path.py"
         if not script.is_file():
             QMessageBox.critical(
                 self, translate("PAINT PROGRAM NOT FOUND"), str(script)
