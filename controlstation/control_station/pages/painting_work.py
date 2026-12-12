@@ -2764,7 +2764,7 @@ class PaintingWorkPage(QFrame):
             return
         if self._product_arrival_pending or self._process_active("painting_process"):
             return
-        if not self._three_robot_view_active:
+        if not self._process_active("environment_process"):
             QMessageBox.warning(
                 self, translate("ROBOT ENVIRONMENT REQUIRED"),
                 translate("Start the simulation or real robot environment first."),
@@ -2875,13 +2875,17 @@ class PaintingWorkPage(QFrame):
                 translate("Pause or stop the conveyor before changing the product position."),
             )
             return
-        settings.setValue("conveyor/initial_product_x_m", value_m)
-        if not self._process_active("environment_process"):
+        if not self._three_robot_view_active:
+            settings.setValue("conveyor/initial_product_x_m", value_m)
             self._log(
                 f"INITIAL PRODUCT X SAVED: {value_m:.3f} m; it will be applied when Simulation 3 starts."
             )
             return
         if self._product_position_process is not None and self._product_position_process.state() != QProcess.ProcessState.NotRunning:
+            self.initial_product_x_slider.blockSignals(True)
+            self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+            self.initial_product_x_slider.blockSignals(False)
+            self._update_initial_product_x_label(self.initial_product_x_slider.value())
             return
         process = QProcess(self)
         self._product_position_process = process
@@ -2901,8 +2905,13 @@ class PaintingWorkPage(QFrame):
             if self._product_position_process is p:
                 self._product_position_process = None
             if code == 0:
+                settings.setValue("conveyor/initial_product_x_m", value_m)
                 self._log(f"PRODUCT AND HANGER INITIAL X UPDATED: {value_m:.3f} m.")
             else:
+                self.initial_product_x_slider.blockSignals(True)
+                self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+                self.initial_product_x_slider.blockSignals(False)
+                self._update_initial_product_x_label(self.initial_product_x_slider.value())
                 self._log("ERROR: failed to update the product initial position.")
             p.deleteLater()
         process.finished.connect(finished)
