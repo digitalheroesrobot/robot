@@ -2837,7 +2837,7 @@ class PaintingWorkPage(QFrame):
             self._pending_three_robot_preview_paths[robot_id] = source
             self._request_stop(attribute)
             return
-        script = self.WORKSPACE / "openarmx_description" / "scripts" / "three_robot_csv_preview.py"
+        script = Path.home() / "openarmx_ws" / "openarmx_description" / "scripts" / "three_robot_csv_preview.py"
         if not script.is_file():
             self._log("ERROR: three_robot_csv_preview.py was not found: " + str(script))
             return
