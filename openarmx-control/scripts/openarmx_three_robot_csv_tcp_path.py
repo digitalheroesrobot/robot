@@ -126,6 +126,8 @@ class IndependentRobotCSVController(OriginalController):
         schedule = []
         robot_ids = set()
         previous_t = None
+        previous_group_id = None
+        closed_groups = set()
         with path.open("r", newline="", encoding="utf-8-sig") as stream:
             reader = csv.DictReader(stream)
             required = {
@@ -143,6 +145,17 @@ class IndependentRobotCSVController(OriginalController):
                 if not raw_robot_id:
                     raise ValueError(f"CSV row {row_number} has an empty robot_id.")
                 robot_ids.add(raw_robot_id)
+                group_id = (row.get("group_id") or "").strip()
+                if not group_id:
+                    raise ValueError(f"CSV row {row_number} has an empty group_id.")
+                if group_id != previous_group_id:
+                    if group_id in closed_groups:
+                        raise ValueError(
+                            f"CSV group_id {group_id} is split across non-contiguous rows."
+                        )
+                    if previous_group_id is not None:
+                        closed_groups.add(previous_group_id)
+                    previous_group_id = group_id
 
                 values = {}
                 for column in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
@@ -168,7 +181,7 @@ class IndependentRobotCSVController(OriginalController):
                     "row": row_number,
                     "t": values["t"],
                     "product_x": values["product_x"],
-                    "group_id": (row.get("group_id") or "").strip(),
+                    "group_id": group_id,
                 })
 
         if not schedule:
