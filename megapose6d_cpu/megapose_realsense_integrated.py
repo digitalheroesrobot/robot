@@ -32,6 +32,9 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 
 ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
 
+# Resolve local datasets from the source workspace, not the installed site-packages tree.
+os.environ.setdefault("MEGAPOSE_DATA_DIR", str(ROOT / "local_data"))
+
 # Control Station file bridge. The estimator and filtering pipeline remain unchanged.
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
 CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
