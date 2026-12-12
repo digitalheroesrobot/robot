@@ -2777,16 +2777,18 @@ class PaintingWorkPage(QFrame):
             ids = {str(row.get("robot_id", "")).strip() for row in rows}
             if ids != {str(robot_id)}:
                 raise ValueError(f"CSV robot_id must be {robot_id}; found {sorted(ids)}.")
-            product_x = [float(row["product_x"]) for row in rows]
-            if not all(math.isfinite(value) for value in product_x):
-                raise ValueError("product_x contains a non-finite value.")
-            if max(product_x) - min(product_x) > 1e-6:
-                raise ValueError("product_x must be constant within one robot CSV.")
-            for row in rows:
-                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
+            previous_t = None
+            for row_number, row in enumerate(rows, start=2):
+                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
                     value = float(row[key])
                     if not math.isfinite(value):
-                        raise ValueError(f"Invalid {key} value in CSV.")
+                        raise ValueError(f"Invalid {key} value at CSV row {row_number}.")
+                current_t = float(row["t"])
+                if previous_t is not None and current_t <= previous_t:
+                    raise ValueError(
+                        f"CSV row {row_number}: t must increase strictly."
+                    )
+                previous_t = current_t
         except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
             QMessageBox.critical(
                 self, translate("CSV FILE INVALID"), str(exc)
