@@ -3,6 +3,16 @@
 
   <xacro:include filename="$(find openarmx_description)/urdf/robot/openarmx_robot.xacro"/>
 
+  <xacro:openarmx_arm_ros2_control
+    arm_type="v10_1"
+    can_interface="can1"
+    use_fake_hardware="true"
+    fake_sensor_commands="true"
+    arm_prefix="robot2_left_"
+    hand="false"
+    can_fd="false"
+    control_mode="mit"/>
+
   <link name="robot2_world"/>
 
   <xacro:openarmx_body

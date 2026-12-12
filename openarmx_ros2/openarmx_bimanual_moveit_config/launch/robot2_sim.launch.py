@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Independent simulation stack for OpenArmX Robot 2 (V10_1 left arm)."""
+
+import copy
+import os
+
+import xacro
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from moveit_configs_utils import MoveItConfigsBuilder
+
+
+def _rename(value):
+    if isinstance(value, dict):
+        return {_rename(key): _rename(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rename(item) for item in value]
+    if isinstance(value, str):
+        return (
+            value.replace("openarmx_bimanual", "openarmx_robot2")
+            .replace("openarmx_left_", "openarmx_robot2_left_")
+            .replace("openarmx_body_link0", "openarmx_robot2_body_link0")
+            .replace("left_joint_trajectory_controller", "robot2_left_joint_trajectory_controller")
+            .replace("left_arm", "robot2_left_arm")
+        )
+    return value
+
+
+def _setup(context):
+    description_share = get_package_share_directory("openarmx_description")
+    config_share = get_package_share_directory("openarmx_bimanual_moveit_config")
+    model_path = os.path.join(description_share, "urdf", "robot", "robot2_v10_1.urdf.xacro")
+    robot_description = xacro.process_file(model_path).toprettyxml(indent="  ")
+
+    moveit = MoveItConfigsBuilder(
+        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
+    ).to_moveit_configs()
+    params = _rename(copy.deepcopy(moveit.to_dict()))
+    srdf_path = os.path.join(config_share, "config", "openarmx_robot2.srdf")
+    with open(srdf_path, "r", encoding="utf-8") as stream:
+        params["robot_description_semantic"] = stream.read()
+    params["robot_description"] = robot_description
+    params.pop("sensors", None)
+
+    limits = params.get("robot_description_planning", {}).get("joint_limits", {})
+    for index in range(1, 8):
+        name = f"openarmx_robot2_left_joint{index}"
+        if name not in limits:
+            raise RuntimeError(f"Robot 2 MoveIt joint limit is missing: {name}")
+
+    robot_state_publisher = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        name="robot2_state_publisher",
+        namespace="/robot2",
+        output="screen",
+        parameters=[{"robot_description": robot_description}],
+        remappings=[("joint_states", "/robot2/joint_states")],
+    )
+    control_node = Node(
+        package="controller_manager",
+        executable="ros2_control_node",
+        name="controller_manager",
+        namespace="/robot2",
+        output="screen",
+        parameters=[
+            {"robot_description": robot_description},
+            os.path.join(config_share, "config", "robot2_ros2_controllers.yaml"),
+        ],
+        remappings=[("joint_states", "/robot2/joint_states")],
+    )
+    move_group = Node(
+        package="moveit_ros_move_group",
+        executable="move_group",
+        name="move_group",
+        namespace="/robot2",
+        output="screen",
+        parameters=[params],
+        remappings=[("joint_states", "/robot2/joint_states")],
+    )
+    world_tf = Node(
+        package="tf2_ros",
+        executable="static_transform_publisher",
+        name="robot2_world_transform",
+        arguments=[
+            "--x", "0.3945", "--y", "-0.5000", "--z", "0.8000",
+            "--roll", "0", "--pitch", "0", "--yaw", "1.0471975512",
+            "--frame-id", "world", "--child-frame-id", "robot2_world",
+        ],
+    )
+    jsb = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="/robot2",
+        arguments=[
+            "joint_state_broadcaster", "--controller-manager",
+            "/robot2/controller_manager",
+        ],
+    )
+    arm = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="/robot2",
+        arguments=[
+            "robot2_left_joint_trajectory_controller",
+            "--controller-manager", "/robot2/controller_manager",
+        ],
+    )
+    actions = [robot_state_publisher, control_node, move_group, world_tf, jsb, arm]
+    if context.perform_substitution(LaunchConfiguration("start_rviz")).lower() in ("true", "1"):
+        actions.append(Node(
+            package="rviz2", executable="rviz2", name="robot2_rviz",
+            output="screen", parameters=[params],
+        ))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            "start_rviz", default_value="false",
+            description="Start a separate Robot 2 RViz window",
+        ),
+        OpaqueFunction(function=_setup),
+    ])
