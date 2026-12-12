@@ -7,9 +7,9 @@
     <!-- Nozzle body -->
     <link name="openarmx_left_hand">
       <visual>
-        <origin xyz="0 0 0.09005" rpy="0 0 0"/>
+        <origin xyz="0 0 0.1" rpy="0 0 0"/>
         <geometry>
-          <cylinder radius="0.0127" length="0.1"/>
+          <cylinder radius="0.0127" length="0.2"/>
         </geometry>
         <material name="nozzle_metal">
           <color rgba="0.65 0.67 0.70 1.0"/>
@@ -17,9 +17,9 @@
       </visual>
 
       <collision>
-        <origin xyz="0 0 0.09005" rpy="0 0 0"/>
+        <origin xyz="0 0 0.1" rpy="0 0 0"/>
         <geometry>
-          <cylinder radius="0.0127" length="0.1"/>
+          <cylinder radius="0.0127" length="0.2"/>
         </geometry>
       </collision>
     </link>
@@ -37,7 +37,7 @@
     <joint name="openarmx_left_hand_tcp_joint" type="fixed">
       <parent link="openarmx_left_hand"/>
       <child link="openarmx_left_hand_tcp"/>
-      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+      <origin xyz="0 0 0.2" rpy="0 0 0"/>
     </joint>
 
   </xacro:macro>
