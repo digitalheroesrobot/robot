@@ -70,7 +70,20 @@ echo ""
 # Check if package exists
 if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     echo "✓ Package openarmx_bimanual_moveit_config found"
-    # Launch MoveIt demo in simulation mode
+
+    echo "Starting the independent Robot 2 simulation stack..."
+    ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py start_rviz:=false &
+    ROBOT2_LAUNCH_PID=$!
+
+    cleanup_robot2() {
+        if [[ -n "${ROBOT2_LAUNCH_PID}" ]] && kill -0 "${ROBOT2_LAUNCH_PID}" 2>/dev/null; then
+            kill -INT "${ROBOT2_LAUNCH_PID}" 2>/dev/null || true
+            wait "${ROBOT2_LAUNCH_PID}" 2>/dev/null || true
+        fi
+    }
+    trap cleanup_robot2 EXIT
+
+    # Launch the existing Robot 1 simulation without changing its configuration.
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
         ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
     else
