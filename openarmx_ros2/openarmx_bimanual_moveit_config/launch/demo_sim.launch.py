@@ -38,6 +38,9 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from moveit_configs_utils import MoveItConfigsBuilder
 
+SIMULATION_ROBOT_WORLD_XYZ = "0.940 0.655 0.400"
+SIMULATION_ROBOT_WORLD_RPY = "0.0 0.0 3.141592653589793"
+
 
 def generate_robot_description(
     context: LaunchContext,
@@ -77,6 +80,8 @@ def generate_robot_description(
             "can_fd": can_fd_str,
             "control_mode": control_mode_str,
             "left_can_interface": left_can_interface_str,
+            "xyz": SIMULATION_ROBOT_WORLD_XYZ,
+            "rpy": SIMULATION_ROBOT_WORLD_RPY,
         },
     ).toprettyxml(indent="  ")
 
