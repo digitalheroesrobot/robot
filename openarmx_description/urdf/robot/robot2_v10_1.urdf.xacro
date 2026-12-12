@@ -38,7 +38,7 @@
     rpy="-1.5708 0 0"
     joint_limits="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/joint_limits.yaml')}"
     inertials="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/inertials.yaml')}"
-    kinematics="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics.yaml')}"
+    kinematics="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10_1/kinematics.yaml')}"
     kinematics_link="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_link.yaml')}"
     kinematics_offset="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_offset.yaml')}"/>
 
