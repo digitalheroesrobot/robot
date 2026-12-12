@@ -359,6 +359,16 @@ class RobotControlPage(PlaceholderPage):
             self._notify_three_robot_view_stop()
             return
         conveyor_speed_m_s = conveyor_speed_mm_s / 1000.0
+        initial_product_x_m = float(
+            settings.value("conveyor/initial_product_x_m", 0.0)
+        )
+        if not math.isfinite(initial_product_x_m) or not 0.0 <= initial_product_x_m <= 4.975:
+            QMessageBox.warning(
+                self, "Invalid Initial Product Position",
+                "Initial product X must be between 0 and 4.975 meters.",
+            )
+            self._notify_three_robot_view_stop()
+            return
         self._launch_moveit(
             None,
             "sim3_process",
@@ -366,7 +376,8 @@ class RobotControlPage(PlaceholderPage):
             "SIMULATION 3",
             launch_command=(
                 "ros2 launch openarmx_description three_robot_moveit.launch.py "
-                f"conveyor_speed:={conveyor_speed_m_s:.6f}"
+                f"conveyor_speed:={conveyor_speed_m_s:.6f} "
+                f"product_initial_x:={initial_product_x_m:.6f}"
             ),
             working_directory=Path.home() / "openarmx_ws",
         )
