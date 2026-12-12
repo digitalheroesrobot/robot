@@ -38,7 +38,7 @@ from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
 from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QSlider, QDoubleSpinBox
 import json
 
 
@@ -458,12 +458,36 @@ class PaintingWorkPage(QFrame):
         except (TypeError, ValueError):
             saved_initial_x_mm = 0
         self.initial_product_x_slider.setValue(max(0, min(self._initial_product_x_max_mm, saved_initial_x_mm)))
-        self.initial_product_x_value = QLabel()
-        self.initial_product_x_value.setMinimumWidth(72)
+        self.initial_product_x_value = QDoubleSpinBox()
+        self.initial_product_x_value.setRange(
+            0.0, self._initial_product_x_max_mm / 1000.0
+        )
+        self.initial_product_x_value.setDecimals(3)
+        self.initial_product_x_value.setSingleStep(0.001)
+        self.initial_product_x_value.setSuffix(" m")
+        self.initial_product_x_value.setKeyboardTracking(False)
+        self.initial_product_x_value.setFixedWidth(104)
         self.initial_product_x_value.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.initial_product_x_value.setStyleSheet("color:#55E6D2; font-weight:700; font-family:monospace;")
-        self.initial_product_x_slider.valueChanged.connect(self._update_initial_product_x_label)
-        self.initial_product_x_slider.sliderReleased.connect(self._apply_initial_product_x)
+        self.initial_product_x_value.setStyleSheet(
+            "QDoubleSpinBox { color:#55E6D2; background:#08131B; "
+            "border:1px solid #286071; border-radius:3px; "
+            "font-weight:700; font-family:monospace; padding:4px; }"
+            "QDoubleSpinBox:focus { border:1px solid #55E6D2; }"
+        )
+        self.initial_product_x_slider.valueChanged.connect(
+            self._update_initial_product_x_label
+        )
+        self.initial_product_x_value.valueChanged.connect(
+            lambda value: self.initial_product_x_slider.setValue(
+                int(round(value * 1000.0))
+            )
+        )
+        self.initial_product_x_slider.sliderReleased.connect(
+            self._apply_initial_product_x
+        )
+        self.initial_product_x_value.editingFinished.connect(
+            self._apply_initial_product_x
+        )
         rviz_toolbar.addWidget(self.initial_product_x_slider, 1)
         rviz_toolbar.addWidget(self.initial_product_x_value)
         self._update_initial_product_x_label(self.initial_product_x_slider.value())
@@ -3088,7 +3112,9 @@ class PaintingWorkPage(QFrame):
         self.toggle_painting()
 
     def _update_initial_product_x_label(self, value):
-        self.initial_product_x_value.setText(f"{float(value) / 1000.0:.3f} m")
+        self.initial_product_x_value.blockSignals(True)
+        self.initial_product_x_value.setValue(float(value) / 1000.0)
+        self.initial_product_x_value.blockSignals(False)
 
     def _apply_initial_product_x(self):
         value_m = self.initial_product_x_slider.value() / 1000.0
