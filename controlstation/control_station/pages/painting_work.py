@@ -38,6 +38,7 @@ from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
 from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QSlider
 import json
 
 
@@ -99,6 +100,7 @@ class PaintingWorkPage(QFrame):
         self.rviz_renderpanel_widget = None
         self._three_robot_view_active = False
         self._simulation3_conveyor_process = None
+        self._product_position_process = None
         self._simulation3_conveyor_status_process = None
         self._simulation3_conveyor_state = "STOPPED"
         self._simulation3_conveyor_command_queue = []
@@ -422,9 +424,32 @@ class PaintingWorkPage(QFrame):
         view3d_layout.setContentsMargins(8, 8, 8, 8)
         rviz_toolbar = QHBoxLayout()
         rviz_toolbar.setContentsMargins(0, 0, 0, 4)
-        self.rviz_status_label = self._bind_translation(QLabel(), "RVIZ  /  ENVIRONMENT CONTROLLED")
-        self.rviz_status_label.setObjectName("Dim")
-        rviz_toolbar.addWidget(self.rviz_status_label)
+        initial_x_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        self._initial_product_x_max_mm = 4975
+        self.initial_product_x_label = self._bind_translation(QLabel(), "INITIAL PRODUCT X")
+        self.initial_product_x_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(self.initial_product_x_label)
+        self.initial_product_x_slider = QSlider(Qt.Orientation.Horizontal)
+        self.initial_product_x_slider.setRange(0, self._initial_product_x_max_mm)
+        self.initial_product_x_slider.setSingleStep(10)
+        self.initial_product_x_slider.setPageStep(100)
+        self.initial_product_x_slider.setMinimumWidth(150)
+        self.initial_product_x_slider.setMaximumWidth(320)
+        saved_initial_x = initial_x_settings.value("conveyor/initial_product_x_m", 0.0)
+        try:
+            saved_initial_x_mm = int(round(float(saved_initial_x) * 1000.0))
+        except (TypeError, ValueError):
+            saved_initial_x_mm = 0
+        self.initial_product_x_slider.setValue(max(0, min(self._initial_product_x_max_mm, saved_initial_x_mm)))
+        self.initial_product_x_value = QLabel()
+        self.initial_product_x_value.setMinimumWidth(72)
+        self.initial_product_x_value.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.initial_product_x_value.setStyleSheet("color:#55E6D2; font-weight:700; font-family:monospace;")
+        self.initial_product_x_slider.valueChanged.connect(self._update_initial_product_x_label)
+        self.initial_product_x_slider.sliderReleased.connect(self._apply_initial_product_x)
+        rviz_toolbar.addWidget(self.initial_product_x_slider, 1)
+        rviz_toolbar.addWidget(self.initial_product_x_value)
+        self._update_initial_product_x_label(self.initial_product_x_slider.value())
         rviz_toolbar.addStretch(1)
 
         self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
@@ -2830,6 +2855,51 @@ class PaintingWorkPage(QFrame):
             "Configured conveyor speed is open-loop; no encoder feedback is used."
         )
         self.toggle_painting()
+
+    def _update_initial_product_x_label(self, value):
+        self.initial_product_x_value.setText(f"{float(value) / 1000.0:.3f} m")
+
+    def _apply_initial_product_x(self):
+        value_m = self.initial_product_x_slider.value() / 1000.0
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("conveyor/initial_product_x_m", value_m)
+        if self._simulation3_conveyor_state in ("RUNNING", "PAUSED"):
+            QMessageBox.warning(
+                self, translate("CONVEYOR ACTIVE"),
+                translate("Pause or stop the conveyor before changing the product position."),
+            )
+            return
+        if not self._process_active("environment_process"):
+            self._log(
+                f"INITIAL PRODUCT X SAVED: {value_m:.3f} m; it will be applied when Simulation 3 starts."
+            )
+            return
+        if self._product_position_process is not None and self._product_position_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        process = QProcess(self)
+        self._product_position_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && source ~/openarmx_ws/install/setup.bash && "
+            f"ros2 param set /three_robot_conveyor_world_model product_initial_x {value_m:.3f}"
+        ])
+        process.readyReadStandardOutput.connect(
+            lambda p=process: self._log(bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").rstrip())
+        )
+        process.readyReadStandardError.connect(
+            lambda p=process: self._log(bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip())
+        )
+        def finished(code, status, p=process):
+            if self._product_position_process is p:
+                self._product_position_process = None
+            if code == 0:
+                self._log(f"PRODUCT AND HANGER INITIAL X UPDATED: {value_m:.3f} m.")
+            else:
+                self._log("ERROR: failed to update the product initial position.")
+            p.deleteLater()
+        process.finished.connect(finished)
+        process.start()
 
     def _call_simulation3_conveyor_service(self, action):
         """Queue conveyor commands so rapid operator input is executed in order."""
