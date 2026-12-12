@@ -193,7 +193,7 @@ def _launch_robots(context):
         "wall_color_g": number(wall_color, "g", "wall.color"),
         "wall_color_b": number(wall_color, "b", "wall.color"),
         "wall_color_a": number(wall_color, "a", "wall.color"),
-        "product_initial_x": number(product_pose, "x", "product.initial_pose"),
+        "product_initial_x": float(context.perform_substitution(LaunchConfiguration("product_initial_x"))),
         "product_initial_y": number(product_pose, "y", "product.initial_pose"),
         "product_initial_z": number(product_pose, "z", "product.initial_pose"),
         "product_roll": number(product_pose, "roll", "product.initial_pose"),
@@ -284,6 +284,11 @@ def generate_launch_description():
             "conveyor_speed",
             default_value="0.03",
             description="Simulation conveyor speed in meters per second.",
+        ),
+        DeclareLaunchArgument(
+            "product_initial_x",
+            default_value="0.0",
+            description="Initial world-X position of the product and attached hanger in meters.",
         ),
         DeclareLaunchArgument(
             "publish_wall_collision",
