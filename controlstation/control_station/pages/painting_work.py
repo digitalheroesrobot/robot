@@ -2413,32 +2413,39 @@ class PaintingWorkPage(QFrame):
         acceleration_settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
-        raw_acceleration_limit = acceleration_settings.value(
-            "motion/joint_acceleration_limit",
-            acceleration_settings.value("simulation/joint_acceleration_limit", 1),
-        )
-        try:
-            joint_acceleration_limit = int(str(raw_acceleration_limit).strip())
-        except (TypeError, ValueError):
-            QMessageBox.warning(
-                self,
-                translate("INVALID JOINT ACCELERATION LIMIT"),
-                translate(
-                    "The saved joint acceleration limit is invalid. "
-                    "Open PARAMETERS and select a value from 1 to 10."
-                ),
-            )
-            return
-        if not 1 <= joint_acceleration_limit <= 10:
-            QMessageBox.warning(
-                self,
-                translate("INVALID JOINT ACCELERATION LIMIT"),
-                translate(
-                    "The joint acceleration limit must be from 1 to 10. "
-                    "Open PARAMETERS and select a valid value."
-                ),
-            )
-            return
+        raw_acceleration_limits = {
+            1: acceleration_settings.value(
+                "motion/joint_acceleration_limit",
+                acceleration_settings.value("simulation/joint_acceleration_limit", 1),
+            ),
+            2: acceleration_settings.value("robot2/motion/joint_acceleration_limit", 1),
+            3: acceleration_settings.value("robot3/motion/joint_acceleration_limit", 1),
+        }
+        joint_acceleration_limits = {}
+        for robot_number, raw_value in raw_acceleration_limits.items():
+            try:
+                value = int(str(raw_value).strip())
+            except (TypeError, ValueError):
+                QMessageBox.warning(
+                    self,
+                    translate("INVALID JOINT ACCELERATION LIMIT"),
+                    translate(
+                        f"Robot {robot_number} joint acceleration limit is invalid. "
+                        "Open that robot's PARAMETERS page and select a value from 1 to 10."
+                    ),
+                )
+                return
+            if not 1 <= value <= 10:
+                QMessageBox.warning(
+                    self,
+                    translate("INVALID JOINT ACCELERATION LIMIT"),
+                    translate(
+                        f"Robot {robot_number} joint acceleration limit must be from 1 to 10."
+                    ),
+                )
+                return
+            joint_acceleration_limits[robot_number] = value
+        joint_acceleration_limit = joint_acceleration_limits[1]
 
         if mode == "real" and joint_acceleration_limit > 1:
             answer = QMessageBox.warning(
@@ -2462,7 +2469,11 @@ class PaintingWorkPage(QFrame):
 
         joint_acceleration_export = (
             "export OPENARMX_JOINT_ACCELERATION_LIMIT="
-            f"{joint_acceleration_limit} && "
+            f"{joint_acceleration_limits[1]} && "
+            "export OPENARMX_ROBOT2_JOINT_ACCELERATION_LIMIT="
+            f"{joint_acceleration_limits[2]} && "
+            "export OPENARMX_ROBOT3_JOINT_ACCELERATION_LIMIT="
+            f"{joint_acceleration_limits[3]} && "
         )
 
         command = (
