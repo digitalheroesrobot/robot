@@ -2889,14 +2889,67 @@ class PaintingWorkPage(QFrame):
                 self._poll_simulation3_conveyor_status()
             self._refresh_controls()
 
+        def failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
+            p.deleteLater()
+            self._start_next_simulation3_conveyor_command()
+            if not self._simulation3_conveyor_command_queue:
+                self._poll_simulation3_conveyor_status()
+
+        process.errorOccurred.connect(failed_to_start)
         process.finished.connect(finished)
         process.start()
-        if not process.waitForStarted(1000):
-            self._simulation3_conveyor_process = None
-            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
-            process.deleteLater()
-            self._start_next_simulation3_conveyor_command()
-            self._poll_simulation3_conveyor_status()
+
+    def _poll_simulation3_conveyor_status(self):
+        """Poll status only when no operator command is queued or executing."""
+        if (
+            not self._three_robot_view_active
+            or self._simulation3_conveyor_process is not None
+            or self._simulation3_conveyor_command_queue
+        ):
+            return
+        process = self._simulation3_conveyor_status_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            return
+        process = QProcess(self)
+        self._simulation3_conveyor_status_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{}\"", 
+        ])
+
+        def finished(code, status, p=process):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            command_active = (
+                self._simulation3_conveyor_process is not None
+                or bool(self._simulation3_conveyor_command_queue)
+            )
+            if code == 0 and not command_active:
+                for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
+                    if f"message='{state}'" in output or f'message="{state}"' in output:
+                        self._simulation3_conveyor_state = state
+                        break
+            p.deleteLater()
+            self._refresh_controls()
+
+        def status_failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            p.deleteLater()
+
+        process.errorOccurred.connect(status_failed_to_start)
+        process.finished.connect(finished)
+        process.start()
 
     def _product_stl_is_ready(self):
         process = self.product_model_process
