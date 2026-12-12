@@ -96,6 +96,7 @@ class PaintingWorkPage(QFrame):
         self.robot2_painting_process = None
         self.robot2_visualization_process = None
         self._pending_visualization_csv = None
+        self._pending_robot2_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
         self._pending_rviz_restart = False
@@ -3355,6 +3356,13 @@ class PaintingWorkPage(QFrame):
             if not self._closing:
                 QTimer.singleShot(
                     0, lambda path=pending_csv: self._start_csv_visualization(path)
+                )
+        if attribute == "robot2_visualization_process" and self._pending_robot2_visualization_csv is not None:
+            pending_csv = self._pending_robot2_visualization_csv
+            self._pending_robot2_visualization_csv = None
+            if not self._closing:
+                QTimer.singleShot(
+                    0, lambda path=pending_csv: self._start_robot2_csv_visualization(path)
                 )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
