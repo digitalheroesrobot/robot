@@ -332,16 +332,16 @@ Visualization Manager:
       Yaw: 5.360193729400635
     Saved:
       - Class: rviz_default_plugins/Orbit
-        Distance: 7.0
+        Distance: 1.36
         Enable Stereo Rendering:
           Stereo Eye Separation: 0.05999999865889549
           Stereo Focal Distance: 1
           Swap Stereo Eyes: false
           Value: false
         Focal Point:
-          X: 2.55
-          Y: 0.75
-          Z: 1.10
+          X: 0.047
+          Y: 0.072
+          Z: 0.324
         Focal Shape Fixed Size: true
         Focal Shape Size: 0.05000000074505806
         Invert Z Axis: false
