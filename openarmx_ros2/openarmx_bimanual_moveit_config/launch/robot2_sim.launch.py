@@ -2,6 +2,7 @@
 """Independent simulation stack for OpenArmX Robot 2 (V10_1 left arm)."""
 
 import copy
+import json
 import os
 
 import xacro
@@ -80,13 +81,35 @@ def _setup(context):
         parameters=[params],
         remappings=[("joint_states", "/robot2/joint_states")],
     )
+    world_pose_path = os.path.join(
+        os.path.expanduser("~"), ".local", "share",
+        "OpenArmXControlStation", "robot2_world_pose.json",
+    )
+    world_pose = {
+        "x": 0.3945, "y": -0.5000, "z": 0.8000,
+        "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+    }
+    if os.path.isfile(world_pose_path):
+        try:
+            with open(world_pose_path, "r", encoding="utf-8") as stream:
+                saved_pose = json.load(stream)
+            for key in world_pose:
+                value = float(saved_pose[key])
+                if not (-5.0 <= value <= 5.0 if key in ("x", "y", "z") else -360.0 <= value <= 360.0):
+                    raise ValueError(f"Robot 2 world pose value out of range: {key}")
+                world_pose[key] = value
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"Could not load Robot 2 world pose: {error}") from error
+
     world_tf = Node(
         package="tf2_ros",
         executable="static_transform_publisher",
         name="robot2_world_transform",
         arguments=[
-            "--x", "0.3945", "--y", "-0.5000", "--z", "0.8000",
-            "--roll", "0", "--pitch", "0", "--yaw", "1.0471975512",
+            "--x", str(world_pose["x"]), "--y", str(world_pose["y"]), "--z", str(world_pose["z"]),
+            "--roll", str(world_pose["roll"] * 0.017453292519943295),
+            "--pitch", str(world_pose["pitch"] * 0.017453292519943295),
+            "--yaw", str(world_pose["yaw"] * 0.017453292519943295),
             "--frame-id", "world", "--child-frame-id", "robot2_world",
         ],
     )
