@@ -159,6 +159,46 @@ class CsvPreview(Node):
 
         markers = []
         color = PALETTE[self.robot_id]
+
+        product_marker = Marker()
+        product_marker.header.frame_id = "world"
+        product_marker.ns = f"robot{self.robot_id}_csv_product_position"
+        product_marker.id = 10000
+        product_marker.type = Marker.SPHERE
+        product_marker.action = Marker.ADD
+        product_marker.pose.position.x = product_world[0]
+        product_marker.pose.position.y = product_world[1]
+        product_marker.pose.position.z = product_world[2]
+        product_marker.pose.orientation.w = 1.0
+        product_marker.scale.x = 0.045
+        product_marker.scale.y = 0.045
+        product_marker.scale.z = 0.045
+        product_marker.color.r = 1.0
+        product_marker.color.g = 0.15
+        product_marker.color.b = 0.15
+        product_marker.color.a = 1.0
+        markers.append(product_marker)
+
+        product_label = Marker()
+        product_label.header.frame_id = "world"
+        product_label.ns = f"robot{self.robot_id}_csv_product_position"
+        product_label.id = 10001
+        product_label.type = Marker.TEXT_VIEW_FACING
+        product_label.action = Marker.ADD
+        product_label.pose.position.x = product_world[0]
+        product_label.pose.position.y = product_world[1]
+        product_label.pose.position.z = product_world[2] + 0.075
+        product_label.pose.orientation.w = 1.0
+        product_label.scale.z = 0.055
+        product_label.color.r = 1.0
+        product_label.color.g = 1.0
+        product_label.color.b = 1.0
+        product_label.color.a = 1.0
+        product_label.text = (
+            f"R{self.robot_id} PRODUCT\\n"
+            f"X={product_world[0]:.3f} Y={product_world[1]:.3f} Z={product_world[2]:.3f} m"
+        )
+        markers.append(product_label)
         for index, (group_id, product_x_min, product_x_max, anchor, points) in enumerate(grouped):
             line = Marker()
             line.header.frame_id = "world"
