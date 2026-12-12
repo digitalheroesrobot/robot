@@ -74,7 +74,6 @@ class IndependentRobotCSVController(OriginalController):
         self.mode = options.mode
         self.trigger_tolerance = float(options.trigger_tolerance)
         self.product_schedule = self._validate_robot_csv(options.csv_file, self.robot_id)
-        self.product_x_start_world = self.product_schedule[0]["product_x"]
         self._product_schedule_start_monotonic = None
         self._product_schedule_audit_index = 0
         self._product_arrival_confirmed = False
@@ -95,6 +94,22 @@ class IndependentRobotCSVController(OriginalController):
             self.robot_config["joint_prefix"] + str(index)
             for index in range(1, 8)
         ]
+        self._world_from_base = self._lookup_world_from_base()
+        for item in self.product_schedule:
+            item["product_x_robot"] = float(item["product_x"])
+            rotated = self._rotate_point(
+                self._world_from_base.transform.rotation,
+                (item["product_x_robot"], 0.0, 0.0),
+            )
+            item["product_x"] = (
+                float(self._world_from_base.transform.translation.x) + rotated[0]
+            )
+        self.product_x_start_world = self.product_schedule[0]["product_x"]
+        self.get_logger().info(
+            f"CSV_FIRST_PRODUCT_X_WORLD robot={self.robot_id} "
+            f"robot_frame_x={self.product_schedule[0]['product_x_robot']:.6f} m "
+            f"world_x={self.product_x_start_world:.6f} m"
+        )
         self.preview_publisher = self.create_publisher(
             MarkerArray, f"/robot{self.robot_id}/paint_visualization", 10
         )
@@ -195,13 +210,12 @@ class IndependentRobotCSVController(OriginalController):
             )
         return schedule
 
-    def _publish_csv_preview(self):
-        """Publish this robot's assigned CSV centerline in the shared world frame."""
+    def _lookup_world_from_base(self):
+        """Wait for the transform from this robot's base frame into world."""
         deadline = time.monotonic() + 20.0
-        transform = None
-        while rclpy.ok() and transform is None:
+        while rclpy.ok():
             try:
-                transform = self.tf_buffer.lookup_transform(
+                return self.tf_buffer.lookup_transform(
                     "world", self.base_frame, Time()
                 )
             except (
@@ -214,8 +228,11 @@ class IndependentRobotCSVController(OriginalController):
                         f"Timed out waiting for world transform of {self.base_frame}."
                     )
                 rclpy.spin_once(self, timeout_sec=0.05)
-        if transform is None:
-            raise RuntimeError("ROS stopped before the CSV preview transform became available.")
+        raise RuntimeError("ROS stopped before the robot-to-world transform became available.")
+
+    def _publish_csv_preview(self):
+        """Publish this robot's assigned CSV centerline in the shared world frame."""
+        transform = self._world_from_base
         translation = transform.transform.translation
         rotation = transform.transform.rotation
         points = []
@@ -291,7 +308,7 @@ class IndependentRobotCSVController(OriginalController):
         )
 
     def get_product_trigger_world_x(self):
-        """The first CSV product_x is already expressed in the world frame."""
+        """Return the first product X transformed from robot base frame into world."""
         return float(self.product_x_start_world)
 
     def _audit_product_schedule(self):
