@@ -41,12 +41,19 @@ class WorldWallVisualizer(Node):
 
         message = MarkerArray()
         message.markers.append(marker)
-        self.publisher.publish(message)
+        self.marker = marker
+        self.message = message
+        self.publish_wall()
+        self.timer = self.create_timer(0.5, self.publish_wall)
         self.get_logger().info(
-            "World wall visualization published: "
+            "World wall visualization active: "
             "frame=world, center=(2.55, 0.75, 1.10), "
             "size=(5.10, 0.05, 2.20). Visualization only."
         )
+
+    def publish_wall(self):
+        self.marker.header.stamp = self.get_clock().now().to_msg()
+        self.publisher.publish(self.message)
 
 
 def main():
