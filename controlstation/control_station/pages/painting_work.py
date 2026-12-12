@@ -59,7 +59,7 @@ class PaintingWorkPage(QFrame):
         "left": "openarmx_csv_tcp_path.py",
     }
 
-    def __init__(self, parameters2_page=None, parameters3_page=None)
+    def __init__(self, parameters2_page=None, parameters3_page=None):
         super().__init__()
         self.parameters2_page = parameters2_page
         self.parameters3_page = parameters3_page
