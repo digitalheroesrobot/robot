@@ -196,7 +196,11 @@ def _launch_robots(context):
         "wall_color_g": number(wall_color, "g", "wall.color"),
         "wall_color_b": number(wall_color, "b", "wall.color"),
         "wall_color_a": number(wall_color, "a", "wall.color"),
-        "product_initial_x": (\n            float(product_initial_x_override)\n            if product_initial_x_override\n            else number(product_pose, "x", "product.initial_pose")\n        ),
+                "product_initial_x": (
+            float(product_initial_x_override)
+            if product_initial_x_override
+            else number(product_pose, "x", "product.initial_pose")
+        ),
         "product_initial_y": number(product_pose, "y", "product.initial_pose"),
         "product_initial_z": number(product_pose, "z", "product.initial_pose"),
         "product_roll": number(product_pose, "roll", "product.initial_pose"),
@@ -290,8 +294,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "product_initial_x",
-            default_value="0.0",
-            description="Initial world-X position of the product and attached hanger in meters.",
+            default_value="",
+            description="Optional initial world-X position of the product and attached hanger in meters.",
         ),
         DeclareLaunchArgument(
             "publish_wall_collision",
