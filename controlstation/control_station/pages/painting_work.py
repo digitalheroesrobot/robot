@@ -163,6 +163,10 @@ class PaintingWorkPage(QFrame):
         root.setSpacing(10)
 
         self._build_left_sidebar(root)
+        self._build_center_workspace(root)
+        self._build_right_sidebar(root)
+
+        # Restore saved CSV assignments only after the three-robot rows exist.
         csv_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         for robot_id in (1, 2, 3):
             saved_csv = csv_settings.value(f"simulation3/robot{robot_id}_csv", "")
@@ -173,8 +177,6 @@ class PaintingWorkPage(QFrame):
                     row_widgets = self.three_robot_csv_rows[robot_id]
                     row_widgets["path"].setText(saved_path.name)
                     row_widgets["path"].setToolTip(str(saved_path))
-        self._build_center_workspace(root)
-        self._build_right_sidebar(root)
         self._create_startup_overlay()
         if self.DEVELOPMENT_MODE:
             self._startup_overlay.hide()
