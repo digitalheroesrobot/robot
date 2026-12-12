@@ -75,6 +75,9 @@ def _launch_robots(context):
     center = conveyor.get("center", {})
     product_pose = product.get("initial_pose", {})
     product_size = product.get("size", {})
+    product_initial_x_override = context.perform_substitution(
+        LaunchConfiguration("product_initial_x")
+    ).strip()
     if not all(isinstance(value, dict) for value in (center, product_pose, product_size)):
         raise RuntimeError("conveyor center, product initial_pose, and product size are required")
 
@@ -193,7 +196,7 @@ def _launch_robots(context):
         "wall_color_g": number(wall_color, "g", "wall.color"),
         "wall_color_b": number(wall_color, "b", "wall.color"),
         "wall_color_a": number(wall_color, "a", "wall.color"),
-        "product_initial_x": float(context.perform_substitution(LaunchConfiguration("product_initial_x"))),
+        "product_initial_x": (\n            float(product_initial_x_override)\n            if product_initial_x_override\n            else number(product_pose, "x", "product.initial_pose")\n        ),
         "product_initial_y": number(product_pose, "y", "product.initial_pose"),
         "product_initial_z": number(product_pose, "z", "product.initial_pose"),
         "product_roll": number(product_pose, "roll", "product.initial_pose"),
