@@ -2839,11 +2839,11 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        first_product_x_world = float(rows[0]["product_x"])
+        first_product_x_robot = float(rows[0]["product_x"])
         message = (
-            f"CSV_ASSIGNMENT_FIRST_PRODUCT_X_WORLD "
+            f"CSV_ASSIGNMENT_FIRST_PRODUCT_X_ROBOT_FRAME "
             f"robot={robot_id} file={source.name} "
-            f"product_x={first_product_x_world:.6f} m"
+            f"product_x={first_product_x_robot:.6f} m"
         )
         print(message, flush=True)
         self._log(message)
