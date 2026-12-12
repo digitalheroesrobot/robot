@@ -32,6 +32,19 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 
 ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
 
+# Resolve MegaPose datasets from the source workspace, not from the installed
+# or colcon build-tree package location.
+MEGAPOSE_DATA_DIR = Path(
+    os.environ.get("MEGAPOSE_DATA_DIR", str(ROOT / "local_data"))
+).expanduser().resolve()
+if not MEGAPOSE_DATA_DIR.is_dir():
+    raise RuntimeError(
+        "MegaPose data directory does not exist: "
+        + str(MEGAPOSE_DATA_DIR)
+    )
+os.environ["MEGAPOSE_DATA_DIR"] = str(MEGAPOSE_DATA_DIR)
+print("[MEGAPOSE] MEGAPOSE_DATA_DIR=" + str(MEGAPOSE_DATA_DIR), flush=True)
+
 # Control Station file bridge. The estimator and filtering pipeline remain unchanged.
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
 CONTROL_STATION_POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
