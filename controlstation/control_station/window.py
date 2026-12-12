@@ -150,7 +150,11 @@ class MainWindow(QMainWindow):
             robot_control_page=self.robot_control_page,
             device_page=self.device_page,
         )
-        self.painting_page = PaintingWorkPage()
+        self.parameters2_page = ParametersPage(
+            settings_group="robot2",
+            robot2_mode=True,
+        )
+        self.painting_page = PaintingWorkPage(parameters2_page=self.parameters2_page)
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
         )
@@ -164,6 +168,7 @@ class MainWindow(QMainWindow):
             "03  ROBOT CONTROL (DISABLED)" if self.development_mode else "03  ROBOT CONTROL",
         )
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
+        self.tabs.addTab(self.parameters2_page, "05  PARAMETERS 2")
         if self.development_mode:
             self.tabs.setTabEnabled(1, False)
             self.tabs.setTabEnabled(2, False)
@@ -225,6 +230,7 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(1, "02  DEVICE CONNECTION")
         self.tabs.setTabText(2, "03  ROBOT CONTROL")
         self.tabs.setTabText(3, "04  PARAMETERS")
+        self.tabs.setTabText(4, "05  PARAMETERS 2")
         if hasattr(self, "painting_page"):
             self.painting_page.retranslate()
 
@@ -303,6 +309,9 @@ class MainWindow(QMainWindow):
         parameter_jobs = (
             self.parameters_page.active_process_names()
             if hasattr(self, "parameters_page") else []
+        ) + (
+            self.parameters2_page.active_process_names()
+            if hasattr(self, "parameters2_page") else []
         )
         active = painting_jobs + robot_jobs + device_jobs + parameter_jobs
         if active:
@@ -357,6 +366,8 @@ class MainWindow(QMainWindow):
             shutdown_step(4, "[4/8] Stopping parameter and build processes...")
             if hasattr(self, "parameters_page"):
                 self.parameters_page.shutdown_all()
+            if hasattr(self, "parameters2_page"):
+                self.parameters2_page.shutdown_all()
 
             # Retry the complete ROS/RViz shutdown sequence automatically.
             # Some launch processes need more than one pass to exit cleanly.
