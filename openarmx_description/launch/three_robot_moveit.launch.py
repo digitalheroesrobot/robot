@@ -121,6 +121,9 @@ def _launch_shared_moveit(context):
             "conveyor_speed": context.perform_substitution(
                 LaunchConfiguration("conveyor_speed")
             ),
+            "product_initial_x": context.perform_substitution(
+                LaunchConfiguration("product_initial_x")
+            ),
             "start_rviz": "false",
             "publish_wall_collision": "false",
         }.items(),
@@ -162,6 +165,11 @@ def generate_launch_description():
             "conveyor_speed",
             default_value="0.03",
             description="Conveyor speed in meters per second.",
+        ),
+        DeclareLaunchArgument(
+            "product_initial_x",
+            default_value="0.0",
+            description="Initial world-X position of the product and attached hanger in meters.",
         ),
         OpaqueFunction(function=_launch_shared_moveit),
     ])
