@@ -22,7 +22,7 @@ from rclpy.qos import (
 
 from geometry_msgs.msg import Point, Pose
 from visualization_msgs.msg import Marker, MarkerArray
-from shape_msgs.msg import Mesh, MeshTriangle, SolidPrimitive
+from shape_msgs.msg import Mesh, MeshTriangle
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 
@@ -60,10 +60,6 @@ MESH_SCALE = 0.001
 COLLISION_OBJECT_ID = "pump_collision"
 APPLY_SCENE_SERVICE = "/apply_planning_scene"
 
-WALL_ID = "environment_wall"
-WALL_FRAME = "world"
-WALL_CENTER = (2.55, 0.75, 1.10)
-WALL_SIZE = (5.10, 0.05, 2.20)
 
 
 # ==================================================
@@ -341,7 +337,6 @@ class PaintVisualizer(Node):
             APPLY_SCENE_SERVICE,
         )
         self.collision_registered = False
-        self.wall_registered = False
         self.collision_pending = False
         self.collision_pose_dirty = True
         self.collision_pose_revision = 0
@@ -414,27 +409,6 @@ class PaintVisualizer(Node):
         collision_object.operation = CollisionObject.ADD
         return collision_object
 
-    def create_wall_collision_object(self):
-        wall = CollisionObject()
-        wall.header.frame_id = WALL_FRAME
-        wall.header.stamp = self.get_clock().now().to_msg()
-        wall.id = WALL_ID
-
-        box = SolidPrimitive()
-        box.type = SolidPrimitive.BOX
-        box.dimensions = list(WALL_SIZE)
-
-        pose = Pose()
-        pose.position.x = WALL_CENTER[0]
-        pose.position.y = WALL_CENTER[1]
-        pose.position.z = WALL_CENTER[2]
-        pose.orientation.w = 1.0
-
-        wall.primitives.append(box)
-        wall.primitive_poses.append(pose)
-        wall.operation = CollisionObject.ADD
-        return wall
-
     def register_collision_object(self):
         if self.collision_pending or not self.collision_pose_dirty:
             return
@@ -454,10 +428,6 @@ class PaintVisualizer(Node):
             scene.world.collision_objects.append(
                 self.create_collision_object()
             )
-            if not self.wall_registered:
-                scene.world.collision_objects.append(
-                    self.create_wall_collision_object()
-                )
 
             request = ApplyPlanningScene.Request()
             request.scene = scene
@@ -477,7 +447,6 @@ class PaintVisualizer(Node):
             if result.success:
                 first_registration = not self.collision_registered
                 self.collision_registered = True
-                self.wall_registered = True
                 self.collision_pose_dirty = (
                     self.collision_request_revision != self.collision_pose_revision
                 )
@@ -559,30 +528,6 @@ class PaintVisualizer(Node):
         )
 
         array.markers.append(clear)
-
-        # ------------------------------------------
-        # Fixed world wall
-        # ------------------------------------------
-
-        wall = Marker()
-        wall.header.frame_id = WALL_FRAME
-        wall.header.stamp = self.get_clock().now().to_msg()
-        wall.ns = "environment"
-        wall.id = 0
-        wall.type = Marker.CUBE
-        wall.action = Marker.ADD
-        wall.pose.position.x = WALL_CENTER[0]
-        wall.pose.position.y = WALL_CENTER[1]
-        wall.pose.position.z = WALL_CENTER[2]
-        wall.pose.orientation.w = 1.0
-        wall.scale.x = WALL_SIZE[0]
-        wall.scale.y = WALL_SIZE[1]
-        wall.scale.z = WALL_SIZE[2]
-        wall.color.r = 0.72
-        wall.color.g = 0.76
-        wall.color.b = 0.82
-        wall.color.a = 0.45
-        array.markers.append(wall)
 
         # ------------------------------------------
         # Original product visualization
