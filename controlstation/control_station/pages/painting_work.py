@@ -2778,11 +2778,24 @@ class PaintingWorkPage(QFrame):
             if ids != {str(robot_id)}:
                 raise ValueError(f"CSV robot_id must be {robot_id}; found {sorted(ids)}.")
             previous_t = None
+            previous_group_id = None
+            closed_groups = set()
             for row_number, row in enumerate(rows, start=2):
                 for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
                     value = float(row[key])
                     if not math.isfinite(value):
                         raise ValueError(f"Invalid {key} value at CSV row {row_number}.")
+                group_id = str(row.get("group_id", "")).strip()
+                if not group_id:
+                    raise ValueError(f"Empty group_id at CSV row {row_number}.")
+                if group_id != previous_group_id:
+                    if group_id in closed_groups:
+                        raise ValueError(
+                            f"CSV group_id {group_id} is split across non-contiguous rows."
+                        )
+                    if previous_group_id is not None:
+                        closed_groups.add(previous_group_id)
+                    previous_group_id = group_id
                 current_t = float(row["t"])
                 if previous_t is not None and current_t <= previous_t:
                     raise ValueError(
