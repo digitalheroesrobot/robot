@@ -2797,7 +2797,7 @@ class PaintingWorkPage(QFrame):
                 reader = csv.DictReader(stream)
                 required = {
                     "t", "x", "y", "z", "qx", "qy", "qz", "qw",
-                    "group_id", "product_x", "robot_id",
+                    "group_id",
                 }
                 if reader.fieldnames is None or not required.issubset(reader.fieldnames):
                     missing = sorted(required.difference(reader.fieldnames or []))
@@ -2805,14 +2805,18 @@ class PaintingWorkPage(QFrame):
                 rows = list(reader)
             if not rows:
                 raise ValueError("CSV contains no trajectory rows.")
-            ids = {str(row.get("robot_id", "")).strip() for row in rows}
-            if ids != {str(robot_id)}:
+            ids = {
+                str(row.get("robot_id", "")).strip()
+                for row in rows
+                if str(row.get("robot_id", "")).strip()
+            }
+            if ids and ids != {str(robot_id)}:
                 raise ValueError(f"CSV robot_id must be {robot_id}; found {sorted(ids)}.")
             previous_t = None
             previous_group_id = None
             closed_groups = set()
             for row_number, row in enumerate(rows, start=2):
-                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
+                for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
                     value = float(row[key])
                     if not math.isfinite(value):
                         raise ValueError(f"Invalid {key} value at CSV row {row_number}.")
@@ -2838,15 +2842,6 @@ class PaintingWorkPage(QFrame):
                 self, translate("CSV FILE INVALID"), str(exc)
             )
             return
-
-        first_product_x_robot = float(rows[0]["product_x"])
-        message = (
-            f"CSV_ASSIGNMENT_FIRST_PRODUCT_X_ROBOT_FRAME "
-            f"robot={robot_id} file={source.name} "
-            f"product_x={first_product_x_robot:.6f} m"
-        )
-        print(message, flush=True)
-        self._log(message)
 
         self._three_robot_csv_paths[robot_id] = source
         label = self.three_robot_csv_rows[robot_id]["path"]
