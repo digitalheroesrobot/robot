@@ -2764,7 +2764,7 @@ class PaintingWorkPage(QFrame):
             return
         if self._product_arrival_pending or self._process_active("painting_process"):
             return
-        if not self._process_active("environment_process"):
+        if not self._three_robot_view_active:
             QMessageBox.warning(
                 self, translate("ROBOT ENVIRONMENT REQUIRED"),
                 translate("Start the simulation or real robot environment first."),
