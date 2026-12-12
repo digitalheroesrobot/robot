@@ -87,7 +87,7 @@ def _setup(context):
     )
     world_pose = {
         "x": 1.700, "y": -0.450, "z": 0.800,
-        "roll": -71.85, "pitch": -23.82, "yaw": 90.0,
+        "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
     }
     if os.path.isfile(world_pose_path):
         try:
