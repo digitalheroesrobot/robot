@@ -386,16 +386,25 @@ class PumpProductVisualizer(Node):
             scene = PlanningScene()
             scene.is_diff = True
             scene.robot_state.is_diff = True
+            product_placement = dict(self.product_placement)
+            product_translation = list(self.base_product_translation)
+            product_translation[0] += self.current_delta_x
+            product_placement["translation"] = tuple(product_translation)
             scene.world.collision_objects.append(
                 self._collision_object(
-                    "openarmx_product", self.product_triangles, self.product_placement
+                    "openarmx_product", self.product_triangles, product_placement
                 )
             )
-            scene.world.collision_objects.append(
-                self._collision_object(
-                    "openarmx_hanger", self.hanger_triangles, self.hanger_placement
+            if self.hanger_placement is not None:
+                hanger_placement = dict(self.hanger_placement)
+                hanger_translation = list(self.base_hanger_translation)
+                hanger_translation[0] += self.current_delta_x
+                hanger_placement["translation"] = tuple(hanger_translation)
+                scene.world.collision_objects.append(
+                    self._collision_object(
+                        "openarmx_hanger", self.hanger_triangles, hanger_placement
+                    )
                 )
-            )
             scene.allowed_collision_matrix = self._merge_allowed_collision_pair(
                 response.scene.allowed_collision_matrix,
                 "openarmx_product",
@@ -448,6 +457,9 @@ class PumpProductVisualizer(Node):
                 self.base_hanger_translation[1],
                 self.base_hanger_translation[2],
             )
+        # Publish the new absolute world pose immediately instead of waiting
+        # for the periodic visualization timer.
+        self.publish_marker()
 
     def update_collision_object_poses(self):
         if (
