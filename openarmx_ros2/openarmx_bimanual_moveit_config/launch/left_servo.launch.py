@@ -59,7 +59,7 @@ def generate_launch_description():
 
     servo = {
         "move_group_name": "left_arm",
-        "planning_frame": "world",
+        "planning_frame": "openarmx_body_link0",
         "ee_frame_name": "openarmx_left_hand_tcp",
         "robot_link_command_frame": "openarmx_left_link0",
         "command_in_type": "speed_units",
