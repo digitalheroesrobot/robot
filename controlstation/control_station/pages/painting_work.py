@@ -1834,6 +1834,18 @@ class PaintingWorkPage(QFrame):
         )
 
     def run_original_csv2(self):
+        if (
+            self._process_active("robot2_home_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("robot2_home_process")
+            )
+            or "robot2_home_process" in self._stopping
+        ):
+            QMessageBox.warning(
+                self, translate("ROBOT MOTION IN PROGRESS"),
+                translate("Wait until Robot 2 home motion has finished."),
+            )
+            return
         if self._process_active("robot2_painting_process") or terminal_process_group_exists(
             self._process_groups.get("robot2_painting_process")
         ):
@@ -2001,6 +2013,18 @@ class PaintingWorkPage(QFrame):
         )
 
     def run_original_csv3(self):
+        if (
+            self._process_active("robot3_home_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("robot3_home_process")
+            )
+            or "robot3_home_process" in self._stopping
+        ):
+            QMessageBox.warning(
+                self, translate("ROBOT MOTION IN PROGRESS"),
+                translate("Wait until Robot 3 home motion has finished."),
+            )
+            return
         if self._process_active("robot3_painting_process") or terminal_process_group_exists(
             self._process_groups.get("robot3_painting_process")
         ):
@@ -3792,6 +3816,9 @@ class PaintingWorkPage(QFrame):
             and self.robot2_csv_path is not None and self.robot2_csv_path.is_file()
             and not self._process_active("robot2_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
+            and not self._process_active("robot2_home_process")
+            and not terminal_process_group_exists(self._process_groups.get("robot2_home_process"))
+            and "robot2_home_process" not in self._stopping
             and "robot2_painting_process" not in self._stopping and not self._closing
         )
         self.robot3_original_csv_button.setEnabled(
@@ -3799,6 +3826,9 @@ class PaintingWorkPage(QFrame):
             and self.robot3_csv_path is not None and self.robot3_csv_path.is_file()
             and not self._process_active("robot3_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
+            and not self._process_active("robot3_home_process")
+            and not terminal_process_group_exists(self._process_groups.get("robot3_home_process"))
+            and "robot3_home_process" not in self._stopping
             and "robot3_painting_process" not in self._stopping and not self._closing
         )
         self.robot2_stop_paint_button.setEnabled(
@@ -3833,10 +3863,6 @@ class PaintingWorkPage(QFrame):
             )
             self._apply_state_button_style(
                 home_button, COLORS["cyan"], home_active
-            )
-            csv_button = getattr(self, f"robot{robot_number}_original_csv_button")
-            csv_button.setEnabled(
-                csv_button.isEnabled() and not home_active
             )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
