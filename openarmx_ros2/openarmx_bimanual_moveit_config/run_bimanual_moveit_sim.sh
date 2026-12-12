@@ -53,16 +53,23 @@ fi
 echo ""
 
 JOINT_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-1}}"
-if [[ ! "${JOINT_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
-    echo "ERROR: Joint acceleration limit must be an integer from 1 to 10." >&2
-    exit 1
-fi
+ROBOT2_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT2_JOINT_ACCELERATION_LIMIT:-1}"
+ROBOT3_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT3_JOINT_ACCELERATION_LIMIT:-1}"
+for entry in "Robot 1:${JOINT_ACCELERATION_LIMIT}" "Robot 2:${ROBOT2_JOINT_ACCELERATION_LIMIT}" "Robot 3:${ROBOT3_JOINT_ACCELERATION_LIMIT}"; do
+    value="${entry#*:}"
+    if [[ ! "${value}" =~ ^([1-9]|10)$ ]]; then
+        echo "ERROR: ${entry%%:*} joint acceleration limit must be an integer from 1 to 10." >&2
+        exit 1
+    fi
+done
 
 echo "Starting MoveIt demo in SIMULATION mode..."
 echo "  - No hardware required"
 echo "  - No CAN interfaces needed"
 echo "  - Fake hardware controllers will be used"
-echo "  - MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all seven left-arm joints)"
+echo "  - Robot 1 joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2"
+echo "  - Robot 2 joint acceleration limit: ${ROBOT2_JOINT_ACCELERATION_LIMIT} rad/s^2"
+echo "  - Robot 3 joint acceleration limit: ${ROBOT3_JOINT_ACCELERATION_LIMIT} rad/s^2"
 echo ""
 echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
 echo ""
@@ -72,11 +79,11 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     echo "✓ Package openarmx_bimanual_moveit_config found"
 
     echo "Starting the independent Robot 2 simulation stack..."
-    ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py start_rviz:=false &
+    ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py start_rviz:=false joint_acceleration_limit:="${ROBOT2_JOINT_ACCELERATION_LIMIT}" &
     ROBOT2_LAUNCH_PID=$!
 
     echo "Starting the independent Robot 3 simulation stack..."
-    ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py start_rviz:=false &
+    ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py start_rviz:=false joint_acceleration_limit:="${ROBOT3_JOINT_ACCELERATION_LIMIT}" &
     ROBOT3_LAUNCH_PID=$!
 
     cleanup_robots() {
