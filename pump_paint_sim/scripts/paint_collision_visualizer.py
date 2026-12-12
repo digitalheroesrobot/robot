@@ -432,11 +432,7 @@ class PaintVisualizer(Node):
 
         wall.primitives.append(box)
         wall.primitive_poses.append(pose)
-        wall.operation = (
-            CollisionObject.MOVE
-            if self.wall_registered
-            else CollisionObject.ADD
-        )
+        wall.operation = CollisionObject.ADD
         return wall
 
     def register_collision_object(self):
