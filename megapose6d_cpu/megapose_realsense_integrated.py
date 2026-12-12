@@ -9,6 +9,7 @@ The inference path exchanges immutable in-memory (frame, ROI) snapshots.
 
 
 import os
+import sys
 import cv2
 import json
 import time
@@ -32,8 +33,15 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 
 ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
 
-# Resolve local datasets from the source workspace, not the installed site-packages tree.
+# Resolve local datasets and the BOP toolkit from the source workspace.
 os.environ.setdefault("MEGAPOSE_DATA_DIR", str(ROOT / "local_data"))
+BOP_TOOLKIT_ROOT = ROOT / "deps" / "bop_toolkit_challenge"
+if not BOP_TOOLKIT_ROOT.is_dir():
+    raise RuntimeError(
+        "BOP toolkit submodule is missing. Run "
+        "'git submodule update --init --recursive' in the workspace."
+    )
+sys.path.insert(0, str(BOP_TOOLKIT_ROOT))
 
 # Control Station file bridge. The estimator and filtering pipeline remain unchanged.
 CONTROL_STATION_FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
