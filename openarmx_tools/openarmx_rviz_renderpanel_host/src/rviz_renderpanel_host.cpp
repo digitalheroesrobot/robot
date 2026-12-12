@@ -112,6 +112,8 @@ public:
     addDisplay("rviz_default_plugins/RobotModel", "Robot 2 Model");
     addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
     addMarkerArrayDisplay("CSV Product and Trajectory", "/paint_visualization");
+    addMarkerArrayDisplay("Robot 2 Actual TCP Path", "/robot2/actual_tcp_path");
+    addMarkerArrayDisplay("Robot 2 Product and CSV Trajectory", "/robot2/paint_visualization");
     startWorldAxesPublisher(node);
 
     auto * move_camera =
