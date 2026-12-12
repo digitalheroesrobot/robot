@@ -109,6 +109,21 @@ class CsvPreview(Node):
         rot = transform.transform.rotation
         rotation = (rot.x, rot.y, rot.z, rot.w)
         first_product_x = rows[0][0]["product_x"]
+        product_local = (first_product_x, 0.0, 0.0)
+        product_rotated = rotate(rotation, product_local)
+        product_world = (
+            float(tr.x) + product_rotated[0],
+            float(tr.y) + product_rotated[1],
+            float(tr.z) + product_rotated[2],
+        )
+        self.get_logger().info(
+            "CSV_ASSIGNMENT_FIRST_PRODUCT_POSITION_WORLD "
+            f"robot={self.robot_id} file={self.csv_path.name} "
+            f"robot_frame_x={first_product_x:.6f} m "
+            f"world_x={product_world[0]:.6f} m "
+            f"world_y={product_world[1]:.6f} m "
+            f"world_z={product_world[2]:.6f} m"
+        )
         grouped = []
         current_group = None
         current_points = []
