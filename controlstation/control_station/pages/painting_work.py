@@ -161,6 +161,16 @@ class PaintingWorkPage(QFrame):
         root.setSpacing(10)
 
         self._build_left_sidebar(root)
+        csv_settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        for robot_id in (1, 2, 3):
+            saved_csv = csv_settings.value(f"simulation3/robot{robot_id}_csv", "")
+            if saved_csv:
+                saved_path = Path(str(saved_csv)).expanduser()
+                if saved_path.is_file():
+                    self._three_robot_csv_paths[robot_id] = saved_path
+                    row_widgets = self.three_robot_csv_rows[robot_id]
+                    row_widgets["path"].setText(saved_path.name)
+                    row_widgets["path"].setToolTip(str(saved_path))
         self._build_center_workspace(root)
         self._build_right_sidebar(root)
         self._create_startup_overlay()
