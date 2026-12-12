@@ -1731,7 +1731,7 @@ class PaintingWorkPage(QFrame):
             "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
         }
         pose = {
-            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", value))
+            key: float(settings.value(f"robot2/product_pose/{key}", value))
             for key, value in defaults.items()
         }
         pose_args = (
