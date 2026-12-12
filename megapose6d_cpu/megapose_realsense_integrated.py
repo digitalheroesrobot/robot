@@ -32,6 +32,16 @@ from replay_rgbd_dataset import RGBDReplaySource, find_latest_session
 
 ROOT = Path.home() / "openarmx_ws" / "megapose6d_cpu"
 
+# Make the vendored BOP Toolkit importable in the active Python environment.
+import sys
+
+BOP_TOOLKIT_DIR = ROOT / "deps" / "bop_toolkit_challenge"
+if not (BOP_TOOLKIT_DIR / "bop_toolkit_lib" / "__init__.py").is_file():
+    raise RuntimeError("BOP Toolkit package is missing: " + str(BOP_TOOLKIT_DIR))
+if str(BOP_TOOLKIT_DIR) not in sys.path:
+    sys.path.insert(0, str(BOP_TOOLKIT_DIR))
+print("[MEGAPOSE] BOP_TOOLKIT_DIR=" + str(BOP_TOOLKIT_DIR), flush=True)
+
 # Resolve MegaPose datasets from the source workspace, not from the installed
 # or colcon build-tree package location.
 MEGAPOSE_DATA_DIR = Path(
