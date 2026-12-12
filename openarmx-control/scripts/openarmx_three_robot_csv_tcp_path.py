@@ -516,7 +516,7 @@ def main(args=None):
         description="Execute one robot's assigned CSV using the original OpenArmX TCP controller."
     )
     parser.add_argument("--robot-id", required=True, choices=("1", "2", "3"))
-    parser.add_argument("--csv", required=True)
+    parser.add_argument("--csv", dest="csv_file", required=True)
     parser.add_argument("--mode", choices=("auto", "manual"), default="manual")
     parser.add_argument("--executed-csv", default=None)
     parser.add_argument("--velocity-scale", type=float, default=1.0)
