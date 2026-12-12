@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Independent simulation stack for OpenArmX Robot 2 (V10_1 left arm)."""
+
+import copy
+import json
+import os
+
+import xacro
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from moveit_configs_utils import MoveItConfigsBuilder
+
+
+def _rename(value):
+    if isinstance(value, dict):
+        return {_rename(key): _rename(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_rename(item) for item in value]
+    if isinstance(value, str):
+        return (
+            value.replace("openarmx_bimanual", "openarmx_robot3")
+            .replace("openarmx_left_", "openarmx_robot3_left_")
+            .replace("openarmx_body_link0", "openarmx_robot3_body_link0")
+            .replace("left_joint_trajectory_controller", "robot3_left_joint_trajectory_controller")
+            .replace("left_arm", "robot3_left_arm")
+        )
+    return value
+
+
+def _setup(context):
+    description_share = get_package_share_directory("openarmx_description")
+    config_share = get_package_share_directory("openarmx_bimanual_moveit_config")
+    model_path = os.path.join(description_share, "urdf", "robot", "robot3_v10_1.urdf.xacro")
+    robot_description = xacro.process_file(model_path).toprettyxml(indent="  ")
+
+    moveit = MoveItConfigsBuilder(
+        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
+    ).to_moveit_configs()
+    params = _rename(copy.deepcopy(moveit.to_dict()))
+    srdf_path = os.path.join(config_share, "config", "openarmx_robot3.srdf")
+    with open(srdf_path, "r", encoding="utf-8") as stream:
+        params["robot_description_semantic"] = stream.read()
+    params["robot_description"] = robot_description
+    params.pop("sensors", None)
+
+    limits = params.get("robot_description_planning", {}).get("joint_limits", {})
+    for index in range(1, 8):
+        name = f"openarmx_robot3_left_joint{index}"
+        if name not in limits:
+            raise RuntimeError(f"Robot 2 MoveIt joint limit is missing: {name}")
+
+    robot_state_publisher = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        name="robot3_state_publisher",
+        namespace="/robot3",
+        output="screen",
+        parameters=[{"robot_description": robot_description}],
+        remappings=[("joint_states", "/robot3/joint_states")],
+    )
+    control_node = Node(
+        package="controller_manager",
+        executable="ros2_control_node",
+        namespace="/robot3",
+        output="screen",
+        parameters=[
+            {"robot_description": robot_description},
+            os.path.join(config_share, "config", "robot3_ros2_controllers.yaml"),
+        ],
+        remappings=[("joint_states", "/robot3/joint_states")],
+    )
+    move_group = Node(
+        package="moveit_ros_move_group",
+        executable="move_group",
+        name="move_group",
+        namespace="/robot3",
+        output="screen",
+        parameters=[params],
+        remappings=[("joint_states", "/robot3/joint_states")],
+    )
+    world_pose_path = os.path.join(
+        os.path.expanduser("~"), ".local", "share",
+        "OpenArmXControlStation", "robot3_world_pose.json",
+    )
+    world_pose = {
+        "x": 1.700, "y": -0.450, "z": 0.800,
+        "roll": -71.85, "pitch": -23.82, "yaw": 90.0,
+    }
+    if os.path.isfile(world_pose_path):
+        try:
+            with open(world_pose_path, "r", encoding="utf-8") as stream:
+                saved_pose = json.load(stream)
+            for key in world_pose:
+                value = float(saved_pose[key])
+                if not (-5.0 <= value <= 5.0 if key in ("x", "y", "z") else -360.0 <= value <= 360.0):
+                    raise ValueError(f"Robot 2 world pose value out of range: {key}")
+                world_pose[key] = value
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"Could not load Robot 2 world pose: {error}") from error
+
+    world_tf = Node(
+        package="tf2_ros",
+        executable="static_transform_publisher",
+        name="robot3_world_transform",
+        arguments=[
+            "--x", str(world_pose["x"]), "--y", str(world_pose["y"]), "--z", str(world_pose["z"]),
+            "--roll", str(world_pose["roll"] * 0.017453292519943295),
+            "--pitch", str(world_pose["pitch"] * 0.017453292519943295),
+            "--yaw", str(world_pose["yaw"] * 0.017453292519943295),
+            "--frame-id", "world", "--child-frame-id", "robot3_world",
+        ],
+    )
+    jsb = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="/robot3",
+        arguments=[
+            "joint_state_broadcaster", "--controller-manager",
+            "/robot3/controller_manager",
+        ],
+    )
+    arm = Node(
+        package="controller_manager",
+        executable="spawner",
+        namespace="/robot3",
+        arguments=[
+            "robot3_left_joint_trajectory_controller",
+            "--controller-manager", "/robot3/controller_manager",
+            "--param-file", os.path.join(
+                config_share, "config",
+                "robot3_left_joint_trajectory_controller.yaml",
+            ),
+        ],
+    )
+    actions = [robot_state_publisher, control_node, move_group, world_tf, jsb, arm]
+    if context.perform_substitution(LaunchConfiguration("start_rviz")).lower() in ("true", "1"):
+        actions.append(Node(
+            package="rviz2", executable="rviz2", name="robot3_rviz",
+            output="screen", parameters=[params],
+        ))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            "start_rviz", default_value="false",
+            description="Start a separate Robot 2 RViz window",
+        ),
+        OpaqueFunction(function=_setup),
+    ])

@@ -110,6 +110,7 @@ public:
     addDisplay("rviz_default_plugins/Grid", "Grid");
     addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
     addDisplay("rviz_default_plugins/RobotModel", "Robot 2 Model");
+    addDisplay("rviz_default_plugins/RobotModel", "Robot 3 Model");
     addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
     addMarkerArrayDisplay("CSV Product and Trajectory", "/paint_visualization");
     addMarkerArrayDisplay("Robot 2 Actual TCP Path", "/robot2/actual_tcp_path");
@@ -181,7 +182,8 @@ private:
       "Created enabled RViz display: %s",
       display_name.toStdString().c_str());
 
-    if (display_name == "Robot Model" || display_name == "Robot 2 Model") {
+    if (display_name == "Robot Model" || display_name == "Robot 2 Model" ||
+      display_name == "Robot 3 Model") {
       auto * description_source = display->subProp("Description Source");
       if (description_source != nullptr) {
         description_source->setValue("Topic");
@@ -190,8 +192,9 @@ private:
       auto * description_topic = display->subProp("Description Topic");
       if (description_topic != nullptr) {
         description_topic->setValue(
-          display_name == "Robot 2 Model" ?
-          "/robot2/robot_description" : "/robot_description");
+          display_name == "Robot 2 Model" ? "/robot2/robot_description" :
+          display_name == "Robot 3 Model" ? "/robot3/robot_description" :
+          "/robot_description");
       }
     }
   }

@@ -1,0 +1,76 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarmx_robot3">
+
+  <xacro:include filename="$(find openarmx_description)/urdf/robot/openarmx_robot.xacro"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/ros2_control/openarmx.ros2_control.xacro"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/arm/openarmx_arm.xacro"/>
+  <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body.xacro"/>
+
+  <xacro:openarmx_arm_ros2_control
+    arm_type="v10_1"
+    can_interface="can1"
+    use_fake_hardware="true"
+    fake_sensor_commands="true"
+    arm_prefix="robot3_left_"
+    hand="false"
+    can_fd="false"
+    control_mode="mit"/>
+
+  <xacro:openarmx_body
+    body_type="v10"
+    body_prefix="robot3_"
+    no_prefix="false"
+    description_pkg="openarmx_description"
+    connected_to="robot3_world"
+    xyz="0 0 0"
+    rpy="0 0 0"
+    inertials="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/inertials.yaml')}"
+    kinematics="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/kinematics.yaml')}"
+    kinematics_link="${xacro.load_yaml('$(find openarmx_description)/config/body/v10/kinematics.yaml')}"/>
+
+  <xacro:openarmx_arm
+    arm_type="v10_1"
+    arm_prefix="robot3_left_"
+    no_prefix="false"
+    description_pkg="openarmx_description"
+    connected_to="openarmx_robot3_body_link0"
+    xyz="0 0.031 0.735"
+    rpy="-1.5708 0 0"
+    joint_limits="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/joint_limits.yaml')}"
+    inertials="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/inertials.yaml')}"
+    kinematics="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10_1/kinematics.yaml')}"
+    kinematics_link="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_link.yaml')}"
+    kinematics_offset="${xacro.load_yaml('$(find openarmx_description)/config/arm/v10/kinematics_offset.yaml')}"/>
+
+  <link name="openarmx_robot3_left_hand">
+    <visual>
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.01" length="0.2"/>
+      </geometry>
+      <material name="robot3_nozzle_metal">
+        <color rgba="0.65 0.67 0.70 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.01" length="0.2"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="openarmx_robot3_left_hand_joint" type="fixed">
+    <parent link="openarmx_robot3_left_link7"/>
+    <child link="openarmx_robot3_left_hand"/>
+    <origin xyz="0 0 0.07" rpy="0 1.5707 0"/>
+  </joint>
+
+  <link name="openarmx_robot3_left_hand_tcp"/>
+  <joint name="openarmx_robot3_left_hand_tcp_joint" type="fixed">
+    <parent link="openarmx_robot3_left_hand"/>
+    <child link="openarmx_robot3_left_hand_tcp"/>
+    <origin xyz="0 0 0.2" rpy="0 0 0"/>
+  </joint>
+
+</robot>

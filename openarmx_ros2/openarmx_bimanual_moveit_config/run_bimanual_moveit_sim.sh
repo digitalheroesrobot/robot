@@ -75,13 +75,19 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py start_rviz:=false &
     ROBOT2_LAUNCH_PID=$!
 
-    cleanup_robot2() {
-        if [[ -n "${ROBOT2_LAUNCH_PID}" ]] && kill -0 "${ROBOT2_LAUNCH_PID}" 2>/dev/null; then
-            kill -INT "${ROBOT2_LAUNCH_PID}" 2>/dev/null || true
-            wait "${ROBOT2_LAUNCH_PID}" 2>/dev/null || true
-        fi
+    echo "Starting the independent Robot 3 simulation stack..."
+    ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py start_rviz:=false &
+    ROBOT3_LAUNCH_PID=$!
+
+    cleanup_robots() {
+        for launch_pid in "${ROBOT3_LAUNCH_PID}" "${ROBOT2_LAUNCH_PID}"; do
+            if [[ -n "${launch_pid}" ]] && kill -0 "${launch_pid}" 2>/dev/null; then
+                kill -INT "${launch_pid}" 2>/dev/null || true
+                wait "${launch_pid}" 2>/dev/null || true
+            fi
+        done
     }
-    trap cleanup_robot2 EXIT
+    trap cleanup_robots EXIT
 
     # Launch the existing Robot 1 simulation without changing its configuration.
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then

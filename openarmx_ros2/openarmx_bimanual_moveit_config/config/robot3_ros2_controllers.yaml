@@ -1,0 +1,7 @@
+/robot3/controller_manager:
+  ros__parameters:
+    update_rate: 40
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    robot3_left_joint_trajectory_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
