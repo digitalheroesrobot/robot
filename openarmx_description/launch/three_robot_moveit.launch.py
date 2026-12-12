@@ -54,6 +54,19 @@ def _build_combined_robot_description(package_share, robot_poses):
         fragment = ET.fromstring(description.toxml())
 
         if robot_name == "robot1":
+            robot1_wrist_link = fragment.find(
+                "./link[@name='openarmx_robot1_left_link7']"
+            )
+            if robot1_wrist_link is None:
+                raise RuntimeError("Robot 1 left wrist link is missing from the V10 model")
+            wrist_visual_mesh = robot1_wrist_link.find("./visual/geometry/mesh")
+            if wrist_visual_mesh is None:
+                raise RuntimeError("Robot 1 left wrist visual mesh is missing")
+            wrist_visual_mesh.set(
+                "filename",
+                "package://openarmx_description/meshes/arm/v10/visual/link7_robot1.dae",
+            )
+
             nozzle_link = fragment.find(
                 "./link[@name='openarmx_robot1_left_hand']"
             )
@@ -73,8 +86,8 @@ def _build_combined_robot_description(package_share, robot_poses):
             tcp_origin = tcp_joint.find("origin")
             if nozzle_origin is None or tcp_origin is None:
                 raise RuntimeError("Robot 1 spray nozzle fixed-joint origin is missing")
-            nozzle_origin.set("xyz", "-0.03 0 0.08")
-            nozzle_origin.set("rpy", "0 1.5707 0")
+            nozzle_origin.set("xyz", "0 0 0.06")
+            nozzle_origin.set("rpy", "0 0 0")
             tcp_origin.set("xyz", "0 0 0.1")
             tcp_origin.set("rpy", "0 0 0")
 
