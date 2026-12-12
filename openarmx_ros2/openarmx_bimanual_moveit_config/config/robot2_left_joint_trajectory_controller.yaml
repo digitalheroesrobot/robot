@@ -1,4 +1,4 @@
-robot2_left_joint_trajectory_controller:
+/robot2/robot2_left_joint_trajectory_controller:
   ros__parameters:
     joints:
       - openarmx_robot2_left_joint1
