@@ -16,8 +16,6 @@
     can_fd="false"
     control_mode="mit"/>
 
-  <link name="robot2_world"/>
-
   <xacro:openarmx_body
     body_type="v10"
     body_prefix="robot2_"
