@@ -234,7 +234,9 @@ class PumpProductVisualizer(Node):
             tuple(self.hanger_placement["translation"])
             if self.hanger_placement is not None else None
         )
-        self.world_initial_x = None
+        # The conveyor pose is already expressed in absolute world coordinates.
+        # Do not subtract the first received pose: doing so hides a non-zero
+        # configured initial X and makes the model appear stuck at its origin.
         self.current_delta_x = 0.0
         self.last_collision_delta_x = 0.0
         self.collision_move_pending = False
@@ -436,9 +438,7 @@ class PumpProductVisualizer(Node):
         product_x = float(message.pose.position.x)
         if not math.isfinite(product_x):
             return
-        if self.world_initial_x is None:
-            self.world_initial_x = product_x
-        self.current_delta_x = product_x - self.world_initial_x
+        self.current_delta_x = product_x
         self.marker.pose.position.x = (
             self.base_product_translation[0] + self.current_delta_x
         )
