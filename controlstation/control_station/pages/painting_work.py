@@ -2862,13 +2862,18 @@ class PaintingWorkPage(QFrame):
     def _apply_initial_product_x(self):
         value_m = self.initial_product_x_slider.value() / 1000.0
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-        settings.setValue("conveyor/initial_product_x_m", value_m)
+        previous_value = float(settings.value("conveyor/initial_product_x_m", 0.0))
         if self._simulation3_conveyor_state == "RUNNING":
+            self.initial_product_x_slider.blockSignals(True)
+            self.initial_product_x_slider.setValue(int(round(previous_value * 1000.0)))
+            self.initial_product_x_slider.blockSignals(False)
+            self._update_initial_product_x_label(self.initial_product_x_slider.value())
             QMessageBox.warning(
                 self, translate("CONVEYOR ACTIVE"),
                 translate("Pause or stop the conveyor before changing the product position."),
             )
             return
+        settings.setValue("conveyor/initial_product_x_m", value_m)
         if not self._process_active("environment_process"):
             self._log(
                 f"INITIAL PRODUCT X SAVED: {value_m:.3f} m; it will be applied when Simulation 3 starts."
