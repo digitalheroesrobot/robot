@@ -48,7 +48,8 @@ def test_millimeter_stl_is_scaled_before_world_alignment():
     )
     assert placement["scale"] == 0.001
     assert abs(placement["center"][2] - 1.3) < 1e-9
-\ndef test_hanger_mounting_end_starts_at_product_top_and_extends_world_up():
+
+def test_hanger_mounting_end_starts_at_product_top_and_extends_world_up():
     triangles = [
         ((-5.0, -10.0, -2.0), (5.0, -10.0, -2.0), (0.0, -10.0, 2.0)),
         ((-5.0, 90.0, -2.0), (5.0, 90.0, -2.0), (0.0, 90.0, 2.0)),
