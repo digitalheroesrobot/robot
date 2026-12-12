@@ -13,7 +13,7 @@
 #
 # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
 
-# OpenArmX Bimanual MoveIt Demo - Simulation Mode
+# OpenArmX Left-Arm MoveIt Demo - Simulation Mode
 # This script launches the MoveIt demo in simulation mode without hardware dependencies
 
 set -e  # Exit on any error
@@ -23,7 +23,7 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 echo "=========================================="
-echo "  OpenArmX Bimanual MoveIt - Simulation"
+echo "  OpenArmX Left-Arm MoveIt - Simulation"
 echo "=========================================="
 echo ""
 echo "Script directory: $SCRIPT_DIR"
@@ -61,7 +61,7 @@ echo "Starting MoveIt demo in SIMULATION mode..."
 echo "  - No hardware required"
 echo "  - No CAN interfaces needed"
 echo "  - Fake hardware controllers will be used"
-echo "  - MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all 14 arm joints)"
+echo "  - MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all seven left-arm joints)"
 echo ""
 echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
 echo ""

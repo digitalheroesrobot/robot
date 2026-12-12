@@ -25,15 +25,13 @@
 
   <xacro:arg name="ros2_control" default="false" />
 
-  <xacro:arg name="can_interface" default="can0" />
+  <xacro:arg name="can_interface" default="can1" />
 
   <xacro:arg name="left_can_interface" default="can1" />
 
-  <xacro:arg name="right_can_interface" default="can0" />
 
   <xacro:arg name="left_arm_prefix" default="left_" />
 
-  <xacro:arg name="right_arm_prefix" default="right_" />
 
   <xacro:arg name="use_fake_hardware" default="false" />
 
@@ -41,14 +39,7 @@
 
   <xacro:arg name="bimanual" default="false" />
 
-  <!-- <xacro:arg name="right_arm_base_xyz" default="0.0 -0.031 0.698" />
-  <xacro:arg name="right_arm_base_rpy" default="1.5708 0 0" />
 
-  <xacro:arg name="left_arm_base_xyz" default="0.0 0.031 0.698" />
-  <xacro:arg name="left_arm_base_rpy" default="-1.5708 0 0" /> -->
- 
-  <xacro:arg name="right_arm_base_xyz" default="0.0 -0.031 0.735" />
-  <xacro:arg name="right_arm_base_rpy" default="1.5708 0 0" />
 
   <xacro:arg name="left_arm_base_xyz" default="0.0 0.031 0.735" />
   <xacro:arg name="left_arm_base_rpy" default="-1.5708 0 0" />
@@ -74,9 +65,7 @@
   ros2_control="$(arg ros2_control)"
   can_interface="$(arg can_interface)"
   left_can_interface="$(arg left_can_interface)"
-  right_can_interface="$(arg right_can_interface)"
   left_arm_prefix="$(arg left_arm_prefix)"
-  right_arm_prefix="$(arg right_arm_prefix)"
   use_fake_hardware="$(arg use_fake_hardware)"
   fake_sensor_commands="$(arg fake_sensor_commands)"
   no_prefix="$(arg no_prefix)"
@@ -85,9 +74,7 @@
   arm_connected_to="base"
   body_connected_to="world"
   bimanual="$(arg bimanual)"
-  right_arm_base_xyz="$(arg right_arm_base_xyz)"
   left_arm_base_xyz="$(arg left_arm_base_xyz)"
-  right_arm_base_rpy="$(arg right_arm_base_rpy)"
   left_arm_base_rpy="$(arg left_arm_base_rpy)"
   can_fd="$(arg can_fd)"
   control_mode="$(arg control_mode)"

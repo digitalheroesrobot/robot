@@ -60,11 +60,6 @@ Visualization Manager:
           Alpha: 1
           Show Axes: false
           Show Trail: false
-        openarm_left_left_finger:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
         openarmx_left_link0:
           Alpha: 1
           Show Axes: false
@@ -101,78 +96,6 @@ Visualization Manager:
           Show Trail: false
           Value: true
         openarmx_left_link7:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_left_link8:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        openarm_left_right_finger:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_hand:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_hand_tcp:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        openarm_right_left_finger:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link0:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link1:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link2:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link3:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link4:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link5:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link6:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link7:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
-        openarmx_right_link8:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-        openarm_right_right_finger:
           Alpha: 1
           Show Axes: false
           Show Trail: false

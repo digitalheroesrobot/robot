@@ -21,10 +21,10 @@ def load_yaml(package_name, file_path):
 def generate_launch_description():
 
     # ============================================================
-    # OpenArmX Bimanual MoveIt configuration
+    # OpenArmX left-arm MoveIt configuration
     #
     # IMPORTANT:
-    # The actual robot description and SRDF in this package are:
+    # The robot description and SRDF in this package are:
     #
     #   openarmx_bimanual.urdf.xacro
     #   openarmx_bimanual.srdf

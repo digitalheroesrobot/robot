@@ -51,14 +51,13 @@ OpenArmX_v10HW::~OpenArmX_v10HW() {
 }
 
 bool OpenArmX_v10HW::parse_config(const hardware_interface::HardwareInfo& info) {
-  // Parse CAN interface (default: can0)
+  // Parse CAN interface (default: can1)
   auto it = info.hardware_parameters.find("can_interface");
-  can_interface_ = (it != info.hardware_parameters.end()) ? it->second : "can0";
+  can_interface_ = (it != info.hardware_parameters.end()) ? it->second : "can1";
 
-  // Parse arm prefix (default: empty for single arm, "left_" or "right_" for
-  // bimanual)
+  // Parse the left-arm joint prefix.
   it = info.hardware_parameters.find("arm_prefix");
-  arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "";
+  arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "left_";
 
   // Parse node_namespace (launch-level prefix, e.g. "robot1" for multi-robot)
   it = info.hardware_parameters.find("node_namespace");

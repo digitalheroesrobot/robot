@@ -55,11 +55,7 @@ class PaintingWorkPage(QFrame):
     PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
-    PAINT_SCRIPTS = {
-        "left": "openarmx_csv_tcp_path.py",
-        "right": "openarmx_csv_tcp_path_right.py",
-        "both": "openarmx_csv_tcp_path_both.py",
-    }
+    PAINT_SCRIPT = "openarmx_csv_tcp_path.py"
 
     def __init__(self):
         super().__init__()
@@ -216,13 +212,9 @@ class PaintingWorkPage(QFrame):
     def _build_left_sidebar(self, root):
         panel = self._bind_panel_translation(HUDPanel("WORKFLOW CONTROL"), "WORKFLOW CONTROL")
 
-        panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
-        self.arm_selector = QComboBox()
-        self.arm_selector.addItem("LEFT ARM", "left")
-        self.arm_selector.addItem("RIGHT ARM", "right")
-        self.arm_selector.addItem("BOTH ARMS", "both")
-        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"), ("RIGHT ARM", "right"), ("BOTH ARMS", "both")))
-        panel.add_widget(self.arm_selector)
+        panel.add_widget(
+            self._bind_translation(QLabel(), "LEFT ARM ONLY")
+        )
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
@@ -1789,7 +1781,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0 / CAN1 and verifying the selected arm's seven joints at zero...")
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking left-arm CAN1 and verifying seven joint positions at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -1941,7 +1933,7 @@ class PaintingWorkPage(QFrame):
                 )
                 + f"{joint_acceleration_limit} rad/s². "
                 + translate(
-                    "This value will be assigned to all 14 arm joints in trajectory planning. "
+                    "This value will be assigned to all seven left-arm joints in trajectory planning. "
                     "It is not a motor-side safety limit. Keep the workspace clear, "
                     "use a low-risk test motion, and verify measured joint acceleration. "
                     "Do you want to start the real robot environment?"
@@ -2530,9 +2522,7 @@ class PaintingWorkPage(QFrame):
                 + translate("seven left-arm joint positions have been verified."),
             )
             return
-        arm_mode = self.arm_selector.currentData()
-        script_name = self.PAINT_SCRIPTS.get(arm_mode)
-        script_path = self.PAINT_DIR / script_name if script_name else None
+        script_path = self.PAINT_DIR / self.PAINT_SCRIPT
         if script_path is None or not script_path.is_file():
             QMessageBox.critical(
                 self, translate("PAINT PROGRAM NOT FOUND"),
@@ -2733,14 +2723,13 @@ class PaintingWorkPage(QFrame):
         if self._process_active("home_process") or "home_process" in self._stopping:
             return
 
-        arm_mode = self.arm_selector.currentData()
-        arms = ("left", "right") if arm_mode == "both" else (arm_mode,)
+        arms = ("left",)
         if self._environment_mode == "real":
             answer = QMessageBox.warning(
                 self,
                 translate("REAL ROBOT HOME MOTION"),
                 translate("Move") + " " + " and ".join(
-                    translate("LEFT ARM") if arm == "left" else translate("RIGHT ARM")
+                    translate("LEFT ARM")
                     for arm in arms
                 ) + " " + translate("to the home position?") + " "
                 + translate("Confirm the robot workspace is clear."),
@@ -3236,10 +3225,6 @@ class PaintingWorkPage(QFrame):
                 self._painting_cycle_completed
                 or self._painting_result_recorded
             )
-        )
-        self.arm_selector.setEnabled(
-            not self._product_wait_armed
-            and not paint_active and not paint_stopping and not home_active
         )
         self.csv_button.setEnabled(
             not self._product_wait_armed

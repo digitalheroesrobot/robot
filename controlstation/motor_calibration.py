@@ -1,1217 +1,108 @@
-
 #!/usr/bin/env python3
+"""Verify and zero the seven OpenArmX V10 left-arm joints through MoveIt control."""
 
 import argparse
 import math
-import queue
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk, messagebox
 
 import rclpy
+from action_msgs.msg import GoalStatus
+from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
-
 from sensor_msgs.msg import JointState
-from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
-from control_msgs.msg import JointTrajectoryControllerState
-from control_msgs.action import FollowJointTrajectory, GripperCommand
+from trajectory_msgs.msg import JointTrajectoryPoint
 
-
-# ---------------- CONFIGURATION ----------------
-
-LEFT_JOINTS = [
-    f"openarmx_left_joint{i}" for i in range(1, 8)
-]
-RIGHT_JOINTS = [
-    f"openarmx_right_joint{i}" for i in range(1, 8)
-]
-
-LEFT_GRIPPER = "openarmx_left_finger_joint1"
-RIGHT_GRIPPER = "openarmx_right_finger_joint1"
-
-# ALL_JOINTS = LEFT_JOINTS + RIGHT_JOINTS + [
-#     LEFT_GRIPPER, RIGHT_GRIPPER
-# ]
-
-ALL_JOINTS = LEFT_JOINTS + RIGHT_JOINTS
-
-# Position limits from the generated bimanual V10 URDF.
-LIMITS = {
-    "openarmx_left_joint1": (-3.344396, 0.905604),
-    "openarmx_left_joint2": (-3.2707963268, 0.1292036732),
-    "openarmx_left_joint3": (-1.57, 1.57),
-    "openarmx_left_joint4": (0.0, 1.8),
-    "openarmx_left_joint5": (-1.5, 1.5),
-    "openarmx_left_joint6": (-0.75, 0.75),
-    "openarmx_left_joint7": (-1.4, 1.4),
-
-    "openarmx_right_joint1": (-1.25, 3.0),
-    "openarmx_right_joint2": (-0.1292036732, 3.2707963268),
-    "openarmx_right_joint3": (-1.57, 1.57),
-    "openarmx_right_joint4": (0.0, 1.8),
-    "openarmx_right_joint5": (-1.5, 1.5),
-    "openarmx_right_joint6": (-0.75, 0.75),
-    "openarmx_right_joint7": (-1.4, 1.4),
-
-    # LEFT_GRIPPER: (0.0, 0.044),
-    # RIGHT_GRIPPER: (0.0, 0.044),
-}
-
-# Default trajectory duration. Increase this for slower movement.
-DEFAULT_DURATION = 5.0
-
-# Reject commands if joint feedback is older than this.
+LEFT_JOINTS = tuple(
+    f"openarmx_left_joint{index}" for index in range(1, 8)
+)
+AUTO_ZERO_TOLERANCE = 0.03
 MAX_FEEDBACK_AGE = 0.5
-
-REFRESH_MS = 200
-GRIPPER_MAX_EFFORT = 14.0
+MAX_ATTEMPTS = 3
 
 
-# ---------------- ROS 2 NODE ----------------
-
-class OpenArmNode:
-
+class LeftArmZeroNode:
     def __init__(self):
-        self.node = rclpy.create_node("openarmx_motor_dashboard")
-
+        self.node = rclpy.create_node("openarmx_left_arm_auto_zero")
         self.lock = threading.Lock()
-
-        self.actual = {}
-        self.velocity = {}
-
-        # Interpolated position received from the controller
-        self.arm_commands = {}
-
-        # Last transmitted target position
-        self.command_targets = {}
-
-        # Last transmitted gripper target position
-        self.gripper_commands = {}
-
+        self.positions = {}
         self.last_feedback_time = None
-        self.events = queue.Queue()
-
-        # Joint feedback
-        self.joint_sub = self.node.create_subscription(
+        self.joint_subscription = self.node.create_subscription(
             JointState,
             "/joint_states",
-            self.joint_callback,
-            20
+            self._joint_state_callback,
+            20,
         )
-
-        # Arm controller command feedback
-        self.left_state_sub = self.node.create_subscription(
-            JointTrajectoryControllerState,
-            "/left_joint_trajectory_controller/state",
-            lambda msg: self.controller_callback(msg),
-            10
-        )
-
-        self.right_state_sub = self.node.create_subscription(
-            JointTrajectoryControllerState,
-            "/right_joint_trajectory_controller/state",
-            lambda msg: self.controller_callback(msg),
-            10
-        )
-
-        # Arm trajectory actions
-        self.left_arm_client = ActionClient(
+        self.action_client = ActionClient(
             self.node,
             FollowJointTrajectory,
-            "/left_joint_trajectory_controller/follow_joint_trajectory"
+            "/left_joint_trajectory_controller/follow_joint_trajectory",
         )
 
-        self.right_arm_client = ActionClient(
-            self.node,
-            FollowJointTrajectory,
-            "/right_joint_trajectory_controller/follow_joint_trajectory"
-        )
-
-        # Gripper actions
-        # self.left_gripper_client = ActionClient(
-        #     self.node,
-        #     GripperCommand,
-        #     "/left_gripper_controller/gripper_cmd"
-        # )
-
-        # self.right_gripper_client = ActionClient(
-        #     self.node,
-        #     GripperCommand,
-        #     "/right_gripper_controller/gripper_cmd"
-        # )
-
-        # ARM action state
-        self.arm_busy = {
-            "left": False,
-            "right": False
-        }
-
-        # Currently active action handle
-        self.active_arm_handles = {
-            "left": None,
-            "right": None
-        }
-
-        # Whether a goal transmission request has not received a response
-        self.arm_request_in_flight = {
-            "left": False,
-            "right": False
-        }
-
-        # Latest goal waiting to be transmitted
-        # Multiple rapid SET requests update the latest request
-        self.pending_arm_goals = {
-            "left": None,
-            "right": None
-        }
-
-        # Used to distinguish stale action callbacks
-        self.arm_generation = {
-            "left": 0,
-            "right": 0
-        }
-        self.requested_arm_targets = {
-            "left": {},
-            "right": {}
-        }
-
-        self.accepted_arm_targets = {
-            "left": {},
-            "right": {}
-        }
-
-        self.arm_target_valid = {
-            "left": False,
-            "right": False
-        }
-
-        # self.gripper_target_valid = {
-        #     LEFT_GRIPPER: False,
-        #     RIGHT_GRIPPER: False
-        # }
-
-        # self.gripper_generation = {
-        #     LEFT_GRIPPER: 0,
-        #     RIGHT_GRIPPER: 0
-        # }
-        
-    def joint_callback(self, msg):
-        positions = dict(zip(msg.name, msg.position))
-        velocities = dict(zip(msg.name, msg.velocity)) if msg.velocity else {}
-
+    def _joint_state_callback(self, message):
+        values = dict(zip(message.name, message.position))
         with self.lock:
-            self.actual.update({
-                name: float(value)
-                for name, value in positions.items()
-            })
-
-            self.velocity.update({
-                name: float(value)
-                for name, value in velocities.items()
-            })
-
+            for joint_name in LEFT_JOINTS:
+                if joint_name in values:
+                    self.positions[joint_name] = float(values[joint_name])
             self.last_feedback_time = time.monotonic()
-
-            # # Initialize gripper command display from measured position.
-            # for name in (LEFT_GRIPPER, RIGHT_GRIPPER):
-            #     if name in positions and name not in self.gripper_commands:
-            #         self.gripper_commands[name] = float(positions[name])
-
-    def controller_callback(self, msg):
-        desired = dict(zip(msg.joint_names, msg.desired.positions))
-
-        with self.lock:
-            self.arm_commands.update({
-                name: float(value)
-                for name, value in desired.items()
-            })
 
     def snapshot(self):
         with self.lock:
-            return (
-                dict(self.actual),
-                dict(self.velocity),
-                dict(self.arm_commands),
-                dict(self.command_targets),
-                dict(self.gripper_commands),
-                self.last_feedback_time
-            )
-    # ---------- ARM COMMAND ----------
-
-
-    def send_arm(self, side, joints, targets, duration):
-
-        targets = {
-            name: float(targets[name])
-            for name in joints
-        }
-
-        with self.lock:
-
-            self.arm_generation[side] += 1
-            generation = self.arm_generation[side]
-
-            # Store the most recent requested target
-            self.requested_arm_targets[side] = dict(targets)
-
-            # Replace the queued goal with the latest request
-            self.pending_arm_goals[side] = (
-                list(joints),
-                dict(targets),
-                float(duration),
-                generation
-            )
-
-            self.arm_busy[side] = True
-
-        # If a goal request is in progress, send the latest goal after it responds
-        self._dispatch_pending_arm_goal(side)
-
-
-    def zero_position(self, duration=DEFAULT_DURATION):
-        """Command all 14 arm joints to zero using the dashboard trajectory path."""
-        self.send_arm(
-            "left", LEFT_JOINTS,
-            {name: 0.0 for name in LEFT_JOINTS}, duration
-        )
-        self.send_arm(
-            "right", RIGHT_JOINTS,
-            {name: 0.0 for name in RIGHT_JOINTS}, duration
-        )
-
-    def _dispatch_pending_arm_goal(self, side):
-
-        with self.lock:
-
-            if self.arm_request_in_flight[side]:
-                return
-
-            pending = self.pending_arm_goals[side]
-
-            if pending is None:
-                return
-
-            self.pending_arm_goals[side] = None
-            self.arm_request_in_flight[side] = True
-
-        joints, targets, duration, generation = pending
-
-        client = (
-            self.left_arm_client if side == "left"
-            else self.right_arm_client
-        )
-
-        if not client.server_is_ready():
-
-            self.events.put(
-                f"ERROR: {side} arm action server is not ready."
-            )
-
-            with self.lock:
-                self.arm_request_in_flight[side] = False
-
-                if (
-                    self.arm_generation[side] == generation
-                    and self.pending_arm_goals[side] is None
-                ):
-                    self.requested_arm_targets[side] = dict(
-                        self.accepted_arm_targets[side]
-                    )
-                    self.arm_busy[side] = False
-
-            # Process the latest request if a new command arrived meanwhile
-            self._dispatch_pending_arm_goal(side)
-            return
-
-        trajectory = JointTrajectory()
-        trajectory.joint_names = list(joints)
-
-        point = JointTrajectoryPoint()
-        point.positions = [
-            targets[name] for name in joints
-        ]
-
-        point.time_from_start.sec = int(duration)
-        point.time_from_start.nanosec = int(
-            (duration - int(duration)) * 1_000_000_000
-        )
-
-        trajectory.points = [point]
-
-        goal = FollowJointTrajectory.Goal()
-        goal.trajectory = trajectory
-
-        try:
-
-            future = client.send_goal_async(goal)
-
-            future.add_done_callback(
-                lambda f, arm=side, gen=generation,
-                    t=dict(targets):
-                    self.arm_goal_response(f, arm, gen, t)
-            )
-
-        except Exception as exc:
-
-            self.events.put(
-                f"ERROR: sending {side} arm goal: {exc}"
-            )
-
-            with self.lock:
-                self.arm_request_in_flight[side] = False
-
-                if (
-                    self.arm_generation[side] == generation
-                    and self.pending_arm_goals[side] is None
-                ):
-                    self.requested_arm_targets[side] = dict(
-                        self.accepted_arm_targets[side]
-                    )
-                    self.arm_busy[side] = False
-
-            self._dispatch_pending_arm_goal(side)
-
-
-    def arm_goal_response(self, future, side, generation, targets):
-
-        accepted = False
-
-        try:
-            handle = future.result()
-            accepted = handle.accepted
-
-            if not accepted:
-                self.events.put(
-                    f"ERROR: {side} arm goal rejected."
-                )
-
-            else:
-                with self.lock:
-                    # Record the accepted target regardless of generation number
-                    self.arm_target_valid[side] = True
-                    self.accepted_arm_targets[side] = dict(targets)
-                    self.command_targets.update(targets)
-
-                    if self.arm_generation[side] == generation:
-                        self.active_arm_handles[side] = handle
-
-                self.events.put(
-                    f"{side.capitalize()} arm goal accepted."
-                )
-
-                result_future = handle.get_result_async()
-
-                result_future.add_done_callback(
-                    lambda f, arm=side, gen=generation:
-                        self.arm_result(f, arm, gen)
-                )
-
-        except Exception as exc:
-            self.events.put(
-                f"ERROR: {side} arm goal response: {exc}"
-            )
-
-        finally:
-            with self.lock:
-                self.arm_request_in_flight[side] = False
-
-                # If the latest request failed and no goal is queued
-                # Restore the requested value to the last accepted target
-                if (
-                    self.arm_generation[side] == generation
-                    and self.pending_arm_goals[side] is None
-                    and not accepted
-                ):
-                    self.requested_arm_targets[side] = dict(
-                        self.accepted_arm_targets[side]
-                    )
-                    self.arm_busy[side] = False
-
-            self._dispatch_pending_arm_goal(side)
-
-    def arm_result(self, future, side, generation):
-
-        success = False
-
-        try:
-            wrapped = future.result()
-            result = wrapped.result
-
-            if (
-                result.error_code
-                == FollowJointTrajectory.Result.SUCCESSFUL
-            ):
-                success = True
-
-                self.events.put(
-                    f"{side.capitalize()} arm movement completed."
-                )
-
-            else:
-                self.events.put(
-                    f"WARNING: {side} arm result: "
-                    f"error_code={result.error_code}, "
-                    f"{result.error_string}"
-                )
-
-        except Exception as exc:
-            self.events.put(
-                f"ERROR: {side} arm result: {exc}"
-            )
-
-        finally:
-            with self.lock:
-
-                if self.arm_generation[side] == generation:
-
-                    self.active_arm_handles[side] = None
-
-                    if not success:
-                        self.arm_target_valid[side] = False
-
-                        self.requested_arm_targets[side] = {}
-
-                        for name in (
-                            LEFT_JOINTS if side == "left"
-                            else RIGHT_JOINTS
-                        ):
-                            self.command_targets.pop(name, None)
-
-                    if (
-                        self.pending_arm_goals[side] is None
-                        and not self.arm_request_in_flight[side]
-                    ):
-                        self.arm_busy[side] = False
-
-    
-    # ---------- GRIPPER COMMAND ----------
-
-    def send_gripper(self, side, joint_name, position):
-        with self.lock:
-            self.gripper_generation[joint_name] += 1
-            generation = self.gripper_generation[joint_name]
-
-        # client = (
-        #     self.left_gripper_client if side == "left"
-        #     else self.right_gripper_client
-        # )
-
-        if not client.server_is_ready():
-            self.events.put(
-                f"ERROR: {side} gripper action server is not ready."
-            )
-            return
-
-        goal = GripperCommand.Goal()
-        goal.command.position = float(position)
-        goal.command.max_effort = GRIPPER_MAX_EFFORT
-
-        try:
-            future = client.send_goal_async(goal)
-
-            future.add_done_callback(
-                lambda f, arm=side, joint=joint_name,
-                    pos=float(position), gen=generation:
-                    self.gripper_goal_response(f, arm, joint, pos, gen)
-            )
-
-            self.events.put(
-                f"{side.capitalize()} gripper goal submitted."
-            )
-
-        except Exception as exc:
-            self.events.put(
-                f"ERROR: sending {side} gripper goal: {exc}"
-            )
-
-    def gripper_goal_response(
-        self, future, side, joint_name, position, generation
-    ):
-        try:
-            handle = future.result()
-
-            if not handle.accepted:
-                self.events.put(
-                    f"ERROR: {side} gripper goal rejected."
-                )
-                return
-
-            with self.lock:
-                self.gripper_commands[joint_name] = position
-                self.gripper_target_valid[joint_name] = True
-
-            self.events.put(
-                f"{side.capitalize()} gripper goal accepted."
-            )
-
-            result_future = handle.get_result_async()
-
-            result_future.add_done_callback(
-                lambda f, arm=side, joint=joint_name:
-                self.gripper_result(f, arm, joint)
-            )
-
-        except Exception as exc:
-            self.events.put(
-                f"ERROR: {side} gripper action: {exc}"
-            )
-
-    def gripper_result(self, future, side, joint_name):
-        try:
-            wrapped = future.result()
-            result = wrapped.result
-
-            if not result.reached_goal:
-                with self.lock:
-                    self.gripper_target_valid[joint_name] = False
-
-            self.events.put(
-                f"{side.capitalize()} gripper: "
-                f"position={result.position:.5f}, "
-                f"reached_goal={result.reached_goal}, "
-                f"stalled={result.stalled}"
-            )
-
-        except Exception as exc:
-            with self.lock:
-                self.gripper_target_valid[joint_name] = False
-
-            self.events.put(f"ERROR: gripper result: {exc}")
-
-
-# ---------------- TKINTER DASHBOARD ----------------
-
-class Dashboard:
-
-    def __init__(self, root, ros):
-        self.root = root
-        self.ros = ros
-
-        self.root.title("OpenArmX V10 Motor Dashboard")
-        self.root.geometry("1000x760")
-
-        self.actual_vars = {}
-        self.command_vars = {}
-        self.target_vars = {}
-
-        self.initialized_targets = False
-
-        self.build_interface()
-
-        self.root.after(REFRESH_MS, self.refresh)
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-
-    def build_interface(self):
-        main = ttk.Frame(self.root, padding=12)
-        main.pack(fill="both", expand=True)
-
-        ttk.Label(
-            main,
-            text="OpenArmX V10 — Live Motor Dashboard",
-            font=("Arial", 16, "bold")
-        ).pack(anchor="w", pady=(0, 5))
-
-        ttk.Label(
-            main,
-            text=(
-                "All positions are in radians. Actual = measured position. "
-                "Command = arm controller desired position; "
-                "gripper = last accepted target. "
-                "Target = editable destination."
-            ),
-            wraplength=950
-        ).pack(anchor="w", pady=(0, 10))
-
-        table = ttk.Frame(main)
-        table.pack(fill="both", expand=True)
-
-        headers = [
-            ("Joint", 34),
-            ("Actual (rad)", 16),
-            ("Current command (rad)", 23),
-            ("Target (rad)", 16)
-        ]
-
-        header = ttk.Frame(table)
-        header.pack(fill="x")
-
-        for text, width in headers:
-            ttk.Label(
-                header,
-                text=text,
-                width=width,
-                font=("Arial", 10, "bold")
-            ).pack(side="left", padx=3)
-
-        # Scrollable joint list
-        canvas = tk.Canvas(table, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(
-            table, orient="vertical", command=canvas.yview
-        )
-
-        self.rows = ttk.Frame(canvas)
-
-        self.rows.bind(
-            "<Configure>",
-            lambda event: canvas.configure(
-                scrollregion=canvas.bbox("all")
+            return dict(self.positions), self.last_feedback_time
+
+    def feedback_is_ready(self):
+        positions, received_at = self.snapshot()
+        return (
+            received_at is not None
+            and time.monotonic() - received_at <= MAX_FEEDBACK_AGE
+            and all(
+                joint in positions and math.isfinite(positions[joint])
+                for joint in LEFT_JOINTS
             )
         )
 
-        canvas_window = canvas.create_window(
-            (0, 0), window=self.rows, anchor="nw"
-        )
 
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        canvas.bind(
-            "<Configure>",
-            lambda event: canvas.itemconfigure(
-                canvas_window, width=event.width
-            )
-        )
-
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        self.add_group("LEFT ARM", LEFT_JOINTS)
-        self.add_group("RIGHT ARM", RIGHT_JOINTS)
-        self.add_group("GRIPPERS", [LEFT_GRIPPER, RIGHT_GRIPPER])
-
-        # Trajectory duration
-        duration_row = ttk.Frame(main)
-        duration_row.pack(fill="x", pady=(10, 5))
-
-        ttk.Label(
-            duration_row, text="Movement duration (seconds):"
-        ).pack(side="left")
-
-        self.duration_var = tk.StringVar(
-            value=str(DEFAULT_DURATION)
-        )
-
-        ttk.Entry(
-            duration_row,
-            textvariable=self.duration_var,
-            width=8
-        ).pack(side="left", padx=6)
-
-        # Buttons
-        buttons = ttk.Frame(main)
-        buttons.pack(fill="x", pady=5)
-
-        ttk.Button(
-            buttons,
-            text="SET",
-            command=self.set_positions
-        ).pack(side="left", padx=(0, 8))
-
-        ttk.Button(
-            buttons,
-            text="ZERO POSITION",
-            command=self.zero_position
-        ).pack(side="left", padx=8)
-
-        ttk.Button(
-            buttons,
-            text="HANDS UP",
-            command=self.hands_up
-        ).pack(side="left", padx=8)
-        
-        ttk.Button(
-            buttons,
-            text="Copy actual → targets",
-            command=self.copy_actual
-        ).pack(side="left", padx=8)
-
-        # Status and messages
-        self.status_var = tk.StringVar(
-            value="Waiting for joint states..."
-        )
-
-        ttk.Label(
-            main,
-            textvariable=self.status_var,
-            foreground="blue",
-            wraplength=950
-        ).pack(anchor="w", pady=(8, 2))
-
-        self.event_var = tk.StringVar(value="Ready.")
-
-        ttk.Label(
-            main,
-            textvariable=self.event_var,
-            wraplength=950
-        ).pack(anchor="w")
-
-        ttk.Label(
-            main,
-            text=(
-                "SAFETY: Check the robot workspace before moving. "
-                "The zero button commands all 14 arm joints to 0 rad; "
-                "grippers are not moved. Keep the physical emergency stop "
-                "accessible. URDF limits do not guarantee "
-                "collision-free motion."
-            ),
-            foreground="#9b3500",
-            wraplength=950
-        ).pack(anchor="w", pady=(8, 0))
-
-    def add_group(self, title, joints):
-        ttk.Label(
-            self.rows,
-            text=title,
-            font=("Arial", 10, "bold")
-        ).pack(anchor="w", pady=(9, 3))
-
-        for name in joints:
-            row = ttk.Frame(self.rows)
-            row.pack(fill="x", pady=1)
-
-            short_name = name.replace("openarmx_", "")
-
-            ttk.Label(
-                row, text=short_name, width=34
-            ).pack(side="left", padx=3)
-
-            actual = tk.StringVar(value="—")
-            command = tk.StringVar(value="—")
-            target = tk.StringVar(value="0.00000")
-
-            ttk.Label(
-                row, textvariable=actual, width=16
-            ).pack(side="left", padx=3)
-
-            ttk.Label(
-                row, textvariable=command, width=23
-            ).pack(side="left", padx=3)
-
-            ttk.Entry(
-                row, textvariable=target, width=16
-            ).pack(side="left", padx=3)
-
-            self.actual_vars[name] = actual
-            self.command_vars[name] = command
-            self.target_vars[name] = target
-
-    # ---------- LIVE REFRESH ----------
-
-    def refresh(self):
-        (
-            actual,
-            velocity,
-            arm_commands,
-            command_targets,
-            gripper_commands,
-            last_time
-        ) = self.ros.snapshot()
-
-        now = time.monotonic()
-
-        if last_time is None:
-            self.status_var.set("Waiting for /joint_states...")
-        else:
-            age = now - last_time
-            missing = [n for n in ALL_JOINTS if n not in actual]
-
-            if age > MAX_FEEDBACK_AGE:
-                self.status_var.set(
-                    f"WARNING: feedback is stale ({age:.2f} seconds). "
-                    "Commands are disabled."
-                )
-            elif missing:
-                self.status_var.set(
-                    "Missing feedback: " + ", ".join(missing)
-                )
-            else:
-                self.status_var.set(
-                    f"Feedback OK — {len(ALL_JOINTS)} joints. "
-                    f"Last update {age:.2f} seconds ago."
-                )
-
-        # Initialize target fields from actual positions on startup.
-        if (
-            not self.initialized_targets
-            and all(name in actual for name in ALL_JOINTS)
-        ):
-            for name in ALL_JOINTS:
-                self.target_vars[name].set(
-                    f"{actual[name]:.5f}"
-                )
-            self.initialized_targets = True
-
-        for name in ALL_JOINTS:
-            if name in actual:
-                self.actual_vars[name].set(
-                    f"{actual[name]: .5f}"
-                )
-            else:
-                self.actual_vars[name].set("—")
-
-            # Display the command
-            if name in (LEFT_GRIPPER, RIGHT_GRIPPER):
-
-                # Last transmitted gripper target value
-                command = gripper_commands.get(name, actual.get(name))
-
-            else:
-
-                # Last transmitted arm target value
-                # Display the actual position when no command has been sent
-                command = arm_commands.get(
-                    name,
-                    actual.get(name)
-                )
-
-            self.command_vars[name].set(
-                f"{command: .5f}" if command is not None else "—"
-            )
-
-        # Display ROS action feedback in the GUI thread.
-        while True:
-            try:
-                event = self.ros.events.get_nowait()
-                self.event_var.set(event)
-            except queue.Empty:
-                break
-
-        self.root.after(REFRESH_MS, self.refresh)
-
-    # ---------- VALIDATION ----------
-
-    def get_fresh_actual(self):
-        actual, _, _, _, _, last_time = self.ros.snapshot()
-
-        if (
-            last_time is None
-            or time.monotonic() - last_time > MAX_FEEDBACK_AGE
-        ):
-            messagebox.showerror(
-                "Feedback error",
-                "Joint feedback is missing or stale. No command sent."
-            )
-            return None
-
-        missing = [name for name in ALL_JOINTS if name not in actual]
-
-        if missing:
-            messagebox.showerror(
-                "Missing joint feedback",
-                "\n".join(missing)
-            )
-            return None
-
-        return actual
-
-    def read_targets(self):
-        targets = {}
-        errors = []
-
-        for name in ALL_JOINTS:
-            try:
-                value = float(self.target_vars[name].get())
-
-                if not math.isfinite(value):
-                    raise ValueError()
-
-                low, high = LIMITS[name]
-
-                if value < low or value > high:
-                    errors.append(
-                        f"{name}: {value:.5f} outside "
-                        f"[{low:.5f}, {high:.5f}]"
-                    )
-
-                targets[name] = value
-
-            except ValueError:
-                errors.append(f"{name}: invalid number")
-
-        if errors:
-            messagebox.showerror(
-                "Invalid target values",
-                "\n".join(errors)
-            )
-            return None
-
-        try:
-            duration = float(self.duration_var.get())
-
-            if not math.isfinite(duration) or duration < 1.0:
-                raise ValueError()
-
-        except ValueError:
-            messagebox.showerror(
-                "Invalid duration",
-                "Enter a movement duration of at least 1 second."
-            )
-            return None
-
-        return targets, duration
-
-    # ---------- SEND COMMANDS ----------
-
-    
-    def send_targets(self, targets, actual, duration):
-
-        # Retrieve the last requested arm target and gripper command
-        with self.ros.lock:
-
-            left_previous = dict(
-                self.ros.requested_arm_targets["left"]
-            )
-
-            right_previous = dict(
-                self.ros.requested_arm_targets["right"]
-            )
-
-            command_targets = dict(self.ros.command_targets)
-            gripper_commands = dict(self.ros.gripper_commands)
-            left_valid = self.ros.arm_target_valid["left"]
-            right_valid = self.ros.arm_target_valid["right"]
-            # left_gripper_valid = self.ros.gripper_target_valid[LEFT_GRIPPER]
-            # right_gripper_valid = self.ros.gripper_target_valid[RIGHT_GRIPPER]
-
-        # LEFT ARM
-        left_targets = {}
-        left_changed = False
-
-        for name in LEFT_JOINTS:
-
-            previous = left_previous.get(
-                name,
-                command_targets.get(name, actual[name])
-            )
-
-            if (
-                not left_valid
-                or abs(targets[name] - previous) > 0.001
-            ):
-                left_changed = True
-
-            left_targets[name] = targets[name]
-
-        if left_changed:
-
-            self.ros.send_arm(
-                "left",
-                LEFT_JOINTS,
-                left_targets,
-                duration
-            )
-
-        # RIGHT ARM
-        right_targets = {}
-        right_changed = False
-
-        for name in RIGHT_JOINTS:
-
-            previous = right_previous.get(
-                name,
-                command_targets.get(name, actual[name])
-            )
-
-            if (
-                not right_valid
-                or abs(targets[name] - previous) > 0.001
-            ):
-                right_changed = True
-
-            right_targets[name] = targets[name]
-
-        if right_changed:
-
-            self.ros.send_arm(
-                "right",
-                RIGHT_JOINTS,
-                right_targets,
-                duration
-            )
-
-        # # LEFT GRIPPER
-        # previous = gripper_commands.get(
-        #     LEFT_GRIPPER,
-        #     actual[LEFT_GRIPPER]
-        # )
-
-        # if (
-        #     not left_gripper_valid
-        #     or abs(targets[LEFT_GRIPPER] - previous) > 0.001
-        # ):
-        #     self.ros.send_gripper(
-        #         "left",
-        #         LEFT_GRIPPER,
-        #         targets[LEFT_GRIPPER]
-        #     )
-
-        # # RIGHT GRIPPER
-        # previous = gripper_commands.get(
-        #     RIGHT_GRIPPER,
-        #     actual[RIGHT_GRIPPER]
-        # )
-
-        # if (
-        #     not right_gripper_valid
-        #     or abs(targets[RIGHT_GRIPPER] - previous) > 0.001
-        # ):
-        #     self.ros.send_gripper(
-        #         "right",
-        #         RIGHT_GRIPPER,
-        #         targets[RIGHT_GRIPPER]
-        #     )
-
-
-    def set_positions(self):
-        actual = self.get_fresh_actual()
-
-        if actual is None:
-            return
-
-        result = self.read_targets()
-
-        if result is None:
-            return
-
-        targets, duration = result
-
-        if not messagebox.askyesno(
-            "Confirm SET",
-            "Send all target positions shown in the table?\n\n"
-            "An arm receives a complete 7-joint trajectory if any "
-            "target differs from its last requested target. "
-            "Grippers move only when their target differs."
-        ):
-            return
-
-        self.send_targets(targets, actual, duration)
-
-    def zero_position(self):
-        actual = self.get_fresh_actual()
-
-        if actual is None:
-            return
-
-        try:
-            duration = float(self.duration_var.get())
-
-            if not math.isfinite(duration) or duration < 1.0:
-                raise ValueError()
-
-        except ValueError:
-            messagebox.showerror(
-                "Invalid duration",
-                "Enter a movement duration of at least 1 second."
-            )
-            return
-
-        if not messagebox.askyesno(
-            "Confirm ZERO POSITION",
-            "Move all 14 arm joints to 0 radians?\n\n"
-            "The grippers are not moved by this operation. "
-            "Check the robot workspace before continuing."
-        ):
-            return
-
-        for name in ALL_JOINTS:
-            self.target_vars[name].set("0.00000")
-
-        self.ros.zero_position(duration)
-
-
-    def hands_up(self):
-        actual = self.get_fresh_actual()
-
-        if actual is None:
-            return
-
-        try:
-            duration = float(self.duration_var.get())
-
-            if not math.isfinite(duration) or duration < 1.0:
-                raise ValueError()
-
-        except ValueError:
-            messagebox.showerror(
-                "Invalid duration",
-                "Enter a movement duration of at least 1 second."
-            )
-            return
-
-        if not messagebox.askyesno(
-            "Confirm HANDS UP",
-            "Move both arms to HANDS UP position?\n\n"
-            "Left joint 4  = 0.2 rad\n"
-            "Right joint 4 = 0.2 rad\n"
-            "All other arm joints = 0 rad\n"
-            "Both grippers = 0 rad (closed)"
-        ):
-            return
-
-        targets = {name: 0.0 for name in ALL_JOINTS}
-
-        targets["openarmx_left_joint4"] = 0.2
-        targets["openarmx_right_joint4"] = 0.2
-
-        for name in ALL_JOINTS:
-            self.target_vars[name].set(f"{targets[name]:.5f}")
-
-        self.send_targets(targets, actual, duration)
-
-
-    def copy_actual(self):
-        actual = self.get_fresh_actual()
-
-        if actual is None:
-            return
-
-        for name in ALL_JOINTS:
-            self.target_vars[name].set(
-                f"{actual[name]:.5f}"
-            )
-
-        self.event_var.set(
-            "Measured positions copied into target fields."
-        )
-
-    def close(self):
-        if messagebox.askokcancel(
-            "Exit",
-            "Close the dashboard? This is not an emergency stop."
-        ):
-            self.root.destroy()
-
-
-# ---------------- MAIN ----------------
-
-AUTO_ZERO_TOLERANCE = 0.03
-
-
-def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
-    """Calibrate and verify LEFT ARM joints 1-7 only.
-
-    Wait for fresh left-arm feedback and its action server, retry transient
-    action failures, and require measured positions to settle near zero.
-    """
-    if not math.isfinite(duration) or duration < 1.0:
-        raise ValueError("Movement duration must be at least 1 second.")
+def wait_for_future(future, deadline, description):
+    while not future.done() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not future.done():
+        raise TimeoutError(f"Timed out waiting for {description}.")
+    return future.result()
+
+
+def build_zero_goal(duration):
+    goal = FollowJointTrajectory.Goal()
+    goal.trajectory.joint_names = list(LEFT_JOINTS)
+
+    point = JointTrajectoryPoint()
+    point.positions = [0.0] * len(LEFT_JOINTS)
+    whole_seconds = int(duration)
+    point.time_from_start.sec = whole_seconds
+    point.time_from_start.nanosec = int(
+        round((duration - whole_seconds) * 1_000_000_000)
+    )
+    goal.trajectory.points = [point]
+    goal.goal_time_tolerance.sec = 5
+    return goal
+
+
+def run_auto_zero(duration=5.0, timeout=180.0):
+    if not math.isfinite(duration) or not 1.0 <= duration <= 30.0:
+        raise ValueError("Movement duration must be between 1 and 30 seconds.")
     if not math.isfinite(timeout) or timeout < 10.0:
         raise ValueError("Startup timeout must be at least 10 seconds.")
 
-    joints = LEFT_JOINTS
-    targets = {name: 0.0 for name in joints}
-    max_attempts = 3
-    settle_timeout = max(10.0, duration + 8.0)
-
     rclpy.init()
-    ros = None
+    zero_node = None
     executor = None
     spin_thread = None
+    active_goal = None
     try:
-        ros = OpenArmNode()
-        executor = MultiThreadedExecutor(num_threads=3)
-        executor.add_node(ros.node)
+        zero_node = LeftArmZeroNode()
+        executor = MultiThreadedExecutor(num_threads=2)
+        executor.add_node(zero_node.node)
         spin_thread = threading.Thread(
             target=executor.spin,
             name="openarmx-left-zero-executor",
@@ -1220,136 +111,122 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
         spin_thread.start()
 
         print(
-            "[AUTO ZERO] LEFT ARM ONLY: waiting for fresh feedback on "
-            "joints 1-7 and the left trajectory action server...",
+            "[AUTO ZERO] LEFT ARM ONLY: waiting for fresh feedback on joints 1-7 "
+            "and the left trajectory action server.",
             flush=True,
         )
 
         startup_deadline = time.monotonic() + timeout
         while time.monotonic() < startup_deadline:
-            actual, _, _, _, _, last_feedback = ros.snapshot()
-            feedback_ready = (
-                last_feedback is not None
-                and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
-                and all(
-                    name in actual and math.isfinite(actual[name])
-                    for name in joints
-                )
-            )
-            if feedback_ready and ros.left_arm_client.server_is_ready():
+            if (
+                zero_node.feedback_is_ready()
+                and zero_node.action_client.server_is_ready()
+            ):
                 break
             time.sleep(0.1)
         else:
             raise RuntimeError(
-                "LEFT ARM is not ready: fresh feedback for all 7 left joints "
-                "and /left_joint_trajectory_controller action server are required."
+                "Left arm is not ready: fresh feedback for all seven joints "
+                "and the left trajectory action server are required."
             )
 
-        for attempt in range(1, max_attempts + 1):
-            actual, _, _, _, _, last_feedback = ros.snapshot()
-            if (
-                last_feedback is None
-                or time.monotonic() - last_feedback > MAX_FEEDBACK_AGE
-                or not all(name in actual for name in joints)
-                or not ros.left_arm_client.server_is_ready()
-            ):
+        goal = build_zero_goal(duration)
+        last_failure = "No trajectory attempt completed."
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            if not zero_node.feedback_is_ready():
                 raise RuntimeError(
-                    "LEFT ARM feedback or trajectory action server was lost; "
-                    "stopping calibration without sending another command."
+                    "Left-arm joint feedback became stale; no further motion command was sent."
+                )
+            if not zero_node.action_client.server_is_ready():
+                raise RuntimeError(
+                    "Left-arm trajectory action server became unavailable."
                 )
 
-            with ros.lock:
-                ros.arm_target_valid["left"] = False
-
             print(
-                f"[AUTO ZERO] LEFT ARM attempt {attempt}/{max_attempts}: "
-                f"commanding 7 joints to 0 rad over {duration:.1f} seconds.",
+                f"[AUTO ZERO] LEFT ARM attempt {attempt}/{MAX_ATTEMPTS}: "
+                f"commanding joints 1-7 to 0 rad over {duration:.1f} seconds.",
                 flush=True,
             )
-            ros.send_arm("left", joints, targets, duration)
 
-            motion_deadline = time.monotonic() + settle_timeout
-            action_finished = False
-            action_succeeded = False
+            send_deadline = time.monotonic() + 10.0
+            send_future = zero_node.action_client.send_goal_async(goal)
+            active_goal = wait_for_future(
+                send_future, send_deadline, "left-arm trajectory goal response"
+            )
+            if not active_goal.accepted:
+                last_failure = "Left-arm trajectory goal was rejected."
+                print(f"[AUTO ZERO] {last_failure}", flush=True)
+                continue
 
-            while time.monotonic() < motion_deadline:
-                actual, _, _, _, _, last_feedback = ros.snapshot()
-                with ros.lock:
-                    busy = ros.arm_busy["left"]
-                    goal_valid = ros.arm_target_valid["left"]
+            result_deadline = time.monotonic() + duration + 15.0
+            result_future = active_goal.get_result_async()
+            try:
+                result = wait_for_future(
+                    result_future, result_deadline, "left-arm trajectory result"
+                )
+            except TimeoutError:
+                active_goal.cancel_goal_async()
+                raise RuntimeError(
+                    "Left-arm trajectory action timed out; the active goal was cancelled."
+                )
 
-                if not busy:
-                    action_finished = True
-                    action_succeeded = goal_valid
-                    break
+            active_goal = None
+            if result.status != GoalStatus.STATUS_SUCCEEDED:
+                last_failure = (
+                    f"Left-arm trajectory did not succeed (status={result.status})."
+                )
+                print(f"[AUTO ZERO] {last_failure}", flush=True)
+                continue
+
+            verify_deadline = time.monotonic() + 5.0
+            while time.monotonic() < verify_deadline:
+                positions, received_at = zero_node.snapshot()
+                feedback_fresh = (
+                    received_at is not None
+                    and time.monotonic() - received_at <= MAX_FEEDBACK_AGE
+                    and all(joint in positions for joint in LEFT_JOINTS)
+                )
+                if feedback_fresh and all(
+                    abs(positions[joint]) <= AUTO_ZERO_TOLERANCE
+                    for joint in LEFT_JOINTS
+                ):
+                    print(
+                        "[AUTO ZERO] SUCCESS: left-arm joints 1-7 verified "
+                        f"within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
+                        flush=True,
+                    )
+                    return 0
                 time.sleep(0.1)
 
-            if not action_finished:
-                last_failure = "left trajectory action timed out"
-            elif not action_succeeded:
-                last_failure = "left trajectory goal was rejected or failed"
-            else:
-                # Controller success alone is insufficient. Wait until fresh
-                # measured joint states settle inside the configured tolerance.
-                verify_deadline = time.monotonic() + 5.0
-                while time.monotonic() < verify_deadline:
-                    actual, _, _, _, _, last_feedback = ros.snapshot()
-                    feedback_fresh = (
-                        last_feedback is not None
-                        and time.monotonic() - last_feedback <= MAX_FEEDBACK_AGE
-                        and all(name in actual for name in joints)
-                    )
-                    if feedback_fresh and all(
-                        abs(actual[name]) <= AUTO_ZERO_TOLERANCE
-                        for name in joints
-                    ):
-                        print(
-                            "[AUTO ZERO] SUCCESS: LEFT ARM joints 1-7 "
-                            f"verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
-                            "RIGHT ARM was not commanded or checked.",
-                            flush=True,
-                        )
-                        return 0
-                    time.sleep(0.1)
-
-                last_failure = "left measured joint positions did not settle within tolerance"
-
-            print(
-                f"[AUTO ZERO] Attempt {attempt} did not pass: {last_failure}",
-                flush=True,
+            last_failure = (
+                "Left-arm measured joint positions did not settle within tolerance."
             )
+            print(f"[AUTO ZERO] Attempt {attempt} did not pass: {last_failure}", flush=True)
 
-            if attempt < max_attempts:
-                # Do not retry while a previous action is still active.
-                with ros.lock:
-                    still_busy = ros.arm_busy["left"]
-                if still_busy:
-                    raise RuntimeError(
-                        "Previous LEFT ARM action is still active; "
-                        "refusing to issue an overlapping retry."
-                    )
-                time.sleep(1.0)
-
-        actual, _, _, _, _, last_feedback = ros.snapshot()
-        details = []
-        if last_feedback is None or time.monotonic() - last_feedback > MAX_FEEDBACK_AGE:
-            details.append("left joint feedback is stale")
+        positions, received_at = zero_node.snapshot()
+        if received_at is None or time.monotonic() - received_at > MAX_FEEDBACK_AGE:
+            details = "Left-arm joint feedback is stale."
         else:
-            details.extend(
-                f"{name}={actual.get(name, float('nan')):.4f} rad"
-                for name in joints
-                if name not in actual
-                or abs(actual[name]) > AUTO_ZERO_TOLERANCE
+            details = ", ".join(
+                f"{joint}={positions.get(joint, float('nan')):.4f} rad"
+                for joint in LEFT_JOINTS
+                if joint not in positions
+                or abs(positions[joint]) > AUTO_ZERO_TOLERANCE
             )
         raise RuntimeError(
-            f"LEFT ARM zero calibration failed after {max_attempts} attempts. "
-            + (", ".join(details) if details else last_failure)
+            f"Left-arm zero calibration failed after {MAX_ATTEMPTS} attempts. "
+            f"{details or last_failure}"
         )
     finally:
+        if active_goal is not None:
+            try:
+                active_goal.cancel_goal_async()
+            except Exception:
+                pass
         if executor is not None:
             executor.shutdown(timeout_sec=2.0)
-        if ros is not None:
-            ros.node.destroy_node()
+        if zero_node is not None:
+            zero_node.node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
         if spin_thread is not None:
@@ -1358,46 +235,34 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="OpenArmX 14-joint motor calibration dashboard"
+        description="OpenArmX left-arm seven-joint automatic zero calibration."
     )
     parser.add_argument(
-        "--auto-zero", action="store_true",
-        help="wait for live controllers and automatically run ZERO POSITION",
+        "--auto-zero",
+        action="store_true",
+        help="Wait for fresh left-arm feedback and run the zero-position trajectory.",
     )
     parser.add_argument(
-        "--duration", type=float, default=DEFAULT_DURATION,
-        help="ZERO POSITION trajectory duration in seconds (default: 5)",
+        "--duration",
+        type=float,
+        default=5.0,
+        help="Zero-position trajectory duration in seconds (1-30, default 5).",
     )
     parser.add_argument(
-        "--timeout", type=float, default=180.0,
-        help="maximum wait for environment readiness in seconds (default: 180)",
+        "--timeout",
+        type=float,
+        default=180.0,
+        help="Maximum wait for environment readiness in seconds (default 180).",
     )
     args = parser.parse_args()
 
-    if args.auto_zero:
-        try:
-            return run_auto_zero(args.duration, args.timeout)
-        except Exception as exc:
-            print(f"[AUTO ZERO] FAILED: {exc}", flush=True)
-            return 1
-
-    rclpy.init()
-    ros = OpenArmNode()
-    executor = MultiThreadedExecutor(num_threads=2)
-    executor.add_node(ros.node)
-    spin_thread = threading.Thread(target=executor.spin, daemon=True)
-    spin_thread.start()
-    root = tk.Tk()
-    Dashboard(root, ros)
+    if not args.auto_zero:
+        parser.error("Only --auto-zero is supported by the left-arm-only calibration tool.")
     try:
-        root.mainloop()
-    finally:
-        executor.shutdown()
-        ros.node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-        spin_thread.join(timeout=1.0)
-    return 0
+        return run_auto_zero(args.duration, args.timeout)
+    except Exception as exc:
+        print(f"[AUTO ZERO] FAILED: {exc}", flush=True)
+        return 1
 
 
 if __name__ == "__main__":
