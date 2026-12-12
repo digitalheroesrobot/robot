@@ -2863,7 +2863,7 @@ class PaintingWorkPage(QFrame):
         value_m = self.initial_product_x_slider.value() / 1000.0
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.setValue("conveyor/initial_product_x_m", value_m)
-        if self._simulation3_conveyor_state in ("RUNNING", "PAUSED"):
+        if self._simulation3_conveyor_state == "RUNNING":
             QMessageBox.warning(
                 self, translate("CONVEYOR ACTIVE"),
                 translate("Pause or stop the conveyor before changing the product position."),
