@@ -296,7 +296,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "start_rviz",
             default_value="true",
-            description=(\n                "Start standalone RViz; set false when using the embedded RenderPanel host."\n            ),
+            description=(
+                "Start standalone RViz; set false when using the embedded RenderPanel host."
+            ),
         ),
         OpaqueFunction(function=_launch_robots),
     ])
