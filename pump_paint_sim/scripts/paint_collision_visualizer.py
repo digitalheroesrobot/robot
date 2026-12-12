@@ -772,6 +772,7 @@ class PaintVisualizer(Node):
 
 def main():
 
+    global REFERENCE_FRAME, VISUALIZATION_TOPIC, COLLISION_OBJECT_ID, APPLY_SCENE_SERVICE
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -820,7 +821,6 @@ def main():
 
     args = parser.parse_args()
 
-    global REFERENCE_FRAME, VISUALIZATION_TOPIC, COLLISION_OBJECT_ID, APPLY_SCENE_SERVICE
     REFERENCE_FRAME = args.reference_frame
     VISUALIZATION_TOPIC = args.visualization_topic
     COLLISION_OBJECT_ID = args.collision_object_id
