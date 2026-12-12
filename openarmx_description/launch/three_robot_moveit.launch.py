@@ -52,6 +52,49 @@ def _build_combined_robot_description(package_share, robot_poses):
             },
         )
         fragment = ET.fromstring(description.toxml())
+
+        if robot_name == "robot1":
+            nozzle_link = fragment.find(
+                "./link[@name='openarmx_robot1_left_hand']"
+            )
+            nozzle_joint = fragment.find(
+                "./joint[@name='robot1_left_openarmx_hand_joint']"
+            )
+            tcp_joint = fragment.find(
+                "./joint[@name='openarmx_robot1_left_hand_tcp_joint']"
+            )
+            if nozzle_link is None or nozzle_joint is None or tcp_joint is None:
+                raise RuntimeError(
+                    "Robot 1 spray nozzle links or joints are missing from the V10 model"
+                )
+
+            # Apply the updated Robot 1 nozzle mounting and TCP offsets only.
+            nozzle_origin = nozzle_joint.find("origin")
+            tcp_origin = tcp_joint.find("origin")
+            if nozzle_origin is None or tcp_origin is None:
+                raise RuntimeError("Robot 1 spray nozzle fixed-joint origin is missing")
+            nozzle_origin.set("xyz", "-0.03 0 0.08")
+            nozzle_origin.set("rpy", "0 1.5707 0")
+            tcp_origin.set("xyz", "0 0 0.1")
+            tcp_origin.set("rpy", "0 0 0")
+
+            for geometry_tag in ("visual", "collision"):
+                geometry_block = nozzle_link.find(geometry_tag)
+                if geometry_block is None:
+                    raise RuntimeError(
+                        "Robot 1 nozzle is missing its " + geometry_tag + " geometry"
+                    )
+                geometry_origin = geometry_block.find("origin")
+                cylinder = geometry_block.find("./geometry/cylinder")
+                if geometry_origin is None or cylinder is None:
+                    raise RuntimeError(
+                        "Robot 1 nozzle " + geometry_tag + " geometry is incomplete"
+                    )
+                geometry_origin.set("xyz", "0 0 0.09005")
+                geometry_origin.set("rpy", "0 0 0")
+                cylinder.set("radius", "0.0127")
+                cylinder.set("length", "0.1")
+
         for material in fragment.iter("material"):
             if "name" in material.attrib:
                 material.set("name", robot_name + "_" + material.attrib["name"])
