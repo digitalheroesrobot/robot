@@ -158,25 +158,6 @@ class CsvPreview(Node):
             line.points = points
             markers.append(line)
 
-            label = Marker()
-            label.header.frame_id = "world"
-            label.ns = f"robot{self.robot_id}_csv_product_x_labels"
-            label.id = index * 2 + 1
-            label.type = Marker.TEXT_VIEW_FACING
-            label.action = Marker.ADD
-            label.pose.position.x = anchor.x
-            label.pose.position.y = anchor.y
-            label.pose.position.z = anchor.z + 0.045
-            label.pose.orientation.w = 1.0
-            label.scale.z = 0.035
-            label.color.r, label.color.g, label.color.b = color
-            label.color.a = 1.0
-            label.text = (
-                f"R{self.robot_id}  GROUP {group_id}  "
-                f"PRODUCT X={product_x_min:.3f}..{product_x_max:.3f} m"
-            )
-            markers.append(label)
-
         delete = Marker()
         delete.header.frame_id = "world"
         delete.action = Marker.DELETEALL
