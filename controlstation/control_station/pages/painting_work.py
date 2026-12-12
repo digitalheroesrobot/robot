@@ -3802,7 +3802,10 @@ class PaintingWorkPage(QFrame):
         stop_button_text = translate("FULL STOP")
         if self.simulation3_stop_button.text() != stop_button_text:
             self.simulation3_stop_button.setText(stop_button_text)
-        stop_enabled = self._three_robot_view_active and not self._closing
+        stop_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
+        )
         if self.simulation3_stop_button.isEnabled() != stop_enabled:
             self.simulation3_stop_button.setEnabled(stop_enabled)
 
