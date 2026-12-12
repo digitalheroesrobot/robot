@@ -145,7 +145,6 @@ class ConveyorWorldModel(Node):
             raise ValueError("The initial product position is already beyond the wall boundary")
         if self.initial_x < 0.0:
             raise ValueError("The initial product position must be at or beyond world X=0")
-        self.add_on_set_parameters_callback(self._validate_runtime_parameters)
 
         qos = QoSProfile(
             depth=1,
@@ -176,7 +175,7 @@ class ConveyorWorldModel(Node):
         self.status_service = self.create_service(
             Trigger, "/cell/conveyor/status", self.conveyor_status
         )
-        self.add_post_set_parameters_callback(self._apply_runtime_parameters)
+        self.add_on_set_parameters_callback(self._handle_runtime_parameters)
         self.timer = self.create_timer(
             1.0 / values["publish_rate"], self.publish_state
         )
@@ -185,7 +184,9 @@ class ConveyorWorldModel(Node):
             "World wall and conveyor model ready; product moves only along world +X."
         )
 
-    def _validate_runtime_parameters(self, parameters):
+    def _handle_runtime_parameters(self, parameters):
+        """Validate and apply runtime product-position changes on ROS 2 Humble."""
+        requested_initial_x = None
         for parameter in parameters:
             if parameter.name != "product_initial_x":
                 continue
@@ -200,21 +201,21 @@ class ConveyorWorldModel(Node):
                     successful=False,
                     reason="Product initial position cannot change while the conveyor is running",
                 )
+            requested_initial_x = value
+
+        if requested_initial_x is not None:
+            self.initial_x = requested_initial_x
+            self.product_x = requested_initial_x
+            self.last_motion_time = time.monotonic()
+            self.get_logger().info(
+                f"PRODUCT AND HANGER INITIAL X POSITION SET TO {requested_initial_x:.4f} M."
+            )
+            # Publish immediately so visualization subscribers see the stopped
+            # product at its new position without waiting for the periodic timer.
+            self.publish_state()
+
         return SetParametersResult(successful=True)
 
-    def _apply_runtime_parameters(self, parameters):
-        for parameter in parameters:
-            if parameter.name == "product_initial_x":
-                value = float(parameter.value)
-                self.initial_x = value
-                self.product_x = value
-                self.last_motion_time = time.monotonic()
-                self.get_logger().info(
-                    f"PRODUCT AND HANGER INITIAL X POSITION SET TO {value:.4f} M."
-                )
-                # Publish immediately so every visualization subscriber receives
-                # the new stopped-product pose without waiting for the next timer.
-                self.publish_state()
     def make_wall_marker(self):
         marker = Marker()
         marker.header.frame_id = self.world_frame
