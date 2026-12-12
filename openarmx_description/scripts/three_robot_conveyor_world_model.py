@@ -212,6 +212,9 @@ class ConveyorWorldModel(Node):
                 self.get_logger().info(
                     f"PRODUCT AND HANGER INITIAL X POSITION SET TO {value:.4f} M."
                 )
+                # Publish immediately so every visualization subscriber receives
+                # the new stopped-product pose without waiting for the next timer.
+                self.publish_state()
     def make_wall_marker(self):
         marker = Marker()
         marker.header.frame_id = self.world_frame
