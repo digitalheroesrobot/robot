@@ -13,7 +13,8 @@ from pathlib import Path
 
 import rclpy
 import tf2_ros
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point, PoseStamped
+from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 
@@ -89,6 +90,10 @@ class IndependentRobotCSVController(OriginalController):
             self.robot_config["joint_prefix"] + str(index)
             for index in range(1, 8)
         ]
+        self.preview_publisher = self.create_publisher(
+            MarkerArray, f"/robot{self.robot_id}/paint_visualization", 10
+        )
+        self._publish_csv_preview()
         self._product_pose = None
         self._product_pose_received_at = None
         self._product_pose_sub = self.create_subscription(
@@ -157,6 +162,51 @@ class IndependentRobotCSVController(OriginalController):
                 "product_x must remain constant throughout one robot's CSV."
             )
         return reference
+
+    def _publish_csv_preview(self):
+        """Publish this robot's assigned CSV centerline in the shared world frame."""
+        transform = self.tf_buffer.lookup_transform(
+            "world", self.base_frame, Time()
+        )
+        translation = transform.transform.translation
+        rotation = transform.transform.rotation
+        points = []
+        with Path(self.csv_file).expanduser().open(
+            "r", newline="", encoding="utf-8-sig"
+        ) as stream:
+            for row in csv.DictReader(stream):
+                local = (float(row["x"]), float(row["y"]), float(row["z"]))
+                rotated = self._rotate_point(rotation, local)
+                point = Point()
+                point.x = float(translation.x) + rotated[0]
+                point.y = float(translation.y) + rotated[1]
+                point.z = float(translation.z) + rotated[2]
+                points.append(point)
+        if len(points) < 2:
+            raise ValueError("CSV preview requires at least two TCP waypoints.")
+        line = Marker()
+        line.header.frame_id = "world"
+        line.header.stamp = self.get_clock().now().to_msg()
+        line.ns = f"robot{self.robot_id}_assigned_csv"
+        line.id = 0
+        line.type = Marker.LINE_STRIP
+        line.action = Marker.ADD
+        line.pose.orientation.w = 1.0
+        line.scale.x = 0.006
+        palette = {
+            "1": (0.15, 0.85, 1.0),
+            "2": (0.25, 1.0, 0.45),
+            "3": (1.0, 0.65, 0.15),
+        }
+        line.color.r, line.color.g, line.color.b = palette[self.robot_id]
+        line.color.a = 1.0
+        line.points = points
+        marker_array = MarkerArray()
+        marker_array.markers.append(line)
+        self.preview_publisher.publish(marker_array)
+        self.get_logger().info(
+            f"Robot {self.robot_id} CSV preview published with {len(points)} waypoints."
+        )
 
     def _product_pose_callback(self, message):
         self._product_pose = message
