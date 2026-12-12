@@ -218,7 +218,6 @@ class PumpProductVisualizer(Node):
         self.collision_objects_registered = False
         if hanger_mesh_path is not None:
             self.hanger_triangles = read_stl_triangles(hanger_mesh_path)
-            hanger_vertices = [v for tri in self.hanger_triangles for v in tri]
             self.hanger_placement = calculate_vertical_hanger_placement(
                 self.hanger_triangles, TARGET, rpy[2]
             )
@@ -298,7 +297,7 @@ class PumpProductVisualizer(Node):
         )
         pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = placement["translation"]
-        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*placement.get("rpy", self.rpy))
+        (\n            pose.orientation.x,\n            pose.orientation.y,\n            pose.orientation.z,\n            pose.orientation.w,\n        ) = quaternion_from_rpy(*placement.get("rpy", self.rpy))
         collision.mesh_poses.append(pose)
         return collision
 
@@ -349,11 +348,11 @@ class PumpProductVisualizer(Node):
             self.get_logger().warning(
                 "MoveIt planning-scene request timed out; retrying collision registration."
             )
-        if not self.get_scene_client.service_is_ready() or not self.scene_client.service_is_ready():
+        if (\n            not self.get_scene_client.service_is_ready()\n            or not self.scene_client.service_is_ready()\n        ):
             if now - self.collision_last_wait_log >= 5.0:
                 self.collision_last_wait_log = now
                 self.get_logger().info(
-                    "Waiting for /get_planning_scene and /apply_planning_scene before registering product and hanger."
+                    "Waiting for planning-scene services before registering product and hanger."
                 )
             return
 
@@ -361,7 +360,7 @@ class PumpProductVisualizer(Node):
         request.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
         self.collision_request_pending = True
         self.collision_request_started_at = now
-        self.get_logger().info("Requesting MoveIt planning scene for product and hanger collision registration.")
+        self.get_logger().info(\n            "Requesting MoveIt planning scene for product and hanger collision registration."\n        )
         try:
             future = self.get_scene_client.call_async(request)
             future.add_done_callback(self._planning_scene_received)
@@ -418,7 +417,7 @@ class PumpProductVisualizer(Node):
                 print("PRODUCT_AND_HANGER_STL_READY", flush=True)
             else:
                 self.get_logger().error(
-                    "MoveIt rejected the product and hanger planning scene; registration will be retried."
+                    "MoveIt rejected product and hanger registration; retrying."
                 )
         except Exception as error:
             self.get_logger().error(f"MoveIt collision scene update failed: {error}")
@@ -470,7 +469,7 @@ class PumpProductVisualizer(Node):
             )
             pose.position.y = placement["translation"][1]
             pose.position.z = placement["translation"][2]
-            pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = quaternion_from_rpy(*object_rpy)
+            (\n                pose.orientation.x,\n                pose.orientation.y,\n                pose.orientation.z,\n                pose.orientation.w,\n            ) = quaternion_from_rpy(*object_rpy)
             collision.mesh_poses.append(pose)
             scene.world.collision_objects.append(collision)
         request = ApplyPlanningScene.Request()
@@ -503,8 +502,8 @@ class PumpProductVisualizer(Node):
             hanger.action = Marker.ADD
             hanger.mesh_resource = self.hanger_mesh_path.as_uri()
             hanger.mesh_use_embedded_materials = False
-            hanger.pose.position.x, hanger.pose.position.y, hanger.pose.position.z = self.hanger_placement["translation"]
-            hanger.pose.orientation.x, hanger.pose.orientation.y, hanger.pose.orientation.z, hanger.pose.orientation.w = quaternion_from_rpy(*self.hanger_rpy)
+            (\n                hanger.pose.position.x,\n                hanger.pose.position.y,\n                hanger.pose.position.z,\n            ) = self.hanger_placement["translation"]
+            (\n                hanger.pose.orientation.x,\n                hanger.pose.orientation.y,\n                hanger.pose.orientation.z,\n                hanger.pose.orientation.w,\n            ) = quaternion_from_rpy(*self.hanger_rpy)
             hanger.scale.x = hanger.scale.y = hanger.scale.z = self.hanger_placement["scale"]
             hanger.color.r, hanger.color.g, hanger.color.b, hanger.color.a = 0.15, 0.72, 0.95, 1.0
             markers.append(hanger)
