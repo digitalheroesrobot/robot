@@ -46,11 +46,38 @@ def _setup(context):
     params["robot_description"] = robot_description
     params.pop("sensors", None)
 
-    limits = params.get("robot_description_planning", {}).get("joint_limits", {})
+    acceleration_text = context.perform_substitution(
+        LaunchConfiguration("joint_acceleration_limit")
+    ).strip()
+    try:
+        acceleration_value = float(acceleration_text)
+    except ValueError as error:
+        raise RuntimeError(
+            "Robot 2 joint_acceleration_limit must be an integer from 1 to 10."
+        ) from error
+    if (
+        not acceleration_value.is_integer()
+        or not 1.0 <= acceleration_value <= 10.0
+    ):
+        raise RuntimeError(
+            "Robot 2 joint_acceleration_limit must be an integer from 1 to 10 rad/s^2."
+        )
+    acceleration_limit = int(acceleration_value)
+
+    planning_parameters = params.setdefault("robot_description_planning", {})
+    limits = planning_parameters.setdefault("joint_limits", {})
     for index in range(1, 8):
         name = f"openarmx_robot2_left_joint{index}"
         if name not in limits:
             raise RuntimeError(f"Robot 2 MoveIt joint limit is missing: {name}")
+        joint_limit = dict(limits[name])
+        joint_limit["has_acceleration_limits"] = True
+        joint_limit["max_acceleration"] = float(acceleration_limit)
+        limits[name] = joint_limit
+    print(
+        "[ROBOT2_ACCELERATION] Applied "
+        f"{acceleration_limit} rad/s^2 to all seven Robot 2 joints."
+    )
 
     robot_state_publisher = Node(
         package="robot_state_publisher",
@@ -149,6 +176,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "start_rviz", default_value="false",
             description="Start a separate Robot 2 RViz window",
+        ),
+        DeclareLaunchArgument(
+            "joint_acceleration_limit",
+            default_value="1",
+            description="Robot 2 MoveIt joint acceleration limit in rad/s^2 (integer 1 to 10).",
         ),
         OpaqueFunction(function=_setup),
     ])
