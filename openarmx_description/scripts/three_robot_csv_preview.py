@@ -56,18 +56,16 @@ class CsvPreview(Node):
         rows = []
         with self.csv_path.open("r", newline="", encoding="utf-8-sig") as stream:
             reader = csv.DictReader(stream)
-            required = {
-                "t", "x", "y", "z", "qx", "qy", "qz", "qw",
-                "group_id", "product_x", "robot_id",
-            }
+            required = {"t", "x", "y", "z", "group_id"}
             if reader.fieldnames is None or not required.issubset(reader.fieldnames):
                 raise ValueError("CSV is missing required trajectory columns.")
             for row_number, row in enumerate(reader, start=2):
-                if str(row["robot_id"]).strip() != str(self.robot_id):
+                raw_robot_id = str(row.get("robot_id", "")).strip()
+                if raw_robot_id and raw_robot_id != str(self.robot_id):
                     raise ValueError(f"CSV row {row_number} has a mismatched robot_id.")
                 values = {
                     key: float(row[key])
-                    for key in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x")
+                    for key in ("t", "x", "y", "z")
                 }
                 if not all(math.isfinite(value) for value in values.values()):
                     raise ValueError(f"CSV row {row_number} contains non-finite values.")
