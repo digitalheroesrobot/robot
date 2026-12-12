@@ -1725,15 +1725,29 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
+        try:
+            snapshot_path.unlink(missing_ok=True)
+            Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 2 RViz snapshot reset failed: {error}")
+
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
         defaults = {
             "x": 0.12, "y": 0.725, "z": 0.44,
             "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
         }
-        pose = {
-            key: float(settings.value(f"robot2/product_pose/{key}", value))
-            for key, value in defaults.items()
-        }
+        pose = {}
+        for key, default in defaults.items():
+            value = float(settings.value(f"robot2/product_pose/{key}", default))
+            if not math.isfinite(value):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 2 PRODUCT POSE"),
+                    translate(f"Robot 2 product {key.upper()} must be a finite number."),
+                )
+                return
+            pose[key] = value
         pose_args = (
             "--product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
@@ -1746,6 +1760,11 @@ class PaintingWorkPage(QFrame):
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
             f"{shlex.quote(str(csv_path))} {pose_args}"
+        )
+        self._log(
+            "ROBOT 2 PRODUCT POSE FROM PARAMETERS 2: "
+            f"position=({pose['x']:.6f}, {pose['y']:.6f}, {pose['z']:.6f}) m, "
+            f"rpy=({pose['roll']:.3f}, {pose['pitch']:.3f}, {pose['yaw']:.3f}) deg."
         )
         self._log(
             f"Starting Robot 2 product, collision, and CSV path visualization: {csv_path}"
