@@ -104,6 +104,7 @@ public:
 
     manager_->setFixedFrame("world");
 
+    addWorldAxesDisplay();
     addDisplay("rviz_default_plugins/Grid", "Grid");
     addDisplay("rviz_default_plugins/RobotModel", "Robot Model");
     addMarkerArrayDisplay("Actual TCP Path", "/actual_tcp_path");
@@ -185,6 +186,35 @@ private:
         description_topic->setValue("/robot_description");
       }
     }
+  }
+
+  void addWorldAxesDisplay()
+  {
+    auto * display = manager_->createDisplay(
+      "rviz_default_plugins/Axes", "World Coordinate Axes", true);
+    if (display == nullptr) {
+      throw std::runtime_error(
+        "RViz could not load the World Coordinate Axes display plugin.");
+    }
+
+    auto * reference_frame = display->subProp("Reference Frame");
+    if (reference_frame != nullptr) {
+      reference_frame->setValue("world");
+    }
+
+    auto * length = display->subProp("Length");
+    if (length != nullptr) {
+      length->setValue(0.65);
+    }
+
+    auto * radius = display->subProp("Radius");
+    if (radius != nullptr) {
+      radius->setValue(0.015);
+    }
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("openarmx_rviz_renderpanel"),
+      "Created enabled World Coordinate Axes display: frame=world, length=0.65 m, radius=0.015 m");
   }
 
   void addMarkerArrayDisplay(
