@@ -119,7 +119,7 @@ class IndependentRobotCSVController(OriginalController):
             reader = csv.DictReader(stream)
             required = {
                 "t", "x", "y", "z", "qx", "qy", "qz", "qw",
-                "group_id", "product_x", "robot_id",
+                "group_id", "robot_id",
             }
             if reader.fieldnames is None:
                 raise ValueError("CSV file has no header.")
@@ -145,7 +145,7 @@ class IndependentRobotCSVController(OriginalController):
                     previous_group_id = group_id
 
                 values = {}
-                for column in ("t", "x", "y", "z", "qx", "qy", "qz", "qw", "product_x"):
+                for column in ("t", "x", "y", "z", "qx", "qy", "qz", "qw"):
                     try:
                         value = float((row.get(column) or "").strip())
                     except (TypeError, ValueError):
@@ -167,7 +167,6 @@ class IndependentRobotCSVController(OriginalController):
                 schedule.append({
                     "row": row_number,
                     "t": values["t"],
-                    "product_x": values["product_x"],
                     "group_id": group_id,
                 })
 
@@ -344,7 +343,7 @@ class IndependentRobotCSVController(OriginalController):
     def run(self):
         if self.mode == "manual":
             self.get_logger().info(
-                f"Robot {self.robot_id} manual mode: product_x is audit-only."
+                f"Robot {self.robot_id} manual mode: product position is ignored."
             )
         return super().run()
 
