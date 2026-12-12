@@ -38,10 +38,11 @@ from ..common import (
 class ParametersPage(QWidget):
 
     WORKSPACE = Path.home() / "openarmx_ws"
-    def __init__(self, robot_control_page=None, device_page=None):
+    def __init__(self, robot_control_page=None, device_page=None, settings_group=None, robot2_mode=False):
         super().__init__()
         self.robot_control_page = robot_control_page
         self.device_page = device_page
+        self.robot2_mode = bool(robot2_mode)
         self.build_process = None
         self.build_pid_file = None
         self.build_exit_file = None
@@ -49,15 +50,18 @@ class ParametersPage(QWidget):
         self.calibration_settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
+        if settings_group:
+            self.calibration_settings.beginGroup(str(settings_group))
         self.initial_pose_rpy_path = (
             self.WORKSPACE / "megapose6d_cpu" / "live_data"
             / "initial_standard_pose_rpy.json"
         )
         self._initial_pose_rpy_cleanup_error = None
-        try:
-            self.initial_pose_rpy_path.unlink(missing_ok=True)
-        except OSError as exc:
-            self._initial_pose_rpy_cleanup_error = str(exc)
+        if not self.robot2_mode:
+            try:
+                self.initial_pose_rpy_path.unlink(missing_ok=True)
+            except OSError as exc:
+                self._initial_pose_rpy_cleanup_error = str(exc)
         try:
             zero_tolerance = float(
                 self.calibration_settings.value(
@@ -88,9 +92,47 @@ class ParametersPage(QWidget):
         scroll.setWidget(content)
         page_layout.addWidget(scroll)
 
-        heading = QLabel("ROBOT PARAMETERS")
+        heading = QLabel("ROBOT 2 PARAMETERS" if self.robot2_mode else "ROBOT PARAMETERS")
         heading.setObjectName("Section")
         outer.addWidget(heading)
+
+        self.robot_world_pose_widgets = {}
+        if self.robot2_mode:
+            world_pose_panel = HUDPanel("ROBOT 2 WORLD POSITION / ORIENTATION")
+            world_pose_defaults = {
+                "x": (0.3945, -5.0, 5.0, 0.001, " m"),
+                "y": (-0.5000, -5.0, 5.0, 0.001, " m"),
+                "z": (0.8000, -5.0, 5.0, 0.001, " m"),
+                "roll": (0.0, -360.0, 360.0, 0.1, " °"),
+                "pitch": (0.0, -360.0, 360.0, 0.1, " °"),
+                "yaw": (60.0, -360.0, 360.0, 0.1, " °"),
+            }
+            for keys, row_title in ((("x", "y", "z"), "WORLD POSITION"), (("roll", "pitch", "yaw"), "WORLD ORIENTATION / RPY")):
+                row = QHBoxLayout()
+                row.addWidget(QLabel(row_title))
+                for key in keys:
+                    default, minimum, maximum, step, suffix = world_pose_defaults[key]
+                    spin = QDoubleSpinBox()
+                    spin.setDecimals(4 if suffix == " m" else 2)
+                    spin.setRange(minimum, maximum)
+                    spin.setSingleStep(step)
+                    spin.setSuffix(suffix)
+                    spin.setKeyboardTracking(False)
+                    spin.setMinimumWidth(118)
+                    try:
+                        saved = float(self.calibration_settings.value(f"world_pose/{key}", default))
+                    except (TypeError, ValueError):
+                        saved = default
+                    spin.setValue(saved)
+                    spin.valueChanged.connect(self._save_robot2_world_pose)
+                    self.robot_world_pose_widgets[key] = spin
+                    row.addWidget(QLabel(key.upper()))
+                    row.addWidget(spin, 1)
+                world_pose_panel.add_layout(row)
+            self.robot_world_pose_status = QLabel("SAVED AUTOMATICALLY — APPLIED WHEN SIMULATION STARTS")
+            self.robot_world_pose_status.setObjectName("Dim")
+            world_pose_panel.add_widget(self.robot_world_pose_status)
+            outer.addWidget(world_pose_panel)
 
         zero_panel = HUDPanel("ZERO CALIBRATION")
         zero_row = QHBoxLayout()
@@ -452,6 +494,8 @@ class ParametersPage(QWidget):
         )
         self.build_button.clicked.connect(self.build_config)
         actions.addWidget(self.build_button, 1)
+        if self.robot2_mode:
+            self.build_button.hide()
         outer.addLayout(actions)
 
         self.status = QLabel("STATUS: READY")
@@ -464,19 +508,42 @@ class ParametersPage(QWidget):
         self.build_terminal_output.setMinimumHeight(190)
         build_terminal_panel.add_widget(self.build_terminal_output)
         outer.addWidget(build_terminal_panel, 1)
+        if self.robot2_mode:
+            build_terminal_panel.hide()
 
         self._initial_pose_rpy_timer = QTimer(self)
         self._initial_pose_rpy_timer.setInterval(500)
         self._initial_pose_rpy_timer.timeout.connect(
             self._poll_megapose_initial_pose_rpy
         )
-        self._initial_pose_rpy_timer.start()
+        if not self.robot2_mode:
+            self._initial_pose_rpy_timer.start()
         self._log("PARAMETERS PAGE READY. KP/KD monitoring and automatic ROS polling are disabled.")
         if self._initial_pose_rpy_cleanup_error:
             self._log(
                 "Could not clear stale MegaPose initial-pose event: "
                 f"{self._initial_pose_rpy_cleanup_error}"
             )
+
+
+    def _save_robot2_world_pose(self, _value=None):
+        if not self.robot2_mode:
+            return
+        for key, widget in self.robot_world_pose_widgets.items():
+            self.calibration_settings.setValue(f"world_pose/{key}", float(widget.value()))
+        self.calibration_settings.sync()
+        self._write_robot2_world_pose_file()
+        self.robot_world_pose_status.setText("SAVED AUTOMATICALLY — RESTART SIMULATION TO APPLY")
+
+    def _write_robot2_world_pose_file(self):
+        if not self.robot2_mode:
+            return
+        path = Path.home() / ".local" / "share" / "OpenArmXControlStation" / "robot2_world_pose.json"
+        payload = {key: float(widget.value()) for key, widget in self.robot_world_pose_widgets.items()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(payload, indent=2) + "\\n", encoding="utf-8")
+        temporary.replace(path)
 
     def _poll_megapose_initial_pose_rpy(self):
         """Apply a newly checkpointed MegaPose initial orientation to Product Pose settings."""
@@ -527,6 +594,11 @@ class ParametersPage(QWidget):
     def save_current_parameters(self):
         """Persist every editable value currently shown on the Parameters page."""
         try:
+            for key, widget in self.robot_world_pose_widgets.items():
+                self.calibration_settings.setValue(f"world_pose/{key}", float(widget.value()))
+            if self.robot2_mode:
+                self._write_robot2_world_pose_file()
+
             self.calibration_settings.setValue(
                 "zero_calibration/tolerance_degrees",
                 float(self.zero_tolerance_spin.value()),
