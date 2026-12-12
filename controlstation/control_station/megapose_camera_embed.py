@@ -152,6 +152,28 @@ class MegaPoseCameraWidget(QWidget):
             megapose_env = os.environ.copy()
             if not megapose_env.get("CUDA_VISIBLE_DEVICES"):
                 megapose_env["CUDA_VISIBLE_DEVICES"] = "0"
+
+            # The installed MegaPose package may be imported from the colcon
+            # build tree, so its inferred PROJECT_ROOT is not the source data
+            # directory. Point it explicitly at the workspace-local dataset.
+            data_dir = Path(
+                megapose_env.get(
+                    "MEGAPOSE_DATA_DIR",
+                    str(self.camera_root / "local_data"),
+                )
+            ).expanduser().resolve()
+            if not data_dir.is_dir():
+                self._log_read_offset = None
+                self._close_log()
+                self._release_camera_lock()
+                self._fail(
+                    "MegaPose data directory not found: "
+                    + str(data_dir)
+                    + ". Check the local_data directory."
+                )
+                return
+            megapose_env["MEGAPOSE_DATA_DIR"] = str(data_dir)
+
             self._process = subprocess.Popen(
                 [
                     str(python_path), "-u", str(script),
