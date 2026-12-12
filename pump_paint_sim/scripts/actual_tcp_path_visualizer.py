@@ -22,7 +22,7 @@ from std_msgs.msg import Float32, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 
-REFERENCE_FRAME = "world"
+REFERENCE_FRAME = "openarmx_body_link0"
 TCP_FRAME = "openarmx_left_hand_tcp"
 PATH_NAMESPACE = "actual_tcp_path_left"
 PATH_TOPIC = "/actual_tcp_path"

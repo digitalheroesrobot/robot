@@ -52,7 +52,7 @@ class OpenArmXCSVCircle(Node):
     ):
         super().__init__('openarmx_csv_group_painting')
 
-        self.base_frame = 'world'
+        self.base_frame = 'openarmx_body_link0'
         self.tcp_link = 'openarmx_left_hand_tcp'
         self.group_name = 'left_arm'
 
