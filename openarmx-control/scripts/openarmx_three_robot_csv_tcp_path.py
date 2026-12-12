@@ -119,7 +119,7 @@ class IndependentRobotCSVController(OriginalController):
             reader = csv.DictReader(stream)
             required = {
                 "t", "x", "y", "z", "qx", "qy", "qz", "qw",
-                "group_id", "robot_id",
+                "group_id",
             }
             if reader.fieldnames is None:
                 raise ValueError("CSV file has no header.")
@@ -129,9 +129,8 @@ class IndependentRobotCSVController(OriginalController):
 
             for row_number, row in enumerate(reader, start=2):
                 raw_robot_id = (row.get("robot_id") or "").strip()
-                if not raw_robot_id:
-                    raise ValueError(f"CSV row {row_number} has an empty robot_id.")
-                robot_ids.add(raw_robot_id)
+                if raw_robot_id:
+                    robot_ids.add(raw_robot_id)
                 group_id = (row.get("group_id") or "").strip()
                 if not group_id:
                     raise ValueError(f"CSV row {row_number} has an empty group_id.")
@@ -172,9 +171,7 @@ class IndependentRobotCSVController(OriginalController):
 
         if not schedule:
             raise ValueError("CSV contains no trajectory rows.")
-        if len(robot_ids) != 1:
-            raise ValueError("CSV must contain exactly one robot_id.")
-        if robot_ids != {str(expected_robot_id)}:
+        if robot_ids and robot_ids != {str(expected_robot_id)}:
             raise ValueError(
                 "CSV robot_id does not match the selected robot "
                 f"{expected_robot_id}."
