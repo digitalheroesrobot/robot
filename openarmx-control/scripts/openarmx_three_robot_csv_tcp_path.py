@@ -71,7 +71,7 @@ class IndependentRobotCSVController(OriginalController):
         self.robot_config = ROBOT_CONFIG[self.robot_id]
         self.mode = options.mode
         self.trigger_tolerance = float(options.trigger_tolerance)
-        self.product_x_local = self._validate_robot_csv(options.csv_file)
+        self.product_x_local = self._validate_robot_csv(options.csv_file, self.robot_id)
 
         super().__init__(
             csv_file=options.csv_file,
@@ -104,7 +104,7 @@ class IndependentRobotCSVController(OriginalController):
         )
 
     @staticmethod
-    def _validate_robot_csv(csv_file):
+    def _validate_robot_csv(csv_file, expected_robot_id):
         path = Path(csv_file).expanduser()
         if not path.is_file():
             raise FileNotFoundError("Assigned CSV file does not exist: " + str(path))
@@ -144,12 +144,12 @@ class IndependentRobotCSVController(OriginalController):
 
         if not product_x_values:
             raise ValueError("CSV contains no trajectory rows.")
-        if robot_ids != {str(pathlib_robot_id := next(iter(robot_ids)))}:
+        if len(robot_ids) != 1:
             raise ValueError("CSV must contain exactly one robot_id.")
-        if robot_ids != {str(IndependentRobotCSVController._active_robot_id)}:
+        if robot_ids != {str(expected_robot_id)}:
             raise ValueError(
                 "CSV robot_id does not match the selected robot "
-                f"{IndependentRobotCSVController._active_robot_id}."
+                f"{expected_robot_id}."
             )
         reference = product_x_values[0]
         if any(abs(value - reference) > 1e-6 for value in product_x_values[1:]):
@@ -286,7 +286,6 @@ def main(args=None):
     if options.trigger_tolerance < 0.0 or not math.isfinite(options.trigger_tolerance):
         parser.error("--trigger-tolerance must be a finite non-negative value")
 
-    IndependentRobotCSVController._active_robot_id = options.robot_id
     rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
     exit_code = 0
