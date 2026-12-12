@@ -52,6 +52,7 @@ class CsvPreview(Node):
         self.buffer = tf2_ros.Buffer()
         self.listener = tf2_ros.TransformListener(self.buffer, self, spin_thread=False)
         self.markers = self._build_markers()
+        self._first_publish = True
         self.timer = self.create_timer(1.0, self._publish)
         self._publish()
         self.get_logger().info(
@@ -185,7 +186,15 @@ class CsvPreview(Node):
         stamp = self.get_clock().now().to_msg()
         for marker in self.markers:
             marker.header.stamp = stamp
-        self.publisher.publish(MarkerArray(markers=self.markers))
+        markers = list(self.markers)
+        if self._first_publish:
+            delete = Marker()
+            delete.header.frame_id = "world"
+            delete.header.stamp = stamp
+            delete.action = Marker.DELETEALL
+            markers.insert(0, delete)
+            self._first_publish = False
+        self.publisher.publish(MarkerArray(markers=markers))
 
 
 def main():
