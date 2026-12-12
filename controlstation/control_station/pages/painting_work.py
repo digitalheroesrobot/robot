@@ -3726,23 +3726,36 @@ class PaintingWorkPage(QFrame):
             start_text = "▶ RESUME CONVEYOR"
         else:
             start_text = "▶ START CONVEYOR"
-        self.simulation3_start_button.setText(translate("START"))
-        self.simulation3_start_button.setEnabled(start_enabled)
-        self.simulation3_pause_button.setText(
+        start_button_text = translate("START")
+        if self.simulation3_start_button.text() != start_button_text:
+            self.simulation3_start_button.setText(start_button_text)
+        if self.simulation3_start_button.isEnabled() != start_enabled:
+            self.simulation3_start_button.setEnabled(start_enabled)
+
+        pause_button_text = (
             translate("RESUME") if self._simulation3_conveyor_state == "PAUSED"
             else translate("PAUSE")
         )
-        self.simulation3_pause_button.setEnabled(
+        if self.simulation3_pause_button.text() != pause_button_text:
+            self.simulation3_pause_button.setText(pause_button_text)
+        pause_enabled = (
             self._three_robot_view_active
             and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
             and not conveyor_request_active
         )
-        self.simulation3_stop_button.setText(translate("FULL STOP"))
-        self.simulation3_stop_button.setEnabled(
+        if self.simulation3_pause_button.isEnabled() != pause_enabled:
+            self.simulation3_pause_button.setEnabled(pause_enabled)
+
+        stop_enabled = (
             self._three_robot_view_active
             and self._simulation3_conveyor_state != "STOPPED"
             and not conveyor_request_active
         )
+        stop_button_text = translate("FULL STOP")
+        if self.simulation3_stop_button.text() != stop_button_text:
+            self.simulation3_stop_button.setText(stop_button_text)
+        if self.simulation3_stop_button.isEnabled() != stop_enabled:
+            self.simulation3_stop_button.setEnabled(stop_enabled)
         calibration_active = (
             self._process_active("zero_calibration_process")
             or terminal_process_group_exists(
