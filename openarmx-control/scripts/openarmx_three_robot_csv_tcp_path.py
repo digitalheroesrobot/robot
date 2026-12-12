@@ -232,6 +232,16 @@ class IndependentRobotCSVController(OriginalController):
                 points.append(point)
         if len(points) < 2:
             raise ValueError("CSV preview requires at least two TCP waypoints.")
+
+        first_world_point = points[0]
+        self.get_logger().info(
+            f"CSV_FIRST_WAYPOINT_WORLD robot={self.robot_id} "
+            f"file={Path(self.csv_file).expanduser()} csv_row=2 "
+            f"x={first_world_point.x:.6f} m "
+            f"y={first_world_point.y:.6f} m "
+            f"z={first_world_point.z:.6f} m"
+        )
+
         line = Marker()
         line.header.frame_id = "world"
         line.header.stamp = self.get_clock().now().to_msg()
