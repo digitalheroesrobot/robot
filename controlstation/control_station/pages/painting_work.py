@@ -59,9 +59,10 @@ class PaintingWorkPage(QFrame):
         "left": "openarmx_csv_tcp_path.py",
     }
 
-    def __init__(self, parameters2_page=None):
+    def __init__(self, parameters2_page=None, parameters3_page=None)
         super().__init__()
         self.parameters2_page = parameters2_page
+        self.parameters3_page = parameters3_page
         self.setObjectName("Panel")
 
         self._translation_bindings = []
@@ -69,6 +70,7 @@ class PaintingWorkPage(QFrame):
         self.csv_path = None
         self._source_csv_path = None
         self.robot2_csv_path = None
+        self.robot3_csv_path = None
         self._product_wait_armed = False
         self._product_wait_armed_at = None
         self._product_arrival_auto_triggered = False
@@ -95,8 +97,11 @@ class PaintingWorkPage(QFrame):
         self.visualization_process = None
         self.robot2_painting_process = None
         self.robot2_visualization_process = None
+        self.robot3_painting_process = None
+        self.robot3_visualization_process = None
         self._pending_visualization_csv = None
         self._pending_robot2_visualization_csv = None
+        self._pending_robot3_visualization_csv = None
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
         self._pending_rviz_restart = False
@@ -312,6 +317,25 @@ class PaintingWorkPage(QFrame):
         )
         robot2_csv_panel.add_widget(self.robot2_csv_filename_label)
         panel.add_widget(robot2_csv_panel)
+
+        robot3_csv_panel = self._bind_panel_translation(
+            HUDPanel("ROBOT 3 CSV PATH"), "ROBOT 3 CSV PATH"
+        )
+        self.robot3_csv_button = self._bind_translation(
+            QPushButton(), "LOAD CSV PATH 3"
+        )
+        self.robot3_csv_button.setMinimumHeight(38)
+        self.robot3_csv_button.clicked.connect(self.open_robot3_csv)
+        robot3_csv_panel.add_widget(self.robot3_csv_button)
+        self.robot3_csv_filename_label = QLabel(translate("NO CSV LOADED"))
+        self.robot3_csv_filename_label.setObjectName("CsvFilename")
+        self.robot3_csv_filename_label.setWordWrap(True)
+        self.robot3_csv_filename_label.setStyleSheet(
+            "QLabel#CsvFilename { color:#E5F7FA; font-size:12px; font-weight:700; "
+            "background:transparent; border:none; }"
+        )
+        robot3_csv_panel.add_widget(self.robot3_csv_filename_label)
+        panel.add_widget(robot3_csv_panel)
 
         from PySide6.QtWidgets import QLCDNumber
 
@@ -1124,6 +1148,25 @@ class PaintingWorkPage(QFrame):
         )
         panel.add_widget(self.robot2_stop_paint_button)
 
+        self.robot3_original_csv_button = self._bind_translation(
+            QPushButton(), "RUN ORIGINAL CSV 3"
+        )
+        self.robot3_original_csv_button.setMinimumHeight(48)
+        self.robot3_original_csv_button.setToolTip(
+            translate("Execute Robot 3 original CSV independently of Robot 1.")
+        )
+        self.robot3_original_csv_button.clicked.connect(self.run_original_csv3)
+        panel.add_widget(self.robot3_original_csv_button)
+
+        self.robot3_stop_paint_button = self._bind_translation(
+            QPushButton(), "STOP PAINTING 3"
+        )
+        self.robot3_stop_paint_button.setMinimumHeight(44)
+        self.robot3_stop_paint_button.clicked.connect(
+            lambda: self._request_stop("robot3_painting_process")
+        )
+        panel.add_widget(self.robot3_stop_paint_button)
+
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
         self.stop_paint_button.clicked.connect(self.stop_painting)
@@ -1835,6 +1878,173 @@ class PaintingWorkPage(QFrame):
         self._launch_managed_process(
             "robot2_painting_process", command, self.PAINT_DIR,
             "ROBOT 2 CSV PAINTING",
+        )
+        self._refresh_controls()
+
+    def open_robot3_csv(self):
+        start_dir = (
+            self.robot3_csv_path.parent
+            if self.robot3_csv_path is not None else self.PAINT_DIR
+        )
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD CSV PATH 3"),
+            str(start_dir),
+            translate("CSV files (*.csv);;All files (*)"),
+        )
+        if not filename:
+            return
+        path = Path(filename).expanduser().resolve()
+        try:
+            total, groups, duration = self._validate_csv(path)
+        except (OSError, ValueError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"Robot 3 CSV validation failed: {exc}"),
+            )
+            return
+        self.robot3_csv_path = path
+        self.robot3_csv_filename_label.setText(path.name)
+        self._log(
+            f"ROBOT 3 CSV LOADED: {path} ({total} waypoints, {groups} groups, "
+            f"{self._format_duration(duration)})."
+        )
+        self._start_robot3_csv_visualization(path)
+        self._refresh_controls()
+
+    def _start_robot3_csv_visualization(self, csv_path):
+        csv_path = Path(csv_path).resolve()
+        if self._closing:
+            return
+        if (
+            self._process_active("robot3_visualization_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("robot3_visualization_process")
+            )
+            or "robot3_visualization_process" in self._stopping
+        ):
+            self._pending_robot3_visualization_csv = csv_path
+            self._request_stop("robot3_visualization_process")
+            return
+
+        run_script = self.PUMP_SIM_DIR / "run_robot3.sh"
+        if not run_script.is_file():
+            QMessageBox.critical(
+                self, translate("VISUALIZATION SCRIPT NOT FOUND"),
+                translate(f"Cannot find Robot 3 visualization script: {run_script}"),
+            )
+            return
+
+        snapshot_path = Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json")
+        try:
+            snapshot_path.unlink(missing_ok=True)
+            Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 3 RViz snapshot reset failed: {error}")
+
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        defaults = {
+            "x": 0.12, "y": 0.725, "z": 0.44,
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+        }
+        pose = {}
+        for key, default in defaults.items():
+            value = float(settings.value(f"robot3/product_pose/{key}", default))
+            if not math.isfinite(value):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 3 PRODUCT POSE"),
+                    translate(f"Robot 3 product {key.upper()} must be a finite number."),
+                )
+                return
+            pose[key] = value
+        pose_args = (
+            "--product-position "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
+            + " --product-rpy "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
+            f"exec bash {shlex.quote(str(run_script))} "
+            f"{shlex.quote(str(csv_path))} {pose_args}"
+        )
+        self._log(
+            "ROBOT 3 PRODUCT POSE FROM PARAMETERS 3: "
+            f"position=({pose['x']:.6f}, {pose['y']:.6f}, {pose['z']:.6f}) m, "
+            f"rpy=({pose['roll']:.3f}, {pose['pitch']:.3f}, {pose['yaw']:.3f}) deg."
+        )
+        self._log(
+            f"Starting Robot 3 product, collision, and CSV path visualization: {csv_path}"
+        )
+        self._launch_managed_process(
+            "robot3_visualization_process", command, self.PUMP_SIM_DIR,
+            "ROBOT 3 PRODUCT / CSV VISUALIZATION",
+        )
+
+    def run_original_csv3(self):
+        if self._process_active("robot3_painting_process") or terminal_process_group_exists(
+            self._process_groups.get("robot3_painting_process")
+        ):
+            return
+        if self._environment_mode != "simulation" or not self._process_active("environment_process"):
+            QMessageBox.warning(
+                self, translate("SIMULATION REQUIRED"),
+                translate("Start the simulation environment before running Robot 3 CSV."),
+            )
+            return
+        csv_path = self.robot3_csv_path
+        if csv_path is None or not csv_path.is_file():
+            QMessageBox.warning(
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a valid Robot 3 CSV before starting RUN ORIGINAL CSV 3."),
+            )
+            return
+        try:
+            self._validate_csv(csv_path)
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            settings.beginGroup("robot3")
+            velocity = float(settings.value("painting_motion/velocity_scale", 1.00))
+            acceleration = float(settings.value("painting_motion/acceleration_scale", 0.80))
+            position_tolerance = float(settings.value("tcp_verification/position_tolerance_mm", 10.0))
+            orientation_tolerance = float(settings.value("tcp_verification/orientation_tolerance_degrees", 3.0))
+        except (OSError, ValueError, TypeError, UnicodeError) as exc:
+            QMessageBox.warning(
+                self, translate("INVALID ROBOT 3 PARAMETERS"),
+                translate(f"Robot 3 CSV settings are invalid: {exc}"),
+            )
+            return
+        if not 0.0 < velocity <= 1.0 or not 0.01 <= acceleration <= 3.0:
+            QMessageBox.warning(
+                self, translate("INVALID ROBOT 3 MOTION SCALE"),
+                translate("Robot 3 velocity must be in (0, 1] and acceleration in [0.01, 3.00]."),
+            )
+            return
+        script = self.PAINT_DIR / "openarmx_robot3_csv_tcp_path.py"
+        if not script.is_file():
+            QMessageBox.critical(
+                self, translate("PAINT PROGRAM NOT FOUND"),
+                translate(f"Cannot find Robot 3 CSV program: {script}"),
+            )
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            "unset GTK_PATH && "
+            f"exec python3 {shlex.quote(str(script))} "
+            f"--csv {shlex.quote(str(csv_path))} "
+            f"--velocity-scale {velocity:.2f} "
+            f"--acceleration-scale {acceleration:.2f} "
+            f"--verify-position-tolerance-mm {position_tolerance:.1f} "
+            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
+        )
+        self._log(f"Starting Robot 3 original CSV independently: {csv_path}")
+        self._launch_managed_process(
+            "robot3_painting_process", command, self.PAINT_DIR,
+            "ROBOT 3 CSV PAINTING",
         )
         self._refresh_controls()
 
@@ -3383,6 +3593,13 @@ class PaintingWorkPage(QFrame):
                 QTimer.singleShot(
                     0, lambda path=pending_csv: self._start_robot2_csv_visualization(path)
                 )
+        if attribute == "robot3_visualization_process" and self._pending_robot3_visualization_csv is not None:
+            pending_csv = self._pending_robot3_visualization_csv
+            self._pending_robot3_visualization_csv = None
+            if not self._closing:
+                QTimer.singleShot(
+                    0, lambda path=pending_csv: self._start_robot3_csv_visualization(path)
+                )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))
 
@@ -3501,9 +3718,20 @@ class PaintingWorkPage(QFrame):
             and not terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
             and "robot2_painting_process" not in self._stopping and not self._closing
         )
+        self.robot3_original_csv_button.setEnabled(
+            env_active and self._environment_mode == "simulation"
+            and self.robot3_csv_path is not None and self.robot3_csv_path.is_file()
+            and not self._process_active("robot3_painting_process")
+            and not terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
+            and "robot3_painting_process" not in self._stopping and not self._closing
+        )
         self.robot2_stop_paint_button.setEnabled(
             self._process_active("robot2_painting_process")
             or terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
+        )
+        self.robot3_stop_paint_button.setEnabled(
+            self._process_active("robot3_painting_process")
+            or terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
         )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
@@ -3684,11 +3912,23 @@ class PaintingWorkPage(QFrame):
         ):
             active.append("ROBOT 2 CSV TCP PAINTING")
         if (
+            self._process_active("robot3_painting_process")
+            or terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
+            or "robot3_painting_process" in self._stopping
+        ):
+            active.append("ROBOT 3 CSV TCP PAINTING")
+        if (
             self._process_active("robot2_visualization_process")
             or terminal_process_group_exists(self._process_groups.get("robot2_visualization_process"))
             or "robot2_visualization_process" in self._stopping
         ):
             active.append("ROBOT 2 PRODUCT / CSV VISUALIZATION")
+        if (
+            self._process_active("robot3_visualization_process")
+            or terminal_process_group_exists(self._process_groups.get("robot3_visualization_process"))
+            or "robot3_visualization_process" in self._stopping
+        ):
+            active.append("ROBOT 3 PRODUCT / CSV VISUALIZATION")
         if (
             self._process_active("rviz_process")
             or terminal_process_group_exists(self._process_groups.get("rviz_process"))
@@ -3743,7 +3983,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "robot2_painting_process", "monitor_process", "home_process", "visualization_process", "robot2_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 

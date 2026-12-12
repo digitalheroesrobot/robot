@@ -1,0 +1,189 @@
+"""Independent simulation parameters for Robot 3."""
+
+from pathlib import Path
+import json
+
+from PySide6.QtCore import QSettings, Qt
+from ..common import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox, QScrollArea, COLORS, HUDPanel
+
+
+class Parameters3Page(QWidget):
+    """Robot 3 world placement and painting parameters, stored independently."""
+
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        self.world_pose_file = (
+            Path.home() / ".local" / "share" / "OpenArmXControlStation"
+            / "robot3_world_pose.json"
+        )
+        self._seed_robot3_settings_from_robot1()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(14, 12, 18, 16)
+        layout.setSpacing(12)
+        scroll.setWidget(content)
+        root.addWidget(scroll)
+
+        heading = QLabel("ROBOT 3 PARAMETERS")
+        heading.setObjectName("Section")
+        layout.addWidget(heading)
+
+        self.widgets = {}
+        self.status_labels = {}
+        self._add_pose_panel(
+            layout,
+            "ROBOT 3 WORLD POSITION",
+            "robot3/world_pose",
+            {
+                "x": (1.700, -5.0, 5.0, 0.001, " m"),
+                "y": (-0.450, -5.0, 5.0, 0.001, " m"),
+                "z": (0.800, -5.0, 5.0, 0.001, " m"),
+                "roll": (0.0, -360.0, 360.0, 0.1, " °"),
+                "pitch": (0.0, -360.0, 360.0, 0.1, " °"),
+                "yaw": (90.0, -360.0, 360.0, 0.1, " °"),
+            },
+            "World-to-robot3_world transform. Applied when the simulation starts.",
+        )
+        self._add_pose_panel(
+            layout,
+            "PUMP PRODUCT POSE / ROBOT 3",
+            "robot3/product_pose",
+            {
+                "x": (0.12, -5.0, 5.0, 0.001, " m"),
+                "y": (0.725, -5.0, 5.0, 0.001, " m"),
+                "z": (0.44, -5.0, 5.0, 0.001, " m"),
+                "roll": (118.83, -360.0, 360.0, 0.1, " °"),
+                "pitch": (16.25, -360.0, 360.0, 0.1, " °"),
+                "yaw": (-93.64, -360.0, 360.0, 0.1, " °"),
+            },
+            "Uses the same pump mesh and default pose as Robot 1, in Robot 3 base coordinates.",
+        )
+
+        motion = HUDPanel("ROBOT 3 PAINTING MOTION")
+        self._add_value_row(motion, "VELOCITY SCALE", "robot3/painting_motion/velocity_scale", 1.0, 0.01, 1.0, 0.05, "")
+        self._add_value_row(motion, "ACCELERATION SCALE", "robot3/painting_motion/acceleration_scale", 0.8, 0.01, 3.0, 0.05, "")
+        self._add_value_row(motion, "JOINT ACCELERATION LIMIT", "robot3/motion/joint_acceleration_limit", 1.0, 1.0, 10.0, 1.0, " rad/s²", decimals=0)
+        self._add_value_row(motion, "TCP POSITION TOLERANCE", "robot3/tcp_verification/position_tolerance_mm", 10.0, 0.1, 50.0, 0.5, " mm")
+        self._add_value_row(motion, "TCP ORIENTATION TOLERANCE", "robot3/tcp_verification/orientation_tolerance_degrees", 3.0, 0.1, 180.0, 0.5, " °")
+        note = QLabel("Robot 3 simulation and CSV execution use these independent values. Changes are saved automatically.")
+        note.setObjectName("Dim")
+        note.setWordWrap(True)
+        motion.add_widget(note)
+        layout.addWidget(motion)
+        layout.addStretch(1)
+        self._write_world_pose_file()
+
+    def _seed_robot3_settings_from_robot1(self):
+        """Copy current Robot 1 settings once; Robot 3 remains independently editable."""
+        pairs = {
+            "robot3/product_pose/x": "pump_paint_sim/product_pose/x",
+            "robot3/product_pose/y": "pump_paint_sim/product_pose/y",
+            "robot3/product_pose/z": "pump_paint_sim/product_pose/z",
+            "robot3/product_pose/roll": "pump_paint_sim/product_pose/roll",
+            "robot3/product_pose/pitch": "pump_paint_sim/product_pose/pitch",
+            "robot3/product_pose/yaw": "pump_paint_sim/product_pose/yaw",
+            "robot3/painting_motion/velocity_scale": "painting_motion/velocity_scale",
+            "robot3/painting_motion/acceleration_scale": "painting_motion/acceleration_scale",
+            "robot3/motion/joint_acceleration_limit": "motion/joint_acceleration_limit",
+            "robot3/tcp_verification/position_tolerance_mm": "tcp_verification/position_tolerance_mm",
+            "robot3/tcp_verification/orientation_tolerance_degrees": "tcp_verification/orientation_tolerance_degrees",
+        }
+        for robot3_key, robot1_key in pairs.items():
+            if not self.settings.contains(robot3_key):
+                source_value = self.settings.value(robot1_key)
+                if source_value is not None:
+                    self.settings.setValue(robot3_key, source_value)
+        self.settings.sync()
+
+    def _write_world_pose_file(self):
+        values = {
+            key: float(self.settings.value(f"robot3/world_pose/{key}", default))
+            for key, default in {
+                "x": 1.700, "y": -0.450, "z": 0.800,
+                "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
+            }.items()
+        }
+        self.world_pose_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.world_pose_file.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(self.world_pose_file)
+
+    def _add_pose_panel(self, parent_layout, title, prefix, defaults, note_text):
+        panel = HUDPanel(title)
+        for row_keys, row_title in ((("x", "y", "z"), "POSITION"), (("roll", "pitch", "yaw"), "ORIENTATION / RPY")):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(row_title))
+            for key in row_keys:
+                default, minimum, maximum, step, suffix = defaults[key]
+                widget = QDoubleSpinBox()
+                widget.setDecimals(3 if suffix == " m" else 2)
+                widget.setRange(minimum, maximum)
+                widget.setSingleStep(step)
+                widget.setSuffix(suffix)
+                widget.setKeyboardTracking(False)
+                widget.setMinimumWidth(118)
+                try:
+                    value = float(self.settings.value(f"{prefix}/{key}", default))
+                except (TypeError, ValueError):
+                    value = default
+                widget.setValue(value)
+                widget.valueChanged.connect(
+                    lambda value, setting_key=f"{prefix}/{key}": self._save(setting_key, value)
+                )
+                self.widgets[f"{prefix}/{key}"] = widget
+                row.addWidget(QLabel(key.upper()))
+                row.addWidget(widget, 1)
+            panel.add_layout(row)
+        note = QLabel(note_text)
+        note.setObjectName("Dim")
+        note.setWordWrap(True)
+        panel.add_widget(note)
+        status = QLabel("SAVED AUTOMATICALLY")
+        status.setObjectName("Dim")
+        panel.add_widget(status)
+        self.status_labels[prefix] = status
+        parent_layout.addWidget(panel)
+
+    def _add_value_row(self, panel, label, key, default, minimum, maximum, step, suffix, decimals=2):
+        row = QHBoxLayout()
+        name = QLabel(label)
+        name.setObjectName("Dim")
+        widget = QDoubleSpinBox()
+        widget.setDecimals(decimals)
+        widget.setRange(minimum, maximum)
+        widget.setSingleStep(step)
+        widget.setSuffix(suffix)
+        widget.setKeyboardTracking(False)
+        raw = self.settings.value(key, default)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = default
+        if not minimum <= value <= maximum:
+            value = default
+        widget.setValue(value)
+        widget.valueChanged.connect(lambda value, setting_key=key: self._save(setting_key, value))
+        self.widgets[key] = widget
+        row.addWidget(name, 1)
+        row.addWidget(widget)
+        panel.add_layout(row)
+
+    def _save(self, key, value):
+        self.settings.setValue(key, float(value))
+        self.settings.sync()
+        if key.startswith("robot3/world_pose/"):
+            try:
+                self._write_world_pose_file()
+            except (OSError, TypeError, ValueError) as error:
+                status = self.status_labels.get("robot3/world_pose")
+                if status is not None:
+                    status.setText(f"SAVE FAILED: {error}")
+        prefix = key.rsplit("/", 1)[0]
+        if prefix in self.status_labels:
+            self.status_labels[prefix].setText("SAVED AUTOMATICALLY")
