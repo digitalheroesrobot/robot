@@ -111,16 +111,20 @@ class CsvPreview(Node):
         grouped = []
         current_group = None
         current_points = []
+        current_product_x_values = []
         first_point = None
-        first_x = None
         for values, group_id in rows:
             if group_id != current_group:
                 if current_points:
-                    grouped.append((current_group, first_x, first_point, current_points))
+                    grouped.append((
+                        current_group, min(current_product_x_values),
+                        max(current_product_x_values), first_point, current_points,
+                    ))
                 current_group = group_id
                 current_points = []
+                current_product_x_values = []
                 first_point = None
-                first_x = values["product_x"]
+            current_product_x_values.append(values["product_x"])
             local = (values["x"], values["y"], values["z"])
             rotated = rotate(rotation, local)
             product_offset_x = values["product_x"] - first_product_x
@@ -132,11 +136,14 @@ class CsvPreview(Node):
             if first_point is None:
                 first_point = point
         if current_points:
-            grouped.append((current_group, first_x, first_point, current_points))
+            grouped.append((
+                current_group, min(current_product_x_values),
+                max(current_product_x_values), first_point, current_points,
+            ))
 
         markers = []
         color = PALETTE[self.robot_id]
-        for index, (group_id, product_x, anchor, points) in enumerate(grouped):
+        for index, (group_id, product_x_min, product_x_max, anchor, points) in enumerate(grouped):
             line = Marker()
             line.header.frame_id = "world"
             line.ns = f"robot{self.robot_id}_assigned_csv"
@@ -165,7 +172,7 @@ class CsvPreview(Node):
             label.color.a = 1.0
             label.text = (
                 f"R{self.robot_id}  GROUP {group_id}  "
-                f"PRODUCT X={product_x:.3f} m"
+                f"PRODUCT X={product_x_min:.3f}..{product_x_max:.3f} m"
             )
             markers.append(label)
 
