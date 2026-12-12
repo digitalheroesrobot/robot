@@ -178,6 +178,8 @@ def robot_nodes_spawner(
     control_mode,
     left_can_interface,
     arm_prefix,
+    moveit_params,
+    rviz_config,
 ):
     robot_description = generate_robot_description(
         context,
@@ -209,7 +211,14 @@ def robot_nodes_spawner(
         parameters=[robot_description_param, controllers_file_str],
     )
 
-    return [robot_state_pub_node, control_node]
+    shared_moveit_params = dict(moveit_params)
+    shared_moveit_params['robot_description'] = robot_description
+    shared_moveit_params.pop('sensors', None)
+    moveit_nodes = simulation_moveit_nodes(
+        context, shared_moveit_params, rviz_config
+    )
+
+    return [robot_state_pub_node, control_node, *moveit_nodes]
 
 
 def controller_spawner(context: LaunchContext, robot_controller):
@@ -328,7 +337,20 @@ def generate_launch_description():
          "v10_controllers", controllers_file]
     )
 
-    # Robot nodes spawner
+    # MoveIt semantic and planning configuration. Its robot_description
+    # is replaced at runtime with the exact Xacro XML used by the robot nodes.
+    moveit_config = MoveItConfigsBuilder(
+        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
+    ).to_moveit_configs()
+    moveit_params = moveit_config.to_dict()
+
+    rviz_cfg = os.path.join(
+        get_package_share_directory("openarmx_bimanual_moveit_config"),
+        "config",
+        "moveit.rviz"
+    )
+
+    # Create all robot-model consumers together so they share one description.
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[
@@ -341,6 +363,8 @@ def generate_launch_description():
             control_mode,
             left_can_interface,
             arm_prefix,
+            moveit_params,
+            rviz_cfg,
         ],
     )
 
@@ -365,35 +389,11 @@ def generate_launch_description():
     delayed_jsb = TimerAction(period=2.0, actions=[jsb_spawner])
     delayed_arm_ctrl = TimerAction(period=3.0, actions=[controller_spawner_func])
 
-    # MoveIt configuration
-    moveit_config = MoveItConfigsBuilder(
-        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
-    ).to_moveit_configs()
-
-    moveit_params = moveit_config.to_dict()
-    # This simulation launch has no depth camera. Omit the optional sensor
-    # parameter entirely; an empty list is normalized to an unsupported
-    # empty tuple by launch_ros parameter handling on this ROS 2 setup.
-    moveit_params.pop("sensors", None)
-
-    # RViz configuration
-    rviz_cfg = os.path.join(
-        get_package_share_directory("openarmx_bimanual_moveit_config"),
-        "config",
-        "moveit.rviz"
-    )
-
-    moveit_nodes_func = OpaqueFunction(
-        function=simulation_moveit_nodes,
-        args=[moveit_params, rviz_cfg],
-    )
-
     return LaunchDescription(
         declared_arguments
         + [
             robot_nodes_spawner_func,
             delayed_jsb,
             delayed_arm_ctrl,
-            moveit_nodes_func,
         ]
     )
