@@ -1,4 +1,4 @@
-/robot2/controller_manager:
+/**:
   ros__parameters:
     update_rate: 40
     joint_state_broadcaster:
@@ -19,8 +19,5 @@
       - openarmx_robot2_left_joint5
       - openarmx_robot2_left_joint6
       - openarmx_robot2_left_joint7
-    command_interfaces:
-      - position
-    state_interfaces:
-      - position
-      - velocity
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]
