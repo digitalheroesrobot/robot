@@ -101,6 +101,8 @@ class PaintingWorkPage(QFrame):
         self._simulation3_conveyor_process = None
         self._simulation3_conveyor_status_process = None
         self._simulation3_conveyor_state = "STOPPED"
+        self._simulation3_conveyor_command_queue = []
+        self._simulation3_conveyor_command_generation = 0
         self._simulation3_toggle_callback = None
         self._pending_rviz_restart = False
         self._rviz_launch_failed = False
@@ -2830,11 +2832,21 @@ class PaintingWorkPage(QFrame):
         self.toggle_painting()
 
     def _call_simulation3_conveyor_service(self, action):
-        if not self._three_robot_view_active:
+        """Queue conveyor commands so rapid operator input is executed in order."""
+        if not self._three_robot_view_active or self._closing:
             return
-        process = self._simulation3_conveyor_process
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+        self._simulation3_conveyor_command_generation += 1
+        self._simulation3_conveyor_command_queue.append(action)
+        self._start_next_simulation3_conveyor_command()
+
+    def _start_next_simulation3_conveyor_command(self):
+        if (
+            self._simulation3_conveyor_process is not None
+            or not self._simulation3_conveyor_command_queue
+            or self._closing
+        ):
             return
+        action = self._simulation3_conveyor_command_queue.pop(0)
         process = QProcess(self)
         self._simulation3_conveyor_process = process
         process.setProgram("/bin/bash")
@@ -2853,30 +2865,103 @@ class PaintingWorkPage(QFrame):
                 bytes(p.readAllStandardError()).decode("utf-8", errors="replace").rstrip()
             )
         )
+
         def finished(code, status, p=process, requested_action=action):
             output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
             if self._simulation3_conveyor_process is p:
                 self._simulation3_conveyor_process = None
             if code == 0:
-                self._log(f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST COMPLETED.")
-                self._poll_simulation3_conveyor_status()
+                self._log(
+                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST COMPLETED."
+                )
             else:
                 self._log(
-                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST FAILED (exit={code})."
+                    f"SIMULATION 3 CONVEYOR {requested_action.upper()} REQUEST FAILED "
+                    f"(exit={code})."
                 )
+                self._log(output.rstrip())
                 QMessageBox.warning(
                     self, translate("CONVEYOR COMMAND FAILED"),
                     translate("The Simulation 3 conveyor command failed. Check the ROS 2 service log.")
                 )
+                self._poll_simulation3_conveyor_status()
             p.deleteLater()
+            self._start_next_simulation3_conveyor_command()
+            if not self._simulation3_conveyor_command_queue:
+                self._poll_simulation3_conveyor_status()
             self._refresh_controls()
+
+        def failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_process is p:
+                self._simulation3_conveyor_process = None
+            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
+            p.deleteLater()
+            self._start_next_simulation3_conveyor_command()
+            if not self._simulation3_conveyor_command_queue:
+                self._poll_simulation3_conveyor_status()
+
+        process.errorOccurred.connect(failed_to_start)
         process.finished.connect(finished)
         process.start()
-        if not process.waitForStarted(1500):
-            self._simulation3_conveyor_process = None
-            self._log("ERROR: could not start the Simulation 3 conveyor service client.")
-            process.deleteLater()
-        self._refresh_controls()
+
+    def _poll_simulation3_conveyor_status(self):
+        """Poll status only when no operator command is queued or executing."""
+        if (
+            not self._three_robot_view_active
+            or self._simulation3_conveyor_process is not None
+            or self._simulation3_conveyor_command_queue
+        ):
+            return
+        process = self._simulation3_conveyor_status_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            return
+        generation = self._simulation3_conveyor_command_generation
+        process = QProcess(self)
+        self._simulation3_conveyor_status_process = process
+        process.setProgram("/bin/bash")
+        process.setArguments([
+            "-lc",
+            "source /opt/ros/humble/setup.bash && "
+            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{}\"", 
+        ])
+
+        def finished(code, status, p=process):
+            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            command_active = (
+                self._simulation3_conveyor_process is not None
+                or bool(self._simulation3_conveyor_command_queue)
+            )
+            if (
+                code == 0
+                and not command_active
+                and generation == self._simulation3_conveyor_command_generation
+            ):
+                for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
+                    if f"message='{state}'" in output or f'message="{state}"' in output:
+                        self._simulation3_conveyor_state = state
+                        break
+            p.deleteLater()
+            self._refresh_controls()
+            if (
+                not command_active
+                and generation != self._simulation3_conveyor_command_generation
+            ):
+                QTimer.singleShot(0, self._poll_simulation3_conveyor_status)
+
+        def status_failed_to_start(error, p=process):
+            if error != QProcess.ProcessError.FailedToStart:
+                return
+            if self._simulation3_conveyor_status_process is p:
+                self._simulation3_conveyor_status_process = None
+            p.deleteLater()
+
+        process.errorOccurred.connect(status_failed_to_start)
+        process.finished.connect(finished)
+        process.start()
 
     def _product_stl_is_ready(self):
         process = self.product_model_process
@@ -2889,59 +2974,33 @@ class PaintingWorkPage(QFrame):
     def start_simulation3_conveyor(self):
         if (
             not self._product_stl_is_ready()
-            or self._simulation3_conveyor_state == "RUNNING"
+            or self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
         ):
             return
+        self._simulation3_conveyor_state = "RUNNING"
+        self._refresh_controls()
         self._call_simulation3_conveyor_service("start")
 
     def pause_simulation3_conveyor(self):
         if self._simulation3_conveyor_state == "RUNNING":
+            self._simulation3_conveyor_state = "PAUSED"
+            self._refresh_controls()
             self._call_simulation3_conveyor_service("pause")
 
     def toggle_simulation3_pause_resume(self):
         if self._simulation3_conveyor_state == "PAUSED":
+            self._simulation3_conveyor_state = "RUNNING"
+            self._refresh_controls()
             self._call_simulation3_conveyor_service("start")
         elif self._simulation3_conveyor_state == "RUNNING":
-            self._call_simulation3_conveyor_service("pause")
+            self.pause_simulation3_conveyor()
 
     def stop_simulation3_conveyor(self):
-        if self._simulation3_conveyor_state in ("RUNNING", "PAUSED"):
-            self._call_simulation3_conveyor_service("stop")
-
-    def _poll_simulation3_conveyor_status(self):
-        """Poll conveyor state without changing command-button availability."""
         if not self._three_robot_view_active:
             return
-        process = self._simulation3_conveyor_status_process
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            return
-        process = QProcess(self)
-        self._simulation3_conveyor_status_process = process
-        process.setProgram("/bin/bash")
-        process.setArguments([
-            "-lc",
-            "source /opt/ros/humble/setup.bash && "
-            "ros2 service call /cell/conveyor/status std_srvs/srv/Trigger \"{}\"",
-        ])
-
-        def finished(code, status, p=process):
-            output = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
-            if self._simulation3_conveyor_status_process is p:
-                self._simulation3_conveyor_status_process = None
-            if code == 0:
-                for state in ("RUNNING", "PAUSED", "STOPPED", "COMPLETED"):
-                    if f"message='{state}'" in output or f'message="{state}"' in output:
-                        if self._simulation3_conveyor_state != state:
-                            self._simulation3_conveyor_state = state
-                        break
-            p.deleteLater()
-            self._refresh_controls()
-
-        process.finished.connect(finished)
-        process.start()
-        if not process.waitForStarted(1000):
-            self._simulation3_conveyor_status_process = None
-            process.deleteLater()
+        self._simulation3_conveyor_state = "STOPPED"
+        self._refresh_controls()
+        self._call_simulation3_conveyor_service("stop")
 
     def toggle_painting(self):
         if not self._product_arrival_pending:
@@ -3716,13 +3775,16 @@ class PaintingWorkPage(QFrame):
             and stl_ready
             and not self._closing
         )
-        # Keep conveyor controls stable during periodic status polling.
-        # Button handlers reject invalid state transitions and duplicate commands.
+        # Reflect operator commands immediately; status polling never drives button flicker.
         start_button_text = translate("START")
         if self.simulation3_start_button.text() != start_button_text:
             self.simulation3_start_button.setText(start_button_text)
-        if self.simulation3_start_button.isEnabled() != controls_ready:
-            self.simulation3_start_button.setEnabled(controls_ready)
+        start_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state not in ("RUNNING", "PAUSED")
+        )
+        if self.simulation3_start_button.isEnabled() != start_enabled:
+            self.simulation3_start_button.setEnabled(start_enabled)
 
         pause_button_text = (
             translate("RESUME") if self._simulation3_conveyor_state == "PAUSED"
@@ -3730,14 +3792,19 @@ class PaintingWorkPage(QFrame):
         )
         if self.simulation3_pause_button.text() != pause_button_text:
             self.simulation3_pause_button.setText(pause_button_text)
-        if self.simulation3_pause_button.isEnabled() != controls_ready:
-            self.simulation3_pause_button.setEnabled(controls_ready)
+        pause_enabled = (
+            controls_ready
+            and self._simulation3_conveyor_state in ("RUNNING", "PAUSED")
+        )
+        if self.simulation3_pause_button.isEnabled() != pause_enabled:
+            self.simulation3_pause_button.setEnabled(pause_enabled)
 
         stop_button_text = translate("FULL STOP")
         if self.simulation3_stop_button.text() != stop_button_text:
             self.simulation3_stop_button.setText(stop_button_text)
-        if self.simulation3_stop_button.isEnabled() != controls_ready:
-            self.simulation3_stop_button.setEnabled(controls_ready)
+        stop_enabled = self._three_robot_view_active and not self._closing
+        if self.simulation3_stop_button.isEnabled() != stop_enabled:
+            self.simulation3_stop_button.setEnabled(stop_enabled)
 
         calibration_active = (
             self._process_active("zero_calibration_process")
