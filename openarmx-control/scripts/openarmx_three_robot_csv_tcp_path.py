@@ -77,6 +77,7 @@ class IndependentRobotCSVController(OriginalController):
         self.product_x_start_world = self.product_schedule[0]["product_x"]
         self._product_schedule_start_monotonic = None
         self._product_schedule_audit_index = 0
+        self._product_arrival_confirmed = False
 
         super().__init__(
             csv_file=options.csv_file,
@@ -359,6 +360,7 @@ class IndependentRobotCSVController(OriginalController):
             if product_world_x >= target_world_x - self.trigger_tolerance:
                 self._product_schedule_start_monotonic = time.monotonic()
                 self._product_schedule_audit_index = 0
+                self._product_arrival_confirmed = True
                 self._product_schedule_audit_timer.reset()
                 self._emit_status(
                     "PRODUCT_ARRIVED",
@@ -372,16 +374,126 @@ class IndependentRobotCSVController(OriginalController):
                 return True
         return False
 
-    def run(self):
-        if self.mode == "auto" and not self.wait_for_product_arrival():
-            self._emit_status(
-                "ROBOT_STOP",
-                f"Robot {self.robot_id} product wait ended before arrival.",
+    def execute_trajectory(
+        self, trajectory, label, timeline_waypoints=None, timeline_start_wp=None
+    ):
+        is_csv_segment = (
+            timeline_waypoints is not None
+            and len(timeline_waypoints) >= 2
+            and timeline_start_wp is not None
+        )
+        if is_csv_segment and self._product_schedule_start_monotonic is None:
+            if self.mode == "auto":
+                if not self.wait_for_product_arrival():
+                    self._emit_status(
+                        "ROBOT_STOP",
+                        f"Robot {self.robot_id} product wait ended before CSV execution.",
+                    )
+                    return False
+            else:
+                self._product_schedule_start_monotonic = time.monotonic()
+                self._product_schedule_audit_index = 0
+                self._product_arrival_confirmed = True
+                self._product_schedule_audit_timer.reset()
+                self.get_logger().info(
+                    f"Robot {self.robot_id} manual CSV timeline started."
+                )
+
+        if is_csv_segment:
+            start_index = int(timeline_start_wp)
+            end_index = start_index + len(timeline_waypoints) - 1
+            if end_index >= len(self.product_schedule):
+                self.get_logger().error(
+                    f"{label}: CSV time schedule index is outside the loaded CSV."
+                )
+                return False
+
+            start_t = self.product_schedule[start_index]["t"]
+            end_t = self.product_schedule[end_index]["t"]
+            segment_duration = end_t - start_t
+            if segment_duration <= 0.0:
+                self.get_logger().error(
+                    f"{label}: CSV segment has a non-positive scheduled duration."
+                )
+                return False
+
+            scheduled_start = self._product_schedule_start_monotonic + start_t
+            remaining = scheduled_start - time.monotonic()
+            if remaining < -0.020:
+                lateness = -remaining
+                self._emit_status(
+                    "CSV_TIMING_MISS",
+                    f"{label}: execution is {lateness:.4f}s late; refusing to shift the CSV timeline.",
+                    extra=json.dumps({
+                        "start_waypoint_index": start_index,
+                        "scheduled_start_t": start_t,
+                        "lateness_s": lateness,
+                        "motion_started": False,
+                    }),
+                )
+                return False
+            while remaining > 0.0 and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=min(0.005, remaining))
+                remaining = scheduled_start - time.monotonic()
+
+            points = trajectory.joint_trajectory.points
+            if len(points) < 2:
+                self.get_logger().error(
+                    f"{label}: planned trajectory has fewer than two timed points."
+                )
+                return False
+
+            waypoint_times = [
+                self.product_schedule[start_index + offset]["t"]
+                for offset in range(len(timeline_waypoints))
+            ]
+            previous_ns = 0
+            point_count = len(points)
+            for point_index, point in enumerate(points):
+                progress = (
+                    point_index * (len(waypoint_times) - 1)
+                    / float(point_count - 1)
+                )
+                left = int(math.floor(progress))
+                right = min(left + 1, len(waypoint_times) - 1)
+                fraction = progress - left
+                target_t = (
+                    waypoint_times[left]
+                    + (waypoint_times[right] - waypoint_times[left]) * fraction
+                )
+                relative_ns = int(round((target_t - start_t) * 1e9))
+                relative_ns = max(previous_ns + 1, relative_ns)
+                point.time_from_start.sec = relative_ns // 1000000000
+                point.time_from_start.nanosec = relative_ns % 1000000000
+                previous_ns = relative_ns
+
+            self.get_logger().info(
+                f"{label}: retimed {point_count} joint trajectory points to "
+                f"CSV t={start_t:.6f}..{end_t:.6f}s."
             )
-            return False
+            self._emit_status(
+                "CSV_TIMING_APPLIED",
+                f"{label}: joint trajectory time_from_start mapped to CSV timestamps.",
+                extra=json.dumps({
+                    "start_waypoint_index": start_index,
+                    "end_waypoint_index": end_index,
+                    "start_t_s": start_t,
+                    "end_t_s": end_t,
+                    "joint_trajectory_points": point_count,
+                    "timing_mapping": "piecewise_linear_by_waypoint_order",
+                }),
+            )
+
+        return super().execute_trajectory(
+            trajectory, label,
+            timeline_waypoints=timeline_waypoints,
+            timeline_start_wp=timeline_start_wp,
+        )
+
+    def run(self):
         if self.mode == "manual":
             self.get_logger().info(
-                f"Robot {self.robot_id} manual mode: bypassing product_x wait."
+                f"Robot {self.robot_id} manual mode: product_x is audit-only."
             )
         return super().run()
 
