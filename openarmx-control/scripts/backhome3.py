@@ -31,20 +31,20 @@ class BackHome(Node):
     }
 
     def __init__(self, arm, duration):
-        super().__init__("backhome2")
+        super().__init__("backhome3")
 
         self.arm = arm
         self.duration = duration
 
-        self.group_name = f"{arm}_arm"
+        self.group_name = f"robot3_{arm}_arm"
         self.action_client = ActionClient(
             self,
             MoveGroup,
-            "/robot3/robot3/move_action"
+            "/robot3/move_action"
         )
 
         self.joint_names = [
-            f"openarmx_{arm}_joint{i}"
+            f"openarmx_robot3_{arm}_joint{i}"
             for i in range(1, 8)
         ]
 
@@ -204,13 +204,13 @@ class BackHome(Node):
             return False
 
         self.get_logger().info(
-            "Waiting for MoveIt /robot3/robot3/move_action server..."
+            "Waiting for MoveIt /robot3/move_action server..."
         )
         if not self.action_client.wait_for_server(
             timeout_sec=self.ACTION_SERVER_TIMEOUT
         ):
             self.get_logger().error(
-                "Home motion cancelled: MoveIt /robot3/robot3/move_action server "
+                "Home motion cancelled: MoveIt /robot3/move_action server "
                 "was not available within the timeout."
             )
             return False
