@@ -59,11 +59,12 @@ fi
 VISUALIZER_ARGS=(
   --mesh "$VISUAL_MESH"
   --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
+  --collision-mesh "$VISUAL_MESH"
+  --collision-ack-file /tmp/openarmx_robot1_product_collision_scene_ack.json
 )
 if [[ -n "$CSV_PATH" ]]; then
   VISUALIZER_ARGS+=(--csv "$CSV_PATH")
 fi
 
-VISUALIZER_ARGS+=(--disable-collision-object)
 
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"
