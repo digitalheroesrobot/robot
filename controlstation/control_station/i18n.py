@@ -11,6 +11,8 @@ _SETTINGS = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
 ZH = {
 "PAINTING SPEED":"喷涂速度",
 "WAIT FOR PRODUCT / LIVE PATH":"等待产品 / 实时轨迹",
+"WAIT FOR PRODUCT / CONVEYOR":"等待产品 / 输送带",
+"STOP CONVEYOR":"停止输送带",
 "RUN ORIGINAL CSV":"直接运行原始 CSV",
 "Execute the loaded source CSV without MegaPose pose transformation.":"不使用 MegaPose 姿态变换，直接执行已加载的原始 CSV。",
 "PAINTING MODE BUSY":"喷涂模式忙碌",
@@ -131,6 +133,8 @@ ZH = {
 EN = {
 "PAINTING SPEED":"PAINTING SPEED",
 "WAIT FOR PRODUCT / LIVE PATH":"WAIT FOR PRODUCT / LIVE PATH",
+"WAIT FOR PRODUCT / CONVEYOR":"WAIT FOR PRODUCT / CONVEYOR",
+"STOP CONVEYOR":"STOP CONVEYOR",
 "RUN ORIGINAL CSV":"RUN ORIGINAL CSV",
 "Execute the loaded source CSV without MegaPose pose transformation.":"Execute the loaded source CSV without MegaPose pose transformation.",
 "PAINTING MODE BUSY":"PAINTING MODE BUSY",
