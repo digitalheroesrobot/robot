@@ -22,6 +22,10 @@ shift
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
 COLLISION_MESH="$SCRIPT_DIR/meshes/pump_A_collision.STL"
+if [[ -n "${OPENARMX_PRODUCT_STL:-}" ]]; then
+  VISUAL_MESH="$OPENARMX_PRODUCT_STL"
+  COLLISION_MESH="$OPENARMX_PRODUCT_STL"
+fi
 
 for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$CSV_PATH"; do
   if [[ ! -f "$required_file" ]]; then
