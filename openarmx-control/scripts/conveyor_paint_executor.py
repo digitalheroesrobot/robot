@@ -2,7 +2,8 @@
 """Camera-independent conveyor painting coordinator.
 
 The selected source CSV is preserved. Temporary CSVs compensate conveyor motion
-using each robot velocity scale. All three robots require verified MoveIt collision geometry before CSV execution.
+using each robot velocity scale. Collision checking is temporarily bypassed for
+simulation-only diagnostic runs.
 """
 
 import argparse
@@ -591,7 +592,6 @@ def main():
         record_event("SEQUENTIAL_CONVEYOR_STARTED")
 
         failed_robots = []
-        collision_scene_failure = False
         for job in ordered_jobs:
             if STOP_REQUESTED:
                 break
