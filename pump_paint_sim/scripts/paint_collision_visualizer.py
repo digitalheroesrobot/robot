@@ -337,7 +337,7 @@ class PaintVisualizer(Node):
                 f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
             )
         self.get_logger().info(
-            "PRODUCT MESH CENTER IN WORLD FRAME: "
+            f"PRODUCT MESH CENTER IN {PRODUCT_FRAME} FRAME: "
             f"X={self.product_position[0]:.6f} m, "
             f"Y={self.product_position[1]:.6f} m, "
             f"Z={self.product_position[2]:.6f} m"
