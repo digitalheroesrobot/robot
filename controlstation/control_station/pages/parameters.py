@@ -355,6 +355,53 @@ class ParametersPage(QWidget):
         conveyor_panel.add_widget(conveyor_note)
         outer.addWidget(conveyor_panel)
 
+        csv_trigger_panel = HUDPanel("AUTOMATIC CSV START POSITION / WORLD")
+        self.csv_start_position_widgets = {}
+        csv_trigger_defaults = {
+            1: 0.590,
+            2: 0.254,
+            3: 0.950,
+        }
+        for robot_number, default_x in csv_trigger_defaults.items():
+            trigger_row = QHBoxLayout()
+            trigger_label = QLabel(f"ROBOT {robot_number} CSV START X")
+            trigger_label.setObjectName("Dim")
+            trigger_spin = QDoubleSpinBox()
+            trigger_spin.setDecimals(3)
+            trigger_spin.setRange(-5.0, 5.0)
+            trigger_spin.setSingleStep(0.001)
+            trigger_spin.setSuffix(" m")
+            trigger_spin.setKeyboardTracking(False)
+            trigger_spin.setMinimumWidth(132)
+            setting_key = f"conveyor/robot{robot_number}_csv_start_x_world_m"
+            try:
+                saved_x = float(self.calibration_settings.value(setting_key, default_x))
+            except (TypeError, ValueError):
+                saved_x = default_x
+            if not -5.0 <= saved_x <= 5.0:
+                saved_x = default_x
+            trigger_spin.setValue(saved_x)
+            trigger_spin.valueChanged.connect(
+                lambda value, robot=robot_number:
+                    self._save_csv_start_position(robot, value)
+            )
+            self.csv_start_position_widgets[robot_number] = trigger_spin
+            trigger_row.addWidget(trigger_label, 1)
+            trigger_row.addWidget(trigger_spin)
+            csv_trigger_panel.add_layout(trigger_row)
+        self.csv_start_position_status = QLabel("SAVED AUTOMATICALLY")
+        self.csv_start_position_status.setObjectName("Dim")
+        csv_trigger_panel.add_widget(self.csv_start_position_status)
+        csv_trigger_note = QLabel(
+            "World X coordinate of the moving product mesh center. "
+            "Each robot starts its own loaded CSV once when the product crosses its position. "
+            "Simulation test only; hardware automatic triggering remains disabled."
+        )
+        csv_trigger_note.setObjectName("Dim")
+        csv_trigger_note.setWordWrap(True)
+        csv_trigger_panel.add_widget(csv_trigger_note)
+        outer.addWidget(csv_trigger_panel)
+
         motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
         self.painting_scale_widgets = {}
         self.painting_scale_invalid_values = {}
@@ -705,6 +752,16 @@ class ParametersPage(QWidget):
         self.calibration_settings.sync()
         self.world_product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"World product pose saved: {key}={value:.3f}")
+
+    def _save_csv_start_position(self, robot_number, value):
+        self.calibration_settings.setValue(
+            f"conveyor/robot{robot_number}_csv_start_x_world_m", float(value)
+        )
+        self.calibration_settings.sync()
+        self.csv_start_position_status.setText("SAVED AUTOMATICALLY")
+        self._log(
+            f"Robot {robot_number} World CSV start X saved: {value:.3f} m."
+        )
 
     def _save_conveyor_speed(self, value):
         self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
