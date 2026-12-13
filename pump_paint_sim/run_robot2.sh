@@ -49,5 +49,7 @@ nice -n 10 python3 "$VISUALIZER" \
   --visualization-topic /robot2/paint_visualization \
   --collision-object-id pump_collision_robot2 \
   --apply-scene-service /robot2/apply_planning_scene \
-  --node-name robot2_paint_collision_visualizer \
+  --node-name robot2_csv_path_visualizer \
+  --hide-product \
+  --disable-collision-object \
   "$@"
