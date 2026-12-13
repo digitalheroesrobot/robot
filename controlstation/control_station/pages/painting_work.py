@@ -3011,10 +3011,10 @@ class PaintingWorkPage(QFrame):
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         try:
-            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
-            target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.0))
-            product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.0))
-            product_z = float(settings.value("pump_paint_sim/product_pose/z", 1.2))
+            initial_x = 0.0
+            target_x = 5.1
+            product_y = 0.001
+            product_z = 1.2
             conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
@@ -3071,10 +3071,12 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(self.csv_path, product_x=initial_x)
         self._product_arrival_pending = True
         self._log(
-            "CAMERA-INDEPENDENT CONVEYOR MODE: "
-            f"initial_x={initial_x:.4f} m, target_x={target_x:.4f} m, "
-            f"speed={conveyor_speed:.2f} mm/s, relative_tcp_speed=50.00 mm/s. "
-            "Configured conveyor speed is open-loop; no encoder feedback is used."
+            "COMMON WORLD PRODUCT TEST: "
+            f"mesh-center path X={initial_x:.4f}..{target_x:.4f} m, "
+            f"Y={product_y:.4f} m, Z={product_z:.4f} m, "
+            f"speed={conveyor_speed:.2f} mm/s. "
+            "Product orientation is preserved from the current World RPY settings. "
+            "Conveyor motion is open-loop; no encoder feedback is used."
         )
         self.toggle_painting()
 
