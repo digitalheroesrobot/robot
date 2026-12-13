@@ -44,10 +44,12 @@ nice -n 10 python3 "$VISUALIZER" \
   --mesh "$VISUAL_MESH" \
   --csv "$CSV_PATH" \
   --snapshot-file /tmp/openarmx_robot2_paint_visualization_snapshot.json \
+  --collision-mesh "$VISUAL_MESH" \
+  --collision-ack-file /tmp/openarmx_robot2_collision_scene_ack.json \
+  --apply-scene-service /robot2/apply_planning_scene \
   --reference-frame openarmx_robot2_body_link0 \
   --product-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
-  --disable-collision-object \
   --product-pose-is-mesh-origin \
   "$@"
