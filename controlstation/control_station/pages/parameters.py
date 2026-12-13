@@ -152,15 +152,15 @@ class ParametersPage(QWidget):
         zero_panel.add_widget(zero_note)
         outer.addWidget(zero_panel)
 
-        product_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  RVIZ")
+        product_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  ROBOT 1")
         self.product_pose_widgets = {}
         product_pose_defaults = {
-            "x": (0.0, -5.0, 5.0, 0.001, " m"),
-            "y": (0.001, -5.0, 5.0, 0.001, " m"),
-            "z": (1.2, -5.0, 5.0, 0.001, " m"),
+            "x": (0.35, -5.0, 5.0, 0.001, " m"),
+            "y": (0.65, -5.0, 5.0, 0.001, " m"),
+            "z": (0.40, -5.0, 5.0, 0.001, " m"),
             "roll": (-71.85, -360.0, 360.0, 0.1, " °"),
             "pitch": (-23.82, -360.0, 360.0, 0.1, " °"),
-            "yaw": (180.0, -360.0, 360.0, 0.1, " °"),
+            "yaw": (0.0, -360.0, 360.0, 0.1, " °"),
         }
         legacy_position = {"x": 0.12, "y": 0.725, "z": 0.44}
         for key, old_value in legacy_position.items():
@@ -225,14 +225,66 @@ class ParametersPage(QWidget):
         self.product_pose_status.setObjectName("Dim")
         product_pose_panel.add_widget(self.product_pose_status)
         product_pose_note = QLabel(
-            "Position is in meters in the World frame. "
-            "Orientation uses World roll / pitch / yaw in degrees. "
-            "Applied the next time a CSV path is visualized."
+            "Robot 1 product pose in the original Robot 1 base coordinates. "
+            "This setting remains independent from the shared World product pose."
         )
         product_pose_note.setObjectName("Dim")
         product_pose_note.setWordWrap(True)
         product_pose_panel.add_widget(product_pose_note)
         outer.addWidget(product_pose_panel)
+
+        world_product_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  WORLD")
+        self.world_product_pose_widgets = {}
+        world_product_pose_defaults = {
+            "x": (0.590, -5.0, 5.0, 0.001, " m"),
+            "y": (0.005, -5.0, 5.0, 0.001, " m"),
+            "z": (1.200, -5.0, 5.0, 0.001, " m"),
+            "roll": (-71.85, -360.0, 360.0, 0.1, " °"),
+            "pitch": (-23.82, -360.0, 360.0, 0.1, " °"),
+            "yaw": (180.0, -360.0, 360.0, 0.1, " °"),
+        }
+        for row_keys, row_title in (
+            (("x", "y", "z"), "WORLD POSITION"),
+            (("roll", "pitch", "yaw"), "WORLD ORIENTATION / RPY"),
+        ):
+            pose_row = QHBoxLayout()
+            pose_row.addWidget(QLabel(row_title))
+            for key in row_keys:
+                default, minimum, maximum, step, suffix = world_product_pose_defaults[key]
+                spin = QDoubleSpinBox()
+                spin.setDecimals(3 if suffix == " m" else 2)
+                spin.setRange(minimum, maximum)
+                spin.setSingleStep(step)
+                spin.setSuffix(suffix)
+                spin.setKeyboardTracking(False)
+                spin.setMinimumWidth(118)
+                try:
+                    saved = float(self.calibration_settings.value(
+                        f"pump_paint_sim/world_product_pose/{key}", default
+                    ))
+                except (TypeError, ValueError):
+                    saved = default
+                spin.setValue(saved)
+                spin.valueChanged.connect(
+                    lambda value, setting_key=key:
+                        self._save_world_product_pose(setting_key, value)
+                )
+                self.world_product_pose_widgets[key] = spin
+                pose_row.addWidget(QLabel(key.upper()))
+                pose_row.addWidget(spin, 1)
+            world_product_pose_panel.add_layout(pose_row)
+
+        self.world_product_pose_status = QLabel("SAVED AUTOMATICALLY")
+        self.world_product_pose_status.setObjectName("Dim")
+        world_product_pose_panel.add_widget(self.world_product_pose_status)
+        world_product_pose_note = QLabel(
+            "Shared product pose in the World frame for the common product visualization "
+            "and conveyor path. Robot 1, Robot 2, and Robot 3 local product settings remain separate."
+        )
+        world_product_pose_note.setObjectName("Dim")
+        world_product_pose_note.setWordWrap(True)
+        world_product_pose_panel.add_widget(world_product_pose_note)
+        outer.addWidget(world_product_pose_panel)
 
         conveyor_panel = HUDPanel("CONVEYOR TRACKING")
         conveyor_row = QHBoxLayout()
@@ -645,6 +697,14 @@ class ParametersPage(QWidget):
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Pump product pose saved: {key}={value:.3f}")
+
+    def _save_world_product_pose(self, key, value):
+        self.calibration_settings.setValue(
+            f"pump_paint_sim/world_product_pose/{key}", float(value)
+        )
+        self.calibration_settings.sync()
+        self.world_product_pose_status.setText("SAVED AUTOMATICALLY")
+        self._log(f"World product pose saved: {key}={value:.3f}")
 
     def _save_conveyor_speed(self, value):
         self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
