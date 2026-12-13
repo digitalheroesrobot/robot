@@ -2076,34 +2076,22 @@ class PaintingWorkPage(QFrame):
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
-        world_defaults = {
-            "x": 0.590, "y": 0.005, "z": 1.2,
-            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
+        product_defaults = {
+            "x": 0.12, "y": 0.725, "z": 0.44,
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
         }
-        world_pose = {
-            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
-            for key, value in world_defaults.items()
+        product_pose = {
+            key: float(settings.value(f"robot2/product_pose/{key}", value))
+            for key, value in product_defaults.items()
         }
-        robot2_base_defaults = {
-            "x": 0.3945, "y": -0.5000, "z": 0.5000,
-            "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
-        }
-        robot2_base = {
-            key: float(settings.value(f"robot2/world_pose/{key}", value))
-            for key, value in robot2_base_defaults.items()
-        }
-        if not all(math.isfinite(value) for value in (*world_pose.values(), *robot2_base.values())):
+        if not all(math.isfinite(value) for value in product_pose.values()):
             QMessageBox.warning(
                 self, translate("INVALID PRODUCT COLLISION POSE"),
                 translate("Robot 2 product collision pose must contain finite values."),
             )
             return
-        local_position, local_rpy = _world_pose_to_robot_base(
-            tuple(world_pose[key] for key in ("x", "y", "z")),
-            tuple(world_pose[key] for key in ("roll", "pitch", "yaw")),
-            tuple(robot2_base[key] for key in ("x", "y", "z")),
-            tuple(robot2_base[key] for key in ("roll", "pitch", "yaw")),
-        )
+        local_position = tuple(product_pose[key] for key in ("x", "y", "z"))
+        local_rpy = tuple(product_pose[key] for key in ("roll", "pitch", "yaw"))
         snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
         snapshot_payload = {
             "frame_id": "openarmx_robot2_body_link0",
