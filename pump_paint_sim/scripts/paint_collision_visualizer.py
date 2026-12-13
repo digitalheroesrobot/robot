@@ -32,8 +32,9 @@ from moveit_msgs.srv import ApplyPlanningScene
 # 1. CONFIGURATION
 # ==================================================
 
-# Robot base frame
+# CSV trajectories remain in the robot base frame; the shared product pose is in World.
 REFERENCE_FRAME = "openarmx_body_link0"
+PRODUCT_FRAME = "world"
 
 # Product position in robot base frame (meters)
 PRODUCT_POSITION = (
@@ -394,7 +395,7 @@ class PaintVisualizer(Node):
 
     def create_collision_object(self):
         collision_object = CollisionObject()
-        collision_object.header.frame_id = REFERENCE_FRAME
+        collision_object.header.frame_id = PRODUCT_FRAME
         collision_object.header.stamp = self.get_clock().now().to_msg()
         collision_object.id = COLLISION_OBJECT_ID
 
@@ -498,7 +499,7 @@ class PaintVisualizer(Node):
             if modified == self.snapshot_mtime:
                 return
             snapshot = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
-            if snapshot.get("frame_id") != REFERENCE_FRAME:
+            if snapshot.get("frame_id") != PRODUCT_FRAME:
                 raise ValueError("Snapshot frame does not match the robot base frame")
             csv_path = Path(snapshot["csv_path"]).resolve()
             position = tuple(float(value) for value in snapshot["position"])
@@ -601,7 +602,7 @@ class PaintVisualizer(Node):
         # ------------------------------------------
 
         product = Marker()
-        product.header.frame_id = REFERENCE_FRAME
+        product.header.frame_id = PRODUCT_FRAME
         product.header.stamp = self.get_clock().now().to_msg()
         product.ns = "pump_product"
         product.id = 0
