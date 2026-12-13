@@ -280,9 +280,9 @@ class ParametersPage(QWidget):
         self.world_product_pose_status.setObjectName("Dim")
         world_product_pose_panel.add_widget(self.world_product_pose_status)
         world_product_pose_note = QLabel(
-            "Enter the product position in World coordinates. Its XYZ is automatically "
-            "converted into Robot 1, Robot 2, and Robot 3 base coordinates so each CSV "
-            "trajectory uses the same physical product position. Product orientation settings are unchanged."
+            "Enter the shared product position in World coordinates. Robot 2 and Robot 3 "
+            "local product coordinates are synchronized from this pose. Robot 1 product "
+            "pose remains independent and is never changed by this World setting."
         )
         world_product_pose_note.setObjectName("Dim")
         world_product_pose_note.setWordWrap(True)
@@ -736,7 +736,7 @@ class ParametersPage(QWidget):
         self._log(f"World product pose saved: {key}={value:.3f}")
 
     def _sync_robot_local_product_positions_from_world(self):
-        """Convert the shared World product XYZ into each robot base frame."""
+        """Convert the shared World product XYZ into Robot 2 and Robot 3 base frames."""
         settings = self.calibration_settings
         world = {
             axis: float(settings.value(
@@ -745,7 +745,6 @@ class ParametersPage(QWidget):
             for axis, default in (("x", 0.590), ("y", 0.005), ("z", 1.200))
         }
         robot_frames = {
-            1: (0.940, 0.655, 0.800, 180.0),
             2: (
                 float(settings.value("robot2/world_pose/x", 0.3945)),
                 float(settings.value("robot2/world_pose/y", -0.5000)),
@@ -768,22 +767,13 @@ class ParametersPage(QWidget):
                 "y": -math.sin(yaw) * dx + math.cos(yaw) * dy,
                 "z": world["z"] - base_z,
             }
-            prefix = (
-                "pump_paint_sim/product_pose"
-                if robot_number == 1
-                else f"robot{robot_number}/product_pose"
-            )
+            prefix = f"robot{robot_number}/product_pose"
             for axis, coordinate in local_position.items():
                 if not math.isfinite(coordinate):
                     raise ValueError(
                         f"Robot {robot_number} local product {axis.upper()} is not finite."
                     )
                 settings.setValue(f"{prefix}/{axis}", coordinate)
-                if robot_number == 1 and axis in self.product_pose_widgets:
-                    widget = self.product_pose_widgets[axis]
-                    widget.blockSignals(True)
-                    widget.setValue(coordinate)
-                    widget.blockSignals(False)
             self._log(
                 f"World product XYZ converted to Robot {robot_number} base: "
                 f"({local_position['x']:.6f}, {local_position['y']:.6f}, "
