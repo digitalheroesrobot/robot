@@ -359,6 +359,7 @@ class PaintVisualizer(Node):
         self.collision_pending = 0
         self.collision_pending_success = True
         self.collision_request_success_services = set()
+        self.collision_registered_services = set()
         self.collision_pose_dirty = True
         self.collision_pose_revision = 0
         self.collision_request_revision = -1
@@ -446,7 +447,11 @@ class PaintVisualizer(Node):
     def register_collision_object(self):
         if self.collision_pending or not self.collision_pose_dirty:
             return
-        ready_clients = [client for client in self.scene_clients if client.service_is_ready()]
+        ready_clients = [
+            client for client in self.scene_clients
+            if client.service_is_ready()
+            and client.srv_name not in self.collision_registered_services
+        ]
         waiting = [client.srv_name for client in self.scene_clients if not client.service_is_ready()]
         if waiting and not self.service_wait_logged:
             self.get_logger().warning(
@@ -457,6 +462,18 @@ class PaintVisualizer(Node):
         elif not waiting:
             self.service_wait_logged = False
         if not ready_clients:
+            if self.collision_registered_services:
+                self.collision_request_success_services = set(
+                    self.collision_registered_services
+                )
+                self.collision_request_snapshot_sequence = (
+                    -1 if self.snapshot_sequence is None else int(self.snapshot_sequence)
+                )
+                self.write_collision_acknowledgement()
+            self.collision_pose_dirty = bool(
+                {client.srv_name for client in self.scene_clients}
+                - self.collision_registered_services
+            )
             return
 
         self.collision_pending = len(ready_clients)
@@ -493,6 +510,7 @@ class PaintVisualizer(Node):
             result = future.result()
             if result.success:
                 self.collision_request_success_services.add(service_name)
+                self.collision_registered_services.add(service_name)
             else:
                 self.collision_pending_success = False
                 self.get_logger().error(
@@ -508,13 +526,16 @@ class PaintVisualizer(Node):
             if self.collision_pending == 0:
                 all_services = {client.srv_name for client in self.scene_clients}
                 all_registered = all_services.issubset(
-                    self.collision_request_success_services
+                    self.collision_registered_services
                 )
                 first_registration = all_registered and not self.collision_registered
                 self.collision_registered = self.collision_registered or all_registered
                 self.collision_pose_dirty = (
                     not all_registered
                     or self.collision_request_revision != self.collision_pose_revision
+                )
+                self.collision_request_success_services = set(
+                    self.collision_registered_services
                 )
                 self.write_collision_acknowledgement()
                 if first_registration:
@@ -578,8 +599,10 @@ class PaintVisualizer(Node):
             if pose_changed:
                 self.product_position = position
                 self.product_quaternion = quaternion
-            # Every accepted test snapshot must be acknowledged by all MoveIt scenes,
-            # even when the requested pose matches the current product pose.
+            # Re-register only when the product pose changes; an unchanged pose
+            # can be acknowledged immediately from the already registered scene.
+            if pose_changed:
+                self.collision_registered_services.clear()
             self.collision_pose_revision += 1
             self.collision_pose_dirty = True
             self.snapshot_mtime = modified
