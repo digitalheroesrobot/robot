@@ -477,7 +477,7 @@ class PaintVisualizer(Node):
             result = future.result()
             if not result.success:
                 self.collision_pending_success = False
-                self.get_logger().error("MoveIt rejected the shared product collision object.")
+                self.get_logger().error("MoveIt rejected Robot 3's local product collision object.")
         except Exception as error:
             self.collision_pending_success = False
             self.get_logger().error(f"MoveIt service response error: {error}")
