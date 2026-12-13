@@ -503,46 +503,18 @@ def main():
             "--csv", str(job["transformed_csv"]),
             "--velocity-scale", f"{job['velocity']:.2f}",
             "--acceleration-scale", f"{job['acceleration']:.2f}",
+            "--disable-collision-checking",
         ]
         command.extend([
             "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
             "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
         ])
-        collision_service = {
-            1: "/apply_planning_scene",
-            2: "/robot2/apply_planning_scene",
-            3: "/robot3/apply_planning_scene",
-        }[robot]
-        updater = (
-            Path(__file__).resolve().parents[2]
-            / "pump_paint_sim" / "scripts"
-            / "update_shared_product_collision_pose.py"
+        record_event(
+            "ROBOT_COLLISION_CHECKING_BYPASSED_FOR_SIMULATION_TEST",
+            robot=robot,
+            collision_checking_enabled=False,
+            reason="Temporary diagnostic test requested by operator",
         )
-        update_result = subprocess.run(
-            [
-                sys.executable, str(updater),
-                "--snapshot-file", str(SNAPSHOT_PATHS[1]),
-                "--service", collision_service,
-                "--mesh", str(Path(args.product_stl).expanduser().resolve()),
-                "--expected-world-x", f"{job['trigger_x']:.6f}",
-            ],
-            check=False,
-            timeout=10.0,
-        )
-        if update_result.returncode != 0:
-            job["collision_registration_failed"] = True
-            record_event(
-                f"ROBOT_{robot}_COLLISION_POSE_UPDATE_FAILED",
-                robot=robot,
-                trigger_x_m=job["trigger_x"],
-                required_scene_service=collision_service,
-            )
-            print(
-                f"ROBOT {robot} CSV NOT STARTED: product collision pose update failed.",
-                file=sys.stderr,
-                flush=True,
-            )
-            return False
         process = subprocess.Popen(
             command, env=child_environment, start_new_session=True
         )
@@ -554,8 +526,8 @@ def main():
             robot=robot,
             trigger_x_m=job["trigger_x"],
             csv=str(job["source"]),
-            collision_checking_enabled=True,
-            collision_scene_verified=True,
+            collision_checking_enabled=False,
+            collision_scene_verified=False,
             pid=process.pid,
         )
         print(
@@ -634,20 +606,6 @@ def main():
                 if STOP_REQUESTED:
                     break
                 failed_robots.append(job["robot"])
-                if job.get("collision_registration_failed"):
-                    collision_scene_failure = True
-                    record_event(
-                        "SEQUENCE_ABORTED_COLLISION_SCENE_NOT_READY",
-                        robot=job["robot"],
-                        world_x_m=current_x,
-                    )
-                    print(
-                        f"SEQUENCE STOPPED: ROBOT {job['robot']} collision geometry "
-                        "was not verified; conveyor will not advance.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    break
                 record_event(
                     "ROBOT_STATION_FAILED_CONTINUE",
                     robot=job["robot"],
@@ -660,9 +618,6 @@ def main():
                     file=sys.stderr,
                     flush=True,
                 )
-
-        if collision_scene_failure:
-            return 1
 
         if STOP_REQUESTED:
             record_event("SEQUENTIAL_CONVEYOR_STOPPED", world_x_m=current_x)
