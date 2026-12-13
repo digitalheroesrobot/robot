@@ -244,11 +244,6 @@ def main():
             raise ValueError(f"Robot {robot} TCP verification tolerances are invalid.")
         path_length = measure_csv_path(source)
         duration = path_length / relative_m_s
-        remaining = abs(args.target_x - trigger_x) / speed_m_s
-        if duration > remaining:
-            raise ValueError(
-                f"Robot {robot} CSV needs {duration:.1f}s but only {remaining:.1f}s of conveyor travel remains after its trigger."
-            )
         jobs.append({
             "robot": robot, "source": source, "executor": executor,
             "trigger_x": trigger_x, "velocity": velocity,
@@ -272,13 +267,13 @@ def main():
 
     children = {}
     temporary_files = []
-    gate_files = []
     sequence = 0
-    failure = None
+    failures = []
     completed_successfully = False
     try:
         write_snapshot(jobs[0]["source"], args.initial_x, args.product_y, args.product_z, args.product_rpy, sequence)
         sequence += 1
+
         for job in jobs:
             fd, temporary_name = tempfile.mkstemp(prefix=f"openarmx_robot{job['robot']}_conveyor_", suffix=".csv")
             os.close(fd)
@@ -289,65 +284,24 @@ def main():
                 direction, relative_m_s, base_yaw,
             )
             temporary_files.append(transformed_csv)
-            ready_file = Path(f"/tmp/openarmx_conveyor_{os.getpid()}_robot{job['robot']}.ready")
-            trigger_file = Path(f"/tmp/openarmx_conveyor_{os.getpid()}_robot{job['robot']}.trigger")
-            ready_file.unlink(missing_ok=True)
-            trigger_file.unlink(missing_ok=True)
-            gate_files.extend((ready_file, trigger_file))
-            child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
-            child_environment = os.environ.copy()
-            child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = child_log
-            command = [
-                sys.executable, str(job["executor"]), "--csv", str(transformed_csv),
-                "--velocity-scale", f"{job['velocity']:.2f}",
-                "--acceleration-scale", f"{job['acceleration']:.2f}",
-                "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
-                "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
-                "--ready-file", str(ready_file),
-                "--trigger-file", str(trigger_file),
-            ]
-            job["temporary"] = transformed_csv
-            job["ready_file"] = ready_file
-            job["trigger_file"] = trigger_file
-            job["process"] = subprocess.Popen(command, env=child_environment, start_new_session=True)
-            children[job["robot"]] = job
-            record_event("ROBOT_PREFLIGHT_LAUNCHED", robot=job["robot"], csv=str(job["source"]), pid=job["process"].pid)
-            print(f"ROBOT {job['robot']} CSV PREFLIGHT STARTED; WAITING FOR FULL-JOB PLAN.", flush=True)
+            job["transformed_csv"] = transformed_csv
 
-        preflight_started = time.monotonic()
-        print("WAITING FOR ALL THREE ROBOT FULL-JOB PREFLIGHTS; CONVEYOR REMAINS STOPPED.", flush=True)
-        while not STOP_REQUESTED and not all(job["ready_file"].is_file() for job in jobs):
-            write_snapshot(jobs[0]["source"], args.initial_x, args.product_y, args.product_z, args.product_rpy, sequence)
-            sequence += 1
-            for job in jobs:
-                exit_code = job["process"].poll()
-                if exit_code is not None and not job["ready_file"].is_file():
-                    failure = f"Robot {job['robot']} full-job preflight failed with exit code {exit_code}."
-                    record_event("ROBOT_PREFLIGHT_FAILED", robot=job["robot"], exit_code=exit_code)
-                    STOP_REQUESTED = True
-                    break
-            if time.monotonic() - preflight_started > 300.0:
-                failure = "Timed out waiting for all three robot full-job preflights."
-                STOP_REQUESTED = True
-                break
-            if not STOP_REQUESTED:
-                time.sleep(0.05)
-        if STOP_REQUESTED:
-            stop_children(children)
-            print(f"AUTO CSV START ABORTED BEFORE CONVEYOR MOTION: {failure or 'STOP requested'}", file=sys.stderr, flush=True)
-            return 1 if failure else 130
-
-        record_event("ALL_ROBOT_PREFLIGHTS_READY")
-        print("ALL THREE ROBOT FULL-JOB PREFLIGHTS PASSED. CONVEYOR STARTING.", flush=True)
+        print(
+            "CONVEYOR STARTING IMMEDIATELY; ROBOT CSV PLANNING WILL NOT DELAY OR CONTROL CONVEYOR MOTION.",
+            flush=True,
+        )
+        record_event("CONVEYOR_STARTED_INDEPENDENTLY")
         started_at = time.monotonic()
         previous_x = args.initial_x
         total_distance = abs(args.target_x - args.initial_x)
+
         while not STOP_REQUESTED:
             elapsed = time.monotonic() - started_at
             travelled = min(elapsed * speed_m_s, total_distance)
             current_x = args.target_x if travelled >= total_distance else args.initial_x + direction * travelled
             write_snapshot(jobs[0]["source"], current_x, args.product_y, args.product_z, args.product_rpy, sequence)
             sequence += 1
+
             for job in jobs:
                 if job["started"]:
                     continue
@@ -355,76 +309,130 @@ def main():
                 crossed = (previous_x <= trigger <= current_x) if direction > 0 else (previous_x >= trigger >= current_x)
                 if not crossed:
                     continue
-                job["trigger_file"].write_text("START\\n", encoding="utf-8")
+
+                child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
+                child_environment = os.environ.copy()
+                child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = child_log
+                command = [
+                    sys.executable, str(job["executor"]),
+                    "--csv", str(job["transformed_csv"]),
+                    "--velocity-scale", f"{job['velocity']:.2f}",
+                    "--acceleration-scale", f"{job['acceleration']:.2f}",
+                    "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
+                    "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
+                ]
+                job["process"] = subprocess.Popen(
+                    command, env=child_environment, start_new_session=True
+                )
                 job["started"] = True
-                job["trigger_time"] = time.monotonic()
-                record_event("ROBOT_CSV_TRIGGERED", robot=job["robot"], trigger_x_m=trigger, csv=str(job["source"]), pid=job["process"].pid)
-                print(f"ROBOT {job['robot']} CSV AUTO-STARTED AT WORLD X={current_x:.3f} m.", flush=True)
-            previous_x = current_x
+                children[job["robot"]] = job
+                record_event(
+                    "ROBOT_CSV_TRIGGERED", robot=job["robot"],
+                    trigger_x_m=trigger, csv=str(job["source"]),
+                    pid=job["process"].pid,
+                )
+                print(
+                    f"ROBOT {job['robot']} CSV STARTED INDEPENDENTLY AT WORLD X={current_x:.3f} m; "
+                    "CONVEYOR CONTINUES.",
+                    flush=True,
+                )
+
             for robot, job in children.items():
+                if job.get("completed"):
+                    continue
                 exit_code = job["process"].poll()
                 if exit_code is None:
                     continue
-                if exit_code != 0:
-                    failure = f"Robot {robot} CSV executor failed with exit code {exit_code}."
-                    record_event("ROBOT_CSV_FAILED", robot=robot, exit_code=exit_code)
-                    print(f"{failure} Stopping all robot CSV jobs and the conveyor.", file=sys.stderr, flush=True)
-                    STOP_REQUESTED = True
-                    break
-                if not job["started"]:
-                    failure = f"Robot {robot} CSV executor exited before its World X trigger."
-                    STOP_REQUESTED = True
-                    break
-                if not job.get("completed"):
-                    job["completed"] = True
-                    record_event("ROBOT_CSV_COMPLETED", robot=robot, exit_code=exit_code)
-                    print(f"ROBOT {robot} CSV COMPLETED.", flush=True)
+                job["completed"] = True
+                record_event(
+                    "ROBOT_CSV_COMPLETED" if exit_code == 0 else "ROBOT_CSV_FAILED",
+                    robot=robot, exit_code=exit_code,
+                )
+                if exit_code == 0:
+                    print(f"ROBOT {robot} CSV JOB FINISHED.", flush=True)
+                else:
+                    failures.append(robot)
+                    print(
+                        f"ROBOT {robot} CSV JOB FAILED WITH EXIT CODE {exit_code}; "
+                        "OTHER ROBOTS AND CONVEYOR CONTINUE.",
+                        file=sys.stderr, flush=True,
+                    )
+
+            previous_x = current_x
             if travelled >= total_distance:
                 break
             time.sleep(0.02)
 
         if STOP_REQUESTED:
             stop_children(children)
-            record_event("CONVEYOR_AUTO_START_STOPPED", product_x_m=previous_x, failure=failure)
-            return 1 if failure else 130
+            record_event("CONVEYOR_STOP_REQUESTED", product_x_m=previous_x)
+            return 130
 
-        missing = [job["robot"] for job in jobs if not job["started"]]
-        if missing:
-            raise RuntimeError("No trigger crossing occurred for robots: " + ", ".join(map(str, missing)))
         write_snapshot(jobs[0]["source"], args.target_x, args.product_y, args.product_z, args.product_rpy, sequence)
-        print(f"CONVEYOR REACHED END X={args.target_x:.3f} m; WAITING FOR ACTIVE CSV JOBS.", flush=True)
-        while any(job["process"].poll() is None for job in children.values()) and not STOP_REQUESTED:
-            for job in children.values():
+        print(
+            f"CONVEYOR REACHED END X={args.target_x:.3f} m; "
+            "WAITING FOR EACH ALREADY-TRIGGERED ROBOT JOB INDEPENDENTLY.",
+            flush=True,
+        )
+        while any(
+            job["process"].poll() is None for job in children.values()
+        ) and not STOP_REQUESTED:
+            for robot, job in children.items():
+                if job.get("completed"):
+                    continue
                 code = job["process"].poll()
-                if code is not None and code != 0:
-                    failure = f"Robot {job['robot']} CSV executor failed with exit code {code}."
-                    STOP_REQUESTED = True
-                    break
-                if code == 0 and not job.get("completed"):
-                    job["completed"] = True
-                    record_event("ROBOT_CSV_COMPLETED", robot=job["robot"], exit_code=code)
-                    print(f"ROBOT {job['robot']} CSV COMPLETED.", flush=True)
-            if not STOP_REQUESTED:
-                time.sleep(0.05)
+                if code is None:
+                    continue
+                job["completed"] = True
+                record_event(
+                    "ROBOT_CSV_COMPLETED" if code == 0 else "ROBOT_CSV_FAILED",
+                    robot=robot, exit_code=code,
+                )
+                if code == 0:
+                    print(f"ROBOT {robot} CSV JOB FINISHED.", flush=True)
+                else:
+                    failures.append(robot)
+                    print(
+                        f"ROBOT {robot} CSV JOB FAILED WITH EXIT CODE {code}; "
+                        "CONVEYOR REMAINS AT ITS END POSITION.",
+                        file=sys.stderr, flush=True,
+                    )
+            time.sleep(0.05)
+
         if STOP_REQUESTED:
             stop_children(children)
-            return 1 if failure else 130
-        record_event("CONVEYOR_AUTO_START_COMPLETED", product_x_m=args.target_x)
-        print("ALL THREE ROBOT CSV JOBS COMPLETED; CONVEYOR AUTO-START CYCLE FINISHED.", flush=True)
+            return 130
+
+        untriggered = [job["robot"] for job in jobs if not job["started"]]
+        if untriggered:
+            failures.extend(untriggered)
+            print(
+                "NO CSV TRIGGER OCCURRED FOR ROBOT(S): " + ", ".join(map(str, untriggered)),
+                file=sys.stderr, flush=True,
+            )
+
+        record_event(
+            "CONVEYOR_AUTO_START_COMPLETED",
+            product_x_m=args.target_x,
+            failed_robots=sorted(set(failures)),
+        )
+        if failures:
+            print(
+                "CONVEYOR CYCLE COMPLETED; PARTIAL ROBOT RESULTS. "
+                "FAILED OR UNTRIGGERED ROBOTS: " + ", ".join(map(str, sorted(set(failures)))),
+                flush=True,
+            )
+        else:
+            print("CONVEYOR AND ALL TRIGGERED ROBOT JOBS COMPLETED.", flush=True)
         print("PROGRAM_END: CSV TCP PATH COMPLETED", flush=True)
         completed_successfully = True
         return 0
     finally:
-        if not completed_successfully:
+        if not completed_successfully and STOP_REQUESTED:
             stop_children(children)
         for temporary in temporary_files:
             try:
                 temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-        for gate_file in gate_files:
-            try:
-                gate_file.unlink(missing_ok=True)
             except OSError:
                 pass
 
