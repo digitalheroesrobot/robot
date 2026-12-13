@@ -437,7 +437,7 @@ def main():
                     return True
                 print(
                     f"ROBOT {robot} CSV FAILED WITH EXIT CODE {exit_code}; "
-                    "CONVEYOR WILL REMAIN STOPPED AT THIS STATION.",
+                    "FAILURE RECORDED. CONVEYOR WILL ADVANCE TO THE NEXT STATION.",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -475,6 +475,7 @@ def main():
         )
         record_event("SEQUENTIAL_CONVEYOR_STARTED")
 
+        failed_robots = []
         for job in ordered_jobs:
             if STOP_REQUESTED:
                 break
@@ -486,7 +487,21 @@ def main():
                 world_x_m=job["trigger_x"],
             )
             if not wait_for_robot(job):
-                break
+                if STOP_REQUESTED:
+                    break
+                failed_robots.append(job["robot"])
+                record_event(
+                    "ROBOT_STATION_FAILED_CONTINUE",
+                    robot=job["robot"],
+                    world_x_m=current_x,
+                    next_action="advance_conveyor_to_next_station",
+                )
+                print(
+                    f"ROBOT {job['robot']} FAILED; FAILURE RECORDED. "
+                    "CONTINUING THE THREE-ROBOT SEQUENCE.",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
         if STOP_REQUESTED:
             record_event("SEQUENTIAL_CONVEYOR_STOPPED", world_x_m=current_x)
@@ -497,27 +512,6 @@ def main():
             )
             return 130
 
-        failed_or_unstarted = [
-            job["robot"] for job in ordered_jobs
-            if not job.get("completed", False) and (
-                job.get("process") is None or job["process"].returncode != 0
-            )
-        ]
-        if failed_or_unstarted:
-            record_event(
-                "SEQUENTIAL_CONVEYOR_FAILED",
-                failed_robots=failed_or_unstarted,
-                stopped_at_x_m=current_x,
-            )
-            print(
-                "SEQUENTIAL PAINTING ABORTED; CONVEYOR REMAINS STOPPED AT "
-                f"X={current_x:.3f} m. Failed or unstarted robots: "
-                + ", ".join(map(str, failed_or_unstarted)),
-                file=sys.stderr,
-                flush=True,
-            )
-            return 1
-
         if not move_conveyor_segment(args.target_x):
             record_event("SEQUENTIAL_CONVEYOR_STOPPED", world_x_m=current_x)
             return 130
@@ -526,7 +520,28 @@ def main():
             "CONVEYOR_AUTO_START_COMPLETED",
             product_x_m=args.target_x,
             order=[job["robot"] for job in ordered_jobs],
+            completed_robots=[
+                job["robot"] for job in ordered_jobs
+                if job.get("completed", False)
+            ],
+            failed_robots=failed_robots,
         )
+        if failed_robots:
+            record_event(
+                "SEQUENTIAL_CONVEYOR_COMPLETED_WITH_FAILURES",
+                failed_robots=failed_robots,
+                final_product_x_m=args.target_x,
+            )
+            print(
+                "CONVEYOR REACHED FINAL POSITION AFTER ALL THREE ROBOT STATIONS. "
+                "FAILED ROBOTS: " + ", ".join(map(str, failed_robots)),
+                file=sys.stderr,
+                flush=True,
+            )
+            print("PROGRAM_END: SEQUENTIAL PAINTING COMPLETED WITH FAILURES", flush=True)
+            completed_successfully = True
+            return 1
+
         print(
             "CONVEYOR AND ROBOT 2 -> ROBOT 1 -> ROBOT 3 CSV JOBS COMPLETED.",
             flush=True,
