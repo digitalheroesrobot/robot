@@ -2102,23 +2102,17 @@ class PaintingWorkPage(QFrame):
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
-        stl_environment = ""
-        if self.product_stl_path is not None:
-            stl_path = self.product_stl_path.resolve()
-            if not stl_path.is_file():
-                QMessageBox.warning(
-                    self, translate("PRODUCT STL NOT FOUND"),
-                    translate(f"Selected product STL does not exist: {stl_path}"),
-                )
-                return
-            stl_environment = (
-                "export OPENARMX_PRODUCT_STL="
-                + shlex.quote(str(stl_path))
-                + " && "
+        csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
+        if not csv_visual_mesh.is_file():
+            QMessageBox.warning(
+                self, translate("PRODUCT STL NOT FOUND"),
+                translate(f"Default CSV visualization STL does not exist: {csv_visual_mesh}"),
             )
+            return
+        self._log(f"Robot 2 CSV visualization uses default STL: {csv_visual_mesh}")
         command = (
-            stl_environment
-            + "source /opt/ros/humble/setup.bash && "
+            "unset OPENARMX_PRODUCT_STL && "
+            "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
@@ -2677,7 +2671,10 @@ class PaintingWorkPage(QFrame):
                 for key in ("roll", "pitch", "yaw")
             )
         )
+        csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
+        self._log(f"Robot 1 CSV visualization uses default STL: {csv_visual_mesh}")
         command = (
+            "unset OPENARMX_PRODUCT_STL && "
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
