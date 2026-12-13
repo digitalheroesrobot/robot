@@ -126,6 +126,7 @@ class PaintingWorkPage(QFrame):
         "left": "openarmx_csv_tcp_path.py",
     }
     TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_trajectory_visibility")
+    TCP_TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_tcp_trajectory_visibility")
 
     def __init__(self, parameters2_page=None, parameters3_page=None):
         super().__init__()
@@ -200,10 +201,15 @@ class PaintingWorkPage(QFrame):
         )
         self._closing = False
         self._trajectory_visible = False
-        try:
-            self.TRAJECTORY_VISIBILITY_FILE.write_text("0", encoding="utf-8")
-        except OSError:
-            pass
+        self._tcp_trajectory_visible = False
+        for visibility_file in (
+            self.TRAJECTORY_VISIBILITY_FILE,
+            self.TCP_TRAJECTORY_VISIBILITY_FILE,
+        ):
+            try:
+                visibility_file.write_text("0", encoding="utf-8")
+            except OSError:
+                pass
         self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
@@ -438,7 +444,7 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(robot3_csv_panel)
 
         self.trajectory_visibility_button = self._bind_translation(
-            QPushButton(), "SHOW TRAJECTORIES"
+            QPushButton(), "SHOW CSV TRAJECTORIES"
         )
         self.trajectory_visibility_button.setMinimumHeight(40)
         self.trajectory_visibility_button.setStyleSheet(
@@ -449,6 +455,19 @@ class PaintingWorkPage(QFrame):
             self._toggle_trajectory_visibility
         )
         panel.add_widget(self.trajectory_visibility_button)
+
+        self.tcp_trajectory_visibility_button = self._bind_translation(
+            QPushButton(), "SHOW TCP TRAJECTORY"
+        )
+        self.tcp_trajectory_visibility_button.setMinimumHeight(40)
+        self.tcp_trajectory_visibility_button.setStyleSheet(
+            f"color:{COLORS['cyan']}; background:#0B1820; "
+            f"border:1px solid {COLORS['cyan']}; font-weight:700; padding:6px 10px;"
+        )
+        self.tcp_trajectory_visibility_button.clicked.connect(
+            self._toggle_tcp_trajectory_visibility
+        )
+        panel.add_widget(self.tcp_trajectory_visibility_button)
 
         from PySide6.QtWidgets import QLCDNumber
 
@@ -542,11 +561,33 @@ class PaintingWorkPage(QFrame):
 
         self._trajectory_visible = visible
         self.trajectory_visibility_button.setText(
-            translate("HIDE TRAJECTORIES" if visible else "SHOW TRAJECTORIES")
+            translate("HIDE CSV TRAJECTORIES" if visible else "SHOW CSV TRAJECTORIES")
         )
         self._log(
             "TRAJECTORY DISPLAY ENABLED."
             if visible else "TRAJECTORY DISPLAY HIDDEN."
+        )
+
+    def _toggle_tcp_trajectory_visibility(self):
+        visible = not self._tcp_trajectory_visible
+        try:
+            self.TCP_TRAJECTORY_VISIBILITY_FILE.write_text(
+                "1" if visible else "0", encoding="utf-8"
+            )
+        except OSError as error:
+            self._log(f"TCP TRAJECTORY VISIBILITY UPDATE FAILED: {error}")
+            return
+
+        self._tcp_trajectory_visible = visible
+        self.tcp_trajectory_visibility_button.setText(
+            translate(
+                "HIDE TCP TRAJECTORY"
+                if visible else "SHOW TCP TRAJECTORY"
+            )
+        )
+        self._log(
+            "TCP TRAJECTORY DISPLAY ENABLED."
+            if visible else "TCP TRAJECTORY DISPLAY HIDDEN."
         )
 
     def _save_initial_product_x(self, value):
