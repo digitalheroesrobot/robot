@@ -245,7 +245,7 @@ class PaintVisualizer(Node):
         self,
         visual_mesh_path,
         collision_mesh_path,
-        csv_path,
+        csv_path=None,
         product_position=PRODUCT_POSITION,
         product_rpy=PRODUCT_RPY,
         snapshot_file="/tmp/openarmx_paint_visualization_snapshot.json",
@@ -260,7 +260,7 @@ class PaintVisualizer(Node):
 
         self.mesh_path = Path(visual_mesh_path).resolve()
         self.collision_mesh_path = Path(collision_mesh_path).resolve()
-        self.csv_path = Path(csv_path).resolve()
+        self.csv_path = Path(csv_path).resolve() if csv_path else None
         self.product_position = tuple(float(value) for value in product_position)
         self.product_quaternion = normalize_quaternion(
             quaternion_from_rpy(*product_rpy)
@@ -269,11 +269,10 @@ class PaintVisualizer(Node):
         self.snapshot_mtime = None
         self.snapshot_sequence = None
 
-        for path in (
-            self.mesh_path,
-            self.collision_mesh_path,
-            self.csv_path,
-        ):
+        required_paths = [self.mesh_path, self.collision_mesh_path]
+        if self.csv_path is not None:
+            required_paths.append(self.csv_path)
+        for path in required_paths:
 
             if not path.is_file():
                 raise FileNotFoundError(str(path))
@@ -282,13 +281,16 @@ class PaintVisualizer(Node):
         # CSV
         # ------------------------------------------
 
-        self.points = read_csv_points(
-            str(self.csv_path)
+        self.points = (
+            read_csv_points(str(self.csv_path))
+            if self.csv_path is not None else []
         )
-
-        self.get_logger().info(
-            f"CSV points loaded: {len(self.points)}"
-        )
+        if self.csv_path is not None:
+            self.get_logger().info(
+                f"CSV points loaded: {len(self.points)}"
+            )
+        else:
+            self.get_logger().info("STL-only visualization mode; no CSV path loaded.")
 
         # ------------------------------------------
         # Original Visual STL
@@ -817,8 +819,8 @@ def main():
 
     parser.add_argument(
         "--csv",
-        required=True,
-        help="TCP path CSV"
+        default=None,
+        help="Optional TCP path CSV"
     )
     parser.add_argument(
         "--product-position",
