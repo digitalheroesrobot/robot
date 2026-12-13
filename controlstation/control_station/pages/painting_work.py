@@ -3297,172 +3297,96 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def _queue_csv_run_after_product_sync(self, robot_number):
-        """Place the shared World product at the saved X and wait for all scenes."""
-        if self._pending_csv_test_product_sync is not None:
+        """Calculate only the selected robot's local product pose, then run its CSV."""
+        robot_number = int(robot_number)
+        if robot_number not in (1, 2, 3):
             QMessageBox.warning(
-                self, translate("PRODUCT POSITION UPDATE IN PROGRESS"),
-                translate("Wait until the shared product position has been confirmed."),
+                self, translate("INVALID ROBOT"),
+                translate("Select Robot 1, Robot 2, or Robot 3."),
             )
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         try:
-            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
-            position = [
-                initial_x,
+            world_position = [
+                float(settings.value("conveyor/initial_product_x_m", 0.0)),
                 float(settings.value("pump_paint_sim/world_product_pose/y", 0.005)),
                 float(settings.value("pump_paint_sim/world_product_pose/z", 1.2)),
             ]
-            rpy = [
+            world_rpy = [
                 float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
                 for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
             ]
         except (TypeError, ValueError):
             QMessageBox.warning(
                 self, translate("INVALID PRODUCT POSITION"),
-                translate("The initial product X and World product pose must be numeric."),
+                translate("The selected product position and orientation must be numeric."),
             )
             return
 
-        if not all(math.isfinite(value) for value in (*position, *rpy)):
+        if not all(math.isfinite(value) for value in (*world_position, *world_rpy)):
             QMessageBox.warning(
                 self, translate("INVALID PRODUCT POSITION"),
-                translate("The initial product pose contains a non-finite value."),
+                translate("The selected product pose contains a non-finite value."),
             )
             return
 
-        if self.product_stl_path is None or not self.product_stl_path.is_file():
-            QMessageBox.warning(
-                self, translate("PRODUCT STL REQUIRED"),
-                translate("Load the product STL before running a stationary CSV collision test."),
+        if robot_number in (2, 3):
+            defaults = {
+                2: {
+                    "x": 0.3945, "y": -0.5000, "z": 0.5000,
+                    "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+                },
+                3: {
+                    "x": 1.7000, "y": -0.4500, "z": 0.8000,
+                    "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
+                },
+            }[robot_number]
+            base_position = [
+                float(settings.value(f"robot{robot_number}/world_pose/{axis}", defaults[axis]))
+                for axis in ("x", "y", "z")
+            ]
+            base_rpy = [
+                float(settings.value(f"robot{robot_number}/world_pose/{axis}", defaults[axis]))
+                for axis in ("roll", "pitch", "yaw")
+            ]
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy, base_position, base_rpy
             )
-            return
-
-        self._pending_csv_test_product_sync = {
-            "robot_number": int(robot_number),
-            "sequence": time.time_ns(),
-            "position": position,
-            "rpy": rpy,
-            "deadline": time.monotonic() + 20.0,
-            "snapshot_published": False,
-            "visualizer_requested": False,
-        }
-        self._log(
-            f"CSV POSITION TEST: placing shared product mesh center at World "
-            f"X={initial_x:.3f} m; conveyor remains stopped."
-        )
-        self._poll_csv_test_product_sync()
-
-    def _poll_csv_test_product_sync(self):
-        """Wait until the selected robot's MoveIt scene confirms the product pose."""
-        pending = self._pending_csv_test_product_sync
-        if pending is None or self._closing:
-            return
-
-        if time.monotonic() >= pending["deadline"]:
-            robot_number = pending["robot_number"]
-            self._pending_csv_test_product_sync = None
-            self._log(
-                f"CSV POSITION TEST FAILED: shared product pose was not acknowledged "
-                f"by all MoveIt scenes for Robot {robot_number}."
-            )
-            QMessageBox.warning(
-                self, translate("PRODUCT POSITION NOT CONFIRMED"),
-                translate(f"The shared product position was not confirmed in Robot {robot_number}'s MoveIt scene. No CSV motion was started."),
-            )
-            return
-
-        visualizer_active = (
-            self._process_active("visualization_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("visualization_process")
-            )
-        )
-        if not visualizer_active:
-            if not pending["visualizer_requested"]:
-                pending["visualizer_requested"] = True
-                self._start_stl_visualization(
-                    product_x=pending["position"][0],
-                )
-            QTimer.singleShot(100, self._poll_csv_test_product_sync)
-            return
-
-        if not pending["snapshot_published"]:
-            snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-            acknowledgement_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
-            try:
-                acknowledgement_path.unlink(missing_ok=True)
-                payload = {
-                    "frame_id": "world",
-                    "position": pending["position"],
-                    "rpy": pending["rpy"],
-                    "sequence": pending["sequence"],
-                }
-                temporary_path = snapshot_path.with_suffix(".json.tmp")
-                temporary_path.write_text(json.dumps(payload), encoding="utf-8")
-                temporary_path.replace(snapshot_path)
-            except OSError as error:
-                self._pending_csv_test_product_sync = None
-                self._log(f"CSV POSITION TEST FAILED: could not publish product pose: {error}")
+            local_pose = (*local_position, *local_rpy)
+            if not all(math.isfinite(value) for value in local_pose):
                 QMessageBox.warning(
-                    self, translate("PRODUCT POSITION UPDATE FAILED"),
-                    translate(f"Could not publish the shared product position: {error}"),
+                    self, translate("INVALID ROBOT PRODUCT POSITION"),
+                    translate(f"Robot {robot_number} product pose calculation returned an invalid value."),
                 )
                 return
-            pending["snapshot_published"] = True
+            for axis, value in zip(("x", "y", "z"), local_position):
+                settings.setValue(f"robot{robot_number}/product_pose/{axis}", value)
+            for axis, value in zip(("roll", "pitch", "yaw"), local_rpy):
+                settings.setValue(f"robot{robot_number}/product_pose/{axis}", value)
+            settings.sync()
             self._log(
-                f"SHARED PRODUCT POSE PUBLISHED: sequence={pending['sequence']}, "
-                f"World position=({pending['position'][0]:.3f}, "
-                f"{pending['position'][1]:.3f}, {pending['position'][2]:.3f}) m."
+                f"ROBOT {robot_number} PRODUCT POSE ONLY: "
+                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
+                f"{local_position[2]:.6f}) m, "
+                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f}) deg."
             )
-            QTimer.singleShot(100, self._poll_csv_test_product_sync)
-            return
+            csv_path = self.robot2_csv_path if robot_number == 2 else self.robot3_csv_path
+            if csv_path is not None:
+                if robot_number == 2:
+                    self._start_robot2_csv_visualization(csv_path)
+                else:
+                    self._start_robot3_csv_visualization(csv_path)
+        else:
+            self._log("Robot 1 product pose is left unchanged; collision synchronization is disabled.")
 
-        acknowledgement_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
-        try:
-            acknowledgement = json.loads(
-                acknowledgement_path.read_text(encoding="utf-8")
-            )
-            acknowledged_position = [
-                float(value) for value in acknowledgement["position"]
-            ]
-            acknowledged_services = set(acknowledgement["scene_services"])
-            required_service = {
-                1: "/apply_planning_scene",
-                2: "/robot2/apply_planning_scene",
-                3: "/robot3/apply_planning_scene",
-            }[int(pending["robot_number"])]
-            acknowledged = (
-                int(acknowledgement["sequence"]) == pending["sequence"]
-                and len(acknowledged_position) == 3
-                and all(
-                    abs(actual - expected) <= 1e-5
-                    for actual, expected in zip(
-                        acknowledged_position, pending["position"]
-                    )
-                )
-                and required_service in acknowledged_services
-            )
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-            acknowledged = False
-
-        if not acknowledged:
-            QTimer.singleShot(100, self._poll_csv_test_product_sync)
-            return
-
-        robot_number = pending["robot_number"]
-        self._pending_csv_test_product_sync = None
         self._csv_test_product_pose_ready_for = robot_number
-        self._log(
-            f"SHARED PRODUCT COLLISION OBJECT CONFIRMED IN {required_service} "
-            f"FOR ROBOT {robot_number} CSV TEST."
-        )
         if robot_number == 1:
             self.run_original_csv()
         elif robot_number == 2:
             self.run_original_csv2()
-        elif robot_number == 3:
+        else:
             self.run_original_csv3()
 
     def run_original_csv(self):
