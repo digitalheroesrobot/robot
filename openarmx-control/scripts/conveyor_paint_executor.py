@@ -22,6 +22,8 @@ SNAPSHOT_PATHS = (
     Path("/tmp/openarmx_paint_visualization_snapshot.json"),
     Path("/tmp/openarmx_stl_visualization_snapshot.json"),
 )
+ROBOT2_SNAPSHOT_PATH = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
+ROBOT2_WORLD_POSE = None
 STOP_REQUESTED = False
 CHILD = None
 EVENT_LOG_PATH = None
@@ -51,11 +53,79 @@ def request_stop(_signum, _frame):
             pass
 
 
+def load_robot2_world_pose():
+    defaults = {
+        "x": 0.3945, "y": -0.5000, "z": 0.5000,
+        "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+    }
+    pose_path = (
+        Path.home() / ".local" / "share" / "OpenArmXControlStation"
+        / "robot2_world_pose.json"
+    )
+    if pose_path.is_file():
+        saved = json.loads(pose_path.read_text(encoding="utf-8"))
+        for key in defaults:
+            defaults[key] = float(saved[key])
+    return defaults
+
+
+def quaternion_from_rpy_degrees(rpy):
+    roll, pitch, yaw = (math.radians(float(value)) * 0.5 for value in rpy)
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return (
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    )
+
+
+def quaternion_multiply(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def rotate_vector(quaternion, vector):
+    qx, qy, qz, qw = quaternion
+    vx, vy, vz = vector
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    return (
+        vx + qw * tx + qy * tz - qz * ty,
+        vy + qw * ty + qz * tx - qx * tz,
+        vz + qw * tz + qx * ty - qy * tx,
+    )
+
+
+def rpy_degrees_from_quaternion(q):
+    x, y, z, w = q
+    sinr_cosp = 2.0 * (w * x + y * z)
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.atan2(sinr_cosp, cosr_cosp)
+    sinp = 2.0 * (w * y - z * x)
+    pitch = math.copysign(math.pi / 2.0, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.atan2(siny_cosp, cosy_cosp)
+    return [math.degrees(value) for value in (roll, pitch, yaw)]
+
+
 def write_snapshot(csv_path, x, y, z, rpy, sequence):
+    global ROBOT2_WORLD_POSE
+    source_csv = str(Path(csv_path).resolve())
     payload = {
         "frame_id": "world",
         "sequence": int(sequence),
-        "csv_path": str(Path(csv_path).resolve()),
+        "csv_path": source_csv,
         "position": [float(x), float(y), float(z)],
         "rpy": [float(value) for value in rpy],
     }
@@ -64,6 +134,34 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
         temporary = snapshot_path.with_suffix(".json.tmp")
         temporary.write_text(serialized, encoding="utf-8")
         os.replace(temporary, snapshot_path)
+
+    if ROBOT2_WORLD_POSE is None:
+        ROBOT2_WORLD_POSE = load_robot2_world_pose()
+    base = ROBOT2_WORLD_POSE
+    base_position = (base["x"], base["y"], base["z"])
+    base_quaternion = quaternion_from_rpy_degrees(
+        (base["roll"], base["pitch"], base["yaw"])
+    )
+    inverse_base = (
+        -base_quaternion[0], -base_quaternion[1],
+        -base_quaternion[2], base_quaternion[3],
+    )
+    world_delta = tuple(
+        float(value) - origin for value, origin in zip((x, y, z), base_position)
+    )
+    local_position = rotate_vector(inverse_base, world_delta)
+    world_quaternion = quaternion_from_rpy_degrees(rpy)
+    local_quaternion = quaternion_multiply(inverse_base, world_quaternion)
+    robot2_payload = {
+        "frame_id": "openarmx_robot2_body_link0",
+        "sequence": int(sequence),
+        "csv_path": source_csv,
+        "position": list(local_position),
+        "rpy": rpy_degrees_from_quaternion(local_quaternion),
+    }
+    temporary = ROBOT2_SNAPSHOT_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(robot2_payload), encoding="utf-8")
+    os.replace(temporary, ROBOT2_SNAPSHOT_PATH)
     return int(sequence)
 
 
