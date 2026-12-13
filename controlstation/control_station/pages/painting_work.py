@@ -2690,6 +2690,24 @@ class PaintingWorkPage(QFrame):
                 translate("Robot 1 product position and orientation must be finite numbers."),
             )
             return
+        snapshot_payload = {
+            "frame_id": "openarmx_body_link0",
+            "position": [robot1_local_pose[key] for key in ("x", "y", "z")],
+            "rpy": [robot1_local_pose[key] for key in ("roll", "pitch", "yaw")],
+            "sequence": time.time_ns(),
+            "csv_path": str(csv_path),
+        }
+        try:
+            temporary_snapshot = snapshot_path.with_suffix(".json.tmp")
+            temporary_snapshot.write_text(json.dumps(snapshot_payload), encoding="utf-8")
+            temporary_snapshot.replace(snapshot_path)
+            Path("/tmp/openarmx_robot1_product_collision_scene_ack.json").unlink(missing_ok=True)
+        except OSError as error:
+            QMessageBox.critical(
+                self, translate("PRODUCT COLLISION SNAPSHOT FAILED"),
+                translate(f"Could not prepare Robot 1 collision geometry: {error}"),
+            )
+            return
         pose_arguments = (
             "--product-frame openarmx_body_link0 --product-position "
             + " ".join(
@@ -2811,6 +2829,7 @@ class PaintingWorkPage(QFrame):
             + pose_arguments
             + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
             + " --product-pose-is-mesh-origin"
+            + " --disable-collision-object"
         )
         self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
         self._launch_managed_process(
