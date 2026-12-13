@@ -3479,17 +3479,6 @@ class PaintingWorkPage(QFrame):
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
             raw_conveyor_speed = settings.value("conveyor/speed_mm_s", None)
             conveyor_speed = 30.0 if raw_conveyor_speed is None else float(raw_conveyor_speed)
-            migration_done = str(
-                settings.value("conveyor/speed_default_migrated_30", "false")
-            ).strip().lower() in ("1", "true", "yes")
-            # 2.0 mm/s was the legacy application default, not an intentional
-            # user selection. Migrate that old default to the requested 30 mm/s.
-            if not migration_done:
-                if math.isclose(conveyor_speed, 2.0, abs_tol=1e-9):
-                    conveyor_speed = 30.0
-                    settings.setValue("conveyor/speed_mm_s", conveyor_speed)
-                settings.setValue("conveyor/speed_default_migrated_30", True)
-                settings.sync()
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
                 for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
@@ -3763,10 +3752,14 @@ class PaintingWorkPage(QFrame):
             }
             for robot_number in (1, 2, 3):
                 try:
-                    trigger_x = float(settings.value(
-                        f"conveyor/robot{robot_number}_csv_start_x_world_m",
-                        {1: 0.590, 2: 0.254, 3: 0.950}[robot_number],
-                    ))
+                    raw_trigger_x = settings.value(
+                        f"conveyor/robot{robot_number}_csv_start_x_world_m", None
+                    )
+                    if raw_trigger_x is None:
+                        raise ValueError(
+                            "Automatic CSV start position is missing from Parameters."
+                        )
+                    trigger_x = float(raw_trigger_x)
                     if robot_number in (2, 3):
                         settings.beginGroup(f"robot{robot_number}")
                         values = (
