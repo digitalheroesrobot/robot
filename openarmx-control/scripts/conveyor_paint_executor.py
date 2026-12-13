@@ -211,7 +211,7 @@ def main():
     transformed_csv = Path(temporary_name)
     try:
         path_length = load_and_transform_csv(
-            source, transformed_csv, speed_m_s, direction, relative_m_s
+            source, transformed_csv, speed_m_s, -direction, relative_m_s
         )
         estimated_paint_seconds = path_length / relative_m_s
         record_event(
