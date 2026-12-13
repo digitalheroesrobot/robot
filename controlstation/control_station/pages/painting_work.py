@@ -660,7 +660,7 @@ class PaintingWorkPage(QFrame):
                 temporary_file.replace(snapshot_file)
 
             self._log(
-                f"INITIAL PRODUCT X UPDATED: World X={value:.4f} m. "
+                f"INITIAL PRODUCT X UPDATED: World X={value:.6f} m. "
                 "RViz product pose update published."
             )
         except (OSError, TypeError, ValueError) as error:
@@ -698,9 +698,9 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(product_x_label)
 
         self.initial_product_x_spin = QDoubleSpinBox()
-        self.initial_product_x_spin.setDecimals(4)
+        self.initial_product_x_spin.setDecimals(6)
         self.initial_product_x_spin.setRange(-5.0, 5.0)
-        self.initial_product_x_spin.setSingleStep(0.0001)
+        self.initial_product_x_spin.setSingleStep(0.000001)
         self.initial_product_x_spin.setSuffix(" m")
         self.initial_product_x_spin.setKeyboardTracking(False)
         self.initial_product_x_spin.setMinimumWidth(118)
