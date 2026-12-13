@@ -107,6 +107,27 @@ def _world_pose_to_robot_base(world_position, world_rpy, base_position, base_rpy
 
 
 
+def _robot_base_pose_to_world(local_position, local_rpy, base_position, base_rpy):
+    """Express a robot-base product pose in the World frame."""
+    base_q = _rpy_to_quaternion(*base_rpy)
+    local_q = _rpy_to_quaternion(*local_rpy)
+    world_position_offset = _quaternion_rotate_vector(base_q, local_position)
+    world_position = tuple(
+        base_position[index] + world_position_offset[index]
+        for index in range(3)
+    )
+    world_q = _quaternion_multiply(base_q, local_q)
+    return world_position, _quaternion_to_rpy(world_q)
+
+
+def _angle_delta_degrees(first, second):
+    return tuple(math.degrees(math.atan2(
+        math.sin(math.radians(a - b)),
+        math.cos(math.radians(a - b)),
+    )) for a, b in zip(first, second))
+
+
+
 
 class PaintingWorkPage(QFrame):
     """Three-column workspace with isolated process groups for each job."""
@@ -2103,6 +2124,20 @@ class PaintingWorkPage(QFrame):
             f"exec bash {shlex.quote(str(run_script))} "
             f"{shlex.quote(str(csv_path))} {pose_args}"
         )
+        world_defaults = {
+            "x": 0.590, "y": 0.005, "z": 1.2,
+            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
+        }
+        world_pose = {
+            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
+            for key, value in world_defaults.items()
+        }
+        self._log_robot2_stl_pose_comparison(
+            settings,
+            tuple(world_pose[key] for key in ("x", "y", "z")),
+            tuple(world_pose[key] for key in ("roll", "pitch", "yaw")),
+            "Robot 2 CSV STL load",
+        )
         self._log(
             "ROBOT 2 PRODUCT POSE FROM PARAMETERS 2: "
             f"position=({pose['x']:.6f}, {pose['y']:.6f}, {pose['z']:.6f}) m, "
@@ -2439,6 +2474,84 @@ class PaintingWorkPage(QFrame):
     def return_to_home3(self):
         self._return_robot_to_home(3)
 
+    def _log_robot2_stl_pose_comparison(self, settings, world_position, world_rpy, source):
+        """Compare the Parameters2 Robot 2 pose against the World STL pose."""
+        settings.sync()
+        local_defaults = {
+            "x": 0.12, "y": 0.725, "z": 0.44,
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+        }
+        base_defaults = {
+            "x": 0.3945, "y": -0.5000, "z": 0.5000,
+            "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+        }
+        local_values = {
+            key: float(settings.value(f"robot2/product_pose/{key}", value))
+            for key, value in local_defaults.items()
+        }
+        base_values = {
+            key: float(settings.value(f"robot2/world_pose/{key}", value))
+            for key, value in base_defaults.items()
+        }
+        local_position = tuple(local_values[key] for key in ("x", "y", "z"))
+        local_rpy = tuple(local_values[key] for key in ("roll", "pitch", "yaw"))
+        base_position = tuple(base_values[key] for key in ("x", "y", "z"))
+        base_rpy = tuple(base_values[key] for key in ("roll", "pitch", "yaw"))
+        robot2_world_position, robot2_world_rpy = _robot_base_pose_to_world(
+            local_position, local_rpy, base_position, base_rpy
+        )
+        world_as_robot2_position, world_as_robot2_rpy = _world_pose_to_robot_base(
+            world_position, world_rpy, base_position, base_rpy
+        )
+        position_delta_world = tuple(
+            world_position[index] - robot2_world_position[index]
+            for index in range(3)
+        )
+        position_delta_robot2 = tuple(
+            world_as_robot2_position[index] - local_position[index]
+            for index in range(3)
+        )
+        orientation_delta = _angle_delta_degrees(world_rpy, robot2_world_rpy)
+        self._log(f"STL POSE COMPARISON ({source}):")
+        self._log(
+            "  Parameters2 Robot 2 base pose: "
+            f"XYZ=({local_position[0]:.6f}, {local_position[1]:.6f}, {local_position[2]:.6f}) m, "
+            f"RPY=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f}) deg."
+        )
+        self._log(
+            "  Robot 2 base in World: "
+            f"XYZ=({base_position[0]:.6f}, {base_position[1]:.6f}, {base_position[2]:.6f}) m, "
+            f"RPY=({base_rpy[0]:.3f}, {base_rpy[1]:.3f}, {base_rpy[2]:.3f}) deg."
+        )
+        self._log(
+            "  Parameters2 STL transformed to World: "
+            f"XYZ=({robot2_world_position[0]:.6f}, {robot2_world_position[1]:.6f}, "
+            f"{robot2_world_position[2]:.6f}) m, "
+            f"RPY=({robot2_world_rpy[0]:.3f}, {robot2_world_rpy[1]:.3f}, "
+            f"{robot2_world_rpy[2]:.3f}) deg."
+        )
+        self._log(
+            "  Load STL World pose: "
+            f"XYZ=({world_position[0]:.6f}, {world_position[1]:.6f}, {world_position[2]:.6f}) m, "
+            f"RPY=({world_rpy[0]:.3f}, {world_rpy[1]:.3f}, {world_rpy[2]:.3f}) deg."
+        )
+        self._log(
+            "  World STL expressed in Robot 2 base: "
+            f"XYZ=({world_as_robot2_position[0]:.6f}, {world_as_robot2_position[1]:.6f}, "
+            f"{world_as_robot2_position[2]:.6f}) m, "
+            f"RPY=({world_as_robot2_rpy[0]:.3f}, {world_as_robot2_rpy[1]:.3f}, "
+            f"{world_as_robot2_rpy[2]:.3f}) deg."
+        )
+        self._log(
+            "  POSE DELTA (World STL minus Parameters2): "
+            f"World XYZ=({position_delta_world[0]:+.6f}, {position_delta_world[1]:+.6f}, "
+            f"{position_delta_world[2]:+.6f}) m; "
+            f"Robot2 XYZ=({position_delta_robot2[0]:+.6f}, {position_delta_robot2[1]:+.6f}, "
+            f"{position_delta_robot2[2]:+.6f}) m; "
+            f"RPY=({orientation_delta[0]:+.3f}, {orientation_delta[1]:+.3f}, "
+            f"{orientation_delta[2]:+.3f}) deg."
+        )
+
     def _sync_and_log_robot_local_product_poses(self, settings, world_position, world_rpy):
         """Store and report the shared World product pose in each robot base frame."""
         settings.sync()
@@ -2623,6 +2736,9 @@ class PaintingWorkPage(QFrame):
             )
             return
         self._sync_and_log_robot_local_product_poses(settings, position, rpy)
+        self._log_robot2_stl_pose_comparison(
+            settings, position, rpy, "Load STL World visualization"
+        )
         snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
         snapshot_payload = {
             "frame_id": "world",
