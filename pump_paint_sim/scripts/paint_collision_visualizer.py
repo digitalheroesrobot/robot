@@ -601,8 +601,16 @@ class PaintVisualizer(Node):
                     self.collision_timer = None
 
     def write_collision_acknowledgement(self):
+        sequence = self.collision_request_snapshot_sequence
+        if sequence < 0 and self.snapshot_file.is_file():
+            try:
+                snapshot = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
+                if snapshot.get("frame_id") == PRODUCT_FRAME:
+                    sequence = int(snapshot.get("sequence", -1))
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
         payload = {
-            "sequence": int(self.collision_request_snapshot_sequence),
+            "sequence": int(sequence),
             "position": [float(value) for value in self.product_position],
             "scene_services": sorted(self.collision_request_success_services),
             "acknowledged_wall_time": time.time(),
