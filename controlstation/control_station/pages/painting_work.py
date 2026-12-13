@@ -2324,6 +2324,16 @@ f"exec python3 {shlex.quote(str(script))} "
                 )
                 return
             pose[key] = value
+        snapshot_payload = {
+            "frame_id": "openarmx_robot3_body_link0",
+            "position": [pose[key] for key in ("x", "y", "z")],
+            "rpy": [pose[key] for key in ("roll", "pitch", "yaw")],
+            "sequence": time.time_ns(),
+            "csv_path": str(csv_path),
+        }
+        temporary_snapshot = snapshot_path.with_suffix(".json.tmp")
+        temporary_snapshot.write_text(json.dumps(snapshot_payload), encoding="utf-8")
+        temporary_snapshot.replace(snapshot_path)
         pose_args = (
             "--product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
@@ -4276,7 +4286,7 @@ f"exec python3 {shlex.quote(str(script))} "
         conveyor_mode = self._conveyor_job_config is not None
         if self._environment_mode == "simulation" and not conveyor_mode:
             collision_ack_path = Path("/tmp/openarmx_robot1_collision_scene_ack.json")
-            collision_snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
+            collision_snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
             collision_ready = False
             try:
                 acknowledgement = json.loads(collision_ack_path.read_text(encoding="utf-8"))
