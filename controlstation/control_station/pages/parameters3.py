@@ -4,6 +4,8 @@ from pathlib import Path
 import json
 
 from PySide6.QtCore import QSettings, Qt
+from ..product_pose import update_world_derived_product_poses, world_derived_pose_text
+
 from ..common import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox, QScrollArea, COLORS, HUDPanel
 
 
@@ -87,6 +89,8 @@ class Parameters3Page(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.settings.sync()
+        update_world_derived_product_poses(self.settings)
+        self._refresh_world_derived_pose_display()
         prefix = "robot3/product_pose"
         for axis in ("x", "y", "z", "roll", "pitch", "yaw"):
             widget = self.widgets.get(f"{prefix}/{axis}")
@@ -161,6 +165,13 @@ class Parameters3Page(QWidget):
                 row.addWidget(QLabel(key.upper()))
                 row.addWidget(widget, 1)
             panel.add_layout(row)
+            if prefix == "robot3/product_pose" and row_title == "POSITION":
+                self.world_derived_pose_label = QLabel()
+                self.world_derived_pose_label.setWordWrap(True)
+                self.world_derived_pose_label.setStyleSheet(
+                    "color:#FF4545; font-weight:700; font-size:11px;"
+                )
+                panel.add_widget(self.world_derived_pose_label)
         note = QLabel(note_text)
         note.setObjectName("Dim")
         note.setWordWrap(True)
@@ -170,6 +181,12 @@ class Parameters3Page(QWidget):
         panel.add_widget(status)
         self.status_labels[prefix] = status
         parent_layout.addWidget(panel)
+
+    def _refresh_world_derived_pose_display(self):
+        if hasattr(self, "world_derived_pose_label"):
+            self.world_derived_pose_label.setText(
+                world_derived_pose_text(self.settings, 3)
+            )
 
     def _add_value_row(self, panel, label, key, default, minimum, maximum, step, suffix, decimals=2):
         row = QHBoxLayout()
@@ -201,6 +218,8 @@ class Parameters3Page(QWidget):
         if key.startswith("robot3/world_pose/"):
             try:
                 self._write_world_pose_file()
+                update_world_derived_product_poses(self.settings)
+                self._refresh_world_derived_pose_display()
             except (OSError, TypeError, ValueError) as error:
                 status = self.status_labels.get("robot3/world_pose")
                 if status is not None:
