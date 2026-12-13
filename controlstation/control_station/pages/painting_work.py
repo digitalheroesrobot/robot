@@ -4363,39 +4363,39 @@ class PaintingWorkPage(QFrame):
                     "CONVEYOR PATH PREVIEW FINISHED; no painting result or product count was recorded."
                 )
                 self._refresh_controls()
-                return
-            self._painting_cycle_completed = (
-                self._painting_completion_signal_received
-                and not self._painting_stop_requested
-                and exit_code == 0
-                and exit_status == QProcess.ExitStatus.NormalExit
-            )
-            if self._painting_cycle_completed:
-                self._log(
-                    "PAINTING COMPLETION SIGNAL VERIFIED; HOME MOTION IS AVAILABLE."
-                )
-                product_name = (
-                    self._active_paint_product_name or "UNKNOWN_PRODUCT"
-                )
-                record_date = time.strftime("%Y-%m-%d")
-                record_key = (record_date, product_name)
-                self._session_product_counts[record_key] = (
-                    self._session_product_counts.get(record_key, 0) + 1
-                )
-                self.product_count_display.display(
-                    min(sum(self._session_product_counts.values()), 9999999)
-                )
-                self._painting_result_recorded = True
-                self._log(
-                    f"COMPLETED PRODUCT COUNT UPDATED: {product_name} "
-                    f"({self._session_product_counts[record_key]} completed)"
-                )
             else:
-                self._record_painting_failure()
-                self._log(
-                    "PAINTING CYCLE MARKED INCOMPLETE: completion marker missing, "
-                    "stop requested, or process exited unsuccessfully."
+                self._painting_cycle_completed = (
+                    self._painting_completion_signal_received
+                    and not self._painting_stop_requested
+                    and exit_code == 0
+                    and exit_status == QProcess.ExitStatus.NormalExit
                 )
+                if self._painting_cycle_completed:
+                    self._log(
+                        "PAINTING COMPLETION SIGNAL VERIFIED; HOME MOTION IS AVAILABLE."
+                    )
+                    product_name = (
+                        self._active_paint_product_name or "UNKNOWN_PRODUCT"
+                    )
+                    record_date = time.strftime("%Y-%m-%d")
+                    record_key = (record_date, product_name)
+                    self._session_product_counts[record_key] = (
+                        self._session_product_counts.get(record_key, 0) + 1
+                    )
+                    self.product_count_display.display(
+                        min(sum(self._session_product_counts.values()), 9999999)
+                    )
+                    self._painting_result_recorded = True
+                    self._log(
+                        f"COMPLETED PRODUCT COUNT UPDATED: {product_name} "
+                        f"({self._session_product_counts[record_key]} completed)"
+                    )
+                else:
+                    self._record_painting_failure()
+                    self._log(
+                        "PAINTING CYCLE MARKED INCOMPLETE: completion marker missing, "
+                        "stop requested, or process exited unsuccessfully."
+                    )
         if attribute == "zero_calibration_process":
             self._auto_zero_wait_active = False
             intentional_stop = (
