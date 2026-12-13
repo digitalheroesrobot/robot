@@ -307,6 +307,10 @@ def main():
     parser.add_argument("--product-rpy", nargs=3, required=True, type=float)
     parser.add_argument("--conveyor-speed-mm-s", required=True, type=float)
     parser.add_argument("--relative-tcp-speed-mm-s", type=float, default=50.0)
+    parser.add_argument(
+        "--product-stl",
+        default=str(Path(__file__).resolve().parents[2] / "pump_paint_sim" / "meshes" / "pump_A.STL"),
+    )
     for robot in (1, 2, 3):
         parser.add_argument(f"--robot{robot}-csv", default=None)
         parser.add_argument(f"--robot{robot}-executor", default=None)
@@ -522,6 +526,7 @@ def main():
                 sys.executable, str(updater),
                 "--snapshot-file", str(SNAPSHOT_PATHS[1]),
                 "--service", collision_service,
+                "--mesh", str(Path(args.product_stl).expanduser().resolve()),
             ],
             check=False,
             timeout=10.0,
