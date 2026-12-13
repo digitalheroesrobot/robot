@@ -3112,12 +3112,6 @@ class PaintingWorkPage(QFrame):
                 translate("Start the simulation or real robot environment first."),
             )
             return
-        if not self._zero_calibration_completed:
-            QMessageBox.warning(
-                self, translate("ZERO CALIBRATION REQUIRED"),
-                translate("Wait until automatic ZERO POSITION has completed and all seven left-arm joint positions have been verified."),
-            )
-            return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
                 self, translate("CSV PATH REQUIRED"),
@@ -3137,7 +3131,7 @@ class PaintingWorkPage(QFrame):
             target_x = 5.1
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
-            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
+            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 30.0))
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
                 for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
@@ -3233,7 +3227,7 @@ class PaintingWorkPage(QFrame):
                 translate("Start the simulation or real robot environment first."),
             )
             return
-        if not self._zero_calibration_completed:
+        if self._conveyor_job_config is None and not self._zero_calibration_completed:
             QMessageBox.warning(
                 self, translate("ZERO CALIBRATION REQUIRED"),
                 translate("Wait until automatic ZERO POSITION has completed and all ")
