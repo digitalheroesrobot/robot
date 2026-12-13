@@ -149,6 +149,7 @@ class PaintingWorkPage(QFrame):
         self._pending_csv_test_product_sync = None
         self._csv_test_product_pose_ready_for = None
         self._conveyor_mode_active = False
+        self._conveyor_preview_only = False
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -3588,8 +3589,7 @@ class PaintingWorkPage(QFrame):
                     )
 
                     merged_row = {
-                        output_fields[index]: source_row.get(fieldnames[index], "")
-                        for index in range(len(fieldnames))
+                        name: source_row.get(name, "") for name in output_fields
                     }
                     for key, value in zip(("x", "y", "z"), robot1_local):
                         merged_row[output_normalized[key]] = f"{value:.9f}"
@@ -3627,6 +3627,56 @@ class PaintingWorkPage(QFrame):
                 self, translate("ROBOT ENVIRONMENT REQUIRED"),
                 translate("Start the simulation or real robot environment first."),
             )
+            return
+
+        if self._conveyor_job_config is not None:
+            if self._environment_mode != "simulation":
+                QMessageBox.warning(
+                    self, translate("SIMULATION REQUIRED"),
+                    translate("Conveyor path preview is simulation-only. No robot motion was started."),
+                )
+                self._conveyor_job_config = None
+                return
+            preview_csv = Path("/tmp/openarmx_conveyor_three_robot_preview.csv")
+            executor = self.PAINT_DIR / "conveyor_paint_executor.py"
+            if not preview_csv.is_file() or not executor.is_file():
+                QMessageBox.warning(
+                    self, translate("CONVEYOR PREVIEW FILE MISSING"),
+                    translate("The merged three-robot preview CSV or conveyor preview program is missing."),
+                )
+                self._conveyor_job_config = None
+                return
+            conveyor = self._conveyor_job_config
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                f"exec python3 {shlex.quote(str(executor))} "
+                "--preview-only "
+                f"--preview-csv {shlex.quote(str(preview_csv))} "
+                f"--initial-x {conveyor['initial_x']:.6f} "
+                f"--target-x {conveyor['target_x']:.6f} "
+                f"--product-y {conveyor['product_y']:.6f} "
+                f"--product-z {conveyor['product_z']:.6f} "
+                "--product-rpy "
+                + " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
+                + f" --conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f}"
+            )
+            self._conveyor_preview_only = True
+            self._painting_completion_signal_received = False
+            self._painting_stop_requested = False
+            self._painting_result_recorded = False
+            self._conveyor_mode_active = True
+            self._log(
+                "CONVEYOR PATH PREVIEW ONLY: the product moves through the configured "
+                "stations; all three original CSV paths remain fixed at their station "
+                "positions. No robot CSV executor or collision checker is started."
+            )
+            self._launch_managed_process(
+                "painting_process", command, self.PAINT_DIR,
+                "CONVEYOR PRODUCT / THREE-ROBOT PATH PREVIEW",
+            )
+            self._refresh_controls()
             return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
@@ -4064,7 +4114,7 @@ class PaintingWorkPage(QFrame):
         if not self._conveyor_mode_active:
             return
         self._log(
-            "CONVEYOR STOP REQUESTED: stopping active robot jobs and returning "
+            "CONVEYOR PREVIEW STOP REQUESTED: stopping product motion and resetting "
             "the shared product to the configured start position."
         )
         self.stop_painting()
@@ -4305,6 +4355,15 @@ class PaintingWorkPage(QFrame):
             self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         if attribute == "painting_process":
             self._conveyor_mode_active = False
+            if self._conveyor_preview_only:
+                self._conveyor_preview_only = False
+                self._conveyor_job_config = None
+                self._painting_cycle_completed = False
+                self._log(
+                    "CONVEYOR PATH PREVIEW FINISHED; no painting result or product count was recorded."
+                )
+                self._refresh_controls()
+                return
             self._painting_cycle_completed = (
                 self._painting_completion_signal_received
                 and not self._painting_stop_requested
