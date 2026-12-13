@@ -19,10 +19,9 @@ fi
 shift
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
-VISUAL_MESH="${OPENARMX_PRODUCT_STL:-$SCRIPT_DIR/meshes/pump_A.STL}"
+VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer_robot2.py"
 
-echo "ROBOT 2 COLLISION STL: $VISUAL_MESH"
 
 for required_file in "$VISUALIZER" "$VISUAL_MESH" "$ACTUAL_TCP_VISUALIZER" "$CSV_PATH"; do
   if [[ ! -f "$required_file" ]]; then
@@ -49,8 +48,6 @@ nice -n 10 python3 "$VISUALIZER" \
   --product-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
-  --collision-mesh "$VISUAL_MESH" \
-  --apply-scene-service /robot2/apply_planning_scene \
-  --collision-ack-file /tmp/openarmx_robot2_product_collision_scene_ack.json \
+  --disable-collision-object \
   --product-pose-is-mesh-origin \
   "$@"

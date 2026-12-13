@@ -60,7 +60,8 @@ VISUALIZER_ARGS=(
   --mesh "$VISUAL_MESH"
   --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
   --collision-mesh "$VISUAL_MESH"
-  --collision-ack-file /tmp/openarmx_robot1_product_collision_scene_ack.json
+  --collision-ack-file /tmp/openarmx_shared_product_collision_scene_ack.json
+  --additional-scene-service /robot2/apply_planning_scene
 )
 if [[ -n "$CSV_PATH" ]]; then
   VISUALIZER_ARGS+=(--csv "$CSV_PATH")

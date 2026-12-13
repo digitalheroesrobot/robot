@@ -256,6 +256,7 @@ class PaintVisualizer(Node):
         disable_collision_object=False,
         product_pose_is_mesh_origin=True,
         collision_ack_file="/tmp/openarmx_product_collision_scene_ack.json",
+        collision_only=False,
     ):
 
         super().__init__(node_name)
@@ -281,6 +282,7 @@ class PaintVisualizer(Node):
         self.disable_collision_object = bool(disable_collision_object)
         self.product_pose_is_mesh_origin = bool(product_pose_is_mesh_origin)
         self.collision_ack_file = Path(collision_ack_file)
+        self.collision_only = bool(collision_only)
         self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
@@ -622,7 +624,7 @@ class PaintVisualizer(Node):
             if snapshot.get("frame_id") != PRODUCT_FRAME:
                 raise ValueError("Snapshot frame does not match the robot base frame")
             csv_path_value = snapshot.get("csv_path")
-            csv_path = (
+            csv_path = None if self.collision_only else (
                 Path(csv_path_value).resolve()
                 if csv_path_value else self.csv_path
             )
@@ -1005,6 +1007,10 @@ def main():
     parser.add_argument("--hide-product", action="store_true")
     parser.add_argument("--disable-collision-object", action="store_true")
     parser.add_argument(
+        "--collision-only", action="store_true",
+        help="Manage the shared product collision object without loading CSV trajectories",
+    )
+    parser.add_argument(
         "--collision-ack-file",
         default="/tmp/openarmx_product_collision_scene_ack.json",
         help="Per-robot file written only after MoveIt accepts the collision object.",
@@ -1051,6 +1057,7 @@ def main():
             args.disable_collision_object,
             args.product_pose_is_mesh_origin,
             args.collision_ack_file,
+            args.collision_only,
         )
 
         rclpy.spin(node)

@@ -509,13 +509,13 @@ def main():
         ])
         collision_scene = {
             "1": (
-                Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
-                SNAPSHOT_PATHS[0],
+                Path("/tmp/openarmx_shared_product_collision_scene_ack.json"),
+                SNAPSHOT_PATHS[1],
                 "/apply_planning_scene",
             ),
             "2": (
-                Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
-                ROBOT2_SNAPSHOT_PATH,
+                Path("/tmp/openarmx_shared_product_collision_scene_ack.json"),
+                SNAPSHOT_PATHS[1],
                 "/robot2/apply_planning_scene",
             ),
         }.get(str(robot))
