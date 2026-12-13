@@ -13,6 +13,7 @@ from ..common import (
     QFrame,
     QGridLayout,
     QComboBox,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -438,6 +439,62 @@ class PaintingWorkPage(QFrame):
         left_sidebar.setMaximumWidth(390)
         root.addWidget(left_sidebar)
 
+    def _save_initial_product_x(self, value):
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        settings.setValue("conveyor/initial_product_x_m", float(value))
+        settings.sync()
+        self.initial_product_x_status.setText("SAVED")
+
+        pose_defaults = {
+            "y": 0.005,
+            "z": 1.2,
+            "roll": -71.85,
+            "pitch": -23.82,
+            "yaw": 180.0,
+        }
+        try:
+            pose = {
+                key: float(
+                    settings.value(
+                        f"pump_paint_sim/world_product_pose/{key}", default
+                    )
+                )
+                for key, default in pose_defaults.items()
+            }
+            position = [float(value), pose["y"], pose["z"]]
+            rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
+            if not all(
+                math.isfinite(component)
+                for component in position + rpy
+            ):
+                raise ValueError("Product pose contains a non-finite value.")
+
+            payload = {
+                "frame_id": "world",
+                "position": position,
+                "rpy": rpy,
+                "sequence": time.time_ns(),
+            }
+            for snapshot_file in (
+                Path("/tmp/openarmx_paint_visualization_snapshot.json"),
+                Path("/tmp/openarmx_stl_visualization_snapshot.json"),
+            ):
+                temporary_file = snapshot_file.with_suffix(".json.tmp")
+                temporary_file.write_text(
+                    json.dumps(payload), encoding="utf-8"
+                )
+                temporary_file.replace(snapshot_file)
+
+            self._log(
+                f"INITIAL PRODUCT X UPDATED: World X={value:.3f} m. "
+                "RViz product pose update published."
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self.initial_product_x_status.setText("UPDATE FAILED")
+            self._log(f"RVIZ PRODUCT POSITION UPDATE FAILED: {error}")
+
     def _build_center_workspace(self, root):
         center = QVBoxLayout()
         center.setSpacing(10)
@@ -461,6 +518,40 @@ class PaintingWorkPage(QFrame):
         self.rviz_status_label.setObjectName("Dim")
         rviz_toolbar.addWidget(self.rviz_status_label)
         rviz_toolbar.addStretch(1)
+
+        product_x_label = self._bind_translation(
+            QLabel(), "INITIAL PRODUCT X POSITION"
+        )
+        product_x_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(product_x_label)
+
+        self.initial_product_x_spin = QDoubleSpinBox()
+        self.initial_product_x_spin.setDecimals(3)
+        self.initial_product_x_spin.setRange(-5.0, 5.0)
+        self.initial_product_x_spin.setSingleStep(0.01)
+        self.initial_product_x_spin.setSuffix(" m")
+        self.initial_product_x_spin.setKeyboardTracking(False)
+        self.initial_product_x_spin.setMinimumWidth(118)
+        product_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        try:
+            initial_product_x = float(
+                product_settings.value("conveyor/initial_product_x_m", 0.0)
+            )
+        except (TypeError, ValueError):
+            initial_product_x = 0.0
+        if not -5.0 <= initial_product_x <= 5.0:
+            initial_product_x = 0.0
+        self.initial_product_x_spin.setValue(initial_product_x)
+        self.initial_product_x_spin.valueChanged.connect(
+            self._save_initial_product_x
+        )
+        rviz_toolbar.addWidget(self.initial_product_x_spin)
+
+        self.initial_product_x_status = QLabel("SAVED")
+        self.initial_product_x_status.setObjectName("Dim")
+        rviz_toolbar.addWidget(self.initial_product_x_status)
 
         self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
         self.restart_rviz_button.setMinimumHeight(36)
