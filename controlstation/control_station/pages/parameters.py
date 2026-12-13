@@ -4,7 +4,7 @@ import math
 
 from PySide6.QtCore import QSettings, Qt
 
-from ..product_pose import update_world_derived_product_poses, world_derived_pose_text
+from ..product_pose import robot_product_pose_world_text
 
 from ..common import (
     json,
@@ -727,6 +727,7 @@ class ParametersPage(QWidget):
             f"pump_paint_sim/product_pose/{key}", float(value)
         )
         self.product_pose_status.setText("SAVED AUTOMATICALLY")
+        self._sync_robot_local_product_positions_from_world()
         self._log(f"Pump product pose saved: {key}={value:.3f}")
 
     def _save_world_product_pose(self, key, value):
@@ -739,10 +740,9 @@ class ParametersPage(QWidget):
         self._log(f"World product pose saved: {key}={value:.6f}" if key in ("x", "y", "z") else f"World product pose saved: {key}={value:.3f}")
 
     def _sync_robot_local_product_positions_from_world(self):
-        """Refresh comparison-only poses without changing manually entered robot poses."""
-        update_world_derived_product_poses(self.calibration_settings)
+        """Refresh the World pose calculated from Robot 1's local product pose."""
         self.world_derived_pose_label.setText(
-            world_derived_pose_text(self.calibration_settings, 1)
+            robot_product_pose_world_text(self.calibration_settings, 1)
         )
 
     def _save_csv_start_position(self, robot_number, value):
