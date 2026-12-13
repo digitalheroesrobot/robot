@@ -411,6 +411,7 @@ def main():
             return 1 if failure else 130
         record_event("CONVEYOR_AUTO_START_COMPLETED", product_x_m=args.target_x)
         print("ALL THREE ROBOT CSV JOBS COMPLETED; CONVEYOR AUTO-START CYCLE FINISHED.", flush=True)
+        print("PROGRAM_END: CSV TCP PATH COMPLETED", flush=True)
         completed_successfully = True
         return 0
     finally:
