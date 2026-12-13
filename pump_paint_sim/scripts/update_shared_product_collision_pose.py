@@ -192,9 +192,9 @@ def main():
         default=str(Path(__file__).resolve().parents[1] / "meshes" / "pump_A.STL"),
     )
     args = parser.parse_args()
-    rclpy.init()
     if args.expected_world_x is not None and not math.isfinite(args.expected_world_x):
         raise ValueError("Expected conveyor station X must be finite.")
+    rclpy.init()
     node = SharedProductPoseUpdater(
         args.snapshot_file, args.service, args.mesh, args.expected_world_x
     )
