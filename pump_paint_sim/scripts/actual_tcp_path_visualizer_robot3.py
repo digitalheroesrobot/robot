@@ -50,6 +50,7 @@ class ActualTcpPathVisualizer(Node):
         self.path = deque(maxlen=MAX_PATH_POINTS)
         self.path_dirty = False
         self.last_publish_monotonic = 0.0
+        self.show_trajectories = False
         self.previous_speed_point = None
         self.previous_speed_time = None
 
@@ -136,6 +137,10 @@ class ActualTcpPathVisualizer(Node):
         self.marker_publisher.publish(array)
 
     def _process_latest_state(self):
+        visible = self._read_trajectory_visibility()
+        if visible != self.show_trajectories:
+            self.show_trajectories = visible
+            self._publish_path()
         now = time.monotonic()
         if (
             self.pending_stamp is not None
@@ -219,6 +224,13 @@ class ActualTcpPathVisualizer(Node):
             self.path.append(point)
             self.path_dirty = True
 
+    def _read_trajectory_visibility(self):
+        try:
+            with open("/tmp/openarmx_trajectory_visibility", "r", encoding="utf-8") as stream:
+                return stream.read().strip() == "1"
+        except OSError:
+            return False
+
     def _publish_path(self):
         marker = Marker()
         marker.header.frame_id = REFERENCE_FRAME
@@ -226,14 +238,14 @@ class ActualTcpPathVisualizer(Node):
         marker.ns = PATH_NAMESPACE
         marker.id = 0
         marker.type = Marker.LINE_STRIP
-        marker.action = Marker.ADD
+        marker.action = Marker.ADD if self.show_trajectories else Marker.DELETE
         marker.scale.x = 0.0025
         marker.color.r = 0.35
         marker.color.g = 0.85
         marker.color.b = 1.00
         marker.color.a = 1.0
 
-        for x, y, z in self.path:
+        for x, y, z in (self.path if self.show_trajectories else ()):
             point = Point()
             point.x, point.y, point.z = x, y, z
             marker.points.append(point)
