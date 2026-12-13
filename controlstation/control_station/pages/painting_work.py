@@ -2776,6 +2776,7 @@ class PaintingWorkPage(QFrame):
             + " "
             + pose_arguments
             + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
+            + " --product-pose-is-mesh-origin"
         )
         self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
         self._launch_managed_process(
