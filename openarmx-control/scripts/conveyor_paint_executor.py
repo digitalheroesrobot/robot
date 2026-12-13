@@ -155,7 +155,7 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
     robot2_payload = {
         "frame_id": "openarmx_robot2_body_link0",
         "sequence": int(sequence),
-        "csv_path": source_csv,
+        "csv_path": None,
         "position": list(local_position),
         "rpy": rpy_degrees_from_quaternion(local_quaternion),
     }
