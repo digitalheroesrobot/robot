@@ -90,7 +90,6 @@ class Parameters2Page(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.settings.sync()
-        update_world_derived_product_poses(self.settings)
         self._refresh_world_derived_pose_display()
         prefix = "robot2/product_pose"
         for axis in ("x", "y", "z", "roll", "pitch", "yaw"):
