@@ -48,4 +48,5 @@ nice -n 10 python3 "$VISUALIZER" \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
   --disable-collision-object \
+  --product-pose-is-mesh-origin \
   "$@"
