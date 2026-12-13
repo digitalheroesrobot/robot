@@ -413,6 +413,19 @@ def main():
 
         if STOP_REQUESTED:
             stop_children(children)
+            write_snapshot(
+                jobs[0]["source"], args.initial_x, args.product_y,
+                args.product_z, args.product_rpy, sequence + 1,
+            )
+            record_event(
+                "CONVEYOR_STOPPED_AND_RESET",
+                stopped_at_x_m=args.target_x,
+                reset_to_x_m=args.initial_x,
+            )
+            print(
+                f"CONVEYOR STOPPED; PRODUCT RETURNED TO START X={args.initial_x:.3f} m.",
+                flush=True,
+            )
             return 130
 
         untriggered = [job["robot"] for job in jobs if not job["started"]]
