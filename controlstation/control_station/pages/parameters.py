@@ -336,43 +336,6 @@ class ParametersPage(QWidget):
         conveyor_row.addWidget(self.conveyor_speed_status)
         conveyor_panel.add_layout(conveyor_row)
 
-        initial_x_row = QHBoxLayout()
-        initial_x_label = QLabel("INITIAL PRODUCT X POSITION")
-        initial_x_label.setObjectName("Dim")
-        self.initial_product_x_spin = QDoubleSpinBox()
-        self.initial_product_x_spin.setDecimals(3)
-        self.initial_product_x_spin.setRange(-5.0, 5.0)
-        self.initial_product_x_spin.setSingleStep(0.01)
-        self.initial_product_x_spin.setSuffix(" m")
-        self.initial_product_x_spin.setKeyboardTracking(False)
-        self.initial_product_x_spin.setMinimumWidth(132)
-        try:
-            initial_product_x = float(
-                self.calibration_settings.value(
-                    "conveyor/initial_product_x_m", 0.0
-                )
-            )
-        except (TypeError, ValueError):
-            initial_product_x = 0.0
-        if not -5.0 <= initial_product_x <= 5.0:
-            initial_product_x = 0.0
-        self.initial_product_x_spin.setValue(initial_product_x)
-        self.initial_product_x_spin.valueChanged.connect(
-            self._save_initial_product_x
-        )
-        initial_x_row.addWidget(initial_x_label, 1)
-        initial_x_row.addWidget(self.initial_product_x_spin)
-        conveyor_panel.add_layout(initial_x_row)
-
-        conveyor_note = QLabel(
-            "Set the shared product mesh-center X position in World. "
-            "RUN ORIGINAL CSV, RUN ORIGINAL CSV 2, and RUN ORIGINAL CSV 3 "
-            "place the product here and keep the conveyor stopped for waypoint tests. "
-            "Initial Y, Z, and orientation come from Pump Product Pose / World."
-        )
-        conveyor_note.setObjectName("Dim")
-        conveyor_note.setWordWrap(True)
-        conveyor_panel.add_widget(conveyor_note)
         outer.addWidget(conveyor_panel)
 
         csv_trigger_panel = HUDPanel("AUTOMATIC CSV START POSITION / WORLD")
@@ -787,62 +750,6 @@ class ParametersPage(QWidget):
         self.calibration_settings.setValue("conveyor/speed_mm_s", float(value))
         self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Conveyor speed saved: {value:.1f} mm/s.")
-
-    def _save_initial_product_x(self, value):
-        self.calibration_settings.setValue(
-            "conveyor/initial_product_x_m", float(value)
-        )
-        self.calibration_settings.sync()
-        self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
-
-        pose_defaults = {
-            "y": 0.005,
-            "z": 1.2,
-            "roll": -71.85,
-            "pitch": -23.82,
-            "yaw": 180.0,
-        }
-        try:
-            pose = {
-                key: float(
-                    self.calibration_settings.value(
-                        f"pump_paint_sim/world_product_pose/{key}", default
-                    )
-                )
-                for key, default in pose_defaults.items()
-            }
-            position = [float(value), pose["y"], pose["z"]]
-            rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
-            if not all(
-                math.isfinite(component)
-                for component in position + rpy
-            ):
-                raise ValueError("Product pose contains a non-finite value.")
-
-            sequence = time.time_ns()
-            payload = {
-                "frame_id": "world",
-                "position": position,
-                "rpy": rpy,
-                "sequence": sequence,
-            }
-            for snapshot_file in (
-                Path("/tmp/openarmx_paint_visualization_snapshot.json"),
-                Path("/tmp/openarmx_stl_visualization_snapshot.json"),
-            ):
-                temporary_file = snapshot_file.with_suffix(".json.tmp")
-                temporary_file.write_text(
-                    json.dumps(payload), encoding="utf-8"
-                )
-                temporary_file.replace(snapshot_file)
-
-            self._log(
-                f"INITIAL PRODUCT X UPDATED: World X={value:.3f} m. "
-                "RViz product pose update published."
-            )
-        except (OSError, TypeError, ValueError) as error:
-            self._log(f"RVIZ PRODUCT POSITION UPDATE FAILED: {error}")
-            self.conveyor_speed_status.setText("RVIZ UPDATE FAILED")
 
     def _save_painting_motion_scale(self, key, value):
         self.calibration_settings.setValue(
