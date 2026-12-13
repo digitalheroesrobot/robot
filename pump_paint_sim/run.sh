@@ -12,12 +12,11 @@ if [[ ! -f "$WORKSPACE_ROOT/install/setup.bash" ]]; then
 fi
 source "$WORKSPACE_ROOT/install/setup.bash"
 
-CSV_PATH="${1:-}"
-if [[ -z "$CSV_PATH" ]]; then
-  echo "A painting CSV path is required." >&2
-  exit 2
+CSV_PATH=""
+if [[ $# -gt 0 && "$1" != --* ]]; then
+  CSV_PATH="$1"
+  shift
 fi
-shift
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
@@ -27,7 +26,11 @@ if [[ -n "${OPENARMX_PRODUCT_STL:-}" ]]; then
   COLLISION_MESH="$OPENARMX_PRODUCT_STL"
 fi
 
-for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$CSV_PATH"; do
+required_files=("$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH")
+if [[ -n "$CSV_PATH" ]]; then
+  required_files+=("$CSV_PATH")
+fi
+for required_file in "${required_files[@]}"; do
   if [[ ! -f "$required_file" ]]; then
     echo "Required visualization file not found: $required_file" >&2
     exit 1
@@ -35,25 +38,35 @@ for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$CSV_PATH";
 done
 
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer.py"
-if [[ ! -f "$ACTUAL_TCP_VISUALIZER" ]]; then
-  echo "Required TCP path visualizer not found: $ACTUAL_TCP_VISUALIZER" >&2
-  exit 1
-fi
-
 cd "$SCRIPT_DIR"
 
-nice -n 10 python3 "$ACTUAL_TCP_VISUALIZER" &
-ACTUAL_TCP_PID=$!
-
+ACTUAL_TCP_PID=""
 cleanup_visualizers() {
-  kill -INT "$ACTUAL_TCP_PID" 2>/dev/null || true
-  wait "$ACTUAL_TCP_PID" 2>/dev/null || true
+  if [[ -n "$ACTUAL_TCP_PID" ]]; then
+    kill -INT "$ACTUAL_TCP_PID" 2>/dev/null || true
+    wait "$ACTUAL_TCP_PID" 2>/dev/null || true
+  fi
 }
 trap cleanup_visualizers EXIT INT TERM
 
-nice -n 10 python3 "$VISUALIZER" \
-  --mesh "$VISUAL_MESH" \
-  --collision-mesh "$COLLISION_MESH" \
-  --csv "$CSV_PATH" \
-  --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json \
-  "$@"
+if [[ -n "$CSV_PATH" ]]; then
+  if [[ ! -f "$ACTUAL_TCP_VISUALIZER" ]]; then
+    echo "Required TCP path visualizer not found: $ACTUAL_TCP_VISUALIZER" >&2
+    exit 1
+  fi
+  nice -n 10 python3 "$ACTUAL_TCP_VISUALIZER" &
+  ACTUAL_TCP_PID=$!
+fi
+
+VISUALIZER_ARGS=(
+  --mesh "$VISUAL_MESH"
+  --collision-mesh "$COLLISION_MESH"
+  --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
+)
+if [[ -n "$CSV_PATH" ]]; then
+  VISUALIZER_ARGS+=(--csv "$CSV_PATH")
+else
+  VISUALIZER_ARGS+=(--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json)
+fi
+
+nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"
