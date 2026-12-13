@@ -123,7 +123,7 @@ class Parameters2Page(QWidget):
         values = {
             key: float(self.settings.value(f"robot2/world_pose/{key}", default))
             for key, default in {
-                "x": 0.3945, "y": -0.5000, "z": 0.8000,
+                "x": 0.3945, "y": -0.5000, "z": 0.5000,
                 "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
             }.items()
         }
