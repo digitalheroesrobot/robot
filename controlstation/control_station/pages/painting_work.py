@@ -2265,7 +2265,7 @@ class PaintingWorkPage(QFrame):
             self._request_stop("visualization_process")
             return
 
-        run_script = self.PUMP_SIM_DIR / "run_stl.sh"
+        run_script = self.PUMP_SIM_DIR / "run.sh"
         if not run_script.is_file():
             QMessageBox.critical(
                 self, translate("VISUALIZATION SCRIPT NOT FOUND"),
