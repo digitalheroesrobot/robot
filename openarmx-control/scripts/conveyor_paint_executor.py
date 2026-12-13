@@ -449,12 +449,15 @@ def main():
         )
         if failures:
             print(
-                "CONVEYOR CYCLE COMPLETED; PARTIAL ROBOT RESULTS. "
+                "CONVEYOR REACHED END; ROBOT CYCLE FAILED. "
                 "FAILED OR UNTRIGGERED ROBOTS: " + ", ".join(map(str, sorted(set(failures)))),
-                flush=True,
+                file=sys.stderr, flush=True,
             )
-        else:
-            print("CONVEYOR AND ALL TRIGGERED ROBOT JOBS COMPLETED.", flush=True)
+            record_event("CONVEYOR_AUTO_START_FAILED", failed_robots=sorted(set(failures)))
+            completed_successfully = True
+            return 1
+
+        print("CONVEYOR AND ALL THREE ROBOT CSV JOBS COMPLETED.", flush=True)
         print("PROGRAM_END: CSV TCP PATH COMPLETED", flush=True)
         completed_successfully = True
         return 0
