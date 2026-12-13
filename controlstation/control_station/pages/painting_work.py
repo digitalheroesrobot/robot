@@ -103,6 +103,7 @@ class PaintingWorkPage(QFrame):
         self.robot3_home_process = None
         self.robot3_visualization_process = None
         self._pending_visualization_csv = None
+        self._pending_stl_visualization = False
         self._pending_robot2_visualization_csv = None
         self._pending_robot3_visualization_csv = None
         self.rviz_process = None
@@ -2180,6 +2181,7 @@ class PaintingWorkPage(QFrame):
 
     def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
+        self._pending_stl_visualization = False
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2247,6 +2249,62 @@ class PaintingWorkPage(QFrame):
             "PAINT PATH / PRODUCT COLLISION",
         )
 
+    def _start_stl_visualization(self):
+        """Display the selected product STL without requiring a CSV path."""
+        if self._closing or self.product_stl_path is None:
+            return
+        if (
+            self._process_active("visualization_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("visualization_process")
+            )
+            or "visualization_process" in self._stopping
+        ):
+            self._pending_stl_visualization = True
+            self._pending_visualization_csv = None
+            self._request_stop("visualization_process")
+            return
+
+        run_script = self.PUMP_SIM_DIR / "run_stl.sh"
+        if not run_script.is_file():
+            QMessageBox.critical(
+                self, translate("VISUALIZATION SCRIPT NOT FOUND"),
+                translate(f"Cannot find STL visualization script: {run_script}"),
+            )
+            return
+
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        defaults = {
+            "x": 0.0, "y": 0.001, "z": 1.2,
+            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
+        }
+        pose = {
+            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", value))
+            for key, value in defaults.items()
+        }
+        pose_arguments = (
+            "--product-position "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
+            + " --product-rpy "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
+            "OPENARMX_PRODUCT_STL="
+            + shlex.quote(str(self.product_stl_path))
+            + " exec bash "
+            + shlex.quote(str(run_script))
+            + " "
+            + pose_arguments
+        )
+        self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
+        self._launch_managed_process(
+            "visualization_process", command, self.PUMP_SIM_DIR,
+            "PRODUCT STL VISUALIZATION",
+        )
+
     def open_product_stl(self):
         selected, _ = QFileDialog.getOpenFileName(
             self,
@@ -2271,7 +2329,7 @@ class PaintingWorkPage(QFrame):
         if self.csv_path is not None and self.csv_path.is_file():
             self._start_csv_visualization(self.csv_path)
         else:
-            self._log("PRODUCT STL SELECTION SAVED; LOAD CSV PATH TO DISPLAY THE PRODUCT IN RVIZ.")
+            self._start_stl_visualization()
 
     def _update_csv_status(self):
         if self.csv_path is None:
@@ -3748,6 +3806,10 @@ class PaintingWorkPage(QFrame):
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
                 "HOME VERIFIED result for measured-position confirmation."
             )
+        if attribute == "visualization_process" and self._pending_stl_visualization:
+            self._pending_stl_visualization = False
+            if not self._closing:
+                QTimer.singleShot(0, self._start_stl_visualization)
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
             self._pending_visualization_csv = None
