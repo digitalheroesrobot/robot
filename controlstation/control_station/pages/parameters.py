@@ -158,12 +158,26 @@ class ParametersPage(QWidget):
             "x": (0.0, -5.0, 5.0, 0.001, " m"),
             "y": (0.0, -5.0, 5.0, 0.001, " m"),
             "z": (1.2, -5.0, 5.0, 0.001, " m"),
-            "roll": (118.83, -360.0, 360.0, 0.1, " °"),
-            "pitch": (16.25, -360.0, 360.0, 0.1, " °"),
-            "yaw": (-93.64, -360.0, 360.0, 0.1, " °"),
+            "roll": (-71.85, -360.0, 360.0, 0.1, " °"),
+            "pitch": (-23.82, -360.0, 360.0, 0.1, " °"),
+            "yaw": (180.0, -360.0, 360.0, 0.1, " °"),
         }
         legacy_position = {"x": 0.12, "y": 0.725, "z": 0.44}
         for key, old_value in legacy_position.items():
+            setting_key = f"pump_paint_sim/product_pose/{key}"
+            raw_value = self.calibration_settings.value(setting_key)
+            try:
+                saved_value = float(raw_value) if raw_value is not None else old_value
+            except (TypeError, ValueError):
+                saved_value = old_value
+            if raw_value is None or abs(saved_value - old_value) < 1e-9:
+                self.calibration_settings.setValue(
+                    setting_key, product_pose_defaults[key][0]
+                )
+        legacy_orientation = {
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+        }
+        for key, old_value in legacy_orientation.items():
             setting_key = f"pump_paint_sim/product_pose/{key}"
             raw_value = self.calibration_settings.value(setting_key)
             try:
@@ -211,8 +225,8 @@ class ParametersPage(QWidget):
         self.product_pose_status.setObjectName("Dim")
         product_pose_panel.add_widget(self.product_pose_status)
         product_pose_note = QLabel(
-            "Position is in meters in openarmx_body_link0. "
-            "Orientation uses roll / pitch / yaw in degrees. "
+            "Position is in meters in the World frame. "
+            "Orientation uses World roll / pitch / yaw in degrees. "
             "Applied the next time a CSV path is visualized."
         )
         product_pose_note.setObjectName("Dim")
