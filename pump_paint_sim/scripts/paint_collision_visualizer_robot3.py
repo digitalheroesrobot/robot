@@ -548,20 +548,35 @@ class PaintVisualizer(Node):
         self.show_trajectories = self._read_trajectory_visibility()
         array = MarkerArray()
 
-        # ------------------------------------------
-        # Clear old markers
-        # ------------------------------------------
-
-        clear = Marker()
-
-        clear.action = Marker.DELETEALL
-        clear.header.frame_id = REFERENCE_FRAME
-
-        clear.header.stamp = (
-            self.get_clock().now().to_msg()
-        )
-
-        array.markers.append(clear)
+        # Clear only this node's CSV marker IDs; never erase other displays.
+        if self.points:
+            marker_groups = {}
+            for item in self.points:
+                marker_groups.setdefault(item["group_id"], []).append(item)
+            for group_index, (group_id, group_points) in enumerate(marker_groups.items()):
+                for namespace in (
+                    "paint_path_" + group_id,
+                    "paint_waypoints_" + group_id,
+                    "tcp_orientation_" + group_id,
+                ):
+                    marker = Marker()
+                    marker.header.frame_id = REFERENCE_FRAME
+                    marker.header.stamp = self.get_clock().now().to_msg()
+                    marker.ns = namespace
+                    marker.action = Marker.DELETE
+                    if namespace.startswith("tcp_orientation_"):
+                        arrow_step = max(1, len(group_points) // 30)
+                        for point_index in range(0, len(group_points), arrow_step):
+                            marker.id = point_index
+                            array.markers.append(marker)
+                            marker = Marker()
+                            marker.header.frame_id = REFERENCE_FRAME
+                            marker.header.stamp = self.get_clock().now().to_msg()
+                            marker.ns = namespace
+                            marker.action = Marker.DELETE
+                    else:
+                        marker.id = group_index
+                        array.markers.append(marker)
 
         # ------------------------------------------
         # Original product visualization
