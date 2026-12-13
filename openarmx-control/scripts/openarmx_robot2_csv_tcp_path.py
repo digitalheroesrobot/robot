@@ -2818,13 +2818,44 @@ class OpenArmXCSVCircle(Node):
                 return True, endpoint_state
 
         if len(segment) <= 2:
-            diagnostics = self.diagnose_cartesian_segment_failure(
-                label, segment, start_state
-            )
+            endpoint_state = start_state
+            planned_any = False
+            for offset, target_pose in enumerate(segment):
+                waypoint_index = global_start_wp + start_index + offset
+                single_label = f'CSV waypoint {waypoint_index + 1} isolated recovery'
+                single_trajectory = self.compute_pose_goal_plan(
+                    target_pose,
+                    single_label,
+                    start_state=endpoint_state,
+                    recovery_scaling=True,
+                )
+                if single_trajectory is None:
+                    self._emit_status(
+                        'LOCAL_REPLAN_WAYPOINT_SKIPPED',
+                        f'{single_label}: no collision-safe pose plan; continuing to the next waypoint.',
+                    )
+                    continue
+                next_state = self.trajectory_end_state(single_trajectory, single_label)
+                if next_state is None:
+                    continue
+                planned_segments.append({
+                    'trajectory': single_trajectory,
+                    'label': single_label,
+                    'waypoints': [target_pose],
+                    'timeline_start_wp': waypoint_index,
+                })
+                endpoint_state = next_state
+                planned_any = True
+                self._emit_status(
+                    'LOCAL_REPLAN_WAYPOINT_PLANNED',
+                    f'{single_label}: collision-safe isolated pose plan validated.',
+                )
+            if planned_any:
+                return False, endpoint_state
+            self.diagnose_cartesian_segment_failure(label, segment, start_state)
             self._emit_status(
                 'LOCAL_REPLAN_ABORT',
-                f'{label}: no validated collision-free detour was found. '
-                'The complete job will not start.',
+                f'{label}: neither remaining waypoint has a safe individual pose plan.',
             )
             return False, None
 
