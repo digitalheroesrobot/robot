@@ -4295,10 +4295,26 @@ class PaintingWorkPage(QFrame):
             try:
                 acknowledgement = json.loads(collision_ack_path.read_text(encoding="utf-8"))
                 snapshot = json.loads(collision_snapshot_path.read_text(encoding="utf-8"))
+                acknowledged_position = tuple(
+                    float(value) for value in acknowledgement.get("position", ())
+                )
+                snapshot_position = tuple(
+                    float(value) for value in snapshot.get("position", ())
+                )
                 collision_ready = (
                     "/apply_planning_scene" in acknowledgement.get("scene_services", [])
-                    and int(acknowledgement.get("sequence", -1))
-                    == int(snapshot.get("sequence", -2))
+                    and len(acknowledged_position) == 3
+                    and len(snapshot_position) == 3
+                    and all(
+                        math.isfinite(value)
+                        for value in acknowledged_position + snapshot_position
+                    )
+                    and all(
+                        abs(acknowledged - expected) <= 1e-4
+                        for acknowledged, expected in zip(
+                            acknowledged_position, snapshot_position
+                        )
+                    )
                 )
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 collision_ready = False
