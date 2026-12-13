@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 
 from PySide6.QtCore import QSettings, Qt
-from ..product_pose import update_world_derived_product_poses, world_derived_pose_text
+from ..product_pose import robot_product_pose_world_text
 
 from ..common import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox, QScrollArea, COLORS, HUDPanel
 
@@ -198,7 +198,7 @@ class Parameters2Page(QWidget):
     def _refresh_world_derived_pose_display(self):
         if hasattr(self, "world_derived_pose_label"):
             self.world_derived_pose_label.setText(
-                world_derived_pose_text(self.settings, 2)
+                robot_product_pose_world_text(self.settings, 2)
             )
 
     def _add_value_row(self, panel, label, key, default, minimum, maximum, step, suffix, decimals=2):
@@ -231,10 +231,16 @@ class Parameters2Page(QWidget):
         if key.startswith("robot2/world_pose/"):
             try:
                 self._write_world_pose_file()
-                update_world_derived_product_poses(self.settings)
                 self._refresh_world_derived_pose_display()
             except (OSError, TypeError, ValueError) as error:
                 status = self.status_labels.get("robot2/world_pose")
+                if status is not None:
+                    status.setText(f"SAVE FAILED: {error}")
+        elif key.startswith("robot2/product_pose/"):
+            try:
+                self._refresh_world_derived_pose_display()
+            except (OSError, TypeError, ValueError) as error:
+                status = self.status_labels.get("robot2/product_pose")
                 if status is not None:
                     status.setText(f"SAVE FAILED: {error}")
         prefix = key.rsplit("/", 1)[0]
