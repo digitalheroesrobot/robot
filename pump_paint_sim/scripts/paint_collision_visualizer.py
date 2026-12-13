@@ -358,6 +358,7 @@ class PaintVisualizer(Node):
         self.collision_registered = False
         self.collision_pending = 0
         self.collision_pending_success = True
+        self.collision_request_success_services = set()
         self.collision_pose_dirty = True
         self.collision_pose_revision = 0
         self.collision_request_revision = -1
@@ -445,20 +446,27 @@ class PaintVisualizer(Node):
     def register_collision_object(self):
         if self.collision_pending or not self.collision_pose_dirty:
             return
-        if not all(client.service_is_ready() for client in self.scene_clients):
-            if not self.service_wait_logged:
-                waiting = [client.srv_name for client in self.scene_clients if not client.service_is_ready()]
-                self.get_logger().warning("Waiting for MoveIt services: " + ", ".join(waiting))
-                self.service_wait_logged = True
+        ready_clients = [client for client in self.scene_clients if client.service_is_ready()]
+        waiting = [client.srv_name for client in self.scene_clients if not client.service_is_ready()]
+        if waiting and not self.service_wait_logged:
+            self.get_logger().warning(
+                "MoveIt scene services not ready; registering the product in available scenes: "
+                + ", ".join(waiting)
+            )
+            self.service_wait_logged = True
+        elif not waiting:
+            self.service_wait_logged = False
+        if not ready_clients:
             return
-        self.service_wait_logged = False
-        self.collision_pending = len(self.scene_clients)
+
+        self.collision_pending = len(ready_clients)
         self.collision_pending_success = True
+        self.collision_request_success_services = set()
         self.collision_request_revision = self.collision_pose_revision
         self.collision_request_snapshot_sequence = (
             -1 if self.snapshot_sequence is None else int(self.snapshot_sequence)
         )
-        for client in self.scene_clients:
+        for client in ready_clients:
             try:
                 scene = PlanningScene()
                 scene.is_diff = True
@@ -467,41 +475,58 @@ class PaintVisualizer(Node):
                 request = ApplyPlanningScene.Request()
                 request.scene = scene
                 future = client.call_async(request)
-                future.add_done_callback(self.collision_result)
+                future.add_done_callback(
+                    lambda result, service_name=client.srv_name:
+                    self.collision_result(result, service_name)
+                )
             except Exception as error:
-                self.get_logger().error(f"Collision registration error: {error}")
+                self.get_logger().error(
+                    f"Collision registration error for {client.srv_name}: {error}"
+                )
                 self.collision_pending_success = False
-                self.collision_pending -= 1
+                self.collision_pending = max(0, self.collision_pending - 1)
         if self.collision_pending == 0:
             self.collision_pose_dirty = True
 
-    def collision_result(self, future):
+    def collision_result(self, future, service_name):
         try:
             result = future.result()
-            if not result.success:
+            if result.success:
+                self.collision_request_success_services.add(service_name)
+            else:
                 self.collision_pending_success = False
-                self.get_logger().error("MoveIt rejected the shared product collision object.")
+                self.get_logger().error(
+                    f"MoveIt rejected the shared product collision object: {service_name}"
+                )
         except Exception as error:
             self.collision_pending_success = False
-            self.get_logger().error(f"MoveIt service response error: {error}")
+            self.get_logger().error(
+                f"MoveIt service response error for {service_name}: {error}"
+            )
         finally:
             self.collision_pending = max(0, self.collision_pending - 1)
             if self.collision_pending == 0:
-                if self.collision_pending_success:
-                    first_registration = not self.collision_registered
-                    self.collision_registered = True
-                    self.collision_pose_dirty = self.collision_request_revision != self.collision_pose_revision
-                    self.write_collision_acknowledgement()
-                    if first_registration:
-                        self.get_logger().info("SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES.")
-                else:
-                    self.collision_pose_dirty = True
+                all_services = {client.srv_name for client in self.scene_clients}
+                all_registered = all_services.issubset(
+                    self.collision_request_success_services
+                )
+                first_registration = all_registered and not self.collision_registered
+                self.collision_registered = self.collision_registered or all_registered
+                self.collision_pose_dirty = (
+                    not all_registered
+                    or self.collision_request_revision != self.collision_pose_revision
+                )
+                self.write_collision_acknowledgement()
+                if first_registration:
+                    self.get_logger().info(
+                        "SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES."
+                    )
 
     def write_collision_acknowledgement(self):
         payload = {
             "sequence": int(self.collision_request_snapshot_sequence),
             "position": [float(value) for value in self.product_position],
-            "scene_services": [client.srv_name for client in self.scene_clients],
+            "scene_services": sorted(self.collision_request_success_services),
             "acknowledged_wall_time": time.time(),
         }
         ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
