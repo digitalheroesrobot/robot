@@ -568,7 +568,7 @@ class PaintVisualizer(Node):
             else:
                 self.collision_pending_success = False
                 self.get_logger().error(
-                    f"MoveIt rejected the shared product collision object: {service_name}"
+                    f"MoveIt rejected the robot-local product collision object: {service_name}"
                 )
         except Exception as error:
             self.collision_pending_success = False
@@ -1015,7 +1015,7 @@ def main():
     parser.add_argument("--disable-collision-object", action="store_true")
     parser.add_argument(
         "--collision-only", action="store_true",
-        help="Manage the shared product collision object without loading CSV trajectories",
+        help="Manage a visualization-only product without loading CSV trajectories",
     )
     parser.add_argument(
         "--collision-ack-file",
