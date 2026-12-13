@@ -76,6 +76,11 @@ class OpenArmXCSVCircle(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
+        self.get_logger().info(
+            "MoveIt collision checking is ENABLED for IK and Cartesian planning."
+            if self.collision_checking_enabled
+            else "MoveIt collision checking is DISABLED for simulation-only testing."
+        )
         if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
             raise ValueError("Collision checking may only be disabled in simulation mode.")
 
@@ -1414,6 +1419,9 @@ class OpenArmXCSVCircle(Node):
         request.max_step = self.max_step
         request.jump_threshold = self.jump_threshold
         request.avoid_collisions = self.collision_checking_enabled
+        self.get_logger().info(
+            f'{label}: GetCartesianPath avoid_collisions={request.avoid_collisions}.'
+        )
         if (use_measured_start_state or recovery_scaling) and self.collision_checking_enabled:
             request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             request.max_acceleration_scaling_factor = min(
