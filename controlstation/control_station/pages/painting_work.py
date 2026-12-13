@@ -2765,7 +2765,6 @@ f"exec python3 {shlex.quote(str(script))} "
                 json.dumps(snapshot_payload), encoding="utf-8"
             )
             temporary_snapshot.replace(snapshot_path)
-            Path("/tmp/openarmx_robot1_collision_scene_ack.json").unlink(missing_ok=True)
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
