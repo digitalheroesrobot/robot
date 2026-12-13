@@ -365,7 +365,19 @@ def main():
 
         if STOP_REQUESTED:
             stop_children(children)
-            record_event("CONVEYOR_STOP_REQUESTED", product_x_m=previous_x)
+            write_snapshot(
+                jobs[0]["source"], args.initial_x, args.product_y,
+                args.product_z, args.product_rpy, sequence + 1,
+            )
+            record_event(
+                "CONVEYOR_STOPPED_AND_RESET",
+                stopped_at_x_m=previous_x,
+                reset_to_x_m=args.initial_x,
+            )
+            print(
+                f"CONVEYOR STOPPED; PRODUCT RETURNED TO START X={args.initial_x:.3f} m.",
+                flush=True,
+            )
             return 130
 
         write_snapshot(jobs[0]["source"], args.target_x, args.product_y, args.product_z, args.product_rpy, sequence)
