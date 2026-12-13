@@ -2004,7 +2004,7 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         defaults = {
-            "x": 0.0, "y": 0.001, "z": 1.2,
+            "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose = {}
@@ -2215,7 +2215,7 @@ class PaintingWorkPage(QFrame):
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
         pose_defaults = {
-            "x": 0.0, "y": 0.001, "z": 1.2,
+            "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose_values = {
@@ -2275,7 +2275,7 @@ class PaintingWorkPage(QFrame):
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         defaults = {
-            "x": 0.0, "y": 0.001, "z": 1.2,
+            "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose = {
