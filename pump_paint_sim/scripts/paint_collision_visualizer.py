@@ -36,16 +36,16 @@ from moveit_msgs.srv import ApplyPlanningScene
 REFERENCE_FRAME = "openarmx_body_link0"
 PRODUCT_FRAME = "world"
 
-# Product position in robot base frame (meters)
+# Default product center position in World (meters)
 PRODUCT_POSITION = (
-    0.12, 0.725, 0.44
+    0.0, 0.001, 1.2
 )
 # 0.283423436, 0.227139253, 0.185159724
 # Product orientation (degrees)
 PRODUCT_RPY = (
-    118.83,
-    16.25,
-    -93.64
+    -71.85,
+    -23.82,
+    180.0
 )
 
 # CSV coordinates: m -> m
@@ -320,7 +320,7 @@ class PaintVisualizer(Node):
             f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
         )
         self.get_logger().info(
-            "PRODUCT MESH CENTER IN REFERENCE FRAME: "
+            "PRODUCT MESH CENTER IN WORLD FRAME: "
             f"X={self.product_position[0]:.6f} m, "
             f"Y={self.product_position[1]:.6f} m, "
             f"Z={self.product_position[2]:.6f} m"
