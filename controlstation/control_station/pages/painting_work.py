@@ -3629,55 +3629,6 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        if self._conveyor_job_config is not None:
-            if self._environment_mode != "simulation":
-                QMessageBox.warning(
-                    self, translate("SIMULATION REQUIRED"),
-                    translate("Conveyor path preview is simulation-only. No robot motion was started."),
-                )
-                self._conveyor_job_config = None
-                return
-            preview_csv = Path("/tmp/openarmx_conveyor_three_robot_preview.csv")
-            executor = self.PAINT_DIR / "conveyor_paint_executor.py"
-            if not preview_csv.is_file() or not executor.is_file():
-                QMessageBox.warning(
-                    self, translate("CONVEYOR PREVIEW FILE MISSING"),
-                    translate("The merged three-robot preview CSV or conveyor preview program is missing."),
-                )
-                self._conveyor_job_config = None
-                return
-            conveyor = self._conveyor_job_config
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                "source ~/openarmx_ws/install/setup.bash && "
-                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-                f"exec python3 {shlex.quote(str(executor))} "
-                "--preview-only "
-                f"--preview-csv {shlex.quote(str(preview_csv))} "
-                f"--initial-x {conveyor['initial_x']:.6f} "
-                f"--target-x {conveyor['target_x']:.6f} "
-                f"--product-y {conveyor['product_y']:.6f} "
-                f"--product-z {conveyor['product_z']:.6f} "
-                "--product-rpy "
-                + " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
-                + f" --conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f}"
-            )
-            self._conveyor_preview_only = True
-            self._painting_completion_signal_received = False
-            self._painting_stop_requested = False
-            self._painting_result_recorded = False
-            self._conveyor_mode_active = True
-            self._log(
-                "CONVEYOR PATH PREVIEW ONLY: the product moves through the configured "
-                "stations; all three original CSV paths remain fixed at their station "
-                "positions. No robot CSV executor or collision checker is started."
-            )
-            self._launch_managed_process(
-                "painting_process", command, self.PAINT_DIR,
-                "CONVEYOR PRODUCT / THREE-ROBOT PATH PREVIEW",
-            )
-            self._refresh_controls()
-            return
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
                 self, translate("CSV PATH REQUIRED"),
@@ -3802,6 +3753,56 @@ class PaintingWorkPage(QFrame):
                 self, translate("ROBOT ENVIRONMENT REQUIRED"),
                 translate("Start the simulation or real robot environment first."),
             )
+            return
+
+        if self._conveyor_job_config is not None:
+            if self._environment_mode != "simulation":
+                QMessageBox.warning(
+                    self, translate("SIMULATION REQUIRED"),
+                    translate("Conveyor path preview is simulation-only. No robot motion was started."),
+                )
+                self._conveyor_job_config = None
+                return
+            preview_csv = Path("/tmp/openarmx_conveyor_three_robot_preview.csv")
+            executor = self.PAINT_DIR / "conveyor_paint_executor.py"
+            if not preview_csv.is_file() or not executor.is_file():
+                QMessageBox.warning(
+                    self, translate("CONVEYOR PREVIEW FILE MISSING"),
+                    translate("The merged three-robot preview CSV or conveyor preview program is missing."),
+                )
+                self._conveyor_job_config = None
+                return
+            conveyor = self._conveyor_job_config
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+                f"exec python3 {shlex.quote(str(executor))} "
+                "--preview-only "
+                f"--preview-csv {shlex.quote(str(preview_csv))} "
+                f"--initial-x {conveyor['initial_x']:.6f} "
+                f"--target-x {conveyor['target_x']:.6f} "
+                f"--product-y {conveyor['product_y']:.6f} "
+                f"--product-z {conveyor['product_z']:.6f} "
+                "--product-rpy "
+                + " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
+                + f" --conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f}"
+            )
+            self._conveyor_preview_only = True
+            self._painting_completion_signal_received = False
+            self._painting_stop_requested = False
+            self._painting_result_recorded = False
+            self._conveyor_mode_active = True
+            self._log(
+                "CONVEYOR PATH PREVIEW ONLY: the product moves through the configured "
+                "stations; all three original CSV paths remain fixed at their station "
+                "positions. No robot CSV executor or collision checker is started."
+            )
+            self._launch_managed_process(
+                "painting_process", command, self.PAINT_DIR,
+                "CONVEYOR PRODUCT / THREE-ROBOT PATH PREVIEW",
+            )
+            self._refresh_controls()
             return
         if self._conveyor_job_config is None and not self._zero_calibration_completed:
             QMessageBox.warning(
