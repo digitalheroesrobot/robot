@@ -18,7 +18,10 @@ import tempfile
 import time
 from pathlib import Path
 
-SNAPSHOT_PATH = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+SNAPSHOT_PATHS = (
+    Path("/tmp/openarmx_paint_visualization_snapshot.json"),
+    Path("/tmp/openarmx_stl_visualization_snapshot.json"),
+)
 STOP_REQUESTED = False
 CHILD = None
 EVENT_LOG_PATH = None
@@ -56,9 +59,11 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
         "position": [float(x), float(y), float(z)],
         "rpy": [float(value) for value in rpy],
     }
-    temporary = SNAPSHOT_PATH.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(temporary, SNAPSHOT_PATH)
+    serialized = json.dumps(payload)
+    for snapshot_path in SNAPSHOT_PATHS:
+        temporary = snapshot_path.with_suffix(".json.tmp")
+        temporary.write_text(serialized, encoding="utf-8")
+        os.replace(temporary, snapshot_path)
     return int(sequence)
 
 
