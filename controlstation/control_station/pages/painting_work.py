@@ -79,6 +79,7 @@ class PaintingWorkPage(QFrame):
         self._last_megapose_x = None
         self._product_arrival_pending = False
         self._conveyor_job_config = None
+        self._conveyor_mode_active = False
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -1136,6 +1137,13 @@ class PaintingWorkPage(QFrame):
         self.paint_button.setMinimumHeight(48)
         self.paint_button.clicked.connect(self.start_conveyor_painting)
         panel.add_widget(self.paint_button)
+
+        self.stop_conveyor_button = self._bind_translation(
+            QPushButton(), "STOP CONVEYOR"
+        )
+        self.stop_conveyor_button.setMinimumHeight(48)
+        self.stop_conveyor_button.clicked.connect(self.stop_conveyor)
+        panel.add_widget(self.stop_conveyor_button)
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
@@ -3339,7 +3347,8 @@ class PaintingWorkPage(QFrame):
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
 
-        if self._conveyor_job_config is not None:
+        conveyor_mode = self._conveyor_job_config is not None
+        if conveyor_mode:
             conveyor = self._conveyor_job_config
             if self._environment_mode != "simulation":
                 QMessageBox.warning(
@@ -3499,8 +3508,10 @@ class PaintingWorkPage(QFrame):
                 "painting_average_speed_mm_s": None,
                 "painting_average_ready": False,
             })
+        self._conveyor_mode_active = conveyor_mode
         self._launch_managed_process(
-            "painting_process", command, self.PAINT_DIR, "PAINTING",
+            "painting_process", command, self.PAINT_DIR,
+            "CONVEYOR PAINTING" if conveyor_mode else "PAINTING",
             output_callback=self._handle_painting_output,
         )
         self._conveyor_job_config = None
@@ -3524,6 +3535,15 @@ class PaintingWorkPage(QFrame):
             min(self._session_failed_count, 9999999)
         )
         self._log("PAINTING CYCLE RECORDED AS FAILED / STOPPED.")
+
+    def stop_conveyor(self):
+        if not self._conveyor_mode_active:
+            return
+        self._log(
+            "CONVEYOR STOP REQUESTED: stopping active robot jobs and returning "
+            "the shared product to the configured start position."
+        )
+        self.stop_painting()
 
     def stop_painting(self):
         self._product_wait_armed = False
@@ -3760,6 +3780,7 @@ class PaintingWorkPage(QFrame):
             self._rviz_launch_failed = True
             self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
         if attribute == "painting_process":
+            self._conveyor_mode_active = False
             self._painting_cycle_completed = (
                 self._painting_completion_signal_received
                 and not self._painting_stop_requested
@@ -4112,6 +4133,9 @@ class PaintingWorkPage(QFrame):
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
             and self._live_trajectory_process is None
+        )
+        self.stop_conveyor_button.setEnabled(
+            self._conveyor_mode_active and paint_active and not paint_stopping
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
