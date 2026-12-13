@@ -76,10 +76,15 @@ class OpenArmXCSVCircle(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
-        if not self.collision_checking_enabled:
-            raise ValueError("Collision checking is mandatory for Robot 1 CSV planning.")
-        self.get_logger().info(
-            "MoveIt collision checking is ENABLED for IK and Cartesian planning."
+        if (
+            not self.collision_checking_enabled
+            and os.environ.get("OPENARMX_SIMULATION_MODE") != "1"
+        ):
+            raise ValueError("Collision checking may only be disabled in simulation mode.")
+        self.get_logger().warning(
+            "MoveIt collision checking is "
+            + ("ENABLED" if self.collision_checking_enabled else "TEMPORARILY DISABLED FOR SIMULATION TESTING")
+            + " for IK and Cartesian planning."
         )
 
         self.max_csv_jump = 0.50
@@ -3590,7 +3595,7 @@ def main(args=None):
     )
     parser.add_argument(
         '--disable-collision-checking', action='store_true',
-        help='Disable collision checking for simulation-only full-path testing.',
+        help='Temporarily disable collision checking for simulation-only testing.',
     )
     parser.add_argument(
         '--verify-position-tolerance-mm', type=float, default=10.0,
@@ -3601,8 +3606,8 @@ def main(args=None):
         help='TCP orientation verification tolerance in degrees (0 to 180; advisory after successful replanning).',
     )
     options, ros_args = parser.parse_known_args(args)
-    if options.disable_collision_checking:
-        parser.error("Collision checking is mandatory for Robot 1 CSV planning.")
+    if options.disable_collision_checking and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
+        parser.error("--disable-collision-checking is restricted to simulation mode")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
