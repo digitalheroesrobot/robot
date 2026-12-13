@@ -68,6 +68,7 @@ class PaintingWorkPage(QFrame):
         self._translation_bindings = []
         self._combo_translation_bindings = []
         self.csv_path = None
+        self.product_stl_path = None
         self._source_csv_path = None
         self.robot2_csv_path = None
         self.robot3_csv_path = None
@@ -183,6 +184,11 @@ class PaintingWorkPage(QFrame):
         self._rviz_status_timer.timeout.connect(self._refresh_controls)
         self._rviz_status_timer.start()
 
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        saved_stl = str(settings.value("pump_paint_sim/product_stl_path", "") or "").strip()
+        if saved_stl and Path(saved_stl).is_file():
+            self.product_stl_path = Path(saved_stl).resolve()
+            self.load_stl_button.setToolTip(str(self.product_stl_path))
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
 
@@ -232,7 +238,16 @@ class PaintingWorkPage(QFrame):
         self.arm_selector.addItem("LEFT ARM", "left")
         self.arm_selector.setEnabled(False)
         self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"),))
-        panel.add_widget(self.arm_selector)
+        arm_mode_controls = QFrame()
+        arm_mode_layout = QHBoxLayout(arm_mode_controls)
+        arm_mode_layout.setContentsMargins(0, 0, 0, 0)
+        arm_mode_layout.setSpacing(6)
+        arm_mode_layout.addWidget(self.arm_selector, 1)
+        self.load_stl_button = QPushButton("LOAD STL")
+        self.load_stl_button.setMinimumHeight(38)
+        self.load_stl_button.clicked.connect(self.open_product_stl)
+        arm_mode_layout.addWidget(self.load_stl_button)
+        panel.add_widget(arm_mode_controls)
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
@@ -1813,8 +1828,23 @@ class PaintingWorkPage(QFrame):
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
+        stl_environment = ""
+        if self.product_stl_path is not None:
+            stl_path = self.product_stl_path.resolve()
+            if not stl_path.is_file():
+                QMessageBox.warning(
+                    self, translate("PRODUCT STL NOT FOUND"),
+                    translate(f"Selected product STL does not exist: {stl_path}"),
+                )
+                return
+            stl_environment = (
+                "OPENARMX_PRODUCT_STL="
+                + shlex.quote(str(stl_path))
+                + " "
+            )
         command = (
-            "source /opt/ros/humble/setup.bash && "
+            stl_environment
+            + "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
@@ -2216,6 +2246,32 @@ class PaintingWorkPage(QFrame):
             "visualization_process", command, self.PUMP_SIM_DIR,
             "PAINT PATH / PRODUCT COLLISION",
         )
+
+    def open_product_stl(self):
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD PRODUCT STL"),
+            str(self.product_stl_path.parent) if self.product_stl_path else str(self.PUMP_SIM_DIR / "meshes"),
+            "STL Mesh (*.stl *.STL)",
+        )
+        if not selected:
+            return
+        path = Path(selected).expanduser().resolve()
+        if not path.is_file() or path.suffix.lower() != ".stl":
+            QMessageBox.warning(
+                self, translate("INVALID STL FILE"),
+                translate("Select an existing STL mesh file."),
+            )
+            return
+        self.product_stl_path = path
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("pump_paint_sim/product_stl_path", str(path))
+        self.load_stl_button.setToolTip(str(path))
+        self._log(f"PRODUCT STL SELECTED: {path}")
+        if self.csv_path is not None and self.csv_path.is_file():
+            self._start_csv_visualization(self.csv_path)
+        else:
+            self._log("PRODUCT STL SELECTION SAVED; LOAD CSV PATH TO DISPLAY THE PRODUCT IN RVIZ.")
 
     def _update_csv_status(self):
         if self.csv_path is None:
