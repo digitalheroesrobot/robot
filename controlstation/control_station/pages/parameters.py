@@ -307,19 +307,9 @@ class ParametersPage(QWidget):
             conveyor_speed = (
                 30.0 if raw_conveyor_speed is None else float(raw_conveyor_speed)
             )
-            migration_done = str(
-                self.calibration_settings.value(
-                    "conveyor/speed_default_migrated_30", "false"
-                )
-            ).strip().lower() in ("1", "true", "yes")
-            if not migration_done:
-                if abs(conveyor_speed - 2.0) <= 1e-9:
-                    conveyor_speed = 30.0
-                    self.calibration_settings.setValue(
-                        "conveyor/speed_mm_s", conveyor_speed
-                    )
+            if raw_conveyor_speed is None:
                 self.calibration_settings.setValue(
-                    "conveyor/speed_default_migrated_30", True
+                    "conveyor/speed_mm_s", conveyor_speed
                 )
                 self.calibration_settings.sync()
         except (TypeError, ValueError):
@@ -358,13 +348,16 @@ class ParametersPage(QWidget):
             trigger_spin.setKeyboardTracking(False)
             trigger_spin.setMinimumWidth(132)
             setting_key = f"conveyor/robot{robot_number}_csv_start_x_world_m"
+            raw_saved_x = self.calibration_settings.value(setting_key, None)
             try:
-                saved_x = float(self.calibration_settings.value(setting_key, default_x))
+                saved_x = default_x if raw_saved_x is None else float(raw_saved_x)
             except (TypeError, ValueError):
                 saved_x = default_x
             if not -5.0 <= saved_x <= 5.0:
                 saved_x = default_x
             trigger_spin.setValue(saved_x)
+            if raw_saved_x is None:
+                self.calibration_settings.setValue(setting_key, saved_x)
             trigger_spin.valueChanged.connect(
                 lambda value, robot=robot_number:
                     self._save_csv_start_position(robot, value)
@@ -384,6 +377,7 @@ class ParametersPage(QWidget):
         csv_trigger_note.setObjectName("Dim")
         csv_trigger_note.setWordWrap(True)
         csv_trigger_panel.add_widget(csv_trigger_note)
+        self.calibration_settings.sync()
         outer.addWidget(csv_trigger_panel)
 
         motion_scale_panel = HUDPanel("PAINTING MOTION SCALE")
