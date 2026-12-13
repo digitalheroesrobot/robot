@@ -297,6 +297,9 @@ class PaintVisualizer(Node):
             self.mesh_path,
             process=False
         )
+        mesh_center_mm = self.stl_mesh.bounds.mean(axis=0)
+        self.mesh_center_m = tuple(float(value * MESH_SCALE) for value in mesh_center_mm)
+        self.stl_mesh.vertices -= mesh_center_mm
 
         self.get_logger().info(
             f"Visual triangles: {len(self.stl_mesh.faces)}"
@@ -311,8 +314,15 @@ class PaintVisualizer(Node):
             raise ValueError("Collision STL loading failed")
         if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
             raise ValueError("Collision STL has no geometry")
+        self.collision_stl_mesh.vertices -= mesh_center_mm
         self.get_logger().info(
             f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
+        )
+        self.get_logger().info(
+            "PRODUCT MESH CENTER IN REFERENCE FRAME: "
+            f"X={self.product_position[0]:.6f} m, "
+            f"Y={self.product_position[1]:.6f} m, "
+            f"Z={self.product_position[2]:.6f} m"
         )
 
         # ------------------------------------------
@@ -367,6 +377,21 @@ class PaintVisualizer(Node):
 
 
 
+    def _rotate_mesh_center(self):
+        x, y, z, w = self.product_quaternion
+        vx, vy, vz = self.mesh_center_m
+        return (
+            (1.0 - 2.0 * (y * y + z * z)) * vx
+            + 2.0 * (x * y - z * w) * vy
+            + 2.0 * (x * z + y * w) * vz,
+            2.0 * (x * y + z * w) * vx
+            + (1.0 - 2.0 * (x * x + z * z)) * vy
+            + 2.0 * (y * z - x * w) * vz,
+            2.0 * (x * z - y * w) * vx
+            + 2.0 * (y * z + x * w) * vy
+            + (1.0 - 2.0 * (x * x + y * y)) * vz,
+        )
+
     def create_collision_object(self):
         collision_object = CollisionObject()
         collision_object.header.frame_id = REFERENCE_FRAME
@@ -374,9 +399,10 @@ class PaintVisualizer(Node):
         collision_object.id = COLLISION_OBJECT_ID
 
         pose = Pose()
-        pose.position.x = self.product_position[0]
-        pose.position.y = self.product_position[1]
-        pose.position.z = self.product_position[2]
+        center_offset = self._rotate_mesh_center()
+        pose.position.x = self.product_position[0] - center_offset[0]
+        pose.position.y = self.product_position[1] - center_offset[1]
+        pose.position.z = self.product_position[2] - center_offset[2]
         pose.orientation.x = self.product_quaternion[0]
         pose.orientation.y = self.product_quaternion[1]
         pose.orientation.z = self.product_quaternion[2]
@@ -583,9 +609,10 @@ class PaintVisualizer(Node):
         product.action = Marker.ADD
         product.mesh_resource = self.mesh_path.as_uri()
         product.mesh_use_embedded_materials = False
-        product.pose.position.x = self.product_position[0]
-        product.pose.position.y = self.product_position[1]
-        product.pose.position.z = self.product_position[2]
+        center_offset = self._rotate_mesh_center()
+        product.pose.position.x = self.product_position[0] - center_offset[0]
+        product.pose.position.y = self.product_position[1] - center_offset[1]
+        product.pose.position.z = self.product_position[2] - center_offset[2]
         product.pose.orientation.x = self.product_quaternion[0]
         product.pose.orientation.y = self.product_quaternion[1]
         product.pose.orientation.z = self.product_quaternion[2]
