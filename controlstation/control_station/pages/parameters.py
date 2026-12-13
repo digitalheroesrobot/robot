@@ -363,10 +363,10 @@ class ParametersPage(QWidget):
         conveyor_panel.add_layout(initial_x_row)
 
         conveyor_note = QLabel(
-            "Set the product's initial X position in meters. Initial Y and Z "
-            "are taken from Pump Product Pose. The product starts stationary "
-            "at this position before Wait for Product is pressed. "
-            "Conveyor speed is limited to 30 mm/s."
+            "Set the shared product mesh-center X position in World. "
+            "RUN ORIGINAL CSV, RUN ORIGINAL CSV 2, and RUN ORIGINAL CSV 3 "
+            "place the product here and keep the conveyor stopped for waypoint tests. "
+            "Initial Y, Z, and orientation come from Pump Product Pose / World."
         )
         conveyor_note.setObjectName("Dim")
         conveyor_note.setWordWrap(True)
@@ -790,6 +790,7 @@ class ParametersPage(QWidget):
         self.calibration_settings.setValue(
             "conveyor/initial_product_x_m", float(value)
         )
+        self.calibration_settings.sync()
         self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
         self._log(f"Initial product X position saved: {value:.3f} m.")
 
