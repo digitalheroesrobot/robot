@@ -4,6 +4,8 @@ import math
 
 from PySide6.QtCore import QSettings, Qt
 
+from ..product_pose import update_world_derived_product_poses, world_derived_pose_text
+
 from ..common import (
     json,
     os,
@@ -201,9 +203,9 @@ class ParametersPage(QWidget):
             for key in row_keys:
                 default, minimum, maximum, step, suffix = product_pose_defaults[key]
                 spin = QDoubleSpinBox()
-                spin.setDecimals(3 if suffix == " m" else 2)
+                spin.setDecimals(6 if suffix == " m" and key in ("x", "y", "z") and row_title == "WORLD POSITION" else (3 if suffix == " m" else 2))
                 spin.setRange(minimum, maximum)
-                spin.setSingleStep(step)
+                spin.setSingleStep(0.000001 if suffix == " m" and row_title == "WORLD POSITION" else step)
                 spin.setSuffix(suffix)
                 spin.setKeyboardTracking(False)
                 spin.setMinimumWidth(118)
@@ -222,6 +224,13 @@ class ParametersPage(QWidget):
                 pose_row.addWidget(QLabel(key.upper()))
                 pose_row.addWidget(spin, 1)
             product_pose_panel.add_layout(pose_row)
+            if row_title == "POSITION":
+                self.world_derived_pose_label = QLabel()
+                self.world_derived_pose_label.setWordWrap(True)
+                self.world_derived_pose_label.setStyleSheet(
+                    "color:#FF4545; font-weight:700; font-size:11px;"
+                )
+                product_pose_panel.add_widget(self.world_derived_pose_label)
 
         self.product_pose_status = QLabel("SAVED AUTOMATICALLY")
         self.product_pose_status.setObjectName("Dim")
@@ -254,9 +263,9 @@ class ParametersPage(QWidget):
             for key in row_keys:
                 default, minimum, maximum, step, suffix = world_product_pose_defaults[key]
                 spin = QDoubleSpinBox()
-                spin.setDecimals(3 if suffix == " m" else 2)
+                spin.setDecimals(6 if suffix == " m" else 2)
                 spin.setRange(minimum, maximum)
-                spin.setSingleStep(step)
+                spin.setSingleStep(0.000001 if suffix == " m" else step)
                 spin.setSuffix(suffix)
                 spin.setKeyboardTracking(False)
                 spin.setMinimumWidth(118)
@@ -288,6 +297,7 @@ class ParametersPage(QWidget):
         world_product_pose_note.setWordWrap(True)
         world_product_pose_panel.add_widget(world_product_pose_note)
         outer.addWidget(world_product_pose_panel)
+        self._sync_robot_local_product_positions_from_world()
 
         conveyor_panel = HUDPanel("CONVEYOR TRACKING")
         conveyor_row = QHBoxLayout()
@@ -724,56 +734,16 @@ class ParametersPage(QWidget):
             f"pump_paint_sim/world_product_pose/{key}", float(value)
         )
         self.calibration_settings.sync()
-        if key in ("x", "y", "z"):
-            self._sync_robot_local_product_positions_from_world()
+        self._sync_robot_local_product_positions_from_world()
         self.world_product_pose_status.setText("SAVED AUTOMATICALLY")
-        self._log(f"World product pose saved: {key}={value:.3f}")
+        self._log(f"World product pose saved: {key}={value:.6f}" if key in ("x", "y", "z") else f"World product pose saved: {key}={value:.3f}")
 
     def _sync_robot_local_product_positions_from_world(self):
-        """Convert the shared World product XYZ into Robot 2 and Robot 3 base frames."""
-        settings = self.calibration_settings
-        world = {
-            axis: float(settings.value(
-                f"pump_paint_sim/world_product_pose/{axis}", default
-            ))
-            for axis, default in (("x", 0.590), ("y", 0.005), ("z", 1.200))
-        }
-        robot_frames = {
-            2: (
-                float(settings.value("robot2/world_pose/x", 0.3945)),
-                float(settings.value("robot2/world_pose/y", -0.5000)),
-                float(settings.value("robot2/world_pose/z", 0.5000)),
-                float(settings.value("robot2/world_pose/yaw", 60.0)),
-            ),
-            3: (
-                float(settings.value("robot3/world_pose/x", 1.7000)),
-                float(settings.value("robot3/world_pose/y", -0.4500)),
-                float(settings.value("robot3/world_pose/z", 0.8000)),
-                float(settings.value("robot3/world_pose/yaw", 90.0)),
-            ),
-        }
-        for robot_number, (base_x, base_y, base_z, yaw_degrees) in robot_frames.items():
-            yaw = math.radians(yaw_degrees)
-            dx = world["x"] - base_x
-            dy = world["y"] - base_y
-            local_position = {
-                "x": math.cos(yaw) * dx + math.sin(yaw) * dy,
-                "y": -math.sin(yaw) * dx + math.cos(yaw) * dy,
-                "z": world["z"] - base_z,
-            }
-            prefix = f"robot{robot_number}/product_pose"
-            for axis, coordinate in local_position.items():
-                if not math.isfinite(coordinate):
-                    raise ValueError(
-                        f"Robot {robot_number} local product {axis.upper()} is not finite."
-                    )
-                settings.setValue(f"{prefix}/{axis}", coordinate)
-            self._log(
-                f"World product XYZ converted to Robot {robot_number} base: "
-                f"({local_position['x']:.6f}, {local_position['y']:.6f}, "
-                f"{local_position['z']:.6f}) m."
-            )
-        settings.sync()
+        """Refresh comparison-only poses without changing manually entered robot poses."""
+        update_world_derived_product_poses(self.calibration_settings)
+        self.world_derived_pose_label.setText(
+            world_derived_pose_text(self.calibration_settings, 1)
+        )
 
     def _save_csv_start_position(self, robot_number, value):
         self.calibration_settings.setValue(
