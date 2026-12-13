@@ -933,6 +933,7 @@ def main():
         help="Optional RViz-only dynamic work snapshot JSON file",
     )
     parser.add_argument("--reference-frame", default=REFERENCE_FRAME)
+    parser.add_argument("--product-frame", default=PRODUCT_FRAME)
     parser.add_argument("--visualization-topic", default=VISUALIZATION_TOPIC)
     parser.add_argument("--collision-object-id", default=COLLISION_OBJECT_ID)
     parser.add_argument("--apply-scene-service", default=APPLY_SCENE_SERVICE)
@@ -952,6 +953,7 @@ def main():
     args = parser.parse_args()
 
     REFERENCE_FRAME = args.reference_frame
+    PRODUCT_FRAME = args.product_frame
     VISUALIZATION_TOPIC = args.visualization_topic
     COLLISION_OBJECT_ID = args.collision_object_id
     APPLY_SCENE_SERVICE = args.apply_scene_service
