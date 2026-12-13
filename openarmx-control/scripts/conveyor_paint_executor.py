@@ -51,7 +51,7 @@ def request_stop(_signum, _frame):
 
 def write_snapshot(csv_path, x, y, z, rpy, sequence):
     payload = {
-        "frame_id": "openarmx_body_link0",
+        "frame_id": "world",
         "sequence": int(sequence),
         "csv_path": str(Path(csv_path).resolve()),
         "position": [float(x), float(y), float(z)],
