@@ -71,10 +71,6 @@ def world_pose_to_robot_base(world_position, world_rpy, base_position, base_rpy)
 
 def update_world_derived_product_poses(settings):
     """Store comparison-only local poses without changing manual product poses."""
-    world_defaults = {
-        "x": 0.590, "y": 0.005, "z": 1.200,
-        "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
-    }
     world_position = tuple(
         float(settings.value(f"pump_paint_sim/world_product_pose/{axis}", default))
         for axis, default in (("x", 0.590), ("y", 0.005), ("z", 1.200))
