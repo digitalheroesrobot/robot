@@ -2722,11 +2722,30 @@ class OpenArmXCSVCircle(Node):
                 return True, start_state
 
         if len(segment) < 2:
-            self._emit_status(
-                'LOCAL_REPLAN_ABORT',
-                f'Group {group_id}: refusing a single-waypoint recovery segment.',
+            label = f'CSV waypoint {global_start_wp + start_index + 1} isolated recovery'
+            trajectory = self.compute_pose_goal_plan(
+                segment[0], label, start_state=start_state, recovery_scaling=True
             )
-            return False, None
+            if trajectory is None:
+                self._emit_status(
+                    'LOCAL_REPLAN_WAYPOINT_SKIPPED',
+                    f'Group {group_id}: isolated waypoint could not be planned safely.',
+                )
+                return False, None
+            endpoint_state = self.trajectory_end_state(trajectory, label)
+            if endpoint_state is None:
+                return False, None
+            planned_segments.append({
+                'trajectory': trajectory,
+                'label': label,
+                'waypoints': segment,
+                'timeline_start_wp': global_start_wp + start_index,
+            })
+            self._emit_status(
+                'LOCAL_REPLAN_WAYPOINT_PLANNED',
+                f'Group {group_id}: isolated waypoint planned as a safe pose goal.',
+            )
+            return True, endpoint_state
 
         global_start = global_start_wp + start_index
         global_end = global_start_wp + end_index
@@ -2819,12 +2838,24 @@ class OpenArmXCSVCircle(Node):
             f'{right_start + 1}-{right_end + 1}.',
         )
 
+        segment_count_before_left = len(planned_segments)
         left_success, left_endpoint_state = self._plan_local_cartesian_segment(
             group_id, waypoints, left_start, left_end,
             start_state, global_start_wp, planned_segments,
         )
         if not left_success:
-            return False, None
+            if len(planned_segments) > segment_count_before_left:
+                return False, None
+            self._emit_status(
+                'LOCAL_REPLAN_SKIP_UNREACHABLE',
+                f'Group {group_id}: skipping unreachable waypoint range '
+                f'{global_start + 1}-{global_start + midpoint + 1}; '
+                'trying the next contiguous range from the same safe start state.',
+            )
+            return self._plan_local_cartesian_segment(
+                group_id, waypoints, right_start, right_end,
+                start_state, global_start_wp, planned_segments,
+            )
 
         return self._plan_local_cartesian_segment(
             group_id, waypoints, right_start, right_end,
@@ -2860,26 +2891,45 @@ class OpenArmXCSVCircle(Node):
             group_id, waypoints, 0, len(waypoints) - 1,
             start_state, global_start_wp, planned_segments,
         )
-        if not success:
+        if not success and not planned_segments:
             self._emit_status(
                 'LOCAL_REPLAN_FAILED',
-                f'Group {group_id}: a complete contiguous path could not be planned. '
-                'No robot motion has been issued.',
+                f'Group {group_id}: no safe contiguous segment could be planned; '
+                'the group will be skipped.',
             )
             return None
 
-        self._emit_status(
-            'LOCAL_REPLAN_COMPLETED',
-            f'Group {group_id}: all {len(waypoints)} waypoints were covered by '
-            f'{len(planned_segments)} preplanned contiguous segments.',
-            extra=json.dumps({
-                'group_id': str(group_id),
-                'waypoint_count': len(waypoints),
-                'segment_count': len(planned_segments),
-                'skipped_waypoints': 0,
-                'execution_deferred_until_full_job_preflight': True,
-            }),
-        )
+        if not success:
+            last_segment = planned_segments[-1]
+            endpoint_state = self.trajectory_end_state(
+                last_segment['trajectory'], last_segment['label']
+            )
+            if endpoint_state is None:
+                return None
+            self._emit_status(
+                'LOCAL_REPLAN_PARTIAL',
+                f'Group {group_id}: retaining {len(planned_segments)} safely planned '
+                'contiguous segment(s) and skipping the remaining unreachable points.',
+                extra=json.dumps({
+                    'group_id': str(group_id),
+                    'source_waypoint_count': len(waypoints),
+                    'planned_segment_count': len(planned_segments),
+                    'partial_execution': True,
+                }),
+            )
+        else:
+            self._emit_status(
+                'LOCAL_REPLAN_COMPLETED',
+                f'Group {group_id}: all {len(waypoints)} waypoints were covered by '
+                f'{len(planned_segments)} preplanned contiguous segments.',
+                extra=json.dumps({
+                    'group_id': str(group_id),
+                    'waypoint_count': len(waypoints),
+                    'segment_count': len(planned_segments),
+                    'skipped_waypoints': 0,
+                    'execution_deferred_until_job_preflight': True,
+                }),
+            )
         return planned_segments, endpoint_state
 
     def _preplan_groups_from_state(self, group_items, start_state):
@@ -3037,31 +3087,28 @@ class OpenArmXCSVCircle(Node):
         approach_trajectory = self.compute_pose_goal_plan(
             first_pose, approach_label
         )
-        if approach_trajectory is None:
-            self._emit_status(
-                'JOB_PREFLIGHT_FAILED',
-                'Initial approach could not be planned. No robot motion was issued.',
+        predicted_state = None
+        if approach_trajectory is not None:
+            predicted_state = self.trajectory_end_state(
+                approach_trajectory, approach_label
             )
-            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-            return False
-
-        predicted_state = self.trajectory_end_state(
-            approach_trajectory, approach_label
-        )
-        if predicted_state is None:
+        if approach_trajectory is not None and predicted_state is not None:
+            plan_queue.append({
+                'kind': 'approach',
+                'trajectory': approach_trajectory,
+                'label': approach_label,
+                'target_pose': first_pose,
+            })
             self._emit_status(
-                'JOB_PREFLIGHT_FAILED',
-                'Initial approach trajectory endpoint is invalid. No robot motion was issued.',
+                'APPROACH_PREFLIGHT_COMPLETED',
+                'Initial approach planned; remaining groups will be checked independently.',
             )
-            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-            return False
-
-        plan_queue.append({
-            'kind': 'approach',
-            'trajectory': approach_trajectory,
-            'label': approach_label,
-            'target_pose': first_pose,
-        })
+        else:
+            self._emit_status(
+                'APPROACH_SKIPPED',
+                'Initial approach is unavailable; testing CSV groups from the current measured robot state.',
+            )
+            predicted_state = None
 
         global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
@@ -3077,17 +3124,16 @@ class OpenArmXCSVCircle(Node):
             )
             if group_plan is None:
                 self._emit_status(
-                    'JOB_PREFLIGHT_FAILED',
-                    f'Group {group_id} could not be fully planned. '
-                    'No robot motion was issued.',
+                    'GROUP_SKIPPED',
+                    f'Group {group_id} has no safely reachable segment from the current planned state; continuing with the next group.',
                     extra=json.dumps({
-                        'failed_group_id': str(group_id),
-                        'completed_preflight_groups': group_index,
+                        'skipped_group_id': str(group_id),
+                        'group_index': group_index,
                         'total_groups': len(group_items),
                     }),
                 )
-                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                return False
+                global_start_wp += len(waypoints)
+                continue
 
             group_segments, predicted_state = group_plan
             plan_queue.append({
@@ -3151,38 +3197,43 @@ class OpenArmXCSVCircle(Node):
 
                     if transition_trajectory is None:
                         self._emit_status(
-                            'JOB_PREFLIGHT_FAILED',
-                            f'{transition_label} could not be planned. '
-                            'No robot motion was issued.',
+                            'TRANSITION_SKIPPED',
+                            f'{transition_label} is unreachable; the next group will be tested from the last valid planned state.',
                         )
-                        self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                        return False
-
-                    transition_end_state = self.trajectory_end_state(
-                        transition_trajectory, transition_label
-                    )
-                    if transition_end_state is None:
-                        self._emit_status(
-                            'JOB_PREFLIGHT_FAILED',
-                            f'{transition_label} produced an invalid endpoint state. '
-                            'No robot motion was issued.',
+                    else:
+                        transition_end_state = self.trajectory_end_state(
+                            transition_trajectory, transition_label
                         )
-                        self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                        return False
+                        if transition_end_state is not None:
+                            plan_queue.append({
+                                'kind': 'transition',
+                                'trajectory': transition_trajectory,
+                                'label': transition_label,
+                                'target_pose': next_start,
+                                'timeline_start_wp': global_start_wp,
+                            })
+                            predicted_state = transition_end_state
+                        else:
+                            self._emit_status(
+                                'TRANSITION_SKIPPED',
+                                f'{transition_label} produced an invalid endpoint; continuing without that transition.',
+                            )
 
-                    plan_queue.append({
-                        'kind': 'transition',
-                        'trajectory': transition_trajectory,
-                        'label': transition_label,
-                        'target_pose': next_start,
-                        'timeline_start_wp': global_start_wp,
-                    })
-                    predicted_state = transition_end_state
+        planned_motion_count = sum(
+            1 for item in plan_queue
+            if item['kind'] in ('approach', 'group_segment', 'transition')
+        )
+        if planned_motion_count == 0:
+            self._emit_status(
+                'JOB_PREFLIGHT_NO_PATH',
+                'No safe CSV segment was found; this robot will skip its painting job.',
+            )
+            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+            return True
 
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
-            'All groups, local replacement segments, and transitions passed planning '
-            'and trajectory validation. Robot execution may now begin.',
+            'Safely reachable groups and contiguous waypoint segments are planned; unreachable portions will be skipped.',
             extra=json.dumps({
                 'group_count': len(group_items),
                 'waypoint_count': total_waypoints,
