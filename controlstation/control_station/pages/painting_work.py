@@ -3341,7 +3341,47 @@ class PaintingWorkPage(QFrame):
 
         if self._conveyor_job_config is not None:
             conveyor = self._conveyor_job_config
+            if self._environment_mode != "simulation":
+                QMessageBox.warning(
+                    self, translate("SIMULATION REQUIRED"),
+                    translate("Three-robot automatic CSV triggering is simulation-only. No real robot motion was started."),
+                )
+                self._product_arrival_pending = False
+                self._conveyor_job_config = None
+                return
             executor_path = self.PAINT_DIR / "conveyor_paint_executor.py"
+            robot_specs = (
+                (1, self.csv_path, script_path),
+                (2, self.robot2_csv_path, self.PAINT_DIR / "openarmx_robot2_csv_tcp_path.py"),
+                (3, self.robot3_csv_path, self.PAINT_DIR / "openarmx_robot3_csv_tcp_path.py"),
+            )
+            for robot_number, robot_csv, robot_executor in robot_specs:
+                if robot_csv is None or not robot_csv.is_file():
+                    QMessageBox.warning(
+                        self, translate("THREE ROBOT CSV FILES REQUIRED"),
+                        translate(f"Load and validate Robot {robot_number} CSV before starting automatic conveyor mode."),
+                    )
+                    self._product_arrival_pending = False
+                    self._conveyor_job_config = None
+                    return
+                try:
+                    self._validate_csv(robot_csv)
+                except (OSError, ValueError, UnicodeError) as exc:
+                    QMessageBox.warning(
+                        self, translate("CSV FILE INVALID"),
+                        translate(f"Robot {robot_number} CSV validation failed: {exc}"),
+                    )
+                    self._product_arrival_pending = False
+                    self._conveyor_job_config = None
+                    return
+                if not robot_executor.is_file():
+                    QMessageBox.critical(
+                        self, translate("PAINT PROGRAM NOT FOUND"),
+                        translate(f"Cannot find Robot {robot_number} CSV executor: {robot_executor}"),
+                    )
+                    self._product_arrival_pending = False
+                    self._conveyor_job_config = None
+                    return
             if not executor_path.is_file():
                 QMessageBox.critical(
                     self, translate("CONVEYOR EXECUTOR NOT FOUND"),
@@ -3350,26 +3390,83 @@ class PaintingWorkPage(QFrame):
                 self._product_arrival_pending = False
                 self._conveyor_job_config = None
                 return
-            rpy_args = " ".join(shlex.quote(f"{value:.6f}") for value in conveyor["product_rpy"])
+
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            trigger_values = {}
+            robot_motion_values = {
+                1: (
+                    velocity_scale, acceleration_scale,
+                    verify_position_tolerance_mm,
+                    verify_orientation_tolerance_degrees,
+                )
+            }
+            for robot_number in (1, 2, 3):
+                try:
+                    trigger_x = float(settings.value(
+                        f"conveyor/robot{robot_number}_csv_start_x_world_m",
+                        {1: 0.590, 2: 0.254, 3: 0.950}[robot_number],
+                    ))
+                    if robot_number in (2, 3):
+                        settings.beginGroup(f"robot{robot_number}")
+                        values = (
+                            float(settings.value("painting_motion/velocity_scale", 1.00)),
+                            float(settings.value("painting_motion/acceleration_scale", 0.80)),
+                            float(settings.value("tcp_verification/position_tolerance_mm", 10.0)),
+                            float(settings.value("tcp_verification/orientation_tolerance_degrees", 3.0)),
+                        )
+                        settings.endGroup()
+                        robot_motion_values[robot_number] = values
+                    if not math.isfinite(trigger_x):
+                        raise ValueError("World X trigger must be finite.")
+                    trigger_values[robot_number] = trigger_x
+                except (TypeError, ValueError) as exc:
+                    QMessageBox.warning(
+                        self, translate("INVALID CSV START POSITION"),
+                        translate(f"Robot {robot_number} World CSV start position is invalid: {exc}"),
+                    )
+                    self._product_arrival_pending = False
+                    self._conveyor_job_config = None
+                    return
+
+            rpy_args = " ".join(
+                shlex.quote(f"{value:.6f}")
+                for value in conveyor["product_rpy"]
+            )
+            arguments = [
+                f"--initial-x {conveyor['initial_x']:.6f}",
+                f"--target-x {conveyor['target_x']:.6f}",
+                f"--product-y {conveyor['product_y']:.6f}",
+                f"--product-z {conveyor['product_z']:.6f}",
+                f"--product-rpy {rpy_args}",
+                f"--conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f}",
+                "--relative-tcp-speed-mm-s 50.0",
+            ]
+            for robot_number, robot_csv, robot_executor in robot_specs:
+                robot_velocity, robot_acceleration, robot_position_tolerance, robot_orientation_tolerance = robot_motion_values[robot_number]
+                arguments.extend((
+                    f"--robot{robot_number}-csv {shlex.quote(str(robot_csv))}",
+                    f"--robot{robot_number}-executor {shlex.quote(str(robot_executor))}",
+                    f"--robot{robot_number}-start-x {trigger_values[robot_number]:.6f}",
+                    f"--robot{robot_number}-velocity-scale {robot_velocity:.2f}",
+                    f"--robot{robot_number}-acceleration-scale {robot_acceleration:.2f}",
+                    f"--robot{robot_number}-position-tolerance-mm {robot_position_tolerance:.1f}",
+                    f"--robot{robot_number}-orientation-tolerance-deg {robot_orientation_tolerance:.1f}",
+                ))
             command = (
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
                 "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(str(executor_path))} "
-                f"--csv {shlex.quote(str(self.csv_path))} "
-                f"--executor {shlex.quote(str(script_path))} "
-                f"--initial-x {conveyor['initial_x']:.6f} "
-                f"--target-x {conveyor['target_x']:.6f} "
-                f"--product-y {conveyor['product_y']:.6f} "
-                f"--product-z {conveyor['product_z']:.6f} "
-                f"--product-rpy {rpy_args} "
-                f"--conveyor-speed-mm-s {conveyor['conveyor_speed_mm_s']:.3f} "
-                "--relative-tcp-speed-mm-s 50.0 "
-                f"--velocity-scale {velocity_scale:.2f} "
-                f"--acceleration-scale {acceleration_scale:.2f} "
-                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+                + " ".join(arguments)
+            )
+            self._log(
+                "THREE-ROBOT AUTO CSV ARMED: "
+                + ", ".join(
+                    f"Robot {number} World X={trigger_values[number]:.3f} m"
+                    for number in (1, 2, 3)
+                )
+                + "."
             )
         else:
             command = (
