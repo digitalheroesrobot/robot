@@ -545,8 +545,10 @@ class PaintVisualizer(Node):
             if pose_changed:
                 self.product_position = position
                 self.product_quaternion = quaternion
-                self.collision_pose_revision += 1
-                self.collision_pose_dirty = True
+            # Every accepted test snapshot must be acknowledged by all MoveIt scenes,
+            # even when the requested pose matches the current product pose.
+            self.collision_pose_revision += 1
+            self.collision_pose_dirty = True
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
             self.publish_visualization()
