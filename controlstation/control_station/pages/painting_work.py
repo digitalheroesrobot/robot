@@ -2102,6 +2102,7 @@ class PaintingWorkPage(QFrame):
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
+        pose_args += " --hide-product"
         csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
         if not csv_visual_mesh.is_file():
             QMessageBox.warning(
@@ -2671,6 +2672,7 @@ class PaintingWorkPage(QFrame):
                 for key in ("roll", "pitch", "yaw")
             )
         )
+        pose_arguments += " --hide-product"
         csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
         self._log(f"Robot 1 CSV visualization uses default STL: {csv_visual_mesh}")
         command = (
