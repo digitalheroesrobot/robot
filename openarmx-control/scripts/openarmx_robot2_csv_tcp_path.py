@@ -49,6 +49,8 @@ class OpenArmXCSVCircle(Node):
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
+        ready_file=None,
+        trigger_file=None,
     ):
         super().__init__('openarmx_robot2_csv_group_painting')
 
@@ -70,6 +72,8 @@ class OpenArmXCSVCircle(Node):
             '~/openarmx_ws/openarmx-control/scripts/84.csv'
         )
         self.csv_file = os.path.expanduser(csv_file or default_csv)
+        self.ready_file = os.path.expanduser(ready_file) if ready_file else None
+        self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
@@ -3193,6 +3197,17 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(
             'Full-job preflight passed. Starting the preplanned robot sequence.'
         )
+        if self.ready_file:
+            ready_parent = os.path.dirname(self.ready_file)
+            if ready_parent:
+                os.makedirs(ready_parent, exist_ok=True)
+            with open(self.ready_file, 'w', encoding='utf-8') as ready_stream:
+                ready_stream.write('READY\\n')
+                ready_stream.flush()
+        if self.trigger_file:
+            self.get_logger().info('Full-job preflight is ready; waiting for the conveyor World X trigger.')
+            while not os.path.exists(self.trigger_file):
+                time.sleep(0.02)
         self._start_execution_recording()
 
         queue_index = 0
@@ -3415,6 +3430,8 @@ def main(args=None):
         '--executed-csv', default=None,
         help='Optional output path for the measured, successfully executed TCP trace CSV.',
     )
+    parser.add_argument('--ready-file', default=None)
+    parser.add_argument('--trigger-file', default=None)
     parser.add_argument(
         '--velocity-scale', type=float, default=1.00,
         help='MoveIt Cartesian velocity scaling value (valid range: (0, 1], default: 1.00).',
@@ -3456,6 +3473,8 @@ def main(args=None):
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
+            ready_file=options.ready_file,
+            trigger_file=options.trigger_file,
         )
         success = node.run()
         if success:
