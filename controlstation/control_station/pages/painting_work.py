@@ -2062,7 +2062,7 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         defaults = {
-            "x": 0.0, "y": 0.0, "z": 1.2,
+            "x": 0.12, "y": 0.725, "z": 0.44,
             "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
         }
         pose = {}
@@ -2470,11 +2470,18 @@ class PaintingWorkPage(QFrame):
             local_position, local_rpy = _world_pose_to_robot_base(
                 world_position, world_rpy, base_position, base_rpy
             )
-            prefix = f"robot{robot_number}/product_pose"
-            for axis, coordinate in zip(("x", "y", "z"), local_position):
-                settings.setValue(f"{prefix}/{axis}", coordinate)
-            for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
-                settings.setValue(f"{prefix}/{axis}", angle)
+            if robot_number == 2:
+                prefix = "robot2/shared_world_product_pose"
+                for axis, coordinate in zip(("x", "y", "z"), local_position):
+                    settings.setValue(f"{prefix}/{axis}", coordinate)
+                for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
+                    settings.setValue(f"{prefix}/{axis}", angle)
+            else:
+                prefix = f"robot{robot_number}/product_pose"
+                for axis, coordinate in zip(("x", "y", "z"), local_position):
+                    settings.setValue(f"{prefix}/{axis}", coordinate)
+                for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
+                    settings.setValue(f"{prefix}/{axis}", angle)
             self._log(
                 f"STL PRODUCT POSE IN ROBOT {robot_number} BASE: "
                 f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
