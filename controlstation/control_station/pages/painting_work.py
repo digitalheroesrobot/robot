@@ -150,6 +150,10 @@ class PaintingWorkPage(QFrame):
         self._csv_test_product_pose_ready_for = None
         self._conveyor_mode_active = False
         self._conveyor_preview_only = False
+        self._conveyor_sequence = None
+        self._conveyor_sequence_stage = 0
+        self._conveyor_sequence_active_attribute = None
+        self._conveyor_sequence_failed_robots = []
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -3712,16 +3716,153 @@ class PaintingWorkPage(QFrame):
             self._conveyor_job_config = None
             return
         self._start_csv_visualization(preview_csv, product_x=initial_x)
-        self._product_arrival_pending = True
+        trigger_x = {
+            robot: float(settings.value(f"conveyor/robot{robot}_csv_start_x_world_m"))
+            for robot in (1, 2, 3)
+        }
+        ordered = [(2, trigger_x[2]), (1, trigger_x[1]), (3, trigger_x[3])]
+        if not (initial_x <= ordered[0][1] < ordered[1][1] < ordered[2][1] <= target_x):
+            QMessageBox.warning(
+                self, translate("INVALID CONVEYOR STATION ORDER"),
+                translate("Set Initial Product X before Robot 2, then Robot 1, then Robot 3, with all stations before the final position."),
+            )
+            self._conveyor_job_config = None
+            return
+        self._conveyor_sequence = {
+            "initial_x": initial_x, "current_x": initial_x, "target_x": target_x,
+            "product_y": product_y, "product_z": product_z,
+            "speed": conveyor_speed, "rpy": product_rpy,
+            "preview_csv": preview_csv,
+            "stations": ordered,
+        }
+        self._conveyor_sequence_stage = 0
+        self._conveyor_sequence_failed_robots = []
+        self._conveyor_mode_active = True
+        self._conveyor_job_config = None
+        self._log(
+            "BUTTON-DRIVEN CONVEYOR SEQUENCE ARMED: "
+            "Robot 2 RUN ORIGINAL CSV 2 -> Robot 1 RUN ORIGINAL CSV -> "
+            "Robot 3 RUN ORIGINAL CSV 3. Each existing button handler is reused."
+        )
         self._log(
             "COMMON WORLD PRODUCT TEST: "
             f"mesh-center path X={initial_x:.4f}..{target_x:.4f} m, "
             f"Y={product_y:.4f} m, Z={product_z:.4f} m, "
-            f"speed={conveyor_speed:.2f} mm/s. "
-            "Product orientation is preserved from the current World RPY settings. "
-            "Conveyor motion is open-loop; no encoder feedback is used."
+            f"speed={conveyor_speed:.2f} mm/s. Conveyor is open-loop."
         )
-        self.toggle_painting()
+        self._conveyor_sequence_move_next()
+
+    def _conveyor_sequence_move_next(self):
+        sequence = self._conveyor_sequence
+        if sequence is None or self._closing:
+            return
+        stations = sequence["stations"]
+        if self._conveyor_sequence_stage < len(stations):
+            robot, destination_x = stations[self._conveyor_sequence_stage]
+            label = f"ROBOT {robot} STATION"
+        else:
+            robot = None
+            destination_x = sequence["target_x"]
+            label = "FINAL CONVEYOR POSITION"
+        if abs(destination_x - sequence["current_x"]) <= 1e-6:
+            self._conveyor_sequence_arrived(robot)
+            return
+        script = self.PAINT_DIR / "conveyor_paint_executor.py"
+        args = (
+            f"--preview-only --preview-csv {shlex.quote(str(sequence['preview_csv']))} "
+            f"--initial-x {sequence['current_x']:.6f} --target-x {destination_x:.6f} "
+            f"--product-y {sequence['product_y']:.6f} --product-z {sequence['product_z']:.6f} "
+            f"--product-rpy " + " ".join(f"{value:.6f}" for value in sequence["rpy"]) +
+            f" --conveyor-speed-mm-s {sequence['speed']:.3f}"
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            f"exec python3 {shlex.quote(str(script))} {args}"
+        )
+        self._conveyor_sequence_motion_destination = destination_x
+        self._conveyor_sequence_motion_robot = robot
+        self._log(
+            f"CONVEYOR MOVING TO {label}: WORLD X={destination_x:.3f} m."
+        )
+        self._launch_managed_process(
+            "conveyor_motion_process", command, self.PAINT_DIR,
+            "CONVEYOR PRODUCT MOTION",
+        )
+
+    def _conveyor_sequence_arrived(self, robot):
+        sequence = self._conveyor_sequence
+        if sequence is None:
+            return
+        if robot is None:
+            failed = self._conveyor_sequence_failed_robots
+            self._log(
+                "BUTTON-DRIVEN CONVEYOR SEQUENCE FINISHED AT "
+                f"X={sequence['target_x']:.3f} m. "
+                f"Failed robots: {failed or 'none'}."
+            )
+            self._conveyor_sequence = None
+            self._conveyor_mode_active = False
+            self._refresh_controls()
+            return
+        self._log(f"CONVEYOR STOPPED AT ROBOT {robot} STATION X={sequence['current_x']:.3f} m.")
+        attributes = {1: "painting_process", 2: "robot2_painting_process", 3: "robot3_painting_process"}
+        self._conveyor_sequence_active_attribute = attributes[robot]
+        self._csv_test_product_pose_ready_for = robot
+        self._log(
+            f"CALLING EXISTING RUN ORIGINAL CSV{' ' + str(robot) if robot > 1 else ''} HANDLER."
+        )
+        if robot == 2:
+            self.run_original_csv2()
+        elif robot == 1:
+            self.run_original_csv()
+        else:
+            self.run_original_csv3()
+        QTimer.singleShot(250, self._conveyor_sequence_poll_robot)
+
+    def _conveyor_sequence_poll_robot(self):
+        sequence = self._conveyor_sequence
+        attribute = self._conveyor_sequence_active_attribute
+        if sequence is None or attribute is None or self._closing:
+            return
+        active = self._process_active(attribute) or terminal_process_group_exists(
+            self._process_groups.get(attribute)
+        )
+        if active:
+            QTimer.singleShot(250, self._conveyor_sequence_poll_robot)
+            return
+        robot = { "robot2_painting_process": 2, "painting_process": 1,
+                  "robot3_painting_process": 3 }.get(attribute)
+        process = getattr(self, attribute, None)
+        exit_code = process.exitCode() if process is not None else -1
+        if exit_code != 0:
+            self._conveyor_sequence_failed_robots.append(robot)
+            self._log(
+                f"ROBOT {robot} CSV FAILED (exit={exit_code}); failure recorded. "
+                "Conveyor will advance to the next station."
+            )
+        else:
+            self._log(f"ROBOT {robot} CSV PROCESS FINISHED.")
+        self._conveyor_sequence_active_attribute = None
+        self._conveyor_sequence_stage += 1
+        QTimer.singleShot(100, self._conveyor_sequence_move_next)
+
+    def _conveyor_sequence_motion_finished(self, exit_code, exit_status):
+        sequence = self._conveyor_sequence
+        if sequence is None:
+            return
+        if exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
+            self._log("CONVEYOR MOTION FAILED; sequence stopped for safety.")
+            self._conveyor_sequence = None
+            self._conveyor_mode_active = False
+            self._refresh_controls()
+            return
+        sequence["current_x"] = self._conveyor_sequence_motion_destination
+        QTimer.singleShot(
+            100, lambda robot=self._conveyor_sequence_motion_robot:
+                self._conveyor_sequence_arrived(robot)
+        )
 
     def toggle_painting(self):
         if not self._product_arrival_pending:
@@ -4065,6 +4206,12 @@ class PaintingWorkPage(QFrame):
     def stop_conveyor(self):
         if not self._conveyor_mode_active:
             return
+        self._conveyor_sequence = None
+        if self._process_active("conveyor_motion_process"):
+            self._request_stop("conveyor_motion_process")
+        active_attribute = self._conveyor_sequence_active_attribute
+        if active_attribute and self._process_active(active_attribute):
+            self._request_stop(active_attribute)
         self._log(
             "CONVEYOR PREVIEW STOP REQUESTED: stopping product motion and resetting "
             "the shared product to the configured start position."
@@ -4305,6 +4452,11 @@ class PaintingWorkPage(QFrame):
         if attribute == "rviz_process" and exit_code != 0:
             self._rviz_launch_failed = True
             self.rviz_status_label.setText(translate("RVIZ  /  START FAILED"))
+        if attribute == "conveyor_motion_process":
+            QTimer.singleShot(
+                150, lambda code=exit_code, status=exit_status:
+                    self._conveyor_sequence_motion_finished(code, status)
+            )
         if attribute == "painting_process":
             self._conveyor_mode_active = False
             if self._conveyor_preview_only:
