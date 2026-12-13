@@ -30,6 +30,7 @@ for required_file in "$VISUALIZER" "$VISUAL_MESH" "$ACTUAL_TCP_VISUALIZER" "$CSV
 done
 
 cd "$SCRIPT_DIR"
+rm -f /tmp/openarmx_robot3_collision_scene_ack.json
 nice -n 10 python3 "$ACTUAL_TCP_VISUALIZER" &
 ACTUAL_TCP_PID=$!
 
@@ -46,6 +47,7 @@ nice -n 10 python3 "$VISUALIZER" \
   --snapshot-file /tmp/openarmx_robot3_paint_visualization_snapshot.json \
   --reference-frame openarmx_robot3_body_link0 \
   --apply-scene-service /robot3/apply_planning_scene \
+  --collision-ack-file /tmp/openarmx_robot3_collision_scene_ack.json \
   --visualization-topic /robot3/paint_visualization \
   --node-name robot3_csv_path_visualizer \
   --hide-product \
