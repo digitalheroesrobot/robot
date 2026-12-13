@@ -2081,68 +2081,17 @@ class PaintingWorkPage(QFrame):
         except OSError as error:
             self._log(f"Robot 2 RViz snapshot reset failed: {error}")
 
-        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-        settings.sync()
-        defaults = {
-            "x": 0.12, "y": 0.725, "z": 0.44,
-            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
-        }
-        pose = {}
-        for key, default in defaults.items():
-            value = float(settings.value(f"robot2/product_pose/{key}", default))
-            if not math.isfinite(value):
-                QMessageBox.warning(
-                    self, translate("INVALID ROBOT 2 PRODUCT POSE"),
-                    translate(f"Robot 2 product {key.upper()} must be a finite number."),
-                )
-                return
-            pose[key] = value
-        pose_args = (
-            "--product-position "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
-            + " --product-rpy "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
-        )
-        # Robot 2 CSV preview displays its product mesh in the Robot 2 base frame.
-        # Its pose comes exclusively from Parameters 2; keep collision registration disabled.
-        csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
-        if not csv_visual_mesh.is_file():
-            QMessageBox.warning(
-                self, translate("PRODUCT STL NOT FOUND"),
-                translate(f"Default CSV visualization STL does not exist: {csv_visual_mesh}"),
-            )
-            return
-        self._log(f"Robot 2 CSV visualization uses default STL: {csv_visual_mesh}")
+        # Robot 2 CSV loading displays trajectory markers only.
+        # The shared product STL is loaded separately through the Load STL action.
         command = (
             "unset OPENARMX_PRODUCT_STL && "
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
-            f"{shlex.quote(str(csv_path))} {pose_args}"
+            f"{shlex.quote(str(csv_path))} --hide-product"
         )
-        world_defaults = {
-            "x": 0.590, "y": 0.005, "z": 1.2,
-            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
-        }
-        world_pose = {
-            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
-            for key, value in world_defaults.items()
-        }
-        self._log_robot2_stl_pose_comparison(
-            settings,
-            tuple(world_pose[key] for key in ("x", "y", "z")),
-            tuple(world_pose[key] for key in ("roll", "pitch", "yaw")),
-            "Robot 2 CSV STL load",
-        )
-        self._log(
-            "ROBOT 2 PRODUCT POSE FROM PARAMETERS 2: "
-            f"position=({pose['x']:.6f}, {pose['y']:.6f}, {pose['z']:.6f}) m, "
-            f"rpy=({pose['roll']:.3f}, {pose['pitch']:.3f}, {pose['yaw']:.3f}) deg."
-        )
-        self._log(
-            f"Starting Robot 2 CSV path visualization (shared World product is managed centrally): {csv_path}"
-        )
+        self._log(f"Starting Robot 2 CSV path-only visualization: {csv_path}")
         self._launch_managed_process(
             "robot2_visualization_process", command, self.PUMP_SIM_DIR,
             "ROBOT 2 PRODUCT / CSV VISUALIZATION",
