@@ -88,7 +88,7 @@ class Parameters3Page(QWidget):
         super().showEvent(event)
         self.settings.sync()
         prefix = "robot3/product_pose"
-        for axis in ("x", "y", "z"):
+        for axis in ("x", "y", "z", "roll", "pitch", "yaw"):
             widget = self.widgets.get(f"{prefix}/{axis}")
             if widget is None:
                 continue
