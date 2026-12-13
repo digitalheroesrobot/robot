@@ -242,23 +242,22 @@ def main():
         CHILD = subprocess.Popen(command, env=child_environment)
         conveyor_motion_started = time.monotonic()
         record_event(
-            "CONVEYOR_POST_ARRIVAL_MOTION_START",
+            "CONVEYOR_STOPPED_AT_TARGET",
             product_x_m=args.target_x,
-            conveyor_speed_mm_s=args.conveyor_speed_mm_s,
+            product_y_m=args.product_y,
+            product_z_m=args.product_z,
         )
         sequence = 1
         child_failure_reported = False
         print(
-            "CONVEYOR CONTINUES MOVING DURING MOVEIT PREFLIGHT AND PAINTING; "
-            "a failed job does not freeze the product. Use STOP to halt the cycle.",
+            f"CONVEYOR STOPPED AT X={args.target_x:.3f} m; "
+            "product position is held fixed during MoveIt preflight and painting.",
             flush=True,
         )
         while not STOP_REQUESTED:
             child_exit = CHILD.poll()
-            elapsed = time.monotonic() - conveyor_motion_started
-            product_x = args.target_x + direction * speed_m_s * elapsed
             write_snapshot(
-                transformed_csv, product_x, args.product_y, args.product_z,
+                transformed_csv, args.target_x, args.product_y, args.product_z,
                 args.product_rpy, sequence,
             )
             sequence += 1
@@ -300,9 +299,9 @@ def main():
             (item for item in events if item.get("event") == "PUMP_PRODUCT_POSE_REACHED"),
             None,
         )
-        conveyor_motion_event = next(
+        conveyor_stop_event = next(
             (item for item in events
-             if item.get("event") == "CONVEYOR_POST_ARRIVAL_MOTION_START"),
+             if item.get("event") == "CONVEYOR_STOPPED_AT_TARGET"),
             None,
         )
         paint_start = next(
@@ -332,16 +331,14 @@ def main():
         else:
             paint_start_time = float(paint_start["monotonic_seconds"])
             position_origin_time = (
-                float(conveyor_motion_event["monotonic_seconds"])
-                if conveyor_motion_event is not None else conveyor_motion_started
+                float(conveyor_stop_event["monotonic_seconds"])
+                if conveyor_stop_event is not None else conveyor_motion_started
             )
             pump_arrival_time = (
                 float(pump_arrival["monotonic_seconds"])
                 if pump_arrival is not None else position_origin_time
             )
-            paint_start_x = args.target_x + direction * speed_m_s * (
-                paint_start_time - position_origin_time
-            )
+            paint_start_x = args.target_x
             print(
                 "MEASUREMENT: VERIFIED_FIRST_CSV_TCP_WAYPOINT "
                 f"elapsed_after_pump_pose={paint_start_time - pump_arrival_time:.3f} s; "
@@ -353,11 +350,9 @@ def main():
             )
             if paint_end is not None:
                 paint_end_time = float(paint_end["monotonic_seconds"])
-                paint_end_x = args.target_x + direction * speed_m_s * (
-                    paint_end_time - position_origin_time
-                )
+                paint_end_x = args.target_x
                 paint_duration = paint_end_time - paint_start_time
-                paint_distance_mm = args.conveyor_speed_mm_s * paint_duration
+                paint_distance_mm = 0.0
                 print(
                     "MEASUREMENT: VERIFIED_LAST_CSV_TCP_WAYPOINT "
                     f"painting_duration={paint_duration:.3f} s; "
