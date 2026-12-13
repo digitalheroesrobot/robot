@@ -699,9 +699,9 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(product_x_label)
 
         self.initial_product_x_spin = QDoubleSpinBox()
-        self.initial_product_x_spin.setDecimals(6)
+        self.initial_product_x_spin.setDecimals(3)
         self.initial_product_x_spin.setRange(-5.0, 5.0)
-        self.initial_product_x_spin.setSingleStep(0.000001)
+        self.initial_product_x_spin.setSingleStep(0.001)
         self.initial_product_x_spin.setSuffix(" m")
         self.initial_product_x_spin.setKeyboardTracking(False)
         self.initial_product_x_spin.setMinimumWidth(118)
