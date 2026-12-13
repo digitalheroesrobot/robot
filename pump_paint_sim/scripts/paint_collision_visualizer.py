@@ -475,11 +475,32 @@ class PaintVisualizer(Node):
         return collision_object
 
     def register_collision_object(self):
-        if self.collision_pending or not self.collision_pose_dirty:
+        if self.collision_pending:
+            return
+        ready_service_names = {
+            client.srv_name
+            for client in self.scene_clients
+            if client.service_is_ready()
+        }
+        lost_services = self.collision_registered_services - ready_service_names
+        if lost_services:
+            self.collision_registered_services.difference_update(lost_services)
+            self.collision_pose_dirty = True
+            self.get_logger().warning(
+                "MoveIt planning-scene service restarted; re-registering product collision geometry: "
+                + ", ".join(sorted(lost_services))
+            )
+            try:
+                self.collision_ack_file.unlink(missing_ok=True)
+            except OSError as error:
+                self.get_logger().warning(
+                    f"Could not clear stale collision acknowledgement: {error}"
+                )
+        if not self.collision_pose_dirty:
             return
         ready_clients = [
             client for client in self.scene_clients
-            if client.service_is_ready()
+            if client.srv_name in ready_service_names
             and client.srv_name not in self.collision_registered_services
         ]
         waiting = [client.srv_name for client in self.scene_clients if not client.service_is_ready()]
