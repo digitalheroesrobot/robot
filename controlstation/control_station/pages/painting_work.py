@@ -4141,7 +4141,7 @@ class PaintingWorkPage(QFrame):
             and self._live_trajectory_process is None
         )
         self.stop_conveyor_button.setEnabled(
-            self._conveyor_mode_active and paint_active and not paint_stopping
+            self._conveyor_mode_active and not paint_stopping and not self._closing
         )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
