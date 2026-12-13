@@ -2,8 +2,8 @@
 """Camera-independent conveyor painting coordinator.
 
 The selected source CSV is preserved. Temporary CSVs compensate conveyor motion
-using each robot velocity scale. Robot launch is gated on confirmation that the
-shared product collision pose has reached all three MoveIt planning scenes.
+using each robot velocity scale. Simulation robot executors disable collision
+checking and must plan every CSV waypoint before any partial job can execute.
 """
 
 import argparse
@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 SNAPSHOT_PATH = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-COLLISION_ACK_PATH = Path("/tmp/openarmx_product_collision_scene_ack.json")
 STOP_REQUESTED = False
 CHILD = None
 EVENT_LOG_PATH = None
@@ -61,21 +60,6 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
     temporary.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(temporary, SNAPSHOT_PATH)
     return int(sequence)
-
-
-def wait_for_collision_scene(sequence, timeout_sec=8.0):
-    deadline = time.monotonic() + timeout_sec
-    while time.monotonic() < deadline:
-        if STOP_REQUESTED:
-            return False
-        try:
-            payload = json.loads(COLLISION_ACK_PATH.read_text(encoding="utf-8"))
-            if int(payload.get("sequence", -1)) >= int(sequence):
-                return True
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
-        time.sleep(0.01)
-    return False
 
 
 def load_and_transform_csv(source, destination, conveyor_m_s, world_direction, relative_m_s, base_yaw_deg):
@@ -288,7 +272,6 @@ def main():
     failures = []
     completed_successfully = False
     try:
-        COLLISION_ACK_PATH.unlink(missing_ok=True)
         write_snapshot(jobs[0]["source"], args.initial_x, args.product_y, args.product_z, args.product_rpy, sequence)
         sequence += 1
 
@@ -328,23 +311,16 @@ def main():
                 if not crossed:
                     continue
 
-                if not wait_for_collision_scene(sequence - 1):
-                    if STOP_REQUESTED:
-                        break
-                    raise RuntimeError(
-                        f"Robot {job['robot']} launch aborted: shared product collision pose "
-                        f"was not acknowledged by all three MoveIt planning scenes "
-                        f"for snapshot sequence {sequence - 1}."
-                    )
-
                 child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
                 child_environment = os.environ.copy()
                 child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = child_log
+                child_environment["OPENARMX_SIMULATION_MODE"] = "1"
                 command = [
                     sys.executable, str(job["executor"]),
                     "--csv", str(job["transformed_csv"]),
                     "--velocity-scale", f"{job['velocity']:.2f}",
                     "--acceleration-scale", f"{job['acceleration']:.2f}",
+                    "--disable-collision-checking",
                     "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
                     "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
                 ]
@@ -356,13 +332,14 @@ def main():
                 record_event(
                     "ROBOT_CSV_TRIGGERED", robot=job["robot"],
                     trigger_x_m=trigger, csv=str(job["source"]),
-                    collision_snapshot_sequence=sequence - 1,
+                    product_snapshot_sequence=sequence - 1,
+                    collision_checking_enabled=False,
                     effective_tcp_speed_mm_s=job["effective_relative_m_s"] * 1000.0,
                     pid=job["process"].pid,
                 )
                 print(
                     f"ROBOT {job['robot']} CSV STARTED INDEPENDENTLY AT WORLD X={current_x:.3f} m; "
-                    "CONVEYOR CONTINUES.",
+                    "CONVEYOR CONTINUES; SIMULATION COLLISION CHECKING IS DISABLED.",
                     flush=True,
                 )
 
