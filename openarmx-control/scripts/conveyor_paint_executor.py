@@ -275,6 +275,7 @@ def main():
     gate_files = []
     sequence = 0
     failure = None
+    completed_successfully = False
     try:
         write_snapshot(jobs[0]["source"], args.initial_x, args.product_y, args.product_z, args.product_rpy, sequence)
         sequence += 1
@@ -410,9 +411,10 @@ def main():
             return 1 if failure else 130
         record_event("CONVEYOR_AUTO_START_COMPLETED", product_x_m=args.target_x)
         print("ALL THREE ROBOT CSV JOBS COMPLETED; CONVEYOR AUTO-START CYCLE FINISHED.", flush=True)
+        completed_successfully = True
         return 0
     finally:
-        if STOP_REQUESTED:
+        if not completed_successfully:
             stop_children(children)
         for temporary in temporary_files:
             try:
