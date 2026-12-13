@@ -20,13 +20,11 @@ fi
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
-COLLISION_MESH="$SCRIPT_DIR/meshes/pump_A_collision.STL"
 if [[ -n "${OPENARMX_PRODUCT_STL:-}" ]]; then
   VISUAL_MESH="$OPENARMX_PRODUCT_STL"
-  COLLISION_MESH="$OPENARMX_PRODUCT_STL"
 fi
 
-required_files=("$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH")
+required_files=("$VISUALIZER" "$VISUAL_MESH")
 if [[ -n "$CSV_PATH" ]]; then
   required_files+=("$CSV_PATH")
 fi
@@ -60,16 +58,12 @@ fi
 
 VISUALIZER_ARGS=(
   --mesh "$VISUAL_MESH"
-  --collision-mesh "$COLLISION_MESH"
   --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
 )
 if [[ -n "$CSV_PATH" ]]; then
   VISUALIZER_ARGS+=(--csv "$CSV_PATH")
 fi
 
-VISUALIZER_ARGS+=(
-  --additional-scene-service /robot2/apply_planning_scene
-  --additional-scene-service /robot3/apply_planning_scene
-)
+VISUALIZER_ARGS+=(--disable-collision-object)
 
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"
