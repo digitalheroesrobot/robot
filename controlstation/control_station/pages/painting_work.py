@@ -79,6 +79,8 @@ class PaintingWorkPage(QFrame):
         self._last_megapose_x = None
         self._product_arrival_pending = False
         self._conveyor_job_config = None
+        self._pending_csv_test_product_sync = None
+        self._csv_test_product_pose_ready_for = None
         self._conveyor_mode_active = False
         self._live_trajectory_process = None
         self._live_trajectory_output = None
@@ -1929,6 +1931,10 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot 2 CSV program: {script}"),
             )
             return
+        if self._csv_test_product_pose_ready_for != 2:
+            self._queue_csv_run_after_product_sync(2)
+            return
+        self._csv_test_product_pose_ready_for = None
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2108,6 +2114,10 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot 3 CSV program: {script}"),
             )
             return
+        if self._csv_test_product_pose_ready_for != 3:
+            self._queue_csv_run_after_product_sync(3)
+            return
+        self._csv_test_product_pose_ready_for = None
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -3050,6 +3060,179 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
+    def _queue_csv_run_after_product_sync(self, robot_number):
+        """Place the shared World product at the saved X and wait for all scenes."""
+        if self._pending_csv_test_product_sync is not None:
+            QMessageBox.warning(
+                self, translate("PRODUCT POSITION UPDATE IN PROGRESS"),
+                translate("Wait until the shared product position has been confirmed."),
+            )
+            return
+
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        try:
+            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
+            position = [
+                initial_x,
+                float(settings.value("pump_paint_sim/world_product_pose/y", 0.005)),
+                float(settings.value("pump_paint_sim/world_product_pose/z", 1.2)),
+            ]
+            rpy = [
+                float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
+                for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
+            ]
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self, translate("INVALID PRODUCT POSITION"),
+                translate("The initial product X and World product pose must be numeric."),
+            )
+            return
+
+        if not all(math.isfinite(value) for value in (*position, *rpy)):
+            QMessageBox.warning(
+                self, translate("INVALID PRODUCT POSITION"),
+                translate("The initial product pose contains a non-finite value."),
+            )
+            return
+
+        source_csv = self._source_csv_path or self.csv_path
+        if source_csv is None or not source_csv.is_file():
+            QMessageBox.warning(
+                self, translate("ROBOT 1 CSV REQUIRED FOR SHARED PRODUCT"),
+                translate("Load the original Robot 1 CSV first so the shared World product visualizer can be initialized."),
+            )
+            return
+
+        self._pending_csv_test_product_sync = {
+            "robot_number": int(robot_number),
+            "sequence": time.time_ns(),
+            "position": position,
+            "rpy": rpy,
+            "csv_path": str(source_csv.resolve()),
+            "deadline": time.monotonic() + 20.0,
+            "snapshot_published": False,
+            "visualizer_requested": False,
+        }
+        self._log(
+            f"CSV POSITION TEST: placing shared product mesh center at World "
+            f"X={initial_x:.3f} m; conveyor remains stopped."
+        )
+        self._poll_csv_test_product_sync()
+
+    def _poll_csv_test_product_sync(self):
+        """Wait until the shared product pose is acknowledged by all MoveIt scenes."""
+        pending = self._pending_csv_test_product_sync
+        if pending is None or self._closing:
+            return
+
+        if time.monotonic() >= pending["deadline"]:
+            robot_number = pending["robot_number"]
+            self._pending_csv_test_product_sync = None
+            self._log(
+                f"CSV POSITION TEST FAILED: shared product pose was not acknowledged "
+                f"by all MoveIt scenes for Robot {robot_number}."
+            )
+            QMessageBox.warning(
+                self, translate("PRODUCT POSITION NOT CONFIRMED"),
+                translate("The shared product position was not confirmed in all three MoveIt scenes. No CSV motion was started."),
+            )
+            return
+
+        visualizer_active = (
+            self._process_active("visualization_process")
+            or terminal_process_group_exists(
+                self._process_groups.get("visualization_process")
+            )
+        )
+        if not visualizer_active:
+            if not pending["visualizer_requested"]:
+                pending["visualizer_requested"] = True
+                self._start_csv_visualization(
+                    Path(pending["csv_path"]),
+                    product_x=pending["position"][0],
+                )
+            QTimer.singleShot(100, self._poll_csv_test_product_sync)
+            return
+
+        if not pending["snapshot_published"]:
+            snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+            acknowledgement_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+            try:
+                acknowledgement_path.unlink(missing_ok=True)
+                payload = {
+                    "frame_id": "world",
+                    "csv_path": pending["csv_path"],
+                    "position": pending["position"],
+                    "rpy": pending["rpy"],
+                    "sequence": pending["sequence"],
+                }
+                temporary_path = snapshot_path.with_suffix(".json.tmp")
+                temporary_path.write_text(json.dumps(payload), encoding="utf-8")
+                temporary_path.replace(snapshot_path)
+            except OSError as error:
+                self._pending_csv_test_product_sync = None
+                self._log(f"CSV POSITION TEST FAILED: could not publish product pose: {error}")
+                QMessageBox.warning(
+                    self, translate("PRODUCT POSITION UPDATE FAILED"),
+                    translate(f"Could not publish the shared product position: {error}"),
+                )
+                return
+            pending["snapshot_published"] = True
+            self._log(
+                f"SHARED PRODUCT POSE PUBLISHED: sequence={pending['sequence']}, "
+                f"World position=({pending['position'][0]:.3f}, "
+                f"{pending['position'][1]:.3f}, {pending['position'][2]:.3f}) m."
+            )
+            QTimer.singleShot(100, self._poll_csv_test_product_sync)
+            return
+
+        acknowledgement_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+        try:
+            acknowledgement = json.loads(
+                acknowledgement_path.read_text(encoding="utf-8")
+            )
+            acknowledged_position = [
+                float(value) for value in acknowledgement["position"]
+            ]
+            acknowledged_services = set(acknowledgement["scene_services"])
+            required_services = {
+                "/apply_planning_scene",
+                "/robot2/apply_planning_scene",
+                "/robot3/apply_planning_scene",
+            }
+            acknowledged = (
+                int(acknowledgement["sequence"]) == pending["sequence"]
+                and len(acknowledged_position) == 3
+                and all(
+                    abs(actual - expected) <= 1e-5
+                    for actual, expected in zip(
+                        acknowledged_position, pending["position"]
+                    )
+                )
+                and required_services.issubset(acknowledged_services)
+            )
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            acknowledged = False
+
+        if not acknowledged:
+            QTimer.singleShot(100, self._poll_csv_test_product_sync)
+            return
+
+        robot_number = pending["robot_number"]
+        self._pending_csv_test_product_sync = None
+        self._csv_test_product_pose_ready_for = robot_number
+        self._log(
+            f"SHARED PRODUCT POSITION CONFIRMED IN ALL THREE MOVEIT SCENES "
+            f"FOR ROBOT {robot_number} CSV TEST."
+        )
+        if robot_number == 1:
+            self.run_original_csv()
+        elif robot_number == 2:
+            self.run_original_csv2()
+        elif robot_number == 3:
+            self.run_original_csv3()
+
     def run_original_csv(self):
         """Run the loaded source CSV unchanged, without waiting for MegaPose."""
         if self._product_wait_armed or self._product_arrival_pending:
@@ -3079,6 +3262,11 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        if self._csv_test_product_pose_ready_for != 1:
+            self._queue_csv_run_after_product_sync(1)
+            return
+        self._csv_test_product_pose_ready_for = None
+
         self.csv_path = source_csv
         self._accepted_product_snapshot = None
         self.csv_waypoints = total
@@ -3097,8 +3285,10 @@ class PaintingWorkPage(QFrame):
                 self._process_groups.get("visualization_process")
             )
         )
-        if snapshot_path.is_file() or not visualization_active:
-            self._start_csv_visualization(source_csv)
+        if not visualization_active:
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
+            self._start_csv_visualization(source_csv, product_x=initial_x)
         self._product_arrival_pending = True
         self.toggle_painting()
 
@@ -3127,7 +3317,7 @@ class PaintingWorkPage(QFrame):
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         try:
-            initial_x = 0.0
+            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
             target_x = 5.1
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
