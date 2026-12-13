@@ -4469,7 +4469,7 @@ class PaintingWorkPage(QFrame):
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
                 "unset GTK_PATH && "
-            f"exec python3 {shlex.quote(script_name)} "
+                f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
