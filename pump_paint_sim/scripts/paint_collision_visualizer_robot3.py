@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import sys
+import time
 
 from pathlib import Path
 
@@ -252,6 +253,7 @@ class PaintVisualizer(Node):
         additional_scene_services=(),
         hide_product=False,
         disable_collision_object=False,
+        collision_ack_file="/tmp/openarmx_robot3_collision_scene_ack.json",
     ):
 
         super().__init__(node_name)
@@ -275,6 +277,7 @@ class PaintVisualizer(Node):
         self.snapshot_sequence = None
         self.hide_product = bool(hide_product)
         self.disable_collision_object = bool(disable_collision_object)
+        self.collision_ack_file = Path(collision_ack_file)
         self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
@@ -485,10 +488,30 @@ class PaintVisualizer(Node):
                     first_registration = not self.collision_registered
                     self.collision_registered = True
                     self.collision_pose_dirty = self.collision_request_revision != self.collision_pose_revision
+                    self.write_collision_acknowledgement()
                     if first_registration:
-                        self.get_logger().info("SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES.")
+                        self.get_logger().info("Robot 3 product collision geometry registered in Robot 3's planning scene.")
                 else:
                     self.collision_pose_dirty = True
+
+    def write_collision_acknowledgement(self):
+        sequence = -1
+        try:
+            if self.snapshot_file.is_file():
+                snapshot = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
+                if snapshot.get("frame_id") == REFERENCE_FRAME:
+                    sequence = int(snapshot.get("sequence", -1))
+            payload = {
+                "sequence": sequence,
+                "position": [float(value) for value in self.product_position],
+                "scene_services": sorted(client.srv_name for client in self.scene_clients),
+                "acknowledged_wall_time": time.time(),
+            }
+            temporary = self.collision_ack_file.with_suffix(".json.tmp")
+            temporary.write_text(json.dumps(payload), encoding="utf-8")
+            temporary.replace(self.collision_ack_file)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+            self.get_logger().error(f"Could not write Robot 3 collision acknowledgement: {error}")
 
     def refresh_dynamic_snapshot(self):
         """Refresh RViz-only product pose and CSV path from the accepted work snapshot."""
@@ -864,6 +887,7 @@ def main():
     parser.add_argument("--additional-scene-service", action="append", default=[])
     parser.add_argument("--hide-product", action="store_true")
     parser.add_argument("--disable-collision-object", action="store_true")
+    parser.add_argument("--collision-ack-file", default="/tmp/openarmx_robot3_collision_scene_ack.json")
     parser.add_argument("--node-name", default="paint_collision_visualizer")
     parser.add_argument(
         "--product-rpy",
@@ -898,6 +922,7 @@ def main():
             args.additional_scene_service,
             args.hide_product,
             args.disable_collision_object,
+            args.collision_ack_file,
         )
 
         rclpy.spin(node)
