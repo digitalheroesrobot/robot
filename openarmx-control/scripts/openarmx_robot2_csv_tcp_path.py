@@ -2950,6 +2950,12 @@ class OpenArmXCSVCircle(Node):
                 f'Group {group_id}: full CSV waypoint coverage could not be planned; partial execution is blocked.',
             )
             return None
+        if not success and not self.collision_checking_enabled:
+            self._emit_status(
+                'LOCAL_REPLAN_FAILED',
+                f'Group {group_id}: full CSV waypoint coverage could not be planned; partial execution is blocked.',
+            )
+            return None
         if not success and not planned_segments:
             self._emit_status(
                 'LOCAL_REPLAN_FAILED',
@@ -3287,6 +3293,13 @@ class OpenArmXCSVCircle(Node):
                             })
                             predicted_state = transition_end_state
                         else:
+                            if not self.collision_checking_enabled:
+                                self._emit_status(
+                                    'JOB_PREFLIGHT_FAILED',
+                                    f'{transition_label}: invalid planned endpoint. No partial trajectory will be executed.',
+                                )
+                                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                                return False
                             self._emit_status(
                                 'TRANSITION_SKIPPED',
                                 f'{transition_label} produced an invalid endpoint; continuing without that transition.',
@@ -3299,10 +3312,10 @@ class OpenArmXCSVCircle(Node):
         if planned_motion_count == 0:
             self._emit_status(
                 'JOB_PREFLIGHT_NO_PATH',
-                'No safe CSV segment was found; this robot will skip its painting job.',
+                'No executable CSV trajectory was found; this robot will not report a successful painting cycle.',
             )
             self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-            return True
+            return not self.collision_checking_enabled
 
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
