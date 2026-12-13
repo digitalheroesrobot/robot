@@ -2172,7 +2172,7 @@ class OpenArmXCSVCircle(Node):
                 'partial_cartesian_seed_used': partial_seed_used,
                 'partial_cartesian_points': partial.get('partial_point_count'),
                 'selected_objective': best_score if best_state is not None else None,
-                'collision_checking': True,
+                'collision_checking': self.collision_checking_enabled,
                 'joint_limit_enforcement': 'MoveIt robot model',
                 'original_detour_start_state_preserved': True,
             }),
@@ -2600,7 +2600,7 @@ class OpenArmXCSVCircle(Node):
                 'original_polyline_waypoint_count': len(waypoints),
                 'rejoin_at_original_segment_endpoint': True,
                 'start_and_end_tcp_poses_preserved': True,
-                'collision_checking': True,
+                'collision_checking': self.collision_checking_enabled,
             }),
         )
 
@@ -2709,7 +2709,7 @@ class OpenArmXCSVCircle(Node):
                 'corridor_radius_mm': 10.0,
                 'original_polyline_waypoint_count': len(waypoints),
                 'rejoin_at_original_segment_endpoint': True,
-                'collision_checking': True,
+                'collision_checking': self.collision_checking_enabled,
                 'trajectory_points': len(best_trajectory.joint_trajectory.points),
                 'maximum_tcp_deviation_m': metrics.get('maximum_tcp_deviation_m'),
                 'maximum_orientation_deviation_rad': metrics.get('maximum_orientation_deviation_rad'),
