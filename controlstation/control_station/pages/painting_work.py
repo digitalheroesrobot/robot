@@ -2183,8 +2183,8 @@ class PaintingWorkPage(QFrame):
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
         pose_defaults = {
-            "x": 0.12, "y": 0.725, "z": 0.44,
-            "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
+            "x": 0.0, "y": 0.001, "z": 1.2,
+            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose_values = {
             key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
