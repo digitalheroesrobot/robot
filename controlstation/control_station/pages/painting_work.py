@@ -154,6 +154,7 @@ class PaintingWorkPage(QFrame):
         self._conveyor_sequence_stage = 0
         self._conveyor_sequence_active_attribute = None
         self._conveyor_sequence_failed_robots = []
+        self._conveyor_sequence_results = {}
         self._live_trajectory_process = None
         self._live_trajectory_output = None
         self._accepted_product_snapshot = None
@@ -3737,6 +3738,7 @@ class PaintingWorkPage(QFrame):
         }
         self._conveyor_sequence_stage = 0
         self._conveyor_sequence_failed_robots = []
+        self._conveyor_sequence_results = {}
         self._conveyor_mode_active = True
         self._conveyor_job_config = None
         self._log(
@@ -3834,8 +3836,7 @@ class PaintingWorkPage(QFrame):
             return
         robot = { "robot2_painting_process": 2, "painting_process": 1,
                   "robot3_painting_process": 3 }.get(attribute)
-        process = getattr(self, attribute, None)
-        exit_code = process.exitCode() if process is not None else -1
+        exit_code = self._conveyor_sequence_results.get(attribute, -1)
         if exit_code != 0:
             self._conveyor_sequence_failed_robots.append(robot)
             self._log(
@@ -4457,8 +4458,11 @@ class PaintingWorkPage(QFrame):
                 150, lambda code=exit_code, status=exit_status:
                     self._conveyor_sequence_motion_finished(code, status)
             )
+        if attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process"):
+            if self._conveyor_sequence is not None:
+                self._conveyor_sequence_results[attribute] = exit_code
         if attribute == "painting_process":
-            self._conveyor_mode_active = False
+            self._conveyor_mode_active = self._conveyor_sequence is not None
             if self._conveyor_preview_only:
                 self._conveyor_preview_only = False
                 self._conveyor_job_config = None
