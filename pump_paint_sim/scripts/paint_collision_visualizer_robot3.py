@@ -249,6 +249,9 @@ class PaintVisualizer(Node):
         product_rpy=PRODUCT_RPY,
         snapshot_file="/tmp/openarmx_paint_visualization_snapshot.json",
         node_name="paint_collision_visualizer",
+        additional_scene_services=(),
+        hide_product=False,
+        disable_collision_object=False,
     ):
 
         super().__init__(node_name)
@@ -267,6 +270,9 @@ class PaintVisualizer(Node):
         self.snapshot_file = Path(snapshot_file)
         self.snapshot_mtime = None
         self.snapshot_sequence = None
+        self.hide_product = bool(hide_product)
+        self.disable_collision_object = bool(disable_collision_object)
+        self.additional_scene_services = tuple(additional_scene_services)
 
         for path in (
             self.mesh_path,
@@ -341,17 +347,18 @@ class PaintVisualizer(Node):
             qos
         )
 
-        self.scene_client = self.create_client(
-            ApplyPlanningScene,
-            APPLY_SCENE_SERVICE,
-        )
+        self.scene_clients = [
+            self.create_client(ApplyPlanningScene, service_name)
+            for service_name in (APPLY_SCENE_SERVICE, *self.additional_scene_services)
+        ]
         self.collision_registered = False
-        self.collision_pending = False
+        self.collision_pending = 0
+        self.collision_pending_success = True
         self.collision_pose_dirty = True
         self.collision_pose_revision = 0
         self.collision_request_revision = -1
         self.service_wait_logged = False
-        self.collision_timer = self.create_timer(
+        self.collision_timer = None if self.disable_collision_object else self.create_timer(
             0.1,
             self.register_collision_object,
         )
@@ -409,10 +416,6 @@ class PaintVisualizer(Node):
         pose.orientation.w = self.product_quaternion[3]
         collision_object.mesh_poses.append(pose)
 
-        if self.collision_registered:
-            collision_object.operation = CollisionObject.MOVE
-            return collision_object
-
         collision_mesh = Mesh()
         for vertex in self.collision_stl_mesh.vertices:
             point = Point()
@@ -437,57 +440,53 @@ class PaintVisualizer(Node):
     def register_collision_object(self):
         if self.collision_pending or not self.collision_pose_dirty:
             return
-
-        if not self.scene_client.service_is_ready():
+        if not all(client.service_is_ready() for client in self.scene_clients):
             if not self.service_wait_logged:
-                self.get_logger().warning(
-                    f"Waiting for MoveIt service: {APPLY_SCENE_SERVICE}"
-                )
+                waiting = [client.srv_name for client in self.scene_clients if not client.service_is_ready()]
+                self.get_logger().warning("Waiting for MoveIt services: " + ", ".join(waiting))
                 self.service_wait_logged = True
             return
-
-        try:
-            scene = PlanningScene()
-            scene.is_diff = True
-            scene.robot_state.is_diff = True
-            scene.world.collision_objects.append(
-                self.create_collision_object()
-            )
-
-            request = ApplyPlanningScene.Request()
-            request.scene = scene
-            self.collision_pending = True
-            self.collision_request_revision = self.collision_pose_revision
-            future = self.scene_client.call_async(request)
-            future.add_done_callback(self.collision_result)
-        except Exception as error:
-            self.get_logger().error(
-                f"Collision registration error: {error}"
-            )
+        self.service_wait_logged = False
+        self.collision_pending = len(self.scene_clients)
+        self.collision_pending_success = True
+        self.collision_request_revision = self.collision_pose_revision
+        for client in self.scene_clients:
+            try:
+                scene = PlanningScene()
+                scene.is_diff = True
+                scene.robot_state.is_diff = True
+                scene.world.collision_objects.append(self.create_collision_object())
+                request = ApplyPlanningScene.Request()
+                request.scene = scene
+                future = client.call_async(request)
+                future.add_done_callback(self.collision_result)
+            except Exception as error:
+                self.get_logger().error(f"Collision registration error: {error}")
+                self.collision_pending_success = False
+                self.collision_pending -= 1
+        if self.collision_pending == 0:
+            self.collision_pose_dirty = True
 
     def collision_result(self, future):
-        self.collision_pending = False
         try:
             result = future.result()
-            if result.success:
-                first_registration = not self.collision_registered
-                self.collision_registered = True
-                self.collision_pose_dirty = (
-                    self.collision_request_revision != self.collision_pose_revision
-                )
-                if first_registration:
-                    self.get_logger().info(
-                        f"COLLISION OBJECT REGISTERED: {COLLISION_OBJECT_ID} "
-                        f"in {REFERENCE_FRAME}."
-                    )
-            else:
-                self.get_logger().error(
-                    "MoveIt rejected the Planning Scene request."
-                )
+            if not result.success:
+                self.collision_pending_success = False
+                self.get_logger().error("MoveIt rejected the shared product collision object.")
         except Exception as error:
-            self.get_logger().error(
-                f"MoveIt service response error: {error}"
-            )
+            self.collision_pending_success = False
+            self.get_logger().error(f"MoveIt service response error: {error}")
+        finally:
+            self.collision_pending = max(0, self.collision_pending - 1)
+            if self.collision_pending == 0:
+                if self.collision_pending_success:
+                    first_registration = not self.collision_registered
+                    self.collision_registered = True
+                    self.collision_pose_dirty = self.collision_request_revision != self.collision_pose_revision
+                    if first_registration:
+                        self.get_logger().info("SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES.")
+                else:
+                    self.collision_pose_dirty = True
 
     def refresh_dynamic_snapshot(self):
         """Refresh RViz-only product pose and CSV path from the accepted work snapshot."""
@@ -600,31 +599,32 @@ class PaintVisualizer(Node):
         # Product visual mesh
         # ------------------------------------------
 
-        product = Marker()
-        product.header.frame_id = REFERENCE_FRAME
-        product.header.stamp = self.get_clock().now().to_msg()
-        product.ns = "pump_product"
-        product.id = 0
-        product.type = Marker.MESH_RESOURCE
-        product.action = Marker.ADD
-        product.mesh_resource = self.mesh_path.as_uri()
-        product.mesh_use_embedded_materials = False
-        center_offset = self._rotate_mesh_center()
-        product.pose.position.x = self.product_position[0] - center_offset[0]
-        product.pose.position.y = self.product_position[1] - center_offset[1]
-        product.pose.position.z = self.product_position[2] - center_offset[2]
-        product.pose.orientation.x = self.product_quaternion[0]
-        product.pose.orientation.y = self.product_quaternion[1]
-        product.pose.orientation.z = self.product_quaternion[2]
-        product.pose.orientation.w = self.product_quaternion[3]
-        product.scale.x = VISUAL_MESH_SCALE
-        product.scale.y = VISUAL_MESH_SCALE
-        product.scale.z = VISUAL_MESH_SCALE
-        product.color.r = 0.65
-        product.color.g = 0.68
-        product.color.b = 0.72
-        product.color.a = 1.0
-        array.markers.append(product)
+        if not self.hide_product:
+            product = Marker()
+            product.header.frame_id = REFERENCE_FRAME
+            product.header.stamp = self.get_clock().now().to_msg()
+            product.ns = "pump_product"
+            product.id = 0
+            product.type = Marker.MESH_RESOURCE
+            product.action = Marker.ADD
+            product.mesh_resource = self.mesh_path.as_uri()
+            product.mesh_use_embedded_materials = False
+            center_offset = self._rotate_mesh_center()
+            product.pose.position.x = self.product_position[0] - center_offset[0]
+            product.pose.position.y = self.product_position[1] - center_offset[1]
+            product.pose.position.z = self.product_position[2] - center_offset[2]
+            product.pose.orientation.x = self.product_quaternion[0]
+            product.pose.orientation.y = self.product_quaternion[1]
+            product.pose.orientation.z = self.product_quaternion[2]
+            product.pose.orientation.w = self.product_quaternion[3]
+            product.scale.x = VISUAL_MESH_SCALE
+            product.scale.y = VISUAL_MESH_SCALE
+            product.scale.z = VISUAL_MESH_SCALE
+            product.color.r = 0.65
+            product.color.g = 0.68
+            product.color.b = 0.72
+            product.color.a = 1.0
+            array.markers.append(product)
 
         # ------------------------------------------
         # CSV groups
@@ -836,6 +836,9 @@ def main():
     parser.add_argument("--visualization-topic", default=VISUALIZATION_TOPIC)
     parser.add_argument("--collision-object-id", default=COLLISION_OBJECT_ID)
     parser.add_argument("--apply-scene-service", default=APPLY_SCENE_SERVICE)
+    parser.add_argument("--additional-scene-service", action="append", default=[])
+    parser.add_argument("--hide-product", action="store_true")
+    parser.add_argument("--disable-collision-object", action="store_true")
     parser.add_argument("--node-name", default="paint_collision_visualizer")
     parser.add_argument(
         "--product-rpy",
@@ -867,6 +870,9 @@ def main():
             args.product_rpy,
             args.snapshot_file,
             args.node_name,
+            args.additional_scene_service,
+            args.hide_product,
+            args.disable_collision_object,
         )
 
         rclpy.spin(node)
