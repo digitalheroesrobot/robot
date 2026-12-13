@@ -2,8 +2,7 @@
 """Camera-independent conveyor painting coordinator.
 
 The selected source CSV is preserved. Temporary CSVs compensate conveyor motion
-using each robot velocity scale. Robots 1 and 2 keep collision checking enabled;
-Robot 3 retains its simulation-only collision-check bypass.
+using each robot velocity scale. All three robots require verified MoveIt collision geometry before CSV execution.
 """
 
 import argparse
@@ -505,8 +504,6 @@ def main():
             "--velocity-scale", f"{job['velocity']:.2f}",
             "--acceleration-scale", f"{job['acceleration']:.2f}",
         ]
-        if str(robot) == "3":
-            command.append("--disable-collision-checking")
         command.extend([
             "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
             "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
@@ -527,11 +524,13 @@ def main():
                 "--snapshot-file", str(SNAPSHOT_PATHS[1]),
                 "--service", collision_service,
                 "--mesh", str(Path(args.product_stl).expanduser().resolve()),
+                "--expected-world-x", f"{job['trigger_x']:.6f}",
             ],
             check=False,
             timeout=10.0,
         )
         if update_result.returncode != 0:
+            job["collision_registration_failed"] = True
             record_event(
                 f"ROBOT_{robot}_COLLISION_POSE_UPDATE_FAILED",
                 robot=robot,
@@ -555,7 +554,8 @@ def main():
             robot=robot,
             trigger_x_m=job["trigger_x"],
             csv=str(job["source"]),
-            collision_checking_enabled=(str(robot) in ("1", "2")),
+            collision_checking_enabled=True,
+            collision_scene_verified=True,
             pid=process.pid,
         )
         print(
@@ -619,6 +619,7 @@ def main():
         record_event("SEQUENTIAL_CONVEYOR_STARTED")
 
         failed_robots = []
+        collision_scene_failure = False
         for job in ordered_jobs:
             if STOP_REQUESTED:
                 break
@@ -633,6 +634,20 @@ def main():
                 if STOP_REQUESTED:
                     break
                 failed_robots.append(job["robot"])
+                if job.get("collision_registration_failed"):
+                    collision_scene_failure = True
+                    record_event(
+                        "SEQUENCE_ABORTED_COLLISION_SCENE_NOT_READY",
+                        robot=job["robot"],
+                        world_x_m=current_x,
+                    )
+                    print(
+                        f"SEQUENCE STOPPED: ROBOT {job['robot']} collision geometry "
+                        "was not verified; conveyor will not advance.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    break
                 record_event(
                     "ROBOT_STATION_FAILED_CONTINUE",
                     robot=job["robot"],
@@ -645,6 +660,9 @@ def main():
                     file=sys.stderr,
                     flush=True,
                 )
+
+        if collision_scene_failure:
+            return 1
 
         if STOP_REQUESTED:
             record_event("SEQUENTIAL_CONVEYOR_STOPPED", world_x_m=current_x)
