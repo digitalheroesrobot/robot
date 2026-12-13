@@ -2219,7 +2219,7 @@ class PaintingWorkPage(QFrame):
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose_values = {
-            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
             for key, default in pose_defaults.items()
         }
         if product_x is not None:
@@ -2279,7 +2279,7 @@ class PaintingWorkPage(QFrame):
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
         pose = {
-            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", value))
+            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
             for key, value in defaults.items()
         }
         pose_arguments = (
@@ -3127,12 +3127,12 @@ class PaintingWorkPage(QFrame):
         try:
             initial_x = 0.0
             target_x = 5.1
-            product_y = 0.001
-            product_z = 1.2
+            product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
+            product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
             conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
             product_rpy = [
-                float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
-                for key, default in (("roll", 118.83), ("pitch", 16.25), ("yaw", -93.64))
+                float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
+                for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
             ]
         except (TypeError, ValueError):
             QMessageBox.warning(
