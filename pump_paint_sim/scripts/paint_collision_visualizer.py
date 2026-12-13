@@ -594,8 +594,11 @@ class PaintVisualizer(Node):
                 self.write_collision_acknowledgement()
                 if first_registration:
                     self.get_logger().info(
-                        "SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES."
+                        "SHARED WORLD PRODUCT COLLISION GEOMETRY REGISTERED IN ALL ROBOT SCENES."
                     )
+                if all_registered and self.collision_timer is not None:
+                    self.collision_timer.cancel()
+                    self.collision_timer = None
 
     def write_collision_acknowledgement(self):
         payload = {
@@ -653,12 +656,8 @@ class PaintVisualizer(Node):
             if pose_changed:
                 self.product_position = position
                 self.product_quaternion = quaternion
-            # Re-register only when the product pose changes; an unchanged pose
-            # can be acknowledged immediately from the already registered scene.
-            if pose_changed:
-                self.collision_registered_services.clear()
-            self.collision_pose_revision += 1
-            self.collision_pose_dirty = True
+            # Snapshot polling updates RViz display only. The registered
+            # collision mesh is moved explicitly immediately before each run.
             self.snapshot_mtime = modified
             self.snapshot_sequence = int(snapshot["sequence"])
             self.publish_visualization()
