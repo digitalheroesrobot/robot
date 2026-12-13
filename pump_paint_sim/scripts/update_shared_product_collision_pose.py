@@ -9,15 +9,20 @@ from pathlib import Path
 import rclpy
 from rclpy.node import Node
 
-from geometry_msgs.msg import Pose
-from moveit_msgs.msg import CollisionObject, PlanningScene, PlanningSceneComponents
+import trimesh
+
+from geometry_msgs.msg import Point, Pose
+from moveit_msgs.msg import (
+    CollisionObject, Mesh, MeshTriangle, PlanningScene, PlanningSceneComponents,
+)
 from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
 
 
 class SharedProductPoseUpdater(Node):
-    def __init__(self, snapshot_path, service_name):
+    def __init__(self, snapshot_path, service_name, mesh_path):
         super().__init__("shared_product_collision_pose_updater")
         self.snapshot_path = Path(snapshot_path).expanduser().resolve()
+        self.mesh_path = Path(mesh_path).expanduser().resolve()
         get_service = service_name.replace("apply_planning_scene", "get_planning_scene")
         self.apply_client = self.create_client(ApplyPlanningScene, service_name)
         self.scene_client = self.create_client(GetPlanningScene, get_service)
@@ -44,6 +49,25 @@ class SharedProductPoseUpdater(Node):
         pose.orientation.w = cr * cp * cy + sr * sp * sy
         return pose
 
+    def _load_collision_mesh(self):
+        if not self.mesh_path.is_file():
+            raise FileNotFoundError(f"Product STL file does not exist: {self.mesh_path}")
+        source_mesh = trimesh.load(str(self.mesh_path), force="mesh", process=True)
+        if not isinstance(source_mesh, trimesh.Trimesh) or not len(source_mesh.faces):
+            raise ValueError("Product STL does not contain a valid triangle mesh.")
+        mesh = Mesh()
+        for vertex in source_mesh.vertices:
+            point = Point()
+            point.x = float(vertex[0] * 0.001)
+            point.y = float(vertex[1] * 0.001)
+            point.z = float(vertex[2] * 0.001)
+            mesh.vertices.append(point)
+        for face in source_mesh.faces:
+            triangle = MeshTriangle()
+            triangle.vertex_indices = [int(face[0]), int(face[1]), int(face[2])]
+            mesh.triangles.append(triangle)
+        return mesh
+
     def update(self):
         if not self.scene_client.wait_for_service(timeout_sec=3.0):
             raise RuntimeError("MoveIt get_planning_scene service is unavailable.")
@@ -57,21 +81,24 @@ class SharedProductPoseUpdater(Node):
         if not scene_future.done():
             raise RuntimeError("Timed out checking the preloaded product collision object.")
         scene_result = scene_future.result()
-        if scene_result is None or not any(
-            item.id == "pump_collision"
-            for item in scene_result.scene.world.collision_objects
-        ):
-            raise RuntimeError(
-                "The product collision geometry is not preloaded in this robot's MoveIt scene. "
-                "Load the STL again before running the CSV."
-            )
+        existing = None if scene_result is None else next(
+            (item for item in scene_result.scene.world.collision_objects
+             if item.id == "pump_collision"),
+            None,
+        )
 
         collision_object = CollisionObject()
         collision_object.header.frame_id = "world"
         collision_object.header.stamp = self.get_clock().now().to_msg()
         collision_object.id = "pump_collision"
         collision_object.mesh_poses.append(self._read_pose())
-        collision_object.operation = CollisionObject.MOVE
+        if existing is not None and existing.meshes:
+            collision_object.operation = CollisionObject.MOVE
+            operation_name = "MOVE"
+        else:
+            collision_object.meshes.append(self._load_collision_mesh())
+            collision_object.operation = CollisionObject.ADD
+            operation_name = "ADD"
 
         update = ApplyPlanningScene.Request()
         update.scene = PlanningScene()
@@ -96,10 +123,25 @@ class SharedProductPoseUpdater(Node):
              if item.id == "pump_collision"),
             None,
         )
-        if verified is None or not verified.mesh_poses:
-            raise RuntimeError("The updated product collision object is missing from MoveIt.")
+        if verified is None or not verified.meshes or not verified.mesh_poses:
+            raise RuntimeError(
+                "MoveIt does not contain a complete product collision mesh and pose."
+            )
+        expected_pose = collision_object.mesh_poses[0]
+        actual_pose = verified.mesh_poses[0]
+        position_error = math.sqrt(
+            (actual_pose.position.x - expected_pose.position.x) ** 2
+            + (actual_pose.position.y - expected_pose.position.y) ** 2
+            + (actual_pose.position.z - expected_pose.position.z) ** 2
+        )
+        if position_error > 1e-4:
+            raise RuntimeError(
+                f"MoveIt product collision pose mismatch: {position_error:.6f} m."
+            )
         self.get_logger().info(
-            "Shared product collision pose updated; trajectory planning may proceed."
+            f"Shared product collision object {operation_name} verified in MoveIt "
+            f"({len(verified.meshes[0].triangles)} triangles; "
+            f"position error={position_error:.6f} m)."
         )
 
 
@@ -107,9 +149,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot-file", required=True)
     parser.add_argument("--service", required=True)
+    parser.add_argument(
+        "--mesh",
+        default=str(Path(__file__).resolve().parents[1] / "meshes" / "pump_A.STL"),
+    )
     args = parser.parse_args()
     rclpy.init()
-    node = SharedProductPoseUpdater(args.snapshot_file, args.service)
+    node = SharedProductPoseUpdater(args.snapshot_file, args.service, args.mesh)
     try:
         node.update()
     finally:
