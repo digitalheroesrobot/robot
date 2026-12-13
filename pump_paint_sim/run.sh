@@ -69,4 +69,9 @@ else
   VISUALIZER_ARGS+=(--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json)
 fi
 
+VISUALIZER_ARGS+=(
+  --additional-scene-service /robot2/apply_planning_scene
+  --additional-scene-service /robot3/apply_planning_scene
+)
+
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"
