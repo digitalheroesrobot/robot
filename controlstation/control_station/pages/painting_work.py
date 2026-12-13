@@ -2103,7 +2103,8 @@ class PaintingWorkPage(QFrame):
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
-        pose_args += " --hide-product"
+        # Robot 2 CSV preview displays its product mesh in the Robot 2 base frame.
+        # Its pose comes exclusively from Parameters 2; keep collision registration disabled.
         csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
         if not csv_visual_mesh.is_file():
             QMessageBox.warning(
