@@ -2387,12 +2387,42 @@ class PaintingWorkPage(QFrame):
             "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
+        # STL-only loading uses the shared World pose exclusively. Replace any
+        # snapshot left by a previous CSV/conveyor session before starting RViz.
         pose = {
             key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
             for key, value in defaults.items()
         }
         if product_x is not None:
             pose["x"] = float(product_x)
+        position = [pose["x"], pose["y"], pose["z"]]
+        rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
+        if not all(math.isfinite(value) for value in position + rpy):
+            QMessageBox.warning(
+                self, translate("INVALID WORLD PRODUCT POSE"),
+                translate("The World product position and orientation must be finite numbers."),
+            )
+            return
+        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+        snapshot_payload = {
+            "frame_id": "world",
+            "position": position,
+            "rpy": rpy,
+            "sequence": time.time_ns(),
+        }
+        try:
+            temporary_snapshot = snapshot_path.with_suffix(".json.tmp")
+            temporary_snapshot.write_text(
+                json.dumps(snapshot_payload), encoding="utf-8"
+            )
+            temporary_snapshot.replace(snapshot_path)
+            Path("/tmp/openarmx_product_collision_scene_ack.json").unlink(missing_ok=True)
+        except OSError as error:
+            QMessageBox.critical(
+                self, translate("PRODUCT POSE UPDATE FAILED"),
+                translate(f"Could not prepare the World product pose: {error}"),
+            )
+            return
         pose_arguments = (
             "--product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
