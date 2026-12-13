@@ -171,6 +171,7 @@ class PaintingWorkPage(QFrame):
         self._conveyor_job_config = None
         self._pending_csv_test_product_sync = None
         self._csv_test_product_pose_ready_for = None
+        self._robot1_collision_wait_started_at = None
         self._robot2_collision_wait_started_at = None
         self._conveyor_mode_active = False
         self._conveyor_preview_only = False
@@ -2209,7 +2210,7 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(2)
             return
 
-        collision_ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+        collision_ack_path = Path("/tmp/openarmx_robot2_product_collision_scene_ack.json")
         collision_snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
         collision_ready = False
         try:
@@ -2702,15 +2703,20 @@ class PaintingWorkPage(QFrame):
             )
         )
         pose_arguments += " --hide-product"
-        csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
-        self._log(f"Robot 1 CSV visualization uses default STL: {csv_visual_mesh}")
+        csv_visual_mesh = self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        self._log(f"Robot 1 collision geometry uses selected STL: {csv_visual_mesh}")
         command = (
-            "unset OPENARMX_PRODUCT_STL && "
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
-            f"exec bash {shlex.quote(str(run_script))} "
-            f"{shlex.quote(str(csv_path))} {pose_arguments}"
+            "OPENARMX_PRODUCT_STL="
+            + shlex.quote(str(csv_visual_mesh))
+            + " exec bash "
+            + shlex.quote(str(run_script))
+            + " "
+            + shlex.quote(str(csv_path))
+            + " "
+            + pose_arguments
         )
         self._log(f"Starting Robot 1 local-frame STL and CSV path visualization: {csv_path}")
         self._launch_managed_process(
@@ -2780,7 +2786,7 @@ class PaintingWorkPage(QFrame):
                 json.dumps(snapshot_payload), encoding="utf-8"
             )
             temporary_snapshot.replace(snapshot_path)
-            Path("/tmp/openarmx_product_collision_scene_ack.json").unlink(missing_ok=True)
+            Path("/tmp/openarmx_robot2_product_collision_scene_ack.json").unlink(missing_ok=True)
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
@@ -4262,6 +4268,38 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        conveyor_mode = self._conveyor_job_config is not None
+        if self._environment_mode == "simulation" and not conveyor_mode:
+            collision_ack_path = Path("/tmp/openarmx_robot1_product_collision_scene_ack.json")
+            collision_snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+            collision_ready = False
+            try:
+                acknowledgement = json.loads(collision_ack_path.read_text(encoding="utf-8"))
+                snapshot = json.loads(collision_snapshot_path.read_text(encoding="utf-8"))
+                collision_ready = (
+                    "/apply_planning_scene" in acknowledgement.get("scene_services", [])
+                    and int(acknowledgement.get("sequence", -1))
+                    == int(snapshot.get("sequence", -2))
+                )
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                collision_ready = False
+            if not collision_ready:
+                if self._robot1_collision_wait_started_at is None:
+                    self._robot1_collision_wait_started_at = time.monotonic()
+                if time.monotonic() - self._robot1_collision_wait_started_at > 20.0:
+                    self._robot1_collision_wait_started_at = None
+                    self._product_arrival_pending = False
+                    QMessageBox.critical(
+                        self, translate("ROBOT 1 COLLISION SCENE NOT READY"),
+                        translate("MoveIt has not confirmed Robot 1 product collision geometry. Robot 1 CSV motion was blocked."),
+                    )
+                    return
+                self._product_arrival_pending = True
+                self._log("Waiting for Robot 1 product collision geometry to be accepted by MoveIt; CSV motion remains blocked.")
+                QTimer.singleShot(100, self.toggle_painting)
+                return
+            self._robot1_collision_wait_started_at = None
+
         monitor_command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -4276,7 +4314,6 @@ class PaintingWorkPage(QFrame):
                 "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
             )
 
-        conveyor_mode = self._conveyor_job_config is not None
         if conveyor_mode:
             conveyor = self._conveyor_job_config
             if self._environment_mode != "simulation":
