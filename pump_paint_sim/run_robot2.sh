@@ -44,8 +44,8 @@ nice -n 10 python3 "$VISUALIZER" \
   --csv "$CSV_PATH" \
   --snapshot-file /tmp/openarmx_robot2_paint_visualization_snapshot.json \
   --reference-frame openarmx_robot2_body_link0 \
+  --product-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
-  --hide-product \
   --disable-collision-object \
   "$@"
