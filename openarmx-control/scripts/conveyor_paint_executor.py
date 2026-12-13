@@ -429,6 +429,7 @@ def main():
                     exit_code=exit_code,
                 )
                 if exit_code == 0:
+                    job["completed"] = True
                     print(
                         f"ROBOT {robot} CSV COMPLETED; CONVEYOR MAY MOVE TO THE NEXT STATION.",
                         flush=True,
