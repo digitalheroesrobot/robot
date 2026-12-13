@@ -3312,7 +3312,7 @@ class PaintingWorkPage(QFrame):
         self._pending_csv_test_product_sync = None
         self._csv_test_product_pose_ready_for = robot_number
         self._log(
-            f"SHARED PRODUCT POSITION CONFIRMED IN ALL THREE MOVEIT SCENES "
+            f"SHARED PRODUCT COLLISION OBJECT CONFIRMED IN {required_service} "
             f"FOR ROBOT {robot_number} CSV TEST."
         )
         if robot_number == 1:
