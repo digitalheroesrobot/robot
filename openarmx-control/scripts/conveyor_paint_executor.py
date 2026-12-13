@@ -507,17 +507,28 @@ def main():
             "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
             "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
         ])
-        if str(robot) == "2":
-            ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
-            snapshot_path = ROBOT2_SNAPSHOT_PATH
-            deadline = time.monotonic() + 15.0
+        collision_scene = {
+            "1": (
+                Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
+                SNAPSHOT_PATHS[0],
+                "/apply_planning_scene",
+            ),
+            "2": (
+                Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
+                ROBOT2_SNAPSHOT_PATH,
+                "/robot2/apply_planning_scene",
+            ),
+        }.get(str(robot))
+        if collision_scene is not None:
+            ack_path, snapshot_path, required_service = collision_scene
+            deadline = time.monotonic() + 20.0
             scene_ready = False
             while not STOP_REQUESTED and time.monotonic() < deadline:
                 try:
                     acknowledgement = json.loads(ack_path.read_text(encoding="utf-8"))
                     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
                     scene_ready = (
-                        "/robot2/apply_planning_scene" in acknowledgement.get("scene_services", [])
+                        required_service in acknowledgement.get("scene_services", [])
                         and int(acknowledgement.get("sequence", -1))
                         == int(snapshot.get("sequence", -2))
                     )
@@ -528,12 +539,13 @@ def main():
                 time.sleep(0.05)
             if not scene_ready:
                 record_event(
-                    "ROBOT_2_COLLISION_SCENE_NOT_READY",
+                    f"ROBOT_{robot}_COLLISION_SCENE_NOT_READY",
                     robot=robot,
                     trigger_x_m=job["trigger_x"],
+                    required_scene_service=required_service,
                 )
                 print(
-                    "ROBOT 2 CSV NOT STARTED: MoveIt has not confirmed the current product collision geometry.",
+                    f"ROBOT {robot} CSV NOT STARTED: MoveIt has not confirmed the current product collision geometry.",
                     flush=True,
                 )
                 return False
