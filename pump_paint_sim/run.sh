@@ -65,8 +65,6 @@ VISUALIZER_ARGS=(
 )
 if [[ -n "$CSV_PATH" ]]; then
   VISUALIZER_ARGS+=(--csv "$CSV_PATH")
-else
-  VISUALIZER_ARGS+=(--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json)
 fi
 
 VISUALIZER_ARGS+=(
