@@ -2112,9 +2112,9 @@ class PaintingWorkPage(QFrame):
                 )
                 return
             stl_environment = (
-                "OPENARMX_PRODUCT_STL="
+                "export OPENARMX_PRODUCT_STL="
                 + shlex.quote(str(stl_path))
-                + " "
+                + " && "
             )
         command = (
             stl_environment
