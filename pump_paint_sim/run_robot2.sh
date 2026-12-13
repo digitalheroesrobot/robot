@@ -19,7 +19,7 @@ fi
 shift
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
-VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
+VISUAL_MESH="${OPENARMX_PRODUCT_STL:-$SCRIPT_DIR/meshes/pump_A.STL}"
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer_robot2.py"
 
 echo "CSV VISUAL STL: $VISUAL_MESH"
@@ -49,6 +49,7 @@ nice -n 10 python3 "$VISUALIZER" \
   --product-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
-  --disable-collision-object \
+  --collision-mesh "$VISUAL_MESH" \
+  --apply-scene-service /robot2/apply_planning_scene \
   --product-pose-is-mesh-origin \
   "$@"
