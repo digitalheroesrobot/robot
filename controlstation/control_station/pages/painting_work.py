@@ -125,6 +125,7 @@ class PaintingWorkPage(QFrame):
     PAINT_SCRIPTS = {
         "left": "openarmx_csv_tcp_path.py",
     }
+    TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_trajectory_visibility")
 
     def __init__(self, parameters2_page=None, parameters3_page=None):
         super().__init__()
@@ -198,6 +199,11 @@ class PaintingWorkPage(QFrame):
             self._advance_environment_stop_spinner
         )
         self._closing = False
+        self._trajectory_visible = False
+        try:
+            self.TRAJECTORY_VISIBILITY_FILE.write_text("0", encoding="utf-8")
+        except OSError as error:
+            self._log(f"Could not initialize trajectory visibility state: {error}")
         self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
@@ -431,6 +437,19 @@ class PaintingWorkPage(QFrame):
         robot3_csv_panel.add_widget(self.robot3_csv_filename_label)
         panel.add_widget(robot3_csv_panel)
 
+        self.trajectory_visibility_button = self._bind_translation(
+            QPushButton(), "SHOW TRAJECTORIES"
+        )
+        self.trajectory_visibility_button.setMinimumHeight(40)
+        self.trajectory_visibility_button.setStyleSheet(
+            f"color:{COLORS['cyan']}; background:#0B1820; "
+            f"border:1px solid {COLORS['cyan']}; font-weight:700; padding:6px 10px;"
+        )
+        self.trajectory_visibility_button.clicked.connect(
+            self._toggle_trajectory_visibility
+        )
+        panel.add_widget(self.trajectory_visibility_button)
+
         from PySide6.QtWidgets import QLCDNumber
 
         product_count_panel = self._bind_panel_translation(HUDPanel("PRODUCTS PAINTED"), "PRODUCTS PAINTED")
@@ -510,6 +529,25 @@ class PaintingWorkPage(QFrame):
         left_sidebar.setMinimumWidth(320)
         left_sidebar.setMaximumWidth(390)
         root.addWidget(left_sidebar)
+
+    def _toggle_trajectory_visibility(self):
+        visible = not self._trajectory_visible
+        try:
+            self.TRAJECTORY_VISIBILITY_FILE.write_text(
+                "1" if visible else "0", encoding="utf-8"
+            )
+        except OSError as error:
+            self._log(f"TRAJECTORY VISIBILITY UPDATE FAILED: {error}")
+            return
+
+        self._trajectory_visible = visible
+        self.trajectory_visibility_button.setText(
+            translate("HIDE TRAJECTORIES" if visible else "SHOW TRAJECTORIES")
+        )
+        self._log(
+            "TRAJECTORY DISPLAY ENABLED."
+            if visible else "TRAJECTORY DISPLAY HIDDEN."
+        )
 
     def _save_initial_product_x(self, value):
         settings = QSettings(
