@@ -2036,7 +2036,7 @@ class PaintingWorkPage(QFrame):
             f"rpy=({pose['roll']:.3f}, {pose['pitch']:.3f}, {pose['yaw']:.3f}) deg."
         )
         self._log(
-            f"Starting Robot 3 product, collision, and CSV path visualization: {csv_path}"
+            f"Starting Robot 3 CSV path visualization (shared World product is managed centrally): {csv_path}"
         )
         self._launch_managed_process(
             "robot3_visualization_process", command, self.PUMP_SIM_DIR,
