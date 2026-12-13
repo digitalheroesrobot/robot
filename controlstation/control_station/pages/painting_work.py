@@ -3448,6 +3448,176 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_pending = True
         self.toggle_painting()
 
+    def _build_conveyor_preview_csv(self, settings, initial_x):
+        """Merge the three original CSV paths into one static World-aligned preview."""
+        robot_specs = (
+            (1, self.csv_path, {
+                "x": 0.9400, "y": 0.6550, "z": 0.8000,
+                "roll": 0.0, "pitch": 0.0, "yaw": 180.0,
+            }),
+            (2, self.robot2_csv_path, {
+                "x": 0.3945, "y": -0.5000, "z": 0.5000,
+                "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+            }),
+            (3, self.robot3_csv_path, {
+                "x": 1.7000, "y": -0.4500, "z": 0.8000,
+                "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
+            }),
+        )
+        robot_bases = {}
+        trigger_positions = {}
+        for robot_number, source, defaults in robot_specs:
+            if source is None or not Path(source).is_file():
+                raise ValueError(f"Robot {robot_number} CSV is not loaded.")
+            raw_trigger = settings.value(
+                f"conveyor/robot{robot_number}_csv_start_x_world_m", None
+            )
+            if raw_trigger is None:
+                raise ValueError(
+                    f"Robot {robot_number} CSV start X is missing from Parameters."
+                )
+            trigger_x = float(raw_trigger)
+            base = {
+                key: float(settings.value(
+                    f"robot{robot_number}/world_pose/{key}", default
+                ))
+                for key, default in defaults.items()
+            }
+            values = [trigger_x, *base.values()]
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError(
+                    f"Robot {robot_number} conveyor placement contains a non-finite value."
+                )
+            trigger_positions[robot_number] = trigger_x
+            robot_bases[robot_number] = base
+
+        robot1_base = robot_bases[1]
+        robot1_position = tuple(robot1_base[key] for key in ("x", "y", "z"))
+        robot1_q = _rpy_to_quaternion(
+            robot1_base["roll"], robot1_base["pitch"], robot1_base["yaw"]
+        )
+        inverse_robot1_q = (-robot1_q[0], -robot1_q[1], -robot1_q[2], robot1_q[3])
+
+        output_path = Path("/tmp/openarmx_conveyor_three_robot_preview.csv")
+        output_rows = []
+        output_fields = None
+        for robot_number, source, _defaults in robot_specs:
+            source = Path(source).expanduser().resolve()
+            with source.open("r", newline="", encoding="utf-8-sig") as stream:
+                sample = stream.read(4096)
+                stream.seek(0)
+                try:
+                    dialect = csv.Sniffer().sniff(sample, delimiters=",;\\t")
+                except csv.Error:
+                    dialect = csv.excel
+                reader = csv.DictReader(stream, dialect=dialect)
+                if not reader.fieldnames:
+                    raise ValueError(f"Robot {robot_number} CSV header is missing.")
+                fieldnames = list(reader.fieldnames)
+                normalized = {name.strip().lower(): name for name in fieldnames}
+                required = {"x", "y", "z", "qx", "qy", "qz", "qw", "group_id"}
+                missing = required - set(normalized)
+                if missing:
+                    raise ValueError(
+                        f"Robot {robot_number} CSV is missing columns: "
+                        + ", ".join(sorted(missing))
+                    )
+                if output_fields is None:
+                    output_fields = fieldnames
+                    output_normalized = normalized
+                elif set(normalized) != set(output_normalized):
+                    raise ValueError(
+                        "Robot 1, 2, and 3 CSV files must use the same column names."
+                    )
+
+                base = robot_bases[robot_number]
+                base_position = tuple(base[key] for key in ("x", "y", "z"))
+                base_q = _rpy_to_quaternion(
+                    base["roll"], base["pitch"], base["yaw"]
+                )
+                conveyor_offset = trigger_positions[robot_number] - initial_x
+                for row_index, source_row in enumerate(reader, start=1):
+                    try:
+                        local_position = tuple(
+                            float(source_row[normalized[key]])
+                            for key in ("x", "y", "z")
+                        )
+                        local_q = tuple(
+                            float(source_row[normalized[key]])
+                            for key in ("qx", "qy", "qz", "qw")
+                        )
+                    except (TypeError, ValueError, KeyError) as error:
+                        raise ValueError(
+                            f"Robot {robot_number} CSV waypoint {row_index} is invalid: {error}"
+                        ) from error
+                    if not all(math.isfinite(value) for value in (*local_position, *local_q)):
+                        raise ValueError(
+                            f"Robot {robot_number} CSV waypoint {row_index} is not finite."
+                        )
+                    q_norm = math.sqrt(sum(value * value for value in local_q))
+                    if q_norm < 1e-12:
+                        raise ValueError(
+                            f"Robot {robot_number} CSV waypoint {row_index} has an invalid quaternion."
+                        )
+                    local_q = tuple(value / q_norm for value in local_q)
+
+                    world_offset = _quaternion_rotate_vector(base_q, local_position)
+                    world_position = tuple(
+                        base_position[index] + world_offset[index]
+                        for index in range(3)
+                    )
+                    world_position = (
+                        world_position[0] + conveyor_offset,
+                        world_position[1],
+                        world_position[2],
+                    )
+                    robot1_local = _quaternion_rotate_vector(
+                        inverse_robot1_q,
+                        tuple(
+                            world_position[index] - robot1_position[index]
+                            for index in range(3)
+                        ),
+                    )
+                    world_q = _quaternion_multiply(base_q, local_q)
+                    robot1_local_q = _quaternion_multiply(
+                        inverse_robot1_q, world_q
+                    )
+                    q_norm = math.sqrt(sum(value * value for value in robot1_local_q))
+                    robot1_local_q = tuple(
+                        value / q_norm for value in robot1_local_q
+                    )
+
+                    merged_row = {
+                        output_fields[index]: source_row.get(fieldnames[index], "")
+                        for index in range(len(fieldnames))
+                    }
+                    for key, value in zip(("x", "y", "z"), robot1_local):
+                        merged_row[output_normalized[key]] = f"{value:.9f}"
+                    for key, value in zip(("qx", "qy", "qz", "qw"), robot1_local_q):
+                        merged_row[output_normalized[key]] = f"{value:.9f}"
+                    merged_row[output_normalized["group_id"]] = (
+                        f"robot{robot_number}_{source_row[normalized['group_id']]}"
+                    )
+                    output_rows.append(merged_row)
+
+        if not output_fields or not output_rows:
+            raise ValueError("No trajectory points were available for the three-robot preview.")
+        with output_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=output_fields)
+            writer.writeheader()
+            writer.writerows(output_rows)
+
+        self._log(
+            "STATIC THREE-ROBOT PATH PREVIEW: "
+            + ", ".join(
+                f"Robot {robot}: trigger X={trigger_positions[robot]:.3f} m, "
+                f"{sum(1 for row in output_rows if str(row[output_normalized['group_id']]).startswith(f'robot{robot}_'))} points"
+                for robot in (1, 2, 3)
+            )
+            + "; source CSV files were not modified; collision checking is disabled."
+        )
+        return output_path
+
     def start_conveyor_painting(self):
         """Start the camera-independent conveyor job using the selected CSV."""
         if self._product_arrival_pending or self._process_active("painting_process"):
@@ -3531,7 +3701,16 @@ class PaintingWorkPage(QFrame):
             "product_rpy": product_rpy,
         }
         self._accepted_product_snapshot = None
-        self._start_csv_visualization(self.csv_path, product_x=initial_x)
+        try:
+            preview_csv = self._build_conveyor_preview_csv(settings, initial_x)
+        except (OSError, ValueError, TypeError, csv.Error) as exc:
+            QMessageBox.warning(
+                self, translate("CONVEYOR PATH PREVIEW FAILED"),
+                translate(f"Could not position the three original CSV paths: {exc}"),
+            )
+            self._conveyor_job_config = None
+            return
+        self._start_csv_visualization(preview_csv, product_x=initial_x)
         self._product_arrival_pending = True
         self._log(
             "COMMON WORLD PRODUCT TEST: "
