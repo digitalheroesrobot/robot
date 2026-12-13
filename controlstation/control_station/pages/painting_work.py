@@ -660,7 +660,7 @@ class PaintingWorkPage(QFrame):
                 temporary_file.replace(snapshot_file)
 
             self._log(
-                f"INITIAL PRODUCT X UPDATED: World X={value:.3f} m. "
+                f"INITIAL PRODUCT X UPDATED: World X={value:.4f} m. "
                 "RViz product pose update published."
             )
         except (OSError, TypeError, ValueError) as error:
@@ -698,9 +698,9 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(product_x_label)
 
         self.initial_product_x_spin = QDoubleSpinBox()
-        self.initial_product_x_spin.setDecimals(3)
+        self.initial_product_x_spin.setDecimals(4)
         self.initial_product_x_spin.setRange(-5.0, 5.0)
-        self.initial_product_x_spin.setSingleStep(0.01)
+        self.initial_product_x_spin.setSingleStep(0.0001)
         self.initial_product_x_spin.setSuffix(" m")
         self.initial_product_x_spin.setKeyboardTracking(False)
         self.initial_product_x_spin.setMinimumWidth(118)
@@ -2732,7 +2732,8 @@ class PaintingWorkPage(QFrame):
                 translate("The World product position and orientation must be finite numbers."),
             )
             return
-        self._sync_and_log_robot_local_product_poses(settings, position, rpy)
+        # Loading a World-frame STL must never overwrite manually configured
+        # robot-local product poses in Parameters 2 or Parameters 3.
         self._log_robot2_stl_pose_comparison(
             settings, position, rpy, "Load STL World visualization"
         )
