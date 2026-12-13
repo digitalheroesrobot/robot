@@ -84,6 +84,22 @@ class Parameters3Page(QWidget):
         layout.addStretch(1)
         self._write_world_pose_file()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.settings.sync()
+        prefix = "robot3/product_pose"
+        for axis in ("x", "y", "z"):
+            widget = self.widgets.get(f"{prefix}/{axis}")
+            if widget is None:
+                continue
+            try:
+                value = float(self.settings.value(f"{prefix}/{axis}", widget.value()))
+            except (TypeError, ValueError):
+                continue
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+
     def _seed_robot3_settings_from_robot1(self):
         """Copy current Robot 1 settings once; Robot 3 remains independently editable."""
         pairs = {
