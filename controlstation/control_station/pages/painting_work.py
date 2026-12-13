@@ -3212,7 +3212,7 @@ class PaintingWorkPage(QFrame):
         self._poll_csv_test_product_sync()
 
     def _poll_csv_test_product_sync(self):
-        """Wait until the shared product pose is acknowledged by all MoveIt scenes."""
+        """Wait until the selected robot's MoveIt scene confirms the product pose."""
         pending = self._pending_csv_test_product_sync
         if pending is None or self._closing:
             return
@@ -3226,7 +3226,7 @@ class PaintingWorkPage(QFrame):
             )
             QMessageBox.warning(
                 self, translate("PRODUCT POSITION NOT CONFIRMED"),
-                translate("The shared product position was not confirmed in all three MoveIt scenes. No CSV motion was started."),
+                translate(f"The shared product position was not confirmed in Robot {robot_number}'s MoveIt scene. No CSV motion was started."),
             )
             return
 
@@ -3285,11 +3285,11 @@ class PaintingWorkPage(QFrame):
                 float(value) for value in acknowledgement["position"]
             ]
             acknowledged_services = set(acknowledgement["scene_services"])
-            required_services = {
-                "/apply_planning_scene",
-                "/robot2/apply_planning_scene",
-                "/robot3/apply_planning_scene",
-            }
+            required_service = {
+                1: "/apply_planning_scene",
+                2: "/robot2/apply_planning_scene",
+                3: "/robot3/apply_planning_scene",
+            }[int(pending["robot_number"])]
             acknowledged = (
                 int(acknowledgement["sequence"]) == pending["sequence"]
                 and len(acknowledged_position) == 3
@@ -3299,7 +3299,7 @@ class PaintingWorkPage(QFrame):
                         acknowledged_position, pending["position"]
                     )
                 )
-                and required_services.issubset(acknowledged_services)
+                and required_service in acknowledged_services
             )
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             acknowledged = False
