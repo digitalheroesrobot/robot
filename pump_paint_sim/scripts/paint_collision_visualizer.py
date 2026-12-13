@@ -628,7 +628,7 @@ class PaintVisualizer(Node):
         clear = Marker()
 
         clear.action = Marker.DELETEALL
-        clear.header.frame_id = REFERENCE_FRAME
+        clear.header.frame_id = PRODUCT_FRAME
 
         clear.header.stamp = (
             self.get_clock().now().to_msg()
