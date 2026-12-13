@@ -2689,15 +2689,10 @@ f"exec python3 {shlex.quote(str(script))} "
         }
         if product_x is not None:
             pose_values["x"] = float(product_x)
-        self._sync_and_log_robot_local_product_poses(
-            settings,
-            [pose_values["x"], pose_values["y"], pose_values["z"]],
-            [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
-        )
         settings.sync()
         robot1_local_pose = {
-            key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
-            for key in ("x", "y", "z", "roll", "pitch", "yaw")
+            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
+            for key, default in pose_defaults.items()
         }
         if not all(math.isfinite(value) for value in robot1_local_pose.values()):
             QMessageBox.warning(
@@ -3586,7 +3581,7 @@ f"exec python3 {shlex.quote(str(script))} "
         self._request_stop("environment_process")
 
     def _queue_csv_run_after_product_sync(self, robot_number):
-        """Calculate only the selected robot's local product pose, then run its CSV."""
+        """Start the selected robot CSV using its saved robot-local Parameters pose."""
         robot_number = int(robot_number)
         if robot_number not in (1, 2, 3):
             QMessageBox.warning(
@@ -3597,83 +3592,62 @@ f"exec python3 {shlex.quote(str(script))} "
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
+        pose_prefix = (
+            "pump_paint_sim/product_pose"
+            if robot_number == 1 else f"robot{robot_number}/product_pose"
+        )
+        defaults = {
+            "x": 0.35 if robot_number == 1 else (0.12 if robot_number == 2 else 0.590),
+            "y": 0.65 if robot_number == 1 else (0.725 if robot_number == 2 else 0.005),
+            "z": 0.40 if robot_number == 1 else (0.44 if robot_number == 2 else 1.2),
+            "roll": -71.85 if robot_number == 1 else (118.83 if robot_number == 2 else -71.85),
+            "pitch": -23.82 if robot_number == 1 else (16.25 if robot_number == 2 else -23.82),
+            "yaw": 0.0 if robot_number == 1 else (-93.64 if robot_number == 2 else 180.0),
+        }
         try:
-            world_position = [
-                float(settings.value("conveyor/initial_product_x_m", 0.0)),
-                float(settings.value("pump_paint_sim/world_product_pose/y", 0.005)),
-                float(settings.value("pump_paint_sim/world_product_pose/z", 1.2)),
-            ]
-            world_rpy = [
-                float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
-                for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
-            ]
+            local_pose = {
+                key: float(settings.value(f"{pose_prefix}/{key}", default))
+                for key, default in defaults.items()
+            }
         except (TypeError, ValueError):
             QMessageBox.warning(
-                self, translate("INVALID PRODUCT POSITION"),
-                translate("The selected product position and orientation must be numeric."),
+                self, translate("INVALID ROBOT PRODUCT POSITION"),
+                translate(f"Robot {robot_number} Parameters product pose must be numeric."),
             )
             return
-
-        if not all(math.isfinite(value) for value in (*world_position, *world_rpy)):
+        if not all(math.isfinite(value) for value in local_pose.values()):
             QMessageBox.warning(
-                self, translate("INVALID PRODUCT POSITION"),
-                translate("The selected product pose contains a non-finite value."),
+                self, translate("INVALID ROBOT PRODUCT POSITION"),
+                translate(f"Robot {robot_number} Parameters product pose contains a non-finite value."),
             )
             return
 
-        if robot_number in (2, 3):
-            defaults = {
-                2: {
-                    "x": 0.3945, "y": -0.5000, "z": 0.5000,
-                    "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
-                },
-                3: {
-                    "x": 1.7000, "y": -0.4500, "z": 0.8000,
-                    "roll": 0.0, "pitch": 0.0, "yaw": 90.0,
-                },
-            }[robot_number]
-            base_position = [
-                float(settings.value(f"robot{robot_number}/world_pose/{axis}", defaults[axis]))
-                for axis in ("x", "y", "z")
-            ]
-            base_rpy = [
-                float(settings.value(f"robot{robot_number}/world_pose/{axis}", defaults[axis]))
-                for axis in ("roll", "pitch", "yaw")
-            ]
-            local_position, local_rpy = _world_pose_to_robot_base(
-                world_position, world_rpy, base_position, base_rpy
-            )
-            local_pose = (*local_position, *local_rpy)
-            if not all(math.isfinite(value) for value in local_pose):
-                QMessageBox.warning(
-                    self, translate("INVALID ROBOT PRODUCT POSITION"),
-                    translate(f"Robot {robot_number} product pose calculation returned an invalid value."),
-                )
-                return
-            for axis, value in zip(("x", "y", "z"), local_position):
-                settings.setValue(f"robot{robot_number}/product_pose/{axis}", value)
-            for axis, value in zip(("roll", "pitch", "yaw"), local_rpy):
-                settings.setValue(f"robot{robot_number}/product_pose/{axis}", value)
-            settings.sync()
-            self._log(
-                f"ROBOT {robot_number} PRODUCT POSE ONLY: "
-                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
-                f"{local_position[2]:.6f}) m, "
-                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f}) deg."
-            )
-            csv_path = self.robot2_csv_path if robot_number == 2 else self.robot3_csv_path
-            if csv_path is not None:
-                if robot_number == 2:
-                    self._start_robot2_csv_visualization(csv_path)
-                else:
-                    self._start_robot3_csv_visualization(csv_path)
-        else:
-            self._log("Robot 1 product pose is left unchanged; collision synchronization is disabled.")
-
-        self._csv_test_product_pose_ready_for = robot_number
+        self._log(
+            f"ROBOT {robot_number} COLLISION POSE FROM PARAMETERS: "
+            f"position=({local_pose['x']:.6f}, {local_pose['y']:.6f}, {local_pose['z']:.6f}) m, "
+            f"rpy=({local_pose['roll']:.3f}, {local_pose['pitch']:.3f}, {local_pose['yaw']:.3f}) deg. "
+            "No World-to-robot coordinate conversion was performed."
+        )
         if robot_number == 1:
+            self._csv_test_product_pose_ready_for = 1
             self.run_original_csv()
-        elif robot_number == 2:
+            return
+
+        csv_path = self.robot2_csv_path if robot_number == 2 else self.robot3_csv_path
+        if csv_path is None or not csv_path.is_file():
+            QMessageBox.warning(
+                self, translate("CSV PATH REQUIRED"),
+                translate(f"Load a valid Robot {robot_number} CSV before running it."),
+            )
+            return
+        visualizer_attribute = f"robot{robot_number}_visualization_process"
+        if not self._process_active(visualizer_attribute):
+            if robot_number == 2:
+                self._start_robot2_csv_visualization(csv_path)
+            else:
+                self._start_robot3_csv_visualization(csv_path)
+        self._csv_test_product_pose_ready_for = robot_number
+        if robot_number == 2:
             self.run_original_csv2()
         else:
             self.run_original_csv3()
