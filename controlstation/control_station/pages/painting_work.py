@@ -2530,15 +2530,26 @@ class PaintingWorkPage(QFrame):
             [pose_values["x"], pose_values["y"], pose_values["z"]],
             [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
         )
+        settings.sync()
+        robot1_local_pose = {
+            key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
+            for key in ("x", "y", "z", "roll", "pitch", "yaw")
+        }
+        if not all(math.isfinite(value) for value in robot1_local_pose.values()):
+            QMessageBox.warning(
+                self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                translate("Robot 1 product position and orientation must be finite numbers."),
+            )
+            return
         pose_arguments = (
-            "--product-position "
+            "--product-frame openarmx_body_link0 --product-position "
             + " ".join(
-                shlex.quote(f"{pose_values[key]:.6f}")
+                shlex.quote(f"{robot1_local_pose[key]:.6f}")
                 for key in ("x", "y", "z")
             )
             + " --product-rpy "
             + " ".join(
-                shlex.quote(f"{pose_values[key]:.6f}")
+                shlex.quote(f"{robot1_local_pose[key]:.6f}")
                 for key in ("roll", "pitch", "yaw")
             )
         )
@@ -2549,7 +2560,7 @@ class PaintingWorkPage(QFrame):
             f"exec bash {shlex.quote(str(run_script))} "
             f"{shlex.quote(str(csv_path))} {pose_arguments}"
         )
-        self._log(f"Starting RViz product, CSV path, and collision visualization: {csv_path}")
+        self._log(f"Starting Robot 1 local-frame STL and CSV path visualization: {csv_path}")
         self._launch_managed_process(
             "visualization_process", command, self.PUMP_SIM_DIR,
             "PAINT PATH / PRODUCT COLLISION",
