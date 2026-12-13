@@ -594,7 +594,7 @@ class PaintVisualizer(Node):
                 self.write_collision_acknowledgement()
                 if first_registration:
                     self.get_logger().info(
-                        "SHARED WORLD PRODUCT COLLISION GEOMETRY REGISTERED IN ALL ROBOT SCENES."
+                        "Robot-local product collision geometry registered in the selected robot planning scene."
                     )
                 if all_registered and self.collision_timer is not None:
                     self.collision_timer.cancel()
