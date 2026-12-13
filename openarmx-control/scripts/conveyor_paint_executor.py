@@ -507,48 +507,38 @@ def main():
             "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
             "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
         ])
-        collision_scene = {
-            "1": (
-                Path("/tmp/openarmx_shared_product_collision_scene_ack.json"),
-                SNAPSHOT_PATHS[1],
-                "/apply_planning_scene",
-            ),
-            "2": (
-                Path("/tmp/openarmx_shared_product_collision_scene_ack.json"),
-                SNAPSHOT_PATHS[1],
-                "/robot2/apply_planning_scene",
-            ),
-        }.get(str(robot))
-        if collision_scene is not None:
-            ack_path, snapshot_path, required_service = collision_scene
-            deadline = time.monotonic() + 20.0
-            scene_ready = False
-            while not STOP_REQUESTED and time.monotonic() < deadline:
-                try:
-                    acknowledgement = json.loads(ack_path.read_text(encoding="utf-8"))
-                    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-                    scene_ready = (
-                        required_service in acknowledgement.get("scene_services", [])
-                        and int(acknowledgement.get("sequence", -1))
-                        == int(snapshot.get("sequence", -2))
-                    )
-                except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                    scene_ready = False
-                if scene_ready:
-                    break
-                time.sleep(0.05)
-            if not scene_ready:
-                record_event(
-                    f"ROBOT_{robot}_COLLISION_SCENE_NOT_READY",
-                    robot=robot,
-                    trigger_x_m=job["trigger_x"],
-                    required_scene_service=required_service,
-                )
-                print(
-                    f"ROBOT {robot} CSV NOT STARTED: MoveIt has not confirmed the current product collision geometry.",
-                    flush=True,
-                )
-                return False
+        collision_service = {
+            1: "/apply_planning_scene",
+            2: "/robot2/apply_planning_scene",
+            3: "/robot3/apply_planning_scene",
+        }[robot]
+        updater = (
+            Path(__file__).resolve().parents[2]
+            / "pump_paint_sim" / "scripts"
+            / "update_shared_product_collision_pose.py"
+        )
+        update_result = subprocess.run(
+            [
+                sys.executable, str(updater),
+                "--snapshot-file", str(SNAPSHOT_PATHS[1]),
+                "--service", collision_service,
+            ],
+            check=False,
+            timeout=10.0,
+        )
+        if update_result.returncode != 0:
+            record_event(
+                f"ROBOT_{robot}_COLLISION_POSE_UPDATE_FAILED",
+                robot=robot,
+                trigger_x_m=job["trigger_x"],
+                required_scene_service=collision_service,
+            )
+            print(
+                f"ROBOT {robot} CSV NOT STARTED: product collision pose update failed.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
         process = subprocess.Popen(
             command, env=child_environment, start_new_session=True
         )
