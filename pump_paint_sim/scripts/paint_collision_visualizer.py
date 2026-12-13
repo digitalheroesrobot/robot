@@ -360,6 +360,7 @@ class PaintVisualizer(Node):
         self.collision_pose_dirty = True
         self.collision_pose_revision = 0
         self.collision_request_revision = -1
+        self.collision_request_snapshot_sequence = -1
         self.service_wait_logged = False
         self.collision_timer = None if self.disable_collision_object else self.create_timer(
             0.1,
@@ -453,6 +454,9 @@ class PaintVisualizer(Node):
         self.collision_pending = len(self.scene_clients)
         self.collision_pending_success = True
         self.collision_request_revision = self.collision_pose_revision
+        self.collision_request_snapshot_sequence = (
+            -1 if self.snapshot_sequence is None else int(self.snapshot_sequence)
+        )
         for client in self.scene_clients:
             try:
                 scene = PlanningScene()
@@ -486,10 +490,26 @@ class PaintVisualizer(Node):
                     first_registration = not self.collision_registered
                     self.collision_registered = True
                     self.collision_pose_dirty = self.collision_request_revision != self.collision_pose_revision
+                    self.write_collision_acknowledgement()
                     if first_registration:
                         self.get_logger().info("SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES.")
                 else:
                     self.collision_pose_dirty = True
+
+    def write_collision_acknowledgement(self):
+        payload = {
+            "sequence": int(self.collision_request_snapshot_sequence),
+            "position": [float(value) for value in self.product_position],
+            "scene_services": [client.srv_name for client in self.scene_clients],
+            "acknowledged_wall_time": time.time(),
+        }
+        ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+        temporary = ack_path.with_suffix(".json.tmp")
+        try:
+            temporary.write_text(json.dumps(payload), encoding="utf-8")
+            temporary.replace(ack_path)
+        except OSError as error:
+            self.get_logger().error(f"Could not write collision scene acknowledgement: {error}")
 
     def refresh_dynamic_snapshot(self):
         """Refresh RViz-only product pose and CSV path from the accepted work snapshot."""
