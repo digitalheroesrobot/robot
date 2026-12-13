@@ -62,7 +62,7 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
     os.replace(temporary, SNAPSHOT_PATH)
 
 
-def load_and_transform_csv(source, destination, conveyor_m_s, direction, relative_m_s):
+def load_and_transform_csv(source, destination, conveyor_m_s, world_direction, relative_m_s, base_yaw_deg):
     with source.open("r", newline="", encoding="utf-8-sig") as stream:
         sample = stream.read(4096)
         stream.seek(0)
@@ -87,6 +87,9 @@ def load_and_transform_csv(source, destination, conveyor_m_s, direction, relativ
     previous = None
     cumulative_distance = 0.0
     transformed = []
+    yaw = math.radians(float(base_yaw_deg))
+    local_x_per_world_x = math.cos(yaw)
+    local_y_per_world_x = -math.sin(yaw)
     for index, row in enumerate(rows):
         try:
             point = tuple(float(row[normalized[key]]) for key in ("x", "y", "z"))
@@ -97,9 +100,10 @@ def load_and_transform_csv(source, destination, conveyor_m_s, direction, relativ
         if previous is not None:
             cumulative_distance += math.dist(previous, point)
         previous = point
-        conveyor_shift = direction * conveyor_m_s * cumulative_distance / relative_m_s
+        world_shift = world_direction * conveyor_m_s * cumulative_distance / relative_m_s
         row_copy = dict(row)
-        row_copy[normalized["x"]] = f"{point[0] + conveyor_shift:.9f}"
+        row_copy[normalized["x"]] = f"{point[0] + local_x_per_world_x * world_shift:.9f}"
+        row_copy[normalized["y"]] = f"{point[1] + local_y_per_world_x * world_shift:.9f}"
         transformed.append(row_copy)
 
     with destination.open("w", newline="", encoding="utf-8") as stream:
@@ -189,6 +193,7 @@ def stop_children(children):
 
 
 def main():
+    global EVENT_LOG_PATH, STOP_REQUESTED
     parser = argparse.ArgumentParser(description="Run independent robot CSV jobs at World X conveyor triggers.")
     parser.add_argument("--initial-x", required=True, type=float)
     parser.add_argument("--target-x", required=True, type=float)
@@ -252,7 +257,6 @@ def main():
             "duration": duration, "started": False, "process": None, "temporary": None,
         })
 
-    global EVENT_LOG_PATH
     EVENT_LOG_PATH = f"/tmp/openarmx_conveyor_measurement_{os.getpid()}.jsonl"
     Path(EVENT_LOG_PATH).unlink(missing_ok=True)
     signal.signal(signal.SIGINT, request_stop)
@@ -290,7 +294,11 @@ def main():
                 fd, temporary_name = tempfile.mkstemp(prefix=f"openarmx_robot{job['robot']}_conveyor_", suffix=".csv")
                 os.close(fd)
                 transformed_csv = Path(temporary_name)
-                load_and_transform_csv(job["source"], transformed_csv, speed_m_s, -direction, relative_m_s)
+                base_yaw = {1: 180.0, 2: 60.0, 3: 90.0}[job["robot"]]
+                load_and_transform_csv(
+                    job["source"], transformed_csv, speed_m_s,
+                    direction, relative_m_s, base_yaw,
+                )
                 temporary_files.append(transformed_csv)
                 child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
                 child_environment = os.environ.copy()
