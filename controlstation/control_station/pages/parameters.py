@@ -792,7 +792,55 @@ class ParametersPage(QWidget):
         )
         self.calibration_settings.sync()
         self.conveyor_speed_status.setText("SAVED AUTOMATICALLY")
-        self._log(f"Initial product X position saved: {value:.3f} m.")
+
+        pose_defaults = {
+            "y": 0.005,
+            "z": 1.2,
+            "roll": -71.85,
+            "pitch": -23.82,
+            "yaw": 180.0,
+        }
+        try:
+            pose = {
+                key: float(
+                    self.calibration_settings.value(
+                        f"pump_paint_sim/world_product_pose/{key}", default
+                    )
+                )
+                for key, default in pose_defaults.items()
+            }
+            position = [float(value), pose["y"], pose["z"]]
+            rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
+            if not all(
+                __import__("math").isfinite(component)
+                for component in position + rpy
+            ):
+                raise ValueError("Product pose contains a non-finite value.")
+
+            sequence = time.time_ns()
+            payload = {
+                "frame_id": "world",
+                "position": position,
+                "rpy": rpy,
+                "sequence": sequence,
+            }
+            for snapshot_file in (
+                Path("/tmp/openarmx_paint_visualization_snapshot.json"),
+                Path("/tmp/openarmx_stl_visualization_snapshot.json"),
+            ):
+                temporary_file = snapshot_file.with_suffix(".json.tmp")
+                temporary_file.write_text(
+                    json.dumps(payload), encoding="utf-8"
+                )
+                temporary_file.replace(snapshot_file)
+
+            self._log(
+                f"INITIAL PRODUCT X UPDATED: World X={value:.3f} m. "
+                "RViz product pose update published."
+            )
+        except (OSError, TypeError, ValueError) as error:
+            self._log(f"RVIZ PRODUCT POSITION UPDATE FAILED: {error}")
+            self.conveyor_speed_status.setText("RVIZ UPDATE FAILED")
 
     def _save_painting_motion_scale(self, key, value):
         self.calibration_settings.setValue(
