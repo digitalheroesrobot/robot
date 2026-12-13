@@ -404,7 +404,12 @@ class PaintVisualizer(Node):
         )
 
         self.get_logger().info(
-            "CSV path visualizer initialized; MoveIt collision registration is disabled."
+            "CSV path visualizer initialized; "
+            + (
+                "MoveIt collision registration is enabled."
+                if not self.disable_collision_object and self.collision_stl_mesh is not None
+                else "MoveIt collision registration is disabled."
+            )
         )
 
 
