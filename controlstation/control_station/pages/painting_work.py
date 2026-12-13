@@ -41,6 +41,72 @@ from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
 import json
 
+def _rpy_to_quaternion(roll, pitch, yaw):
+    """Convert XYZ Euler angles in degrees to an XYZW quaternion."""
+    half_roll = math.radians(roll) * 0.5
+    half_pitch = math.radians(pitch) * 0.5
+    half_yaw = math.radians(yaw) * 0.5
+    cr, sr = math.cos(half_roll), math.sin(half_roll)
+    cp, sp = math.cos(half_pitch), math.sin(half_pitch)
+    cy, sy = math.cos(half_yaw), math.sin(half_yaw)
+    return (
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    )
+
+
+def _quaternion_multiply(left, right):
+    lx, ly, lz, lw = left
+    rx, ry, rz, rw = right
+    return (
+        lw * rx + lx * rw + ly * rz - lz * ry,
+        lw * ry - lx * rz + ly * rw + lz * rx,
+        lw * rz + lx * ry - ly * rx + lz * rw,
+        lw * rw - lx * rx - ly * ry - lz * rz,
+    )
+
+
+def _quaternion_rotate_vector(quaternion, vector):
+    x, y, z, w = quaternion
+    vx, vy, vz = vector
+    tx = 2.0 * (y * vz - z * vy)
+    ty = 2.0 * (z * vx - x * vz)
+    tz = 2.0 * (x * vy - y * vx)
+    return (
+        vx + w * tx + y * tz - z * ty,
+        vy + w * ty + z * tx - x * tz,
+        vz + w * tz + x * ty - y * tx,
+    )
+
+
+def _quaternion_to_rpy(quaternion):
+    x, y, z, w = quaternion
+    sin_roll_cos_pitch = 2.0 * (w * x + y * z)
+    cos_roll_cos_pitch = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.atan2(sin_roll_cos_pitch, cos_roll_cos_pitch)
+    sin_pitch = 2.0 * (w * y - z * x)
+    pitch = math.copysign(math.pi / 2.0, sin_pitch) if abs(sin_pitch) >= 1.0 else math.asin(sin_pitch)
+    sin_yaw_cos_pitch = 2.0 * (w * z + x * y)
+    cos_yaw_cos_pitch = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.atan2(sin_yaw_cos_pitch, cos_yaw_cos_pitch)
+    return tuple(math.degrees(value) for value in (roll, pitch, yaw))
+
+
+def _world_pose_to_robot_base(world_position, world_rpy, base_position, base_rpy):
+    """Express a World product pose in a robot base frame."""
+    base_q = _rpy_to_quaternion(*base_rpy)
+    inverse_base_q = (-base_q[0], -base_q[1], -base_q[2], base_q[3])
+    delta = tuple(world_position[i] - base_position[i] for i in range(3))
+    local_position = _quaternion_rotate_vector(inverse_base_q, delta)
+    world_q = _rpy_to_quaternion(*world_rpy)
+    local_q = _quaternion_multiply(inverse_base_q, world_q)
+    local_rpy = _quaternion_to_rpy(local_q)
+    return local_position, local_rpy
+
+
+
 
 class PaintingWorkPage(QFrame):
     """Three-column workspace with isolated process groups for each job."""
@@ -1046,7 +1112,51 @@ class PaintingWorkPage(QFrame):
         )
         snapshot = self._accepted_product_snapshot
         if snapshot is not None:
-            snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+            # Calculate and persist the same World product pose in all three robot
+        # base frames before starting STL visualization. This also keeps the
+        # subsequent CSV overlay pose identical to the STL product pose.
+        robot_bases = {
+            1: ((0.940, 0.655, 0.800), (0.0, 0.0, 180.0)),
+            2: (
+                tuple(float(settings.value(f"robot2/world_pose/{axis}", default))
+                      for axis, default in (("x", 0.3945), ("y", -0.5000), ("z", 0.5000))),
+                tuple(float(settings.value(f"robot2/world_pose/{axis}", 0.0))
+                      for axis in ("roll", "pitch", "yaw")),
+            ),
+            3: (
+                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
+                      for axis, default in (("x", 1.7000), ("y", -0.4500), ("z", 0.8000))),
+                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
+                      for axis, default in (("roll", 0.0), ("pitch", 0.0), ("yaw", 90.0))),
+            ),
+        }
+        self._log(
+            "STL WORLD PRODUCT POSE: "
+            f"position=({position[0]:.6f}, {position[1]:.6f}, {position[2]:.6f}) m, "
+            f"rpy=({rpy[0]:.3f}, {rpy[1]:.3f}, {rpy[2]:.3f}) deg."
+        )
+        for robot_number, (base_position, base_rpy) in robot_bases.items():
+            local_position, local_rpy = _world_pose_to_robot_base(
+                position, rpy, base_position, base_rpy
+            )
+            prefix = (
+                "pump_paint_sim/product_pose"
+                if robot_number == 1 else f"robot{robot_number}/product_pose"
+            )
+            for axis, coordinate in zip(("x", "y", "z"), local_position):
+                settings.setValue(f"{prefix}/{axis}", coordinate)
+            for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
+                settings.setValue(f"{prefix}/{axis}", angle)
+            self._log(
+                f"STL PRODUCT POSE IN ROBOT {robot_number} BASE: "
+                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
+                f"{local_position[2]:.6f}) m, "
+                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, "
+                f"{local_rpy[2]:.3f}) deg."
+            )
+        settings.sync()
+
+        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
             temporary_path = snapshot_path.with_suffix(".json.tmp")
             try:
                 temporary_path.write_text(json.dumps(snapshot), encoding="utf-8")
