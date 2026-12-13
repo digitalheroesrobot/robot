@@ -3131,7 +3131,19 @@ class PaintingWorkPage(QFrame):
             target_x = 5.1
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
-            conveyor_speed = float(settings.value("conveyor/speed_mm_s", 30.0))
+            raw_conveyor_speed = settings.value("conveyor/speed_mm_s", None)
+            conveyor_speed = 30.0 if raw_conveyor_speed is None else float(raw_conveyor_speed)
+            migration_done = str(
+                settings.value("conveyor/speed_default_migrated_30", "false")
+            ).strip().lower() in ("1", "true", "yes")
+            # 2.0 mm/s was the legacy application default, not an intentional
+            # user selection. Migrate that old default to the requested 30 mm/s.
+            if not migration_done:
+                if math.isclose(conveyor_speed, 2.0, abs_tol=1e-9):
+                    conveyor_speed = 30.0
+                    settings.setValue("conveyor/speed_mm_s", conveyor_speed)
+                settings.setValue("conveyor/speed_default_migrated_30", True)
+                settings.sync()
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
                 for key, default in (("roll", -71.85), ("pitch", -23.82), ("yaw", 180.0))
