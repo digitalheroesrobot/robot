@@ -18,10 +18,11 @@ from shape_msgs.msg import Mesh, MeshTriangle
 
 
 class SharedProductPoseUpdater(Node):
-    def __init__(self, snapshot_path, service_name, mesh_path):
+    def __init__(self, snapshot_path, service_name, mesh_path, expected_world_x=None):
         super().__init__("shared_product_collision_pose_updater")
         self.snapshot_path = Path(snapshot_path).expanduser().resolve()
         self.mesh_path = Path(mesh_path).expanduser().resolve()
+        self.expected_world_x = expected_world_x
         get_service = service_name.replace("apply_planning_scene", "get_planning_scene")
         self.apply_client = self.create_client(ApplyPlanningScene, service_name)
         self.scene_client = self.create_client(GetPlanningScene, get_service)
@@ -36,6 +37,14 @@ class SharedProductPoseUpdater(Node):
             raise ValueError("The shared product pose must contain XYZ and RPY values.")
         if not all(math.isfinite(value) for value in position + rpy):
             raise ValueError("The shared product pose contains non-finite values.")
+        if self.expected_world_x is not None:
+            station_error = abs(position[0] - self.expected_world_x)
+            if station_error > 0.001:
+                raise ValueError(
+                    "Product has not reached the requested conveyor station: "
+                    f"expected X={self.expected_world_x:.6f} m, "
+                    f"snapshot X={position[0]:.6f} m."
+                )
         roll, pitch, yaw = rpy
         cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
         cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
@@ -122,7 +131,12 @@ class SharedProductPoseUpdater(Node):
              if item.id == "pump_collision"),
             None,
         )
-        if verified is None or not verified.meshes or not verified.mesh_poses:
+        if (
+            verified is None
+            or not verified.meshes
+            or not verified.meshes[0].triangles
+            or not verified.mesh_poses
+        ):
             raise RuntimeError(
                 "MoveIt does not contain a complete product collision mesh and pose."
             )
@@ -133,14 +147,38 @@ class SharedProductPoseUpdater(Node):
             + (actual_pose.position.y - expected_pose.position.y) ** 2
             + (actual_pose.position.z - expected_pose.position.z) ** 2
         )
-        if position_error > 1e-4:
+        expected_q = (
+            expected_pose.orientation.x,
+            expected_pose.orientation.y,
+            expected_pose.orientation.z,
+            expected_pose.orientation.w,
+        )
+        actual_q = (
+            actual_pose.orientation.x,
+            actual_pose.orientation.y,
+            actual_pose.orientation.z,
+            actual_pose.orientation.w,
+        )
+        quaternion_dot = sum(a * b for a, b in zip(expected_q, actual_q))
+        expected_norm = math.sqrt(sum(value * value for value in expected_q))
+        actual_norm = math.sqrt(sum(value * value for value in actual_q))
+        if expected_norm < 1e-12 or actual_norm < 1e-12:
+            raise RuntimeError("MoveIt returned an invalid product collision orientation.")
+        orientation_dot = min(
+            1.0, max(-1.0, abs(quaternion_dot) / (expected_norm * actual_norm))
+        )
+        orientation_error = 2.0 * math.acos(orientation_dot)
+        if position_error > 1e-4 or orientation_error > 1e-3:
             raise RuntimeError(
-                f"MoveIt product collision pose mismatch: {position_error:.6f} m."
+                "MoveIt product collision pose mismatch: "
+                f"position={position_error:.6f} m, "
+                f"orientation={math.degrees(orientation_error):.4f} deg."
             )
         self.get_logger().info(
-            f"Shared product collision object {operation_name} verified in MoveIt "
+            f"Product collision object {operation_name} verified in MoveIt "
             f"({len(verified.meshes[0].triangles)} triangles; "
-            f"position error={position_error:.6f} m)."
+            f"position error={position_error:.6f} m; "
+            f"orientation error={math.degrees(orientation_error):.4f} deg)."
         )
 
 
@@ -148,13 +186,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot-file", required=True)
     parser.add_argument("--service", required=True)
+    parser.add_argument("--expected-world-x", type=float, default=None)
     parser.add_argument(
         "--mesh",
         default=str(Path(__file__).resolve().parents[1] / "meshes" / "pump_A.STL"),
     )
     args = parser.parse_args()
     rclpy.init()
-    node = SharedProductPoseUpdater(args.snapshot_file, args.service, args.mesh)
+    if args.expected_world_x is not None and not math.isfinite(args.expected_world_x):
+        raise ValueError("Expected conveyor station X must be finite.")
+    node = SharedProductPoseUpdater(
+        args.snapshot_file, args.service, args.mesh, args.expected_world_x
+    )
     try:
         node.update()
     finally:
