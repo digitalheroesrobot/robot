@@ -341,10 +341,16 @@ class PaintVisualizer(Node):
                 f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
             )
         self.get_logger().info(
-            f"PRODUCT MESH CENTER IN {PRODUCT_FRAME} FRAME: "
-            f"X={self.product_position[0]:.6f} m, "
-            f"Y={self.product_position[1]:.6f} m, "
-            f"Z={self.product_position[2]:.6f} m"
+            f"STL FILE: {self.mesh_path}; frame={PRODUCT_FRAME}; "
+            f"native_bounds_min={self.stl_mesh.bounds[0].tolist()}; "
+            f"native_bounds_max={self.stl_mesh.bounds[1].tolist()}; "
+            f"mesh_scale={MESH_SCALE:.9f}"
+        )
+        self.get_logger().info(
+            f"STL FILE ORIGIN IN {PRODUCT_FRAME} FRAME: "
+            f"XYZ=({self.product_position[0]:.6f}, "
+            f"{self.product_position[1]:.6f}, {self.product_position[2]:.6f}) m; "
+            f"RPY=({product_rpy[0]:.3f}, {product_rpy[1]:.3f}, {product_rpy[2]:.3f}) deg"
         )
 
         # ------------------------------------------
