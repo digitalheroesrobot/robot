@@ -509,8 +509,9 @@ class PaintVisualizer(Node):
         try:
             result = future.result()
             if result.success:
-                self.collision_request_success_services.add(service_name)
-                self.collision_registered_services.add(service_name)
+                if self.collision_request_revision == self.collision_pose_revision:
+                    self.collision_request_success_services.add(service_name)
+                    self.collision_registered_services.add(service_name)
             else:
                 self.collision_pending_success = False
                 self.get_logger().error(
