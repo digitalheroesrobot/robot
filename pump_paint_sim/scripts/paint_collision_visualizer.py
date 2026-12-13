@@ -255,6 +255,7 @@ class PaintVisualizer(Node):
         hide_product=False,
         disable_collision_object=False,
         product_pose_is_mesh_origin=True,
+        collision_ack_file="/tmp/openarmx_product_collision_scene_ack.json",
     ):
 
         super().__init__(node_name)
@@ -279,6 +280,7 @@ class PaintVisualizer(Node):
         self.hide_product = bool(hide_product)
         self.disable_collision_object = bool(disable_collision_object)
         self.product_pose_is_mesh_origin = bool(product_pose_is_mesh_origin)
+        self.collision_ack_file = Path(collision_ack_file)
         self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
@@ -579,7 +581,7 @@ class PaintVisualizer(Node):
             "scene_services": sorted(self.collision_request_success_services),
             "acknowledged_wall_time": time.time(),
         }
-        ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+        ack_path = self.collision_ack_file
         temporary = ack_path.with_suffix(".json.tmp")
         try:
             temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -982,6 +984,11 @@ def main():
     parser.add_argument("--hide-product", action="store_true")
     parser.add_argument("--disable-collision-object", action="store_true")
     parser.add_argument(
+        "--collision-ack-file",
+        default="/tmp/openarmx_product_collision_scene_ack.json",
+        help="Per-robot file written only after MoveIt accepts the collision object.",
+    )
+    parser.add_argument(
         "--product-pose-is-mesh-origin",
         action="store_true",
         help="Use the supplied product pose directly as the STL mesh origin.",
@@ -1022,6 +1029,7 @@ def main():
             args.hide_product,
             args.disable_collision_object,
             args.product_pose_is_mesh_origin,
+            args.collision_ack_file,
         )
 
         rclpy.spin(node)
