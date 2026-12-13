@@ -2200,39 +2200,15 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(2)
             return
 
-        collision_ack_path = Path("/tmp/openarmx_shared_product_collision_scene_ack.json")
-        collision_snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
-        collision_ready = False
-        try:
-            acknowledgement = json.loads(collision_ack_path.read_text(encoding="utf-8"))
-            snapshot = json.loads(collision_snapshot_path.read_text(encoding="utf-8"))
-            collision_ready = (
-                "/robot2/apply_planning_scene" in acknowledgement.get("scene_services", [])
-                and int(acknowledgement.get("sequence", -1)) == int(snapshot.get("sequence", -2))
-            )
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            collision_ready = False
-        if not collision_ready:
-            if self._robot2_collision_wait_started_at is None:
-                self._robot2_collision_wait_started_at = time.monotonic()
-            if time.monotonic() - self._robot2_collision_wait_started_at > 15.0:
-                self._robot2_collision_wait_started_at = None
-                QMessageBox.critical(
-                    self, translate("ROBOT 2 COLLISION SCENE NOT READY"),
-                    translate("Robot 2 product collision geometry was not confirmed by MoveIt. CSV motion was not started."),
-                )
-                return
-            self._log("Waiting for Robot 2 product collision geometry to be confirmed by MoveIt.")
-            QTimer.singleShot(100, self.run_original_csv2)
-            return
-
-        self._robot2_collision_wait_started_at = None
         self._csv_test_product_pose_ready_for = None
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
+            f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
+            "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
+            "--service /robot2/apply_planning_scene && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
@@ -2416,6 +2392,9 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
+            f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
+            "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
+            "--service /robot3/apply_planning_scene && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
