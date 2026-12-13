@@ -20,6 +20,9 @@ shift
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
+if [[ -n "${OPENARMX_PRODUCT_STL:-}" ]]; then
+  VISUAL_MESH="$OPENARMX_PRODUCT_STL"
+fi
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer_robot2.py"
 
 for required_file in "$VISUALIZER" "$VISUAL_MESH" "$ACTUAL_TCP_VISUALIZER" "$CSV_PATH"; do
