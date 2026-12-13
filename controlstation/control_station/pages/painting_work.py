@@ -1794,7 +1794,7 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         defaults = {
-            "x": 0.12, "y": 0.725, "z": 0.44,
+            "x": 0.0, "y": 0.0, "z": 1.2,
             "roll": 118.83, "pitch": 16.25, "yaw": -93.64,
         }
         pose = {}
@@ -3012,9 +3012,9 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         try:
             initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
-            target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.12))
-            product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.725))
-            product_z = float(settings.value("pump_paint_sim/product_pose/z", 0.44))
+            target_x = float(settings.value("pump_paint_sim/product_pose/x", 0.0))
+            product_y = float(settings.value("pump_paint_sim/product_pose/y", 0.0))
+            product_z = float(settings.value("pump_paint_sim/product_pose/z", 1.2))
             conveyor_speed = float(settings.value("conveyor/speed_mm_s", 2.0))
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
