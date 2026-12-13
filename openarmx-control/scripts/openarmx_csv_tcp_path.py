@@ -76,13 +76,11 @@ class OpenArmXCSVCircle(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
+        if not self.collision_checking_enabled:
+            raise ValueError("Collision checking is mandatory for Robot 1 CSV planning.")
         self.get_logger().info(
             "MoveIt collision checking is ENABLED for IK and Cartesian planning."
-            if self.collision_checking_enabled
-            else "MoveIt collision checking is DISABLED for simulation-only testing."
         )
-        if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
-            raise ValueError("Collision checking may only be disabled in simulation mode.")
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
@@ -3603,8 +3601,8 @@ def main(args=None):
         help='TCP orientation verification tolerance in degrees (0 to 180; advisory after successful replanning).',
     )
     options, ros_args = parser.parse_known_args(args)
-    if options.disable_collision_checking and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
-        parser.error("--disable-collision-checking is restricted to simulation mode")
+    if options.disable_collision_checking:
+        parser.error("Collision checking is mandatory for Robot 1 CSV planning.")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
