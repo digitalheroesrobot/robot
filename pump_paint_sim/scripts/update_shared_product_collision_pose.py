@@ -12,10 +12,9 @@ from rclpy.node import Node
 import trimesh
 
 from geometry_msgs.msg import Point, Pose
-from moveit_msgs.msg import (
-    CollisionObject, Mesh, MeshTriangle, PlanningScene, PlanningSceneComponents,
-)
+from moveit_msgs.msg import CollisionObject, PlanningScene, PlanningSceneComponents
 from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
+from shape_msgs.msg import Mesh, MeshTriangle
 
 
 class SharedProductPoseUpdater(Node):
