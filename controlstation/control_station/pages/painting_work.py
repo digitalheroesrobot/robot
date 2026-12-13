@@ -2074,24 +2074,86 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        world_defaults = {
+            "x": 0.590, "y": 0.005, "z": 1.2,
+            "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
+        }
+        world_pose = {
+            key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
+            for key, value in world_defaults.items()
+        }
+        robot2_base_defaults = {
+            "x": 0.3945, "y": -0.5000, "z": 0.5000,
+            "roll": 0.0, "pitch": 0.0, "yaw": 60.0,
+        }
+        robot2_base = {
+            key: float(settings.value(f"robot2/world_pose/{key}", value))
+            for key, value in robot2_base_defaults.items()
+        }
+        if not all(math.isfinite(value) for value in (*world_pose.values(), *robot2_base.values())):
+            QMessageBox.warning(
+                self, translate("INVALID PRODUCT COLLISION POSE"),
+                translate("Robot 2 product collision pose must contain finite values."),
+            )
+            return
+        local_position, local_rpy = _world_pose_to_robot_base(
+            tuple(world_pose[key] for key in ("x", "y", "z")),
+            tuple(world_pose[key] for key in ("roll", "pitch", "yaw")),
+            tuple(robot2_base[key] for key in ("x", "y", "z")),
+            tuple(robot2_base[key] for key in ("roll", "pitch", "yaw")),
+        )
         snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
+        snapshot_payload = {
+            "frame_id": "openarmx_robot2_body_link0",
+            "position": list(local_position),
+            "rpy": list(local_rpy),
+            "sequence": time.time_ns(),
+            "csv_path": str(csv_path),
+        }
         try:
-            snapshot_path.unlink(missing_ok=True)
+            temporary_snapshot = snapshot_path.with_suffix(".json.tmp")
+            temporary_snapshot.write_text(json.dumps(snapshot_payload), encoding="utf-8")
+            temporary_snapshot.replace(snapshot_path)
             Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
         except OSError as error:
-            self._log(f"Robot 2 RViz snapshot reset failed: {error}")
+            QMessageBox.critical(
+                self, translate("PRODUCT COLLISION POSE UPDATE FAILED"),
+                translate(f"Could not prepare Robot 2 collision geometry: {error}"),
+            )
+            return
 
-        # Robot 2 CSV loading displays trajectory markers only.
-        # The shared product STL is loaded separately through the Load STL action.
+        collision_mesh = self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        if not collision_mesh.is_file():
+            QMessageBox.warning(
+                self, translate("PRODUCT STL NOT FOUND"),
+                translate(f"Robot 2 collision STL does not exist: {collision_mesh}"),
+            )
+            return
+        pose_args = (
+            "--product-position "
+            + " ".join(shlex.quote(f"{value:.6f}") for value in local_position)
+            + " --product-rpy "
+            + " ".join(shlex.quote(f"{value:.6f}") for value in local_rpy)
+        )
         command = (
-            "unset OPENARMX_PRODUCT_STL && "
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
-            f"exec bash {shlex.quote(str(run_script))} "
-            f"{shlex.quote(str(csv_path))} --hide-product"
+            "OPENARMX_PRODUCT_STL="
+            + shlex.quote(str(collision_mesh))
+            + " exec bash "
+            + shlex.quote(str(run_script))
+            + " "
+            + shlex.quote(str(csv_path))
+            + " --hide-product "
+            + pose_args
         )
-        self._log(f"Starting Robot 2 CSV path-only visualization: {csv_path}")
+        self._log(
+            f"Starting Robot 2 CSV visualization with product collision checking: "
+            f"{csv_path}; collision STL={collision_mesh}"
+        )
         self._launch_managed_process(
             "robot2_visualization_process", command, self.PUMP_SIM_DIR,
             "ROBOT 2 PRODUCT / CSV VISUALIZATION",
