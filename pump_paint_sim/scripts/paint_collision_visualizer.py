@@ -277,6 +277,7 @@ class PaintVisualizer(Node):
         self.snapshot_sequence = None
         self.hide_product = bool(hide_product)
         self.disable_collision_object = bool(disable_collision_object)
+        self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
         required_paths = [self.mesh_path]
@@ -624,8 +625,16 @@ class PaintVisualizer(Node):
     # 9. RVIZ VISUALIZATION
     # ==================================================
 
+    def _read_trajectory_visibility(self):
+        try:
+            with open("/tmp/openarmx_trajectory_visibility", "r", encoding="utf-8") as stream:
+                return stream.read().strip() == "1"
+        except OSError:
+            return False
+
     def publish_visualization(self):
 
+        self.show_trajectories = self._read_trajectory_visibility()
         array = MarkerArray()
 
         # ------------------------------------------
@@ -758,127 +767,128 @@ class PaintVisualizer(Node):
         # Draw paths and TCP arrows
         # ------------------------------------------
 
-        for group_index, (group_id, path) in enumerate(
-            groups.items()
-        ):
-
-            color = colors[
-                group_index % len(colors)
-            ]
-
-            # Path
-            line = Marker()
-
-            line.header.frame_id = REFERENCE_FRAME
-            line.header.stamp = (
-                self.get_clock().now().to_msg()
-            )
-
-            line.ns = "paint_path_" + group_id
-            line.id = group_index
-
-            line.type = Marker.LINE_STRIP
-            line.action = Marker.ADD
-
-            line.scale.x = 0.002
-
-            line.color.r = color[0]
-            line.color.g = color[1]
-            line.color.b = color[2]
-            line.color.a = 1.0
-
-            for position, _ in path:
-
-                p = Point()
-
-                p.x, p.y, p.z = position
-
-                line.points.append(p)
-
-            array.markers.append(line)
-
-            # Green markers identify the individual CSV trajectory waypoints.
-            waypoints = Marker()
-            waypoints.header.frame_id = REFERENCE_FRAME
-            waypoints.header.stamp = self.get_clock().now().to_msg()
-            waypoints.ns = "paint_waypoints_" + group_id
-            waypoints.id = group_index
-            waypoints.type = Marker.SPHERE_LIST
-            waypoints.action = Marker.ADD
-            waypoints.scale.x = 0.006
-            waypoints.scale.y = 0.006
-            waypoints.scale.z = 0.006
-            waypoints.color.r = 0.0
-            waypoints.color.g = 1.0
-            waypoints.color.b = 0.0
-            waypoints.color.a = 1.0
-            for position, _ in path:
-                waypoint = Point()
-                waypoint.x, waypoint.y, waypoint.z = position
-                waypoints.points.append(waypoint)
-            array.markers.append(waypoints)
-
-            # TCP arrows
-            arrow_step = max(
-                1,
-                len(path) // 30
-            )
-
-            for point_index in range(
-                0,
-                len(path),
-                arrow_step
+        if self.show_trajectories:
+            for group_index, (group_id, path) in enumerate(
+                groups.items()
             ):
 
-                position, orientation = path[point_index]
+                color = colors[
+                    group_index % len(colors)
+                ]
 
-                arrow = Marker()
+                # Path
+                line = Marker()
 
-                arrow.header.frame_id = REFERENCE_FRAME
-                arrow.header.stamp = (
+                line.header.frame_id = REFERENCE_FRAME
+                line.header.stamp = (
                     self.get_clock().now().to_msg()
                 )
 
-                arrow.ns = "tcp_orientation_" + group_id
-                arrow.id = point_index
+                line.ns = "paint_path_" + group_id
+                line.id = group_index
 
-                arrow.type = Marker.ARROW
-                arrow.action = Marker.ADD
+                line.type = Marker.LINE_STRIP
+                line.action = Marker.ADD
 
-                arrow.pose.position.x = position[0]
-                arrow.pose.position.y = position[1]
-                arrow.pose.position.z = position[2]
+                line.scale.x = 0.002
 
-                # Arrow display correction
-                correction = (
-                    0.0,
-                    -math.sin(math.pi / 4.0),
-                    0.0,
-                    math.cos(math.pi / 4.0)
+                line.color.r = color[0]
+                line.color.g = color[1]
+                line.color.b = color[2]
+                line.color.a = 1.0
+
+                for position, _ in path:
+
+                    p = Point()
+
+                    p.x, p.y, p.z = position
+
+                    line.points.append(p)
+
+                array.markers.append(line)
+
+                # Green markers identify the individual CSV trajectory waypoints.
+                waypoints = Marker()
+                waypoints.header.frame_id = REFERENCE_FRAME
+                waypoints.header.stamp = self.get_clock().now().to_msg()
+                waypoints.ns = "paint_waypoints_" + group_id
+                waypoints.id = group_index
+                waypoints.type = Marker.SPHERE_LIST
+                waypoints.action = Marker.ADD
+                waypoints.scale.x = 0.006
+                waypoints.scale.y = 0.006
+                waypoints.scale.z = 0.006
+                waypoints.color.r = 0.0
+                waypoints.color.g = 1.0
+                waypoints.color.b = 0.0
+                waypoints.color.a = 1.0
+                for position, _ in path:
+                    waypoint = Point()
+                    waypoint.x, waypoint.y, waypoint.z = position
+                    waypoints.points.append(waypoint)
+                array.markers.append(waypoints)
+
+                # TCP arrows
+                arrow_step = max(
+                    1,
+                    len(path) // 30
                 )
 
-                q = normalize_quaternion(
-                    quaternion_multiply(
-                        orientation,
-                        correction
+                for point_index in range(
+                    0,
+                    len(path),
+                    arrow_step
+                ):
+
+                    position, orientation = path[point_index]
+
+                    arrow = Marker()
+
+                    arrow.header.frame_id = REFERENCE_FRAME
+                    arrow.header.stamp = (
+                        self.get_clock().now().to_msg()
                     )
-                )
 
-                arrow.pose.orientation.x = q[0]
-                arrow.pose.orientation.y = q[1]
-                arrow.pose.orientation.z = q[2]
-                arrow.pose.orientation.w = q[3]
+                    arrow.ns = "tcp_orientation_" + group_id
+                    arrow.id = point_index
 
-                arrow.scale.x = 0.025
-                arrow.scale.y = 0.0025
-                arrow.scale.z = 0.0025
+                    arrow.type = Marker.ARROW
+                    arrow.action = Marker.ADD
 
-                arrow.color.r = color[0]
-                arrow.color.g = color[1]
-                arrow.color.b = color[2]
-                arrow.color.a = 1.0
+                    arrow.pose.position.x = position[0]
+                    arrow.pose.position.y = position[1]
+                    arrow.pose.position.z = position[2]
 
-                array.markers.append(arrow)
+                    # Arrow display correction
+                    correction = (
+                        0.0,
+                        -math.sin(math.pi / 4.0),
+                        0.0,
+                        math.cos(math.pi / 4.0)
+                    )
+
+                    q = normalize_quaternion(
+                        quaternion_multiply(
+                            orientation,
+                            correction
+                        )
+                    )
+
+                    arrow.pose.orientation.x = q[0]
+                    arrow.pose.orientation.y = q[1]
+                    arrow.pose.orientation.z = q[2]
+                    arrow.pose.orientation.w = q[3]
+
+                    arrow.scale.x = 0.025
+                    arrow.scale.y = 0.0025
+                    arrow.scale.z = 0.0025
+
+                    arrow.color.r = color[0]
+                    arrow.color.g = color[1]
+                    arrow.color.b = color[2]
+                    arrow.color.a = 1.0
+
+                    array.markers.append(arrow)
 
         self.marker_pub.publish(array)
 
