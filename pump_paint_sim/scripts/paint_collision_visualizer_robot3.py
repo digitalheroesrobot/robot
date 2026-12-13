@@ -308,7 +308,6 @@ class PaintVisualizer(Node):
         )
         mesh_center_mm = self.stl_mesh.bounds.mean(axis=0)
         self.mesh_center_m = tuple(float(value * MESH_SCALE) for value in mesh_center_mm)
-        self.stl_mesh.vertices -= mesh_center_mm
 
         self.get_logger().info(
             f"Visual triangles: {len(self.stl_mesh.faces)}"
@@ -325,7 +324,6 @@ class PaintVisualizer(Node):
                 raise ValueError("Collision STL loading failed")
             if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
                 raise ValueError("Collision STL has no geometry")
-            self.collision_stl_mesh.vertices -= mesh_center_mm
             self.get_logger().info(
                 f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
             )
@@ -411,10 +409,9 @@ class PaintVisualizer(Node):
         collision_object.id = COLLISION_OBJECT_ID
 
         pose = Pose()
-        center_offset = self._rotate_mesh_center()
-        pose.position.x = self.product_position[0] - center_offset[0]
-        pose.position.y = self.product_position[1] - center_offset[1]
-        pose.position.z = self.product_position[2] - center_offset[2]
+        pose.position.x = self.product_position[0]
+        pose.position.y = self.product_position[1]
+        pose.position.z = self.product_position[2]
         pose.orientation.x = self.product_quaternion[0]
         pose.orientation.y = self.product_quaternion[1]
         pose.orientation.z = self.product_quaternion[2]
@@ -622,10 +619,9 @@ class PaintVisualizer(Node):
             product.action = Marker.ADD
             product.mesh_resource = self.mesh_path.as_uri()
             product.mesh_use_embedded_materials = False
-            center_offset = self._rotate_mesh_center()
-            product.pose.position.x = self.product_position[0] - center_offset[0]
-            product.pose.position.y = self.product_position[1] - center_offset[1]
-            product.pose.position.z = self.product_position[2] - center_offset[2]
+            product.pose.position.x = self.product_position[0]
+            product.pose.position.y = self.product_position[1]
+            product.pose.position.z = self.product_position[2]
             product.pose.orientation.x = self.product_quaternion[0]
             product.pose.orientation.y = self.product_quaternion[1]
             product.pose.orientation.z = self.product_quaternion[2]
