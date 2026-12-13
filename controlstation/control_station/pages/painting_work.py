@@ -2701,7 +2701,6 @@ class PaintingWorkPage(QFrame):
             or "stl_visualization_process" in self._stopping
         ):
             self._pending_stl_visualization = True
-            self._pending_visualization_csv = None
             self._request_stop("stl_visualization_process")
             return
 
@@ -2739,7 +2738,7 @@ class PaintingWorkPage(QFrame):
         self._log_robot2_stl_pose_comparison(
             settings, position, rpy, "Load STL World visualization"
         )
-        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+        snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
         snapshot_payload = {
             "frame_id": "world",
             "position": position,
@@ -2775,6 +2774,7 @@ class PaintingWorkPage(QFrame):
             + shlex.quote(str(run_script))
             + " "
             + pose_arguments
+            + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
         )
         self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
         self._launch_managed_process(
