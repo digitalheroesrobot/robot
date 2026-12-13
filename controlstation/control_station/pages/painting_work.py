@@ -2237,13 +2237,15 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            "export OPENARMX_SIMULATION_MODE=1 && "
             "unset GTK_PATH && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
             f"--acceleration-scale {acceleration:.2f} "
             f"--verify-position-tolerance-mm {position_tolerance:.1f} "
-            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
+            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f} "
+            "--disable-collision-checking"
         )
         self._log(f"Starting Robot 2 original CSV independently: {csv_path}")
         self._launch_managed_process(
@@ -2458,13 +2460,15 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            "export OPENARMX_SIMULATION_MODE=1 && "
             "unset GTK_PATH && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
             f"--acceleration-scale {acceleration:.2f} "
             f"--verify-position-tolerance-mm {position_tolerance:.1f} "
-            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
+            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f} "
+            "--disable-collision-checking"
         )
         self._log(f"Starting Robot 3 original CSV independently: {csv_path}")
         self._launch_managed_process(
@@ -3155,6 +3159,7 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
+            "export OPENARMX_SIMULATION_MODE=1 && "
             "unset GTK_PATH && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"{joint_acceleration_export}"
@@ -4480,7 +4485,8 @@ class PaintingWorkPage(QFrame):
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-                "unset GTK_PATH && "
+                "export OPENARMX_SIMULATION_MODE=1 && "
+            "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(str(executor_path))} "
                 + " ".join(arguments)
             )
@@ -4497,14 +4503,18 @@ class PaintingWorkPage(QFrame):
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-                "unset GTK_PATH && "
+                "export OPENARMX_SIMULATION_MODE=1 && "
+            "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
                 f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
                 f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f} "
-                "--disable-collision-checking"
+                + (
+                    "--disable-collision-checking"
+                    if self._environment_mode == "simulation" else ""
+                )
             )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
