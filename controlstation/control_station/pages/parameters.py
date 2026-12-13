@@ -155,13 +155,27 @@ class ParametersPage(QWidget):
         product_pose_panel = HUDPanel("PUMP PRODUCT POSE  /  RVIZ")
         self.product_pose_widgets = {}
         product_pose_defaults = {
-            "x": (0.12, -5.0, 5.0, 0.001, " m"),
-            "y": (0.725, -5.0, 5.0, 0.001, " m"),
-            "z": (0.44, -5.0, 5.0, 0.001, " m"),
+            "x": (0.0, -5.0, 5.0, 0.001, " m"),
+            "y": (0.0, -5.0, 5.0, 0.001, " m"),
+            "z": (1.2, -5.0, 5.0, 0.001, " m"),
             "roll": (118.83, -360.0, 360.0, 0.1, " °"),
             "pitch": (16.25, -360.0, 360.0, 0.1, " °"),
             "yaw": (-93.64, -360.0, 360.0, 0.1, " °"),
         }
+        legacy_position = {"x": 0.12, "y": 0.725, "z": 0.44}
+        for key, old_value in legacy_position.items():
+            setting_key = f"pump_paint_sim/product_pose/{key}"
+            raw_value = self.calibration_settings.value(setting_key)
+            try:
+                saved_value = float(raw_value) if raw_value is not None else old_value
+            except (TypeError, ValueError):
+                saved_value = old_value
+            if raw_value is None or abs(saved_value - old_value) < 1e-9:
+                self.calibration_settings.setValue(
+                    setting_key, product_pose_defaults[key][0]
+                )
+        self.calibration_settings.sync()
+
         for row_keys, row_title in (
             (("x", "y", "z"), "POSITION"),
             (("roll", "pitch", "yaw"), "ORIENTATION / RPY"),
