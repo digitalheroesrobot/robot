@@ -254,6 +254,7 @@ class PaintVisualizer(Node):
         additional_scene_services=(),
         hide_product=False,
         disable_collision_object=False,
+        product_pose_is_mesh_origin=False,
     ):
 
         super().__init__(node_name)
@@ -277,6 +278,7 @@ class PaintVisualizer(Node):
         self.snapshot_sequence = None
         self.hide_product = bool(hide_product)
         self.disable_collision_object = bool(disable_collision_object)
+        self.product_pose_is_mesh_origin = bool(product_pose_is_mesh_origin)
         self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
@@ -421,10 +423,15 @@ class PaintVisualizer(Node):
         collision_object.id = COLLISION_OBJECT_ID
 
         pose = Pose()
-        center_offset = self._rotate_mesh_center()
-        pose.position.x = self.product_position[0] - center_offset[0]
-        pose.position.y = self.product_position[1] - center_offset[1]
-        pose.position.z = self.product_position[2] - center_offset[2]
+        if self.product_pose_is_mesh_origin:
+            pose.position.x = self.product_position[0]
+            pose.position.y = self.product_position[1]
+            pose.position.z = self.product_position[2]
+        else:
+            center_offset = self._rotate_mesh_center()
+            pose.position.x = self.product_position[0] - center_offset[0]
+            pose.position.y = self.product_position[1] - center_offset[1]
+            pose.position.z = self.product_position[2] - center_offset[2]
         pose.orientation.x = self.product_quaternion[0]
         pose.orientation.y = self.product_quaternion[1]
         pose.orientation.z = self.product_quaternion[2]
@@ -708,10 +715,15 @@ class PaintVisualizer(Node):
             product.action = Marker.ADD
             product.mesh_resource = self.mesh_path.as_uri()
             product.mesh_use_embedded_materials = False
-            center_offset = self._rotate_mesh_center()
-            product.pose.position.x = self.product_position[0] - center_offset[0]
-            product.pose.position.y = self.product_position[1] - center_offset[1]
-            product.pose.position.z = self.product_position[2] - center_offset[2]
+            if self.product_pose_is_mesh_origin:
+                product.pose.position.x = self.product_position[0]
+                product.pose.position.y = self.product_position[1]
+                product.pose.position.z = self.product_position[2]
+            else:
+                center_offset = self._rotate_mesh_center()
+                product.pose.position.x = self.product_position[0] - center_offset[0]
+                product.pose.position.y = self.product_position[1] - center_offset[1]
+                product.pose.position.z = self.product_position[2] - center_offset[2]
             product.pose.orientation.x = self.product_quaternion[0]
             product.pose.orientation.y = self.product_quaternion[1]
             product.pose.orientation.z = self.product_quaternion[2]
@@ -940,6 +952,11 @@ def main():
     parser.add_argument("--additional-scene-service", action="append", default=[])
     parser.add_argument("--hide-product", action="store_true")
     parser.add_argument("--disable-collision-object", action="store_true")
+    parser.add_argument(
+        "--product-pose-is-mesh-origin",
+        action="store_true",
+        help="Use the supplied product pose directly as the STL mesh origin.",
+    )
     parser.add_argument("--node-name", default="paint_collision_visualizer")
     parser.add_argument(
         "--product-rpy",
@@ -975,6 +992,7 @@ def main():
             args.additional_scene_service,
             args.hide_product,
             args.disable_collision_object,
+            args.product_pose_is_mesh_origin,
         )
 
         rclpy.spin(node)
