@@ -195,6 +195,8 @@ def stop_children(children):
 def main():
     global EVENT_LOG_PATH, STOP_REQUESTED
     parser = argparse.ArgumentParser(description="Run independent robot CSV jobs at World X conveyor triggers.")
+    parser.add_argument("--preview-only", action="store_true")
+    parser.add_argument("--preview-csv", default=None)
     parser.add_argument("--initial-x", required=True, type=float)
     parser.add_argument("--target-x", required=True, type=float)
     parser.add_argument("--product-y", required=True, type=float)
@@ -203,9 +205,9 @@ def main():
     parser.add_argument("--conveyor-speed-mm-s", required=True, type=float)
     parser.add_argument("--relative-tcp-speed-mm-s", type=float, default=50.0)
     for robot in (1, 2, 3):
-        parser.add_argument(f"--robot{robot}-csv", required=True)
-        parser.add_argument(f"--robot{robot}-executor", required=True)
-        parser.add_argument(f"--robot{robot}-start-x", required=True, type=float)
+        parser.add_argument(f"--robot{robot}-csv", default=None)
+        parser.add_argument(f"--robot{robot}-executor", default=None)
+        parser.add_argument(f"--robot{robot}-start-x", type=float, default=None)
         parser.add_argument(f"--robot{robot}-velocity-scale", type=float, default=1.0)
         parser.add_argument(f"--robot{robot}-acceleration-scale", type=float, default=0.8)
         parser.add_argument(f"--robot{robot}-position-tolerance-mm", type=float, default=10.0)
@@ -223,11 +225,48 @@ def main():
         raise ValueError("Target X must differ from the initial product X.")
     speed_m_s = args.conveyor_speed_mm_s / 1000.0
     relative_m_s = args.relative_tcp_speed_mm_s / 1000.0
+
+    if args.preview_only:
+        preview_csv = Path(args.preview_csv or "").expanduser().resolve()
+        if not preview_csv.is_file():
+            raise FileNotFoundError("The merged three-robot preview CSV is unavailable.")
+        EVENT_LOG_PATH = f"/tmp/openarmx_conveyor_preview_{os.getpid()}.jsonl"
+        Path(EVENT_LOG_PATH).unlink(missing_ok=True)
+        signal.signal(signal.SIGINT, request_stop)
+        signal.signal(signal.SIGTERM, request_stop)
+        print(
+            "CONVEYOR PATH PREVIEW STARTED: no robot executors or collision checks will run.",
+            flush=True,
+        )
+        record_event("CONVEYOR_PATH_PREVIEW_STARTED", preview_csv=str(preview_csv))
+        completed, _direction = animate_wait(
+            args.initial_x, args.target_x, speed_m_s,
+            args.product_y, args.product_z, args.product_rpy, preview_csv,
+        )
+        if completed:
+            record_event("CONVEYOR_PATH_PREVIEW_FINISHED", final_x_m=args.target_x)
+            print(
+                f"CONVEYOR PREVIEW FINISHED AT WORLD X={args.target_x:.3f} m.",
+                flush=True,
+            )
+            return 0
+        record_event("CONVEYOR_PATH_PREVIEW_STOPPED")
+        print(
+            f"CONVEYOR PREVIEW STOPPED; PRODUCT RESET TO X={args.initial_x:.3f} m.",
+            flush=True,
+        )
+        return 130
+
     jobs = []
     for robot in (1, 2, 3):
-        source = Path(getattr(args, f"robot{robot}_csv")).expanduser().resolve()
-        executor = Path(getattr(args, f"robot{robot}_executor")).expanduser().resolve()
-        trigger_x = float(getattr(args, f"robot{robot}_start_x"))
+        raw_source = getattr(args, f"robot{robot}_csv")
+        raw_executor = getattr(args, f"robot{robot}_executor")
+        raw_trigger = getattr(args, f"robot{robot}_start_x")
+        if not raw_source or not raw_executor or raw_trigger is None:
+            raise ValueError(f"Robot {robot} CSV, executor, and start X are required for robot execution.")
+        source = Path(raw_source).expanduser().resolve()
+        executor = Path(raw_executor).expanduser().resolve()
+        trigger_x = float(raw_trigger)
         velocity = float(getattr(args, f"robot{robot}_velocity_scale"))
         acceleration = float(getattr(args, f"robot{robot}_acceleration_scale"))
         position_tolerance = float(getattr(args, f"robot{robot}_position_tolerance_mm"))
