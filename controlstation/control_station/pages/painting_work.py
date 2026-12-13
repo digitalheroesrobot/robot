@@ -2267,8 +2267,8 @@ class PaintingWorkPage(QFrame):
             "PAINT PATH / PRODUCT COLLISION",
         )
 
-    def _start_stl_visualization(self):
-        """Display the selected product STL without requiring a CSV path."""
+    def _start_stl_visualization(self, product_x=None):
+        """Display the selected product STL without requiring any robot CSV path."""
         if self._closing or self.product_stl_path is None:
             return
         if (
@@ -2300,6 +2300,8 @@ class PaintingWorkPage(QFrame):
             key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
             for key, value in defaults.items()
         }
+        if product_x is not None:
+            pose["x"] = float(product_x)
         pose_arguments = (
             "--product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
@@ -3096,11 +3098,10 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        source_csv = self._source_csv_path or self.csv_path
-        if source_csv is None or not source_csv.is_file():
+        if self.product_stl_path is None or not self.product_stl_path.is_file():
             QMessageBox.warning(
-                self, translate("ROBOT 1 CSV REQUIRED FOR SHARED PRODUCT"),
-                translate("Load the original Robot 1 CSV first so the shared World product visualizer can be initialized."),
+                self, translate("PRODUCT STL REQUIRED"),
+                translate("Load the product STL before running a stationary CSV collision test."),
             )
             return
 
@@ -3109,7 +3110,6 @@ class PaintingWorkPage(QFrame):
             "sequence": time.time_ns(),
             "position": position,
             "rpy": rpy,
-            "csv_path": str(source_csv.resolve()),
             "deadline": time.monotonic() + 20.0,
             "snapshot_published": False,
             "visualizer_requested": False,
@@ -3148,8 +3148,7 @@ class PaintingWorkPage(QFrame):
         if not visualizer_active:
             if not pending["visualizer_requested"]:
                 pending["visualizer_requested"] = True
-                self._start_csv_visualization(
-                    Path(pending["csv_path"]),
+                self._start_stl_visualization(
                     product_x=pending["position"][0],
                 )
             QTimer.singleShot(100, self._poll_csv_test_product_sync)
@@ -3162,7 +3161,6 @@ class PaintingWorkPage(QFrame):
                 acknowledgement_path.unlink(missing_ok=True)
                 payload = {
                     "frame_id": "world",
-                    "csv_path": pending["csv_path"],
                     "position": pending["position"],
                     "rpy": pending["rpy"],
                     "sequence": pending["sequence"],
