@@ -3633,6 +3633,25 @@ class PaintingWorkPage(QFrame):
                 translate("Start the simulation or real robot environment first."),
             )
             return
+        if self._environment_mode != "simulation":
+            QMessageBox.warning(
+                self, translate("SIMULATION REQUIRED"),
+                translate("The three-robot conveyor sequence is simulation-only."),
+            )
+            return
+        for attribute in (
+            "painting_process", "robot2_painting_process", "robot3_painting_process",
+            "home_process", "robot2_home_process", "robot3_home_process",
+            "conveyor_motion_process",
+        ):
+            if self._process_active(attribute) or terminal_process_group_exists(
+                self._process_groups.get(attribute)
+            ):
+                QMessageBox.warning(
+                    self, translate("ROBOT MOTION IN PROGRESS"),
+                    translate(f"Wait for {attribute} to finish before starting the conveyor sequence."),
+                )
+                return
 
         if self.csv_path is None or not self.csv_path.is_file():
             QMessageBox.warning(
@@ -4214,8 +4233,7 @@ class PaintingWorkPage(QFrame):
         if active_attribute and self._process_active(active_attribute):
             self._request_stop(active_attribute)
         self._log(
-            "CONVEYOR PREVIEW STOP REQUESTED: stopping product motion and resetting "
-            "the shared product to the configured start position."
+            "CONVEYOR SEQUENCE STOP REQUESTED: stopping product motion and any active CSV job at its current position."
         )
         self.stop_painting()
 
