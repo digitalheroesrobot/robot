@@ -20,10 +20,9 @@ shift
 
 VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
-COLLISION_MESH="$SCRIPT_DIR/meshes/pump_A_collision.STL"
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer_robot2.py"
 
-for required_file in "$VISUALIZER" "$VISUAL_MESH" "$COLLISION_MESH" "$ACTUAL_TCP_VISUALIZER" "$CSV_PATH"; do
+for required_file in "$VISUALIZER" "$VISUAL_MESH" "$ACTUAL_TCP_VISUALIZER" "$CSV_PATH"; do
   if [[ ! -f "$required_file" ]]; then
     echo "Required Robot 2 visualization file not found: $required_file" >&2
     exit 1
@@ -42,13 +41,10 @@ trap cleanup_visualizers EXIT INT TERM
 
 nice -n 10 python3 "$VISUALIZER" \
   --mesh "$VISUAL_MESH" \
-  --collision-mesh "$COLLISION_MESH" \
   --csv "$CSV_PATH" \
   --snapshot-file /tmp/openarmx_robot2_paint_visualization_snapshot.json \
   --reference-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
-  --collision-object-id pump_collision_robot2 \
-  --apply-scene-service /robot2/apply_planning_scene \
   --node-name robot2_csv_path_visualizer \
   --hide-product \
   --disable-collision-object \
