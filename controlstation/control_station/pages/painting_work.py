@@ -2757,7 +2757,7 @@ class PaintingWorkPage(QFrame):
         )
         self._log(
             f"Starting Robot 1 CSV visualization and local collision registration: {csv_path}. "
-            "Robot 2 collision geometry is registered in Robot 2's own base frame."
+            "Robot 1 collision geometry is registered in Robot 1's own base frame."
         )
         self._launch_managed_process(
             "visualization_process", command, self.PUMP_SIM_DIR,
