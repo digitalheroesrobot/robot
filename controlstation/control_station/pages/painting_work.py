@@ -195,6 +195,7 @@ class PaintingWorkPage(QFrame):
         self.home_process = None
         self.painting_process = None
         self.visualization_process = None
+        self.stl_visualization_process = None
         self.robot2_painting_process = None
         self.robot2_home_process = None
         self.robot2_visualization_process = None
@@ -2601,7 +2602,6 @@ class PaintingWorkPage(QFrame):
 
     def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
-        self._pending_stl_visualization = False
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2694,15 +2694,15 @@ class PaintingWorkPage(QFrame):
         if self._closing or self.product_stl_path is None:
             return
         if (
-            self._process_active("visualization_process")
+            self._process_active("stl_visualization_process")
             or terminal_process_group_exists(
-                self._process_groups.get("visualization_process")
+                self._process_groups.get("stl_visualization_process")
             )
-            or "visualization_process" in self._stopping
+            or "stl_visualization_process" in self._stopping
         ):
             self._pending_stl_visualization = True
             self._pending_visualization_csv = None
-            self._request_stop("visualization_process")
+            self._request_stop("stl_visualization_process")
             return
 
         run_script = self.PUMP_SIM_DIR / "run.sh"
@@ -2778,7 +2778,7 @@ class PaintingWorkPage(QFrame):
         )
         self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
         self._launch_managed_process(
-            "visualization_process", command, self.PUMP_SIM_DIR,
+            "stl_visualization_process", command, self.PUMP_SIM_DIR,
             "PRODUCT STL VISUALIZATION",
         )
 
@@ -4849,7 +4849,7 @@ class PaintingWorkPage(QFrame):
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
                 "HOME VERIFIED result for measured-position confirmation."
             )
-        if attribute == "visualization_process" and self._pending_stl_visualization:
+        if attribute == "stl_visualization_process" and self._pending_stl_visualization:
             self._pending_stl_visualization = False
             if not self._closing:
                 QTimer.singleShot(0, self._start_stl_visualization)
@@ -5214,6 +5214,12 @@ class PaintingWorkPage(QFrame):
         ):
             active.append("PAINT PATH / PRODUCT VISUALIZATION")
         if (
+            self._process_active("stl_visualization_process")
+            or terminal_process_group_exists(self._process_groups.get("stl_visualization_process"))
+            or "stl_visualization_process" in self._stopping
+        ):
+            active.append("LOAD STL PRODUCT VISUALIZATION")
+        if (
             self._process_active("robot2_painting_process")
             or terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
             or "robot2_painting_process" in self._stopping
@@ -5299,7 +5305,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "robot2_home_process", "robot3_home_process", "visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "robot2_home_process", "robot3_home_process", "visualization_process", "stl_visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
