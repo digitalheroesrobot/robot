@@ -298,9 +298,27 @@ class ParametersPage(QWidget):
         self.conveyor_speed_spin.setKeyboardTracking(False)
         self.conveyor_speed_spin.setMinimumWidth(132)
         try:
-            conveyor_speed = float(
-                self.calibration_settings.value("conveyor/speed_mm_s", 30.0)
+            raw_conveyor_speed = self.calibration_settings.value(
+                "conveyor/speed_mm_s", None
             )
+            conveyor_speed = (
+                30.0 if raw_conveyor_speed is None else float(raw_conveyor_speed)
+            )
+            migration_done = str(
+                self.calibration_settings.value(
+                    "conveyor/speed_default_migrated_30", "false"
+                )
+            ).strip().lower() in ("1", "true", "yes")
+            if not migration_done:
+                if abs(conveyor_speed - 2.0) <= 1e-9:
+                    conveyor_speed = 30.0
+                    self.calibration_settings.setValue(
+                        "conveyor/speed_mm_s", conveyor_speed
+                    )
+                self.calibration_settings.setValue(
+                    "conveyor/speed_default_migrated_30", True
+                )
+                self.calibration_settings.sync()
         except (TypeError, ValueError):
             conveyor_speed = 0.0
         if not 0.0 <= conveyor_speed <= 30.0:
