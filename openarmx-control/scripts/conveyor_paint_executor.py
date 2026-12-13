@@ -293,6 +293,7 @@ def main():
         )
         record_event("CONVEYOR_STARTED_INDEPENDENTLY")
         started_at = time.monotonic()
+        last_progress_log = started_at
         previous_x = args.initial_x
         total_distance = abs(args.target_x - args.initial_x)
 
@@ -302,6 +303,14 @@ def main():
             current_x = args.target_x if travelled >= total_distance else args.initial_x + direction * travelled
             write_snapshot(jobs[0]["source"], current_x, args.product_y, args.product_z, args.product_rpy, sequence)
             sequence += 1
+            if elapsed - last_progress_log >= 1.0:
+                print(
+                    f"CONVEYOR PRODUCT MOVING: WORLD X={current_x:.4f} m; "
+                    f"speed={args.conveyor_speed_mm_s:.1f} mm/s; "
+                    f"progress={100.0 * travelled / total_distance:.1f}%.",
+                    flush=True,
+                )
+                last_progress_log = elapsed
 
             for job in jobs:
                 if job["started"]:
