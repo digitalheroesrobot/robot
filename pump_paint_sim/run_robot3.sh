@@ -41,11 +41,12 @@ trap cleanup_visualizers EXIT INT TERM
 
 nice -n 10 python3 "$VISUALIZER" \
   --mesh "$VISUAL_MESH" \
+  --collision-mesh "$VISUAL_MESH" \
   --csv "$CSV_PATH" \
   --snapshot-file /tmp/openarmx_robot3_paint_visualization_snapshot.json \
   --reference-frame openarmx_robot3_body_link0 \
+  --apply-scene-service /robot3/apply_planning_scene \
   --visualization-topic /robot3/paint_visualization \
   --node-name robot3_csv_path_visualizer \
   --hide-product \
-  --disable-collision-object \
   "$@"
