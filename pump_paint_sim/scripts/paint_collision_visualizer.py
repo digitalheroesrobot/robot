@@ -254,7 +254,7 @@ class PaintVisualizer(Node):
         additional_scene_services=(),
         hide_product=False,
         disable_collision_object=False,
-        product_pose_is_mesh_origin=False,
+        product_pose_is_mesh_origin=True,
     ):
 
         super().__init__(node_name)
