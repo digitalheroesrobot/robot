@@ -2700,9 +2700,13 @@ class PaintingWorkPage(QFrame):
         if product_x is not None:
             pose_values["x"] = float(product_x)
         settings.sync()
+        robot1_pose_defaults = {
+            "x": 0.35, "y": 0.65, "z": 0.40,
+            "roll": -71.85, "pitch": -23.82, "yaw": 0.0,
+        }
         robot1_local_pose = {
             key: float(settings.value(f"pump_paint_sim/product_pose/{key}", default))
-            for key, default in pose_defaults.items()
+            for key, default in robot1_pose_defaults.items()
         }
         if not all(math.isfinite(value) for value in robot1_local_pose.values()):
             QMessageBox.warning(
