@@ -261,7 +261,10 @@ class PaintVisualizer(Node):
         # ------------------------------------------
 
         self.mesh_path = Path(visual_mesh_path).resolve()
-        self.collision_mesh_path = Path(collision_mesh_path).resolve()
+        self.collision_mesh_path = (
+            Path(collision_mesh_path).resolve()
+            if collision_mesh_path else None
+        )
         self.csv_path = Path(csv_path).resolve()
         self.product_position = tuple(float(value) for value in product_position)
         self.product_quaternion = normalize_quaternion(
@@ -274,11 +277,10 @@ class PaintVisualizer(Node):
         self.disable_collision_object = bool(disable_collision_object)
         self.additional_scene_services = tuple(additional_scene_services)
 
-        for path in (
-            self.mesh_path,
-            self.collision_mesh_path,
-            self.csv_path,
-        ):
+        required_paths = [self.mesh_path, self.csv_path]
+        if not self.disable_collision_object and self.collision_mesh_path is not None:
+            required_paths.append(self.collision_mesh_path)
+        for path in required_paths:
 
             if not path.is_file():
                 raise FileNotFoundError(str(path))
@@ -311,19 +313,21 @@ class PaintVisualizer(Node):
             f"Visual triangles: {len(self.stl_mesh.faces)}"
         )
 
-        self.collision_stl_mesh = trimesh.load(
-            str(self.collision_mesh_path),
-            force="mesh",
-            process=True,
-        )
-        if not isinstance(self.collision_stl_mesh, trimesh.Trimesh):
-            raise ValueError("Collision STL loading failed")
-        if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
-            raise ValueError("Collision STL has no geometry")
-        self.collision_stl_mesh.vertices -= mesh_center_mm
-        self.get_logger().info(
-            f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
-        )
+        self.collision_stl_mesh = None
+        if not self.disable_collision_object and self.collision_mesh_path is not None:
+            self.collision_stl_mesh = trimesh.load(
+                str(self.collision_mesh_path),
+                force="mesh",
+                process=True,
+            )
+            if not isinstance(self.collision_stl_mesh, trimesh.Trimesh):
+                raise ValueError("Collision STL loading failed")
+            if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
+                raise ValueError("Collision STL has no geometry")
+            self.collision_stl_mesh.vertices -= mesh_center_mm
+            self.get_logger().info(
+                f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
+            )
         self.get_logger().info(
             "PRODUCT MESH CENTER IN REFERENCE FRAME: "
             f"X={self.product_position[0]:.6f} m, "
@@ -347,7 +351,7 @@ class PaintVisualizer(Node):
             qos
         )
 
-        self.scene_clients = [
+        self.scene_clients = [] if self.disable_collision_object else [
             self.create_client(ApplyPlanningScene, service_name)
             for service_name in (APPLY_SCENE_SERVICE, *self.additional_scene_services)
         ]
@@ -379,7 +383,7 @@ class PaintVisualizer(Node):
         )
 
         self.get_logger().info(
-            "Paint collision visualizer initialized"
+            "Robot 3 CSV path visualizer initialized; MoveIt collision registration is disabled."
         )
 
 
@@ -810,8 +814,8 @@ def main():
 
     parser.add_argument(
         "--collision-mesh",
-        required=True,
-        help="Collision STL with required free spaces"
+        default=None,
+        help="Optional collision STL; unused when collision registration is disabled"
     )
 
     parser.add_argument(
