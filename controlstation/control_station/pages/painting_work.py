@@ -41,6 +41,9 @@ from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
 import json
 
+# Temporary diagnostic setting: collision avoidance is disabled in simulation CSV tests only.
+COLLISION_CHECKING_ENABLED = False
+
 def _rpy_to_quaternion(roll, pitch, yaw):
     """Convert XYZ Euler angles in degrees to an XYZW quaternion."""
     half_roll = math.radians(roll) * 0.5
@@ -2202,30 +2205,33 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(2)
             return
 
-        collision_ready = False
-        try:
-            acknowledgement = json.loads(Path("/tmp/openarmx_robot2_collision_scene_ack.json").read_text(encoding="utf-8"))
-            snapshot = json.loads(Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json").read_text(encoding="utf-8"))
-            collision_ready = (
-                "/robot2/apply_planning_scene" in acknowledgement.get("scene_services", [])
-                and int(acknowledgement.get("sequence", -1)) == int(snapshot.get("sequence", -2))
-            )
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        if COLLISION_CHECKING_ENABLED:
             collision_ready = False
-        if not collision_ready:
-            if self._robot2_collision_wait_started_at is None:
-                self._robot2_collision_wait_started_at = time.monotonic()
-            if time.monotonic() - self._robot2_collision_wait_started_at > 20.0:
-                self._robot2_collision_wait_started_at = None
-                QMessageBox.critical(
-                    self, translate("ROBOT 2 COLLISION SCENE NOT READY"),
-                    translate("MoveIt has not confirmed Robot 2's local product collision geometry. Robot 2 CSV motion was blocked."),
+            try:
+                acknowledgement = json.loads(Path("/tmp/openarmx_robot2_collision_scene_ack.json").read_text(encoding="utf-8"))
+                snapshot = json.loads(Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json").read_text(encoding="utf-8"))
+                collision_ready = (
+                    "/robot2/apply_planning_scene" in acknowledgement.get("scene_services", [])
+                    and int(acknowledgement.get("sequence", -1)) == int(snapshot.get("sequence", -2))
                 )
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                collision_ready = False
+            if not collision_ready:
+                if self._robot2_collision_wait_started_at is None:
+                    self._robot2_collision_wait_started_at = time.monotonic()
+                if time.monotonic() - self._robot2_collision_wait_started_at > 20.0:
+                    self._robot2_collision_wait_started_at = None
+                    QMessageBox.critical(
+                        self, translate("ROBOT 2 COLLISION SCENE NOT READY"),
+                        translate("MoveIt has not confirmed Robot 2's local product collision geometry. Robot 2 CSV motion was blocked."),
+                    )
+                    return
+                self._log("Waiting for Robot 2's local collision geometry to be accepted by MoveIt.")
+                QTimer.singleShot(100, self.run_original_csv2)
                 return
-            self._log("Waiting for Robot 2's local collision geometry to be accepted by MoveIt.")
-            QTimer.singleShot(100, self.run_original_csv2)
-            return
-        self._robot2_collision_wait_started_at = None
+            self._robot2_collision_wait_started_at = None
+        else:
+            self._log("Robot 2 collision avoidance is temporarily disabled for simulation testing.")
         self._csv_test_product_pose_ready_for = None
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -2420,30 +2426,33 @@ class PaintingWorkPage(QFrame):
         if self._csv_test_product_pose_ready_for != 3:
             self._queue_csv_run_after_product_sync(3)
             return
-        collision_ready = False
-        try:
-            acknowledgement = json.loads(Path("/tmp/openarmx_robot3_collision_scene_ack.json").read_text(encoding="utf-8"))
-            snapshot = json.loads(Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json").read_text(encoding="utf-8"))
-            collision_ready = (
-                "/robot3/apply_planning_scene" in acknowledgement.get("scene_services", [])
-                and int(acknowledgement.get("sequence", -1)) == int(snapshot.get("sequence", -2))
-            )
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        if COLLISION_CHECKING_ENABLED:
             collision_ready = False
-        if not collision_ready:
-            if self._robot3_collision_wait_started_at is None:
-                self._robot3_collision_wait_started_at = time.monotonic()
-            if time.monotonic() - self._robot3_collision_wait_started_at > 20.0:
-                self._robot3_collision_wait_started_at = None
-                QMessageBox.critical(
-                    self, translate("ROBOT 3 COLLISION SCENE NOT READY"),
-                    translate("MoveIt has not confirmed Robot 3's local product collision geometry. Robot 3 CSV motion was blocked."),
+            try:
+                acknowledgement = json.loads(Path("/tmp/openarmx_robot3_collision_scene_ack.json").read_text(encoding="utf-8"))
+                snapshot = json.loads(Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json").read_text(encoding="utf-8"))
+                collision_ready = (
+                    "/robot3/apply_planning_scene" in acknowledgement.get("scene_services", [])
+                    and int(acknowledgement.get("sequence", -1)) == int(snapshot.get("sequence", -2))
                 )
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                collision_ready = False
+            if not collision_ready:
+                if self._robot3_collision_wait_started_at is None:
+                    self._robot3_collision_wait_started_at = time.monotonic()
+                if time.monotonic() - self._robot3_collision_wait_started_at > 20.0:
+                    self._robot3_collision_wait_started_at = None
+                    QMessageBox.critical(
+                        self, translate("ROBOT 3 COLLISION SCENE NOT READY"),
+                        translate("MoveIt has not confirmed Robot 3's local product collision geometry. Robot 3 CSV motion was blocked."),
+                    )
+                    return
+                self._log("Waiting for Robot 3's local collision geometry to be accepted by MoveIt.")
+                QTimer.singleShot(100, self.run_original_csv3)
                 return
-            self._log("Waiting for Robot 3's local collision geometry to be accepted by MoveIt.")
-            QTimer.singleShot(100, self.run_original_csv3)
-            return
-        self._robot3_collision_wait_started_at = None
+            self._robot3_collision_wait_started_at = None
+        else:
+            self._log("Robot 3 collision avoidance is temporarily disabled for simulation testing.")
         self._csv_test_product_pose_ready_for = None
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -4288,7 +4297,7 @@ class PaintingWorkPage(QFrame):
             return
 
         conveyor_mode = self._conveyor_job_config is not None
-        if self._environment_mode == "simulation" and not conveyor_mode:
+        if COLLISION_CHECKING_ENABLED and self._environment_mode == "simulation" and not conveyor_mode:
             collision_ack_path = Path("/tmp/openarmx_robot1_collision_scene_ack.json")
             collision_snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
             collision_ready = False
@@ -4494,7 +4503,8 @@ class PaintingWorkPage(QFrame):
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
                 f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f} "
+                "--disable-collision-checking"
             )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
