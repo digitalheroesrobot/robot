@@ -299,7 +299,7 @@ class ParametersPage(QWidget):
         self.conveyor_speed_spin.setMinimumWidth(132)
         try:
             conveyor_speed = float(
-                self.calibration_settings.value("conveyor/speed_mm_s", 2.0)
+                self.calibration_settings.value("conveyor/speed_mm_s", 30.0)
             )
         except (TypeError, ValueError):
             conveyor_speed = 0.0
