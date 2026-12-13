@@ -3159,7 +3159,6 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.MOVEIT_DIR))} && "
-            "export OPENARMX_SIMULATION_MODE=1 && "
             "unset GTK_PATH && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"{joint_acceleration_export}"
@@ -4348,6 +4347,8 @@ class PaintingWorkPage(QFrame):
                 QTimer.singleShot(100, self.toggle_painting)
                 return
             self._robot1_collision_wait_started_at = None
+        elif self._environment_mode == "simulation":
+            self._log("Robot 1 collision avoidance is temporarily disabled for simulation testing.")
 
         monitor_command = (
             "source /opt/ros/humble/setup.bash && "
@@ -4486,7 +4487,7 @@ class PaintingWorkPage(QFrame):
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
                 "export OPENARMX_SIMULATION_MODE=1 && "
-            "unset GTK_PATH && "
+                "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(str(executor_path))} "
                 + " ".join(arguments)
             )
@@ -4503,8 +4504,8 @@ class PaintingWorkPage(QFrame):
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
-                "export OPENARMX_SIMULATION_MODE=1 && "
-            "unset GTK_PATH && "
+                f"export OPENARMX_SIMULATION_MODE={1 if self._environment_mode == 'simulation' else 0} && "
+                "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 f"--velocity-scale {velocity_scale:.2f} "
