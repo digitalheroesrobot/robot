@@ -129,10 +129,67 @@ def animate_wait(initial_x, target_x, speed_m_s, y, z, rpy, source_csv):
     return True, direction
 
 
+def measure_csv_path(source):
+    with source.open("r", newline="", encoding="utf-8-sig") as stream:
+        sample = stream.read(4096)
+        stream.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\\t")
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.DictReader(stream, dialect=dialect)
+        if not reader.fieldnames:
+            raise ValueError(f"CSV header is missing: {source}")
+        normalized = {name.strip().lower(): name for name in reader.fieldnames}
+        if not {"x", "y", "z"}.issubset(normalized):
+            raise ValueError(f"CSV is missing XYZ columns: {source}")
+        rows = list(reader)
+    if not rows:
+        raise ValueError(f"CSV contains no trajectory points: {source}")
+    previous = None
+    length = 0.0
+    for index, row in enumerate(rows):
+        try:
+            point = tuple(float(row[normalized[key]]) for key in ("x", "y", "z"))
+        except (TypeError, ValueError, KeyError) as error:
+            raise ValueError(f"Invalid XYZ at waypoint {index + 1} in {source}: {error}") from error
+        if not all(math.isfinite(value) for value in point):
+            raise ValueError(f"Non-finite XYZ at waypoint {index + 1} in {source}.")
+        if previous is not None:
+            length += math.dist(previous, point)
+        previous = point
+    return length
+
+
+def stop_children(children):
+    for job in children.values():
+        process = job.get("process")
+        if process is not None and process.poll() is None:
+            try:
+                process.send_signal(signal.SIGINT)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + 8.0
+    for job in children.values():
+        process = job.get("process")
+        if process is None or process.poll() is not None:
+            continue
+        try:
+            process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.terminate()
+    for job in children.values():
+        process = job.get("process")
+        if process is not None and process.poll() is None:
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run camera-independent conveyor painting.")
-    parser.add_argument("--csv", required=True)
-    parser.add_argument("--executor", required=True)
+    parser = argparse.ArgumentParser(description="Run independent robot CSV jobs at World X conveyor triggers.")
     parser.add_argument("--initial-x", required=True, type=float)
     parser.add_argument("--target-x", required=True, type=float)
     parser.add_argument("--product-y", required=True, type=float)
@@ -140,247 +197,173 @@ def main():
     parser.add_argument("--product-rpy", nargs=3, required=True, type=float)
     parser.add_argument("--conveyor-speed-mm-s", required=True, type=float)
     parser.add_argument("--relative-tcp-speed-mm-s", type=float, default=50.0)
-    parser.add_argument("--velocity-scale", type=float, default=1.0)
-    parser.add_argument("--acceleration-scale", type=float, default=0.8)
-    parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
-    parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
+    for robot in (1, 2, 3):
+        parser.add_argument(f"--robot{robot}-csv", required=True)
+        parser.add_argument(f"--robot{robot}-executor", required=True)
+        parser.add_argument(f"--robot{robot}-start-x", required=True, type=float)
+        parser.add_argument(f"--robot{robot}-velocity-scale", type=float, default=1.0)
+        parser.add_argument(f"--robot{robot}-acceleration-scale", type=float, default=0.8)
+        parser.add_argument(f"--robot{robot}-position-tolerance-mm", type=float, default=10.0)
+        parser.add_argument(f"--robot{robot}-orientation-tolerance-deg", type=float, default=3.0)
     args = parser.parse_args()
 
-    source = Path(args.csv).expanduser().resolve()
-    executor = Path(args.executor).expanduser().resolve()
-    if not source.is_file() or not executor.is_file():
-        raise FileNotFoundError("The source CSV or selected robot executor is unavailable.")
     numeric = [args.initial_x, args.target_x, args.product_y, args.product_z,
                args.conveyor_speed_mm_s, args.relative_tcp_speed_mm_s, *args.product_rpy]
     if not all(math.isfinite(value) for value in numeric):
         raise ValueError("Conveyor job contains non-finite parameters.")
-    if not 0.0 <= args.conveyor_speed_mm_s <= 30.0:
-        raise ValueError("Conveyor speed must be between 0 and 30 mm/s.")
+    if not 0.0 < args.conveyor_speed_mm_s <= 30.0:
+        raise ValueError("Conveyor speed must be greater than 0 and no more than 30 mm/s.")
     if args.relative_tcp_speed_mm_s != 50.0:
         raise ValueError("The product-relative TCP speed is fixed at 50 mm/s.")
-    if args.conveyor_speed_mm_s <= 0.0 and abs(args.target_x - args.initial_x) > 1e-6:
-        raise ValueError("A positive conveyor speed is required to reach the target X.")
-    if not 0.0 < args.velocity_scale <= 1.0:
-        raise ValueError("Velocity scale must be greater than 0 and no more than 1.0.")
-
-    global EVENT_LOG_PATH
-    EVENT_LOG_PATH = str(Path(
-        f"/tmp/openarmx_conveyor_measurement_{os.getpid()}.jsonl"
-    ))
-    try:
-        Path(EVENT_LOG_PATH).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-    signal.signal(signal.SIGINT, request_stop)
-    signal.signal(signal.SIGTERM, request_stop)
-
+    direction = 1.0 if args.target_x > args.initial_x else -1.0
+    if abs(args.target_x - args.initial_x) <= 1e-6:
+        raise ValueError("Target X must differ from the initial product X.")
     speed_m_s = args.conveyor_speed_mm_s / 1000.0
     relative_m_s = args.relative_tcp_speed_mm_s / 1000.0
-    direction = 1.0 if args.target_x >= args.initial_x else -1.0
-
-    print("CONVEYOR MODE: configured speed is open-loop; encoder feedback is not connected.", flush=True)
-    print("PRODUCT RELATIVE TCP SPEED: 50.00 mm/s.", flush=True)
-    print("WAITING FOR PRODUCT TO REACH PUMP PRODUCT POSE X.", flush=True)
-    record_event(
-        "CONVEYOR_MOVE_START",
-        initial_product_x_m=args.initial_x,
-        pump_product_pose_x_m=args.target_x,
-        conveyor_speed_mm_s=args.conveyor_speed_mm_s,
-        relative_tcp_speed_mm_s=args.relative_tcp_speed_mm_s,
-    )
-
-    arrived, direction = animate_wait(
-        args.initial_x, args.target_x, speed_m_s,
-        args.product_y, args.product_z, args.product_rpy, source,
-    )
-    if not arrived:
-        record_event("CONVEYOR_WAIT_CANCELLED")
-        print("CONVEYOR WAIT CANCELLED; NO ROBOT MOTION WAS ISSUED.", flush=True)
-        return 130
-
-    target_arrival_monotonic = time.monotonic()
-    record_event(
-        "PUMP_PRODUCT_POSE_REACHED",
-        product_x_m=args.target_x,
-        distance_from_initial_mm=(args.target_x - args.initial_x) * 1000.0,
-        travel_seconds=(abs(args.target_x - args.initial_x) / speed_m_s) if speed_m_s > 0.0 else 0.0,
-    )
-    fd, temporary_name = tempfile.mkstemp(prefix="openarmx_conveyor_", suffix=".csv")
-    os.close(fd)
-    transformed_csv = Path(temporary_name)
-    try:
-        path_length = load_and_transform_csv(
-            source, transformed_csv, speed_m_s, -direction, relative_m_s
-        )
-        estimated_paint_seconds = path_length / relative_m_s
-        record_event(
-            "CONVEYOR_TCP_PATH_GENERATED",
-            relative_path_length_m=path_length,
-            estimated_paint_duration_s=estimated_paint_seconds,
-            generated_product_x_m=args.target_x,
-        )
-        print(
-            f"CONVEYOR TCP PATH GENERATED: {path_length:.4f} m relative path; "
-            f"estimated paint duration={estimated_paint_seconds:.2f} s.",
-            flush=True,
-        )
-        record_event("MOVEIT_PREFLIGHT_START")
-        print("MOVEIT FULL-JOB PREFLIGHT STARTING; NO MOTION BEFORE PREFLIGHT PASSES.", flush=True)
-        write_snapshot(transformed_csv, args.target_x, args.product_y, args.product_z, args.product_rpy, 0)
-
-        child_environment = os.environ.copy()
-        child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = EVENT_LOG_PATH
-        command = [
-            sys.executable, str(executor), "--csv", str(transformed_csv),
-            "--velocity-scale", f"{args.velocity_scale:.2f}",
-            "--acceleration-scale", f"{args.acceleration_scale:.2f}",
-            "--verify-position-tolerance-mm", f"{args.verify_position_tolerance_mm:.1f}",
-            "--verify-orientation-tolerance-deg", f"{args.verify_orientation_tolerance_deg:.1f}",
-        ]
-        global CHILD
-        CHILD = subprocess.Popen(command, env=child_environment)
-        conveyor_motion_started = time.monotonic()
-        record_event(
-            "CONVEYOR_STOPPED_AT_TARGET",
-            product_x_m=args.target_x,
-            product_y_m=args.product_y,
-            product_z_m=args.product_z,
-        )
-        sequence = 1
-        child_failure_reported = False
-        print(
-            f"CONVEYOR STOPPED AT X={args.target_x:.3f} m; "
-            "product position is held fixed during MoveIt preflight and painting.",
-            flush=True,
-        )
-        while not STOP_REQUESTED:
-            child_exit = CHILD.poll()
-            write_snapshot(
-                transformed_csv, args.target_x, args.product_y, args.product_z,
-                args.product_rpy, sequence,
+    jobs = []
+    for robot in (1, 2, 3):
+        source = Path(getattr(args, f"robot{robot}_csv")).expanduser().resolve()
+        executor = Path(getattr(args, f"robot{robot}_executor")).expanduser().resolve()
+        trigger_x = float(getattr(args, f"robot{robot}_start_x"))
+        velocity = float(getattr(args, f"robot{robot}_velocity_scale"))
+        acceleration = float(getattr(args, f"robot{robot}_acceleration_scale"))
+        position_tolerance = float(getattr(args, f"robot{robot}_position_tolerance_mm"))
+        orientation_tolerance = float(getattr(args, f"robot{robot}_orientation_tolerance_deg"))
+        if not source.is_file() or not executor.is_file():
+            raise FileNotFoundError(f"Robot {robot} CSV or executor is unavailable.")
+        if not math.isfinite(trigger_x) or not min(args.initial_x, args.target_x) <= trigger_x <= max(args.initial_x, args.target_x):
+            raise ValueError(f"Robot {robot} World CSV start X is outside the conveyor travel range.")
+        if not 0.0 < velocity <= 1.0 or not 0.01 <= acceleration <= 3.0:
+            raise ValueError(f"Robot {robot} motion scales are invalid.")
+        if not 0.1 <= position_tolerance <= 50.0 or not 0.1 <= orientation_tolerance <= 180.0:
+            raise ValueError(f"Robot {robot} TCP verification tolerances are invalid.")
+        path_length = measure_csv_path(source)
+        duration = path_length / relative_m_s
+        remaining = abs(args.target_x - trigger_x) / speed_m_s
+        if duration > remaining:
+            raise ValueError(
+                f"Robot {robot} CSV needs {duration:.1f}s but only {remaining:.1f}s of conveyor travel remains after its trigger."
             )
+        jobs.append({
+            "robot": robot, "source": source, "executor": executor,
+            "trigger_x": trigger_x, "velocity": velocity,
+            "acceleration": acceleration, "position_tolerance": position_tolerance,
+            "orientation_tolerance": orientation_tolerance, "path_length": path_length,
+            "duration": duration, "started": False, "process": None, "temporary": None,
+        })
+
+    global EVENT_LOG_PATH
+    EVENT_LOG_PATH = f"/tmp/openarmx_conveyor_measurement_{os.getpid()}.jsonl"
+    Path(EVENT_LOG_PATH).unlink(missing_ok=True)
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    for job in jobs:
+        print(
+            f"ROBOT {job['robot']} AUTO CSV TRIGGER: WORLD X={job['trigger_x']:.3f} m; "
+            f"CSV={job['source'].name}; estimated path={job['path_length']:.3f} m.",
+            flush=True,
+        )
+    print("CONVEYOR AUTO-START: ROBOT 1, ROBOT 2, AND ROBOT 3 ARE ARMED.", flush=True)
+    record_event("AUTO_START_ARMED", triggers={str(job['robot']): job['trigger_x'] for job in jobs})
+
+    children = {}
+    temporary_files = []
+    started_at = time.monotonic()
+    previous_x = args.initial_x
+    sequence = 0
+    failure = None
+    try:
+        while not STOP_REQUESTED:
+            elapsed = time.monotonic() - started_at
+            travelled = min(elapsed * speed_m_s, abs(args.target_x - args.initial_x))
+            current_x = args.initial_x + direction * travelled
+            write_snapshot(jobs[0]["source"], current_x, args.product_y, args.product_z, args.product_rpy, sequence)
             sequence += 1
-
-            if child_exit is not None:
-                if child_exit == 0:
+            for job in jobs:
+                if job["started"]:
+                    continue
+                trigger = job["trigger_x"]
+                crossed = (previous_x <= trigger <= current_x) if direction > 0 else (previous_x >= trigger >= current_x)
+                at_initial = sequence == 1 and abs(trigger - current_x) <= 1e-6
+                if not (crossed or at_initial):
+                    continue
+                fd, temporary_name = tempfile.mkstemp(prefix=f"openarmx_robot{job['robot']}_conveyor_", suffix=".csv")
+                os.close(fd)
+                transformed_csv = Path(temporary_name)
+                load_and_transform_csv(job["source"], transformed_csv, speed_m_s, -direction, relative_m_s)
+                temporary_files.append(transformed_csv)
+                child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
+                child_environment = os.environ.copy()
+                child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = child_log
+                command = [
+                    sys.executable, str(job["executor"]), "--csv", str(transformed_csv),
+                    "--velocity-scale", f"{job['velocity']:.2f}",
+                    "--acceleration-scale", f"{job['acceleration']:.2f}",
+                    "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
+                    "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
+                ]
+                job["temporary"] = transformed_csv
+                job["started"] = True
+                job["trigger_time"] = time.monotonic()
+                job["process"] = subprocess.Popen(command, env=child_environment, start_new_session=True)
+                children[job["robot"]] = job
+                record_event("ROBOT_CSV_TRIGGERED", robot=job["robot"], trigger_x_m=trigger, csv=str(job["source"]), pid=job["process"].pid)
+                print(f"ROBOT {job['robot']} CSV AUTO-STARTED AT WORLD X={current_x:.3f} m.", flush=True)
+            previous_x = current_x
+            for robot, job in list(children.items()):
+                exit_code = job["process"].poll()
+                if exit_code is None:
+                    continue
+                if exit_code != 0:
+                    failure = f"Robot {robot} CSV executor failed with exit code {exit_code}."
+                    record_event("ROBOT_CSV_FAILED", robot=robot, exit_code=exit_code)
+                    print(f"{failure} Stopping all robot CSV jobs and the conveyor.", file=sys.stderr, flush=True)
+                    STOP_REQUESTED = True
                     break
-                if not child_failure_reported:
-                    print(
-                        f"CONVEYOR PAINTING EXECUTOR FAILED: exit={child_exit}. "
-                        "Conveyor visualization will continue until STOP is requested.",
-                        flush=True,
-                    )
-                    child_failure_reported = True
-                time.sleep(0.02)
-                continue
-
+                job["completed"] = True
+                record_event("ROBOT_CSV_COMPLETED", robot=robot, exit_code=exit_code)
+                print(f"ROBOT {robot} CSV COMPLETED.", flush=True)
+            if current_x == args.target_x:
+                break
             time.sleep(0.02)
 
-        if STOP_REQUESTED and CHILD.poll() is None:
-            request_stop(signal.SIGINT, None)
-        exit_code = CHILD.wait()
-        cycle_end_monotonic = time.monotonic()
-        record_event(
-            "CONVEYOR_CYCLE_END",
-            exit_code=int(exit_code),
-            stopped=bool(STOP_REQUESTED),
-            product_x_m=args.target_x + direction * speed_m_s * (
-                cycle_end_monotonic - conveyor_motion_started
-            ),
-        )
-        events = []
-        try:
-            with open(EVENT_LOG_PATH, "r", encoding="utf-8") as stream:
-                events = [json.loads(line) for line in stream if line.strip()]
-        except (OSError, ValueError):
-            events = []
-        pump_arrival = next(
-            (item for item in events if item.get("event") == "PUMP_PRODUCT_POSE_REACHED"),
-            None,
-        )
-        conveyor_stop_event = next(
-            (item for item in events
-             if item.get("event") == "CONVEYOR_STOPPED_AT_TARGET"),
-            None,
-        )
-        paint_start = next(
-            (item for item in events if item.get("event") == "PAINTING_START"
-             and item.get("tcp_pose_verified") is True),
-            None,
-        )
-        paint_end = next(
-            (item for item in events if item.get("event") == "PAINTING_END"
-             and item.get("tcp_pose_verified") is True),
-            None,
-        )
-        if paint_start is None:
-            preflight_elapsed = cycle_end_monotonic - conveyor_motion_started
-            product_x_at_failure = args.target_x + direction * speed_m_s * preflight_elapsed
-            print(
-                "MEASUREMENT: NO VERIFIED TCP ARRIVAL AT THE FIRST CSV PAINTING WAYPOINT. "
-                "The MoveIt acceptance timestamp is not used as the painting start.",
-                flush=True,
-            )
-            print(
-                f"elapsed_until_cycle_end={preflight_elapsed:.3f} s; "
-                f"estimated_product_x_at_cycle_end={product_x_at_failure:.6f} m; "
-                f"distance_from_pump_pose={abs(product_x_at_failure - args.target_x) * 1000.0:.2f} mm.",
-                flush=True,
-            )
-        else:
-            paint_start_time = float(paint_start["monotonic_seconds"])
-            position_origin_time = (
-                float(conveyor_stop_event["monotonic_seconds"])
-                if conveyor_stop_event is not None else conveyor_motion_started
-            )
-            pump_arrival_time = (
-                float(pump_arrival["monotonic_seconds"])
-                if pump_arrival is not None else position_origin_time
-            )
-            paint_start_x = args.target_x
-            print(
-                "MEASUREMENT: VERIFIED_FIRST_CSV_TCP_WAYPOINT "
-                f"elapsed_after_pump_pose={paint_start_time - pump_arrival_time:.3f} s; "
-                f"estimated_product_x={paint_start_x:.6f} m; "
-                f"distance_from_pump_pose={abs(paint_start_x - args.target_x) * 1000.0:.2f} mm; "
-                f"tcp_position_error={float(paint_start.get('position_error_mm', float('nan'))):.2f} mm; "
-                f"tcp_orientation_error={float(paint_start.get('orientation_error_deg', float('nan'))):.3f} deg.",
-                flush=True,
-            )
-            if paint_end is not None:
-                paint_end_time = float(paint_end["monotonic_seconds"])
-                paint_end_x = args.target_x
-                paint_duration = paint_end_time - paint_start_time
-                paint_distance_mm = 0.0
-                print(
-                    "MEASUREMENT: VERIFIED_LAST_CSV_TCP_WAYPOINT "
-                    f"painting_duration={paint_duration:.3f} s; "
-                    f"estimated_product_x={paint_end_x:.6f} m; "
-                    f"product_travel_during_painting={paint_distance_mm:.2f} mm; "
-                    f"tcp_position_error={float(paint_end.get('position_error_mm', float('nan'))):.2f} mm; "
-                    f"tcp_orientation_error={float(paint_end.get('orientation_error_deg', float('nan'))):.3f} deg.",
-                    flush=True,
-                )
-            else:
-                print(
-                    "MEASUREMENT: PAINTING_END_NOT_VERIFIED; no complete painting travel distance is reported.",
-                    flush=True,
-                )
-        print(f"MEASUREMENT LOG: {EVENT_LOG_PATH}", flush=True)
-        if STOP_REQUESTED and exit_code == 0:
-            return 130
-        if exit_code == 0:
-            print("CONVEYOR PAINTING EXECUTOR COMPLETED.", flush=True)
-        elif not child_failure_reported:
-            print(f"CONVEYOR PAINTING EXECUTOR FAILED: exit={exit_code}.", flush=True)
-        return int(exit_code)
-    finally:
-        try:
-            transformed_csv.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if STOP_REQUESTED:
+            stop_children(children)
+            record_event("CONVEYOR_AUTO_START_STOPPED", product_x_m=previous_x, failure=failure)
+            return 1 if failure else 130
 
+        write_snapshot(jobs[0]["source"], args.target_x, args.product_y, args.product_z, args.product_rpy, sequence)
+        print(f"CONVEYOR REACHED END X={args.target_x:.3f} m; WAITING FOR ACTIVE CSV JOBS.", flush=True)
+        while any(job["process"].poll() is None for job in children.values()) and not STOP_REQUESTED:
+            for job in children.values():
+                code = job["process"].poll()
+                if code is not None and code != 0:
+                    failure = f"Robot {job['robot']} CSV executor failed with exit code {code}."
+                    STOP_REQUESTED = True
+                    break
+                if code == 0 and not job.get("completed"):
+                    job["completed"] = True
+                    record_event("ROBOT_CSV_COMPLETED", robot=job["robot"], exit_code=code)
+                    print(f"ROBOT {job['robot']} CSV COMPLETED.", flush=True)
+            if not STOP_REQUESTED:
+                time.sleep(0.05)
+        if STOP_REQUESTED:
+            stop_children(children)
+            return 1 if failure else 130
+        missing = [job["robot"] for job in jobs if not job["started"]]
+        if missing:
+            raise RuntimeError("No trigger crossing occurred for robots: " + ", ".join(map(str, missing)))
+        record_event("CONVEYOR_AUTO_START_COMPLETED", product_x_m=args.target_x)
+        print("ALL THREE ROBOT CSV JOBS COMPLETED; CONVEYOR AUTO-START CYCLE FINISHED.", flush=True)
+        return 0
+    finally:
+        if STOP_REQUESTED:
+            stop_children(children)
+        for temporary in temporary_files:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 if __name__ == "__main__":
     try:
