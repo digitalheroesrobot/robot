@@ -2,8 +2,8 @@
 """Camera-independent conveyor painting coordinator.
 
 The selected source CSV is preserved. Temporary CSVs compensate conveyor motion
-using each robot velocity scale. Simulation robot executors disable collision
-checking and must plan every CSV waypoint before any partial job can execute.
+using each robot velocity scale. Robot 2 keeps collision checking enabled; Robot 1
+and Robot 3 retain their simulation-only collision-check bypass.
 """
 
 import argparse
@@ -402,10 +402,13 @@ def main():
             "--csv", str(job["transformed_csv"]),
             "--velocity-scale", f"{job['velocity']:.2f}",
             "--acceleration-scale", f"{job['acceleration']:.2f}",
-            "--disable-collision-checking",
+        ]
+        if str(robot) != "2":
+            command.append("--disable-collision-checking")
+        command.extend([
             "--verify-position-tolerance-mm", f"{job['position_tolerance']:.1f}",
             "--verify-orientation-tolerance-deg", f"{job['orientation_tolerance']:.1f}",
-        ]
+        ])
         process = subprocess.Popen(
             command, env=child_environment, start_new_session=True
         )
@@ -417,7 +420,7 @@ def main():
             robot=robot,
             trigger_x_m=job["trigger_x"],
             csv=str(job["source"]),
-            collision_checking_enabled=False,
+            collision_checking_enabled=(str(robot) == "2"),
             pid=process.pid,
         )
         print(
