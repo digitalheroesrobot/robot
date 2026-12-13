@@ -2208,7 +2208,7 @@ class PaintingWorkPage(QFrame):
             "unset GTK_PATH && "
             f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
             "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
-            "--service /robot2/apply_planning_scene && "
+            "--service /robot2/apply_planning_scene --mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
@@ -2394,7 +2394,7 @@ class PaintingWorkPage(QFrame):
             "unset GTK_PATH && "
             f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
             "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
-            "--service /robot3/apply_planning_scene && "
+            "--service /robot3/apply_planning_scene --mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
@@ -4398,6 +4398,7 @@ class PaintingWorkPage(QFrame):
                 for value in conveyor["product_rpy"]
             )
             arguments = [
+                f"--product-stl {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))}",
                 f"--initial-x {conveyor['initial_x']:.6f}",
                 f"--target-x {conveyor['target_x']:.6f}",
                 f"--product-y {conveyor['product_y']:.6f}",
@@ -4439,6 +4440,10 @@ class PaintingWorkPage(QFrame):
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
                 "unset GTK_PATH && "
+                f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
+                "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
+                "--service /apply_planning_scene "
+                f"--mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
                 f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 f"--velocity-scale {velocity_scale:.2f} "
