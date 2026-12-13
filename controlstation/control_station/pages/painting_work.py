@@ -2131,8 +2131,8 @@ class PaintingWorkPage(QFrame):
             + pose_args
         )
         self._log(
-            f"Starting Robot 2 CSV path-only visualization: {csv_path}. "
-            "The shared product collision object is managed by Load STL."
+            f"Starting Robot 2 CSV visualization and local collision registration: {csv_path}. "
+            "Robot 2 collision geometry is registered in Robot 2's own base frame."
         )
         self._launch_managed_process(
             "robot2_visualization_process", command, self.PUMP_SIM_DIR,
@@ -2206,11 +2206,7 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
-            f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
-            "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
-            "--service /robot2/apply_planning_scene "
-            f"--mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
-            f"exec python3 {shlex.quote(str(script))} "
+f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
             f"--acceleration-scale {acceleration:.2f} "
@@ -2320,7 +2316,7 @@ class PaintingWorkPage(QFrame):
             f"rpy=({pose['roll']:.3f}, {pose['pitch']:.3f}, {pose['yaw']:.3f}) deg."
         )
         self._log(
-            f"Starting Robot 3 CSV path visualization (shared World product is managed centrally): {csv_path}"
+            f"Starting Robot 3 CSV visualization and local collision registration: {csv_path}"
         )
         self._launch_managed_process(
             "robot3_visualization_process", command, self.PUMP_SIM_DIR,
@@ -2393,11 +2389,7 @@ class PaintingWorkPage(QFrame):
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             "unset GTK_PATH && "
-            f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
-            "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
-            "--service /robot3/apply_planning_scene "
-            f"--mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
-            f"exec python3 {shlex.quote(str(script))} "
+f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_path))} "
             f"--velocity-scale {velocity:.2f} "
             f"--acceleration-scale {acceleration:.2f} "
@@ -2690,7 +2682,7 @@ class PaintingWorkPage(QFrame):
                 for key in ("roll", "pitch", "yaw")
             )
         )
-        pose_arguments += " --hide-product --disable-collision-object"
+        pose_arguments += " --hide-product"
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2703,8 +2695,8 @@ class PaintingWorkPage(QFrame):
             + pose_arguments
         )
         self._log(
-            f"Starting Robot 1 CSV path-only visualization: {csv_path}. "
-            "The shared product collision object is managed by Load STL."
+            f"Starting Robot 1 CSV visualization and local collision registration: {csv_path}. "
+            "Robot 2 collision geometry is registered in Robot 2's own base frame."
         )
         self._launch_managed_process(
             "visualization_process", command, self.PUMP_SIM_DIR,
@@ -2773,7 +2765,7 @@ class PaintingWorkPage(QFrame):
                 json.dumps(snapshot_payload), encoding="utf-8"
             )
             temporary_snapshot.replace(snapshot_path)
-            Path("/tmp/openarmx_shared_product_collision_scene_ack.json").unlink(missing_ok=True)
+            Path("/tmp/openarmx_robot1_collision_scene_ack.json").unlink(missing_ok=True)
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
@@ -2798,7 +2790,7 @@ class PaintingWorkPage(QFrame):
             + pose_arguments
             + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
             + " --product-pose-is-mesh-origin"
-            + " --collision-only"
+            + " --disable-collision-object"
         )
         self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
         self._launch_managed_process(
@@ -4258,7 +4250,7 @@ class PaintingWorkPage(QFrame):
 
         conveyor_mode = self._conveyor_job_config is not None
         if self._environment_mode == "simulation" and not conveyor_mode:
-            collision_ack_path = Path("/tmp/openarmx_shared_product_collision_scene_ack.json")
+            collision_ack_path = Path("/tmp/openarmx_robot1_collision_scene_ack.json")
             collision_snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
             collision_ready = False
             try:
@@ -4442,11 +4434,7 @@ class PaintingWorkPage(QFrame):
                 "source ~/openarmx_ws/install/setup.bash && "
                 f"cd {shlex.quote(str(self.PAINT_DIR))} && "
                 "unset GTK_PATH && "
-                f"python3 {shlex.quote(str(self.PUMP_SIM_DIR / 'scripts' / 'update_shared_product_collision_pose.py'))} "
-                "--snapshot-file /tmp/openarmx_stl_visualization_snapshot.json "
-                "--service /apply_planning_scene "
-                f"--mesh {shlex.quote(str(self.product_stl_path or (self.PUMP_SIM_DIR / 'meshes' / 'pump_A.STL')))} && "
-                f"exec python3 {shlex.quote(script_name)} "
+f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
