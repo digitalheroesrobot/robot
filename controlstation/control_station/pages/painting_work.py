@@ -1223,7 +1223,6 @@ class PaintingWorkPage(QFrame):
         snapshot = self._accepted_product_snapshot
         if snapshot is not None:
             snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-        Path("/tmp/openarmx_robot1_collision_scene_ack.json").unlink(missing_ok=True)
             temporary_path = snapshot_path.with_suffix(".json.tmp")
             try:
                 temporary_path.write_text(json.dumps(snapshot), encoding="utf-8")
@@ -2646,7 +2645,7 @@ f"exec python3 {shlex.quote(str(script))} "
         settings.sync()
 
     def _start_csv_visualization(self, csv_path, product_x=None):
-        """Display the CSV path only; Load STL owns the shared product collision object."""
+        """Display the Robot 1 CSV path and register its local product collision object."""
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2670,6 +2669,7 @@ f"exec python3 {shlex.quote(str(script))} "
             return
 
         snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+        Path("/tmp/openarmx_robot1_collision_scene_ack.json").unlink(missing_ok=True)
         try:
             snapshot_path.unlink(missing_ok=True)
             Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
