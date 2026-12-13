@@ -128,3 +128,69 @@ def world_derived_pose_text(settings, robot_number):
         f"RPY=({values['roll']:.4f}, {values['pitch']:.4f}, "
         f"{values['yaw']:.4f})°"
     )
+
+
+def robot_pose_to_world(local_position, local_rpy, base_position, base_rpy):
+    """Return a robot-base product pose expressed in the World frame."""
+    base_q = _rpy_to_quaternion(*base_rpy)
+    world_offset = _rotate_vector(base_q, local_position)
+    world_position = tuple(
+        base_position[index] + world_offset[index] for index in range(3)
+    )
+    local_q = _rpy_to_quaternion(*local_rpy)
+    world_q = _quaternion_multiply(base_q, local_q)
+    return world_position, _quaternion_to_rpy(world_q)
+
+
+def robot_product_pose_world_text(settings, robot_number):
+    """Format the selected robot's local product pose converted into World."""
+    robot_number = int(robot_number)
+    local_prefix = (
+        "pump_paint_sim/product_pose" if robot_number == 1
+        else f"robot{robot_number}/product_pose"
+    )
+    local_defaults = {
+        "x": 0.35 if robot_number == 1 else 0.12,
+        "y": 0.65 if robot_number == 1 else 0.725,
+        "z": 0.40 if robot_number == 1 else 0.44,
+        "roll": -71.85 if robot_number == 1 else 118.83,
+        "pitch": -23.82 if robot_number == 1 else 16.25,
+        "yaw": 0.0 if robot_number == 1 else -93.64,
+    }
+    local_position = tuple(
+        float(settings.value(f"{local_prefix}/{axis}", local_defaults[axis]))
+        for axis in ("x", "y", "z")
+    )
+    local_rpy = tuple(
+        float(settings.value(f"{local_prefix}/{axis}", local_defaults[axis]))
+        for axis in ("roll", "pitch", "yaw")
+    )
+    base_defaults = {
+        1: ((0.9400, 0.6550, 0.8000), (0.0, 0.0, 180.0)),
+        2: ((0.3945, -0.5000, 0.5000), (0.0, 0.0, 60.0)),
+        3: ((1.7000, -0.4500, 0.8000), (0.0, 0.0, 90.0)),
+    }
+    default_position, default_rpy = base_defaults[robot_number]
+    if robot_number == 1:
+        base_position, base_rpy = default_position, default_rpy
+    else:
+        base_position = tuple(
+            float(settings.value(f"robot{robot_number}/world_pose/{axis}", default))
+            for axis, default in zip(("x", "y", "z"), default_position)
+        )
+        base_rpy = tuple(
+            float(settings.value(f"robot{robot_number}/world_pose/{axis}", default))
+            for axis, default in zip(("roll", "pitch", "yaw"), default_rpy)
+        )
+    if not all(math.isfinite(value) for value in local_position + local_rpy + base_position + base_rpy):
+        raise ValueError("Robot product pose contains a non-finite value.")
+    world_position, world_rpy = robot_pose_to_world(
+        local_position, local_rpy, base_position, base_rpy
+    )
+    return (
+        f"ROBOT {robot_number} → WORLD: "
+        f"XYZ=({world_position[0]:.6f}, {world_position[1]:.6f}, "
+        f"{world_position[2]:.6f}) m  |  "
+        f"RPY=({world_rpy[0]:.4f}, {world_rpy[1]:.4f}, "
+        f"{world_rpy[2]:.4f})°"
+    )
