@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Camera-independent conveyor painting coordinator.
 
-The selected source CSV is preserved. A temporary CSV is generated with the
-conveyor translation superimposed on the 50 mm/s product-relative TCP path.
-The existing MoveIt executor performs its normal full-job preflight and
-execution for both simulation and the real robot.
+The selected source CSV is preserved. Temporary CSVs compensate conveyor motion
+using each robot velocity scale. Robot launch is gated on confirmation that the
+shared product collision pose has reached all three MoveIt planning scenes.
 """
 
 import argparse
@@ -20,6 +19,7 @@ import time
 from pathlib import Path
 
 SNAPSHOT_PATH = Path("/tmp/openarmx_paint_visualization_snapshot.json")
+COLLISION_ACK_PATH = Path("/tmp/openarmx_product_collision_scene_ack.json")
 STOP_REQUESTED = False
 CHILD = None
 EVENT_LOG_PATH = None
@@ -60,6 +60,22 @@ def write_snapshot(csv_path, x, y, z, rpy, sequence):
     temporary = SNAPSHOT_PATH.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload), encoding="utf-8")
     os.replace(temporary, SNAPSHOT_PATH)
+    return int(sequence)
+
+
+def wait_for_collision_scene(sequence, timeout_sec=8.0):
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if STOP_REQUESTED:
+            return False
+        try:
+            payload = json.loads(COLLISION_ACK_PATH.read_text(encoding="utf-8"))
+            if int(payload.get("sequence", -1)) >= int(sequence):
+                return True
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+        time.sleep(0.01)
+    return False
 
 
 def load_and_transform_csv(source, destination, conveyor_m_s, world_direction, relative_m_s, base_yaw_deg):
@@ -218,8 +234,6 @@ def main():
         raise ValueError("Conveyor job contains non-finite parameters.")
     if not 0.0 < args.conveyor_speed_mm_s <= 30.0:
         raise ValueError("Conveyor speed must be greater than 0 and no more than 30 mm/s.")
-    if args.relative_tcp_speed_mm_s != 50.0:
-        raise ValueError("The product-relative TCP speed is fixed at 50 mm/s.")
     direction = 1.0 if args.target_x > args.initial_x else -1.0
     if abs(args.target_x - args.initial_x) <= 1e-6:
         raise ValueError("Target X must differ from the initial product X.")
@@ -243,13 +257,15 @@ def main():
         if not 0.1 <= position_tolerance <= 50.0 or not 0.1 <= orientation_tolerance <= 180.0:
             raise ValueError(f"Robot {robot} TCP verification tolerances are invalid.")
         path_length = measure_csv_path(source)
-        duration = path_length / relative_m_s
+        effective_relative_m_s = relative_m_s * velocity
+        duration = path_length / effective_relative_m_s
         jobs.append({
             "robot": robot, "source": source, "executor": executor,
             "trigger_x": trigger_x, "velocity": velocity,
             "acceleration": acceleration, "position_tolerance": position_tolerance,
             "orientation_tolerance": orientation_tolerance, "path_length": path_length,
-            "duration": duration, "started": False, "process": None, "temporary": None,
+            "duration": duration, "effective_relative_m_s": effective_relative_m_s,
+            "started": False, "process": None, "temporary": None,
         })
 
     EVENT_LOG_PATH = f"/tmp/openarmx_conveyor_measurement_{os.getpid()}.jsonl"
@@ -259,7 +275,8 @@ def main():
     for job in jobs:
         print(
             f"ROBOT {job['robot']} AUTO CSV TRIGGER: WORLD X={job['trigger_x']:.3f} m; "
-            f"CSV={job['source'].name}; estimated path={job['path_length']:.3f} m.",
+            f"CSV={job['source'].name}; estimated path={job['path_length']:.3f} m; "
+            f"estimated product-relative TCP speed={job['effective_relative_m_s'] * 1000.0:.1f} mm/s.",
             flush=True,
         )
     print("CONVEYOR AUTO-START: ROBOT 1, ROBOT 2, AND ROBOT 3 ARE ARMED.", flush=True)
@@ -271,6 +288,7 @@ def main():
     failures = []
     completed_successfully = False
     try:
+        COLLISION_ACK_PATH.unlink(missing_ok=True)
         write_snapshot(jobs[0]["source"], args.initial_x, args.product_y, args.product_z, args.product_rpy, sequence)
         sequence += 1
 
@@ -281,7 +299,7 @@ def main():
             base_yaw = {1: 180.0, 2: 60.0, 3: 90.0}[job["robot"]]
             load_and_transform_csv(
                 job["source"], transformed_csv, speed_m_s,
-                direction, relative_m_s, base_yaw,
+                direction, job["effective_relative_m_s"], base_yaw,
             )
             temporary_files.append(transformed_csv)
             job["transformed_csv"] = transformed_csv
@@ -310,6 +328,15 @@ def main():
                 if not crossed:
                     continue
 
+                if not wait_for_collision_scene(sequence - 1):
+                    if STOP_REQUESTED:
+                        break
+                    raise RuntimeError(
+                        f"Robot {job['robot']} launch aborted: shared product collision pose "
+                        f"was not acknowledged by all three MoveIt planning scenes "
+                        f"for snapshot sequence {sequence - 1}."
+                    )
+
                 child_log = f"{EVENT_LOG_PATH}.robot{job['robot']}"
                 child_environment = os.environ.copy()
                 child_environment["OPENARMX_CONVEYOR_EVENT_LOG"] = child_log
@@ -329,6 +356,8 @@ def main():
                 record_event(
                     "ROBOT_CSV_TRIGGERED", robot=job["robot"],
                     trigger_x_m=trigger, csv=str(job["source"]),
+                    collision_snapshot_sequence=sequence - 1,
+                    effective_tcp_speed_mm_s=job["effective_relative_m_s"] * 1000.0,
                     pid=job["process"].pid,
                 )
                 print(
