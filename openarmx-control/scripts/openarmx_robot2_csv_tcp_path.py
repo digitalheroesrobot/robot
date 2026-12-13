@@ -51,6 +51,7 @@ class OpenArmXCSVCircle(Node):
         executed_csv_file=None,
         ready_file=None,
         trigger_file=None,
+        collision_checking=True,
     ):
         super().__init__('openarmx_robot2_csv_group_painting')
 
@@ -74,6 +75,9 @@ class OpenArmXCSVCircle(Node):
         self.csv_file = os.path.expanduser(csv_file or default_csv)
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
+        self.collision_checking_enabled = bool(collision_checking)
+        if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
+            raise ValueError("Collision checking may only be disabled in simulation mode.")
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
@@ -1161,6 +1165,18 @@ class OpenArmXCSVCircle(Node):
     ):
         self.get_logger().info(f'Planning TCP pose goal: {label}')
 
+        if not self.collision_checking_enabled:
+            self.get_logger().info(
+                f'{label}: using collision-check-free Cartesian planning in simulation.'
+            )
+            return self.compute_cartesian_path(
+                [target_pose],
+                f'{label} Cartesian (collision checking disabled)',
+                use_measured_start_state=use_measured_start_state,
+                start_state=start_state,
+                recovery_scaling=recovery_scaling,
+            )
+
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
             if label.startswith('Initial approach'):
                 self._diagnose_initial_approach_failure(
@@ -1397,8 +1413,8 @@ class OpenArmXCSVCircle(Node):
         request.waypoints = planning_waypoints
         request.max_step = self.max_step
         request.jump_threshold = self.jump_threshold
-        request.avoid_collisions = True
-        if use_measured_start_state or recovery_scaling:
+        request.avoid_collisions = self.collision_checking_enabled
+        if (use_measured_start_state or recovery_scaling) and self.collision_checking_enabled:
             request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             request.max_acceleration_scaling_factor = min(
                 self.acceleration_scale, 0.10
@@ -2079,7 +2095,7 @@ class OpenArmXCSVCircle(Node):
             ik.pose_stamped.header.frame_id = self.base_frame
             ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
             ik.pose_stamped.pose = self.copy_pose(target_pose)
-            ik.avoid_collisions = True
+            ik.avoid_collisions = self.collision_checking_enabled
             ik.timeout = Duration(seconds=1.20).to_msg()
             ik.robot_state = seed
 
@@ -2778,7 +2794,7 @@ class OpenArmXCSVCircle(Node):
             )
             return True, endpoint_state
 
-        if 2 <= len(segment) <= 8:
+        if self.collision_checking_enabled and 2 <= len(segment) <= 8:
             self._emit_status(
                 'TCP_POLYLINE_OPTIMIZATION_START',
                 f'{label}: optimizing a collision-free joint path inside the original '
@@ -2875,6 +2891,12 @@ class OpenArmXCSVCircle(Node):
             start_state, global_start_wp, planned_segments,
         )
         if not left_success:
+            if not self.collision_checking_enabled:
+                self._emit_status(
+                    'LOCAL_REPLAN_ABORT',
+                    f'{label}: collision-free simulation planning could not cover every CSV waypoint; no waypoint range will be skipped.',
+                )
+                return False, None
             if len(planned_segments) > segment_count_before_left:
                 return False, None
             self._emit_status(
@@ -2922,6 +2944,12 @@ class OpenArmXCSVCircle(Node):
             group_id, waypoints, 0, len(waypoints) - 1,
             start_state, global_start_wp, planned_segments,
         )
+        if not success and not self.collision_checking_enabled:
+            self._emit_status(
+                'LOCAL_REPLAN_FAILED',
+                f'Group {group_id}: full CSV waypoint coverage could not be planned; partial execution is blocked.',
+            )
+            return None
         if not success and not planned_segments:
             self._emit_status(
                 'LOCAL_REPLAN_FAILED',
@@ -3153,6 +3181,13 @@ class OpenArmXCSVCircle(Node):
             group_plan = self.plan_group_locally(
                 group_id, waypoints, predicted_state, global_start_wp
             )
+            if group_plan is None and not self.collision_checking_enabled:
+                self._emit_status(
+                    'JOB_PREFLIGHT_FAILED',
+                    f'Group {group_id}: not all CSV waypoints could be planned. No partial trajectory will be executed.',
+                )
+                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                return False
             if group_plan is None:
                 self._emit_status(
                     'GROUP_SKIPPED',
@@ -3226,6 +3261,13 @@ class OpenArmXCSVCircle(Node):
                             recovery_scaling=True,
                         )
 
+                    if transition_trajectory is None and not self.collision_checking_enabled:
+                        self._emit_status(
+                            'JOB_PREFLIGHT_FAILED',
+                            f'{transition_label}: transition could not be planned without skipping motion. No partial trajectory will be executed.',
+                        )
+                        self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                        return False
                     if transition_trajectory is None:
                         self._emit_status(
                             'TRANSITION_SKIPPED',
@@ -3523,6 +3565,10 @@ def main(args=None):
         help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
     )
     parser.add_argument(
+        '--disable-collision-checking', action='store_true',
+        help='Disable collision checking for simulation-only full-path testing.',
+    )
+    parser.add_argument(
         '--verify-position-tolerance-mm', type=float, default=10.0,
         help='TCP position verification tolerance in millimeters (0 to 50; advisory after successful replanning).',
     )
@@ -3531,6 +3577,8 @@ def main(args=None):
         help='TCP orientation verification tolerance in degrees (0 to 180; advisory after successful replanning).',
     )
     options, ros_args = parser.parse_known_args(args)
+    if options.disable_collision_checking and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
+        parser.error("--disable-collision-checking is restricted to simulation mode")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
@@ -3557,6 +3605,7 @@ def main(args=None):
             executed_csv_file=options.executed_csv,
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
+            collision_checking=not options.disable_collision_checking,
         )
         success = node.run()
         if success:
