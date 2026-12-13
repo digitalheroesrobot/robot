@@ -523,16 +523,24 @@ class PaintVisualizer(Node):
             snapshot = json.loads(self.snapshot_file.read_text(encoding="utf-8"))
             if snapshot.get("frame_id") != PRODUCT_FRAME:
                 raise ValueError("Snapshot frame does not match the robot base frame")
-            csv_path = Path(snapshot["csv_path"]).resolve()
+            csv_path_value = snapshot.get("csv_path")
+            csv_path = (
+                Path(csv_path_value).resolve()
+                if csv_path_value else self.csv_path
+            )
             position = tuple(float(value) for value in snapshot["position"])
             rpy = tuple(float(value) for value in snapshot["rpy"])
             if len(position) != 3 or len(rpy) != 3:
                 raise ValueError("Invalid product pose dimensions")
             if not all(math.isfinite(value) for value in position + rpy):
                 raise ValueError("Non-finite product pose")
-            if not csv_path.is_file():
+            if csv_path is not None and not csv_path.is_file():
                 raise FileNotFoundError(str(csv_path))
-            points = read_csv_points(str(csv_path))
+            points = (
+                read_csv_points(str(csv_path))
+                if csv_path is not None and csv_path != self.csv_path
+                else self.points
+            )
             quaternion = normalize_quaternion(quaternion_from_rpy(*rpy))
             pose_changed = (
                 any(abs(a - b) > 1e-5 for a, b in zip(self.product_position, position))
