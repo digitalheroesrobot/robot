@@ -2354,6 +2354,51 @@ class PaintingWorkPage(QFrame):
     def return_to_home3(self):
         self._return_robot_to_home(3)
 
+    def _sync_and_log_robot_local_product_poses(self, settings, world_position, world_rpy):
+        """Store and report the shared World product pose in each robot base frame."""
+        settings.sync()
+        robot_bases = {
+            1: ((0.940, 0.655, 0.800), (0.0, 0.0, 180.0)),
+            2: (
+                tuple(float(settings.value(f"robot2/world_pose/{axis}", default))
+                      for axis, default in (("x", 0.3945), ("y", -0.5000), ("z", 0.5000))),
+                tuple(float(settings.value(f"robot2/world_pose/{axis}", 0.0))
+                      for axis in ("roll", "pitch", "yaw")),
+            ),
+            3: (
+                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
+                      for axis, default in (("x", 1.7000), ("y", -0.4500), ("z", 0.8000))),
+                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
+                      for axis, default in (("roll", 0.0), ("pitch", 0.0), ("yaw", 90.0))),
+            ),
+        }
+        self._log(
+            "STL WORLD PRODUCT POSE: "
+            f"position=({world_position[0]:.6f}, {world_position[1]:.6f}, "
+            f"{world_position[2]:.6f}) m, "
+            f"rpy=({world_rpy[0]:.3f}, {world_rpy[1]:.3f}, {world_rpy[2]:.3f}) deg."
+        )
+        for robot_number, (base_position, base_rpy) in robot_bases.items():
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy, base_position, base_rpy
+            )
+            prefix = (
+                "pump_paint_sim/product_pose"
+                if robot_number == 1 else f"robot{robot_number}/product_pose"
+            )
+            for axis, coordinate in zip(("x", "y", "z"), local_position):
+                settings.setValue(f"{prefix}/{axis}", coordinate)
+            for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
+                settings.setValue(f"{prefix}/{axis}", angle)
+            self._log(
+                f"STL PRODUCT POSE IN ROBOT {robot_number} BASE: "
+                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
+                f"{local_position[2]:.6f}) m, "
+                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, "
+                f"{local_rpy[2]:.3f}) deg."
+            )
+        settings.sync()
+
     def _start_csv_visualization(self, csv_path, product_x=None):
         """Display the selected product and CSV path and register its collision mesh."""
         self._pending_stl_visualization = False
@@ -2399,6 +2444,11 @@ class PaintingWorkPage(QFrame):
         }
         if product_x is not None:
             pose_values["x"] = float(product_x)
+        self._sync_and_log_robot_local_product_poses(
+            settings,
+            [pose_values["x"], pose_values["y"], pose_values["z"]],
+            [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
+        )
         pose_arguments = (
             "--product-position "
             + " ".join(
@@ -2469,48 +2519,7 @@ class PaintingWorkPage(QFrame):
                 translate("The World product position and orientation must be finite numbers."),
             )
             return
-        # Convert the loaded World pose into each robot base frame. The local
-        # poses are also the reference poses used by each robot's CSV overlay.
-        robot_bases = {
-            1: ((0.940, 0.655, 0.800), (0.0, 0.0, 180.0)),
-            2: (
-                tuple(float(settings.value(f"robot2/world_pose/{axis}", default))
-                      for axis, default in (("x", 0.3945), ("y", -0.5000), ("z", 0.5000))),
-                tuple(float(settings.value(f"robot2/world_pose/{axis}", 0.0))
-                      for axis in ("roll", "pitch", "yaw")),
-            ),
-            3: (
-                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
-                      for axis, default in (("x", 1.7000), ("y", -0.4500), ("z", 0.8000))),
-                tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
-                      for axis, default in (("roll", 0.0), ("pitch", 0.0), ("yaw", 90.0))),
-            ),
-        }
-        self._log(
-            "STL WORLD PRODUCT POSE: "
-            f"position=({position[0]:.6f}, {position[1]:.6f}, {position[2]:.6f}) m, "
-            f"rpy=({rpy[0]:.3f}, {rpy[1]:.3f}, {rpy[2]:.3f}) deg."
-        )
-        for robot_number, (base_position, base_rpy) in robot_bases.items():
-            local_position, local_rpy = _world_pose_to_robot_base(
-                position, rpy, base_position, base_rpy
-            )
-            prefix = (
-                "pump_paint_sim/product_pose"
-                if robot_number == 1 else f"robot{robot_number}/product_pose"
-            )
-            for axis, coordinate in zip(("x", "y", "z"), local_position):
-                settings.setValue(f"{prefix}/{axis}", coordinate)
-            for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
-                settings.setValue(f"{prefix}/{axis}", angle)
-            self._log(
-                f"STL PRODUCT POSE IN ROBOT {robot_number} BASE: "
-                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
-                f"{local_position[2]:.6f}) m, "
-                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, "
-                f"{local_rpy[2]:.3f}) deg."
-            )
-        settings.sync()
+        self._sync_and_log_robot_local_product_poses(settings, position, rpy)
         snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
         snapshot_payload = {
             "frame_id": "world",
