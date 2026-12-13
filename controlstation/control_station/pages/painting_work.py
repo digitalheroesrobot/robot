@@ -2358,7 +2358,6 @@ class PaintingWorkPage(QFrame):
         """Store and report the shared World product pose in each robot base frame."""
         settings.sync()
         robot_bases = {
-            1: ((0.940, 0.655, 0.800), (0.0, 0.0, 180.0)),
             2: (
                 tuple(float(settings.value(f"robot2/world_pose/{axis}", default))
                       for axis, default in (("x", 0.3945), ("y", -0.5000), ("z", 0.5000))),
@@ -2382,10 +2381,7 @@ class PaintingWorkPage(QFrame):
             local_position, local_rpy = _world_pose_to_robot_base(
                 world_position, world_rpy, base_position, base_rpy
             )
-            prefix = (
-                "pump_paint_sim/product_pose"
-                if robot_number == 1 else f"robot{robot_number}/product_pose"
-            )
+            prefix = f"robot{robot_number}/product_pose"
             for axis, coordinate in zip(("x", "y", "z"), local_position):
                 settings.setValue(f"{prefix}/{axis}", coordinate)
             for axis, angle in zip(("roll", "pitch", "yaw"), local_rpy):
