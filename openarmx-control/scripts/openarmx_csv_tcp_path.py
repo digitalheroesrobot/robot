@@ -3319,7 +3319,11 @@ class OpenArmXCSVCircle(Node):
 
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
-            'Safely reachable groups and contiguous waypoint segments are planned; unreachable portions will be skipped.',
+            (
+                'All CSV groups and waypoint ranges are planned; no CSV points were skipped.'
+                if not self.collision_checking_enabled
+                else 'Safely reachable groups and contiguous waypoint segments are planned; unreachable portions may be skipped.'
+            ),
             extra=json.dumps({
                 'group_count': len(group_items),
                 'waypoint_count': total_waypoints,
@@ -3327,6 +3331,7 @@ class OpenArmXCSVCircle(Node):
                     1 for item in plan_queue
                     if item['kind'] in ('approach', 'group_segment', 'transition')
                 ),
+                'collision_checking_enabled': self.collision_checking_enabled,
                 'motion_issued_during_preflight': False,
             }),
         )
