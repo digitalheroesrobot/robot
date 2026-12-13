@@ -317,7 +317,8 @@ class PaintVisualizer(Node):
         )
         mesh_center_mm = self.stl_mesh.bounds.mean(axis=0)
         self.mesh_center_m = tuple(float(value * MESH_SCALE) for value in mesh_center_mm)
-        self.stl_mesh.vertices -= mesh_center_mm
+        if not self.product_pose_is_mesh_origin:
+            self.stl_mesh.vertices -= mesh_center_mm
 
         self.get_logger().info(
             f"Visual triangles: {len(self.stl_mesh.faces)}"
@@ -334,7 +335,8 @@ class PaintVisualizer(Node):
                 raise ValueError("Collision STL loading failed")
             if len(self.collision_stl_mesh.vertices) == 0 or len(self.collision_stl_mesh.faces) == 0:
                 raise ValueError("Collision STL has no geometry")
-            self.collision_stl_mesh.vertices -= mesh_center_mm
+            if not self.product_pose_is_mesh_origin:
+                self.collision_stl_mesh.vertices -= mesh_center_mm
             self.get_logger().info(
                 f"Collision triangles: {len(self.collision_stl_mesh.faces)}"
             )
