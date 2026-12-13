@@ -51,5 +51,6 @@ nice -n 10 python3 "$VISUALIZER" \
   --node-name robot2_csv_path_visualizer \
   --collision-mesh "$VISUAL_MESH" \
   --apply-scene-service /robot2/apply_planning_scene \
+  --collision-ack-file /tmp/openarmx_robot2_product_collision_scene_ack.json \
   --product-pose-is-mesh-origin \
   "$@"
