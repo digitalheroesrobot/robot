@@ -226,7 +226,7 @@ class ActualTcpPathVisualizer(Node):
 
     def _read_trajectory_visibility(self):
         try:
-            with open("/tmp/openarmx_trajectory_visibility", "r", encoding="utf-8") as stream:
+            with open("/tmp/openarmx_tcp_trajectory_visibility", "r", encoding="utf-8") as stream:
                 return stream.read().strip() == "1"
         except OSError:
             return False
