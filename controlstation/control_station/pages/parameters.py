@@ -1,5 +1,7 @@
 """Robot parameter inspection and hardware build page."""
 
+import math
+
 from PySide6.QtCore import QSettings, Qt
 
 from ..common import (
@@ -812,7 +814,7 @@ class ParametersPage(QWidget):
             position = [float(value), pose["y"], pose["z"]]
             rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
             if not all(
-                __import__("math").isfinite(component)
+                math.isfinite(component)
                 for component in position + rpy
             ):
                 raise ValueError("Product pose contains a non-finite value.")
