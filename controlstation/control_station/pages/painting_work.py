@@ -2446,8 +2446,12 @@ class PaintingWorkPage(QFrame):
             2: (
                 tuple(float(settings.value(f"robot2/world_pose/{axis}", default))
                       for axis, default in (("x", 0.3945), ("y", -0.5000), ("z", 0.5000))),
-                tuple(float(settings.value(f"robot2/world_pose/{axis}", 0.0))
-                      for axis in ("roll", "pitch", "yaw")),
+                tuple(
+                    float(settings.value(f"robot2/world_pose/{axis}", default))
+                    for axis, default in (
+                        ("roll", 0.0), ("pitch", 0.0), ("yaw", 60.0)
+                    )
+                ),
             ),
             3: (
                 tuple(float(settings.value(f"robot3/world_pose/{axis}", default))
