@@ -202,8 +202,8 @@ class PaintingWorkPage(QFrame):
         self._trajectory_visible = False
         try:
             self.TRAJECTORY_VISIBILITY_FILE.write_text("0", encoding="utf-8")
-        except OSError as error:
-            self._log(f"Could not initialize trajectory visibility state: {error}")
+        except OSError:
+            pass
         self._startup_calibration_resolved = os.environ.get("OPENARMX_DEVELOPMENT_MODE") == "1"
         self._startup_calibration_success = self._startup_calibration_resolved
         self._startup_calibration_message = ""
