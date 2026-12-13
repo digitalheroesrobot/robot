@@ -662,10 +662,6 @@ class ParametersPage(QWidget):
                 "conveyor/speed_mm_s",
                 float(self.conveyor_speed_spin.value()),
             )
-            self.calibration_settings.setValue(
-                "conveyor/initial_product_x_m",
-                float(self.initial_product_x_spin.value()),
-            )
 
             self.calibration_settings.setValue(
                 "motion/joint_acceleration_limit",
