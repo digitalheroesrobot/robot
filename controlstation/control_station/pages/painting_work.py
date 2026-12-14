@@ -143,9 +143,7 @@ class PaintingWorkPage(QFrame):
     PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
-    PAINT_SCRIPTS = {
-        "left": "openarmx_csv_tcp_path.py",
-    }
+    PAINT_SCRIPT = "openarmx_csv_tcp_path.py"
     TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_trajectory_visibility")
     TCP_TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_tcp_trajectory_visibility")
 
@@ -4127,14 +4125,12 @@ class PaintingWorkPage(QFrame):
                 + translate("seven left-arm joint positions have been verified."),
             )
             return
-        arm_mode = self.arm_selector.currentData()
-        script_name = self.PAINT_SCRIPTS.get(arm_mode)
-        script_path = self.PAINT_DIR / script_name if script_name else None
-        if script_path is None or not script_path.is_file():
+        script_name = self.PAINT_SCRIPT
+        script_path = self.PAINT_DIR / script_name
+        if not script_path.is_file():
             QMessageBox.critical(
                 self, translate("PAINT PROGRAM NOT FOUND"),
-                translate(f"{translate('Selected arm program is not available yet:')} ")
-                + translate(f"{script_path or arm_mode}"),
+                translate(f"Cannot find the left-arm paint program: {script_path}"),
             )
             return
 
@@ -5069,10 +5065,6 @@ class PaintingWorkPage(QFrame):
                 self._painting_cycle_completed
                 or self._painting_result_recorded
             )
-        )
-        self.arm_selector.setEnabled(
-            not self._product_wait_armed
-            and not paint_active and not paint_stopping and not home_active
         )
         self.csv_button.setEnabled(
             not self._product_wait_armed
