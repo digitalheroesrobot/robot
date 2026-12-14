@@ -2741,34 +2741,67 @@ class PaintingWorkPage(QFrame):
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
         defaults = {
             "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
-        # STL-only loading uses the shared World pose exclusively. Replace any
-        # snapshot left by a previous CSV/conveyor session before starting RViz.
-        pose = {
+        world_pose = {
             key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
             for key, value in defaults.items()
         }
         if product_x is not None:
-            pose["x"] = float(product_x)
-        position = [pose["x"], pose["y"], pose["z"]]
-        rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
-        if not all(math.isfinite(value) for value in position + rpy):
+            world_pose["x"] = float(product_x)
+        world_position = [world_pose["x"], world_pose["y"], world_pose["z"]]
+        world_rpy = [world_pose["roll"], world_pose["pitch"], world_pose["yaw"]]
+        if not all(math.isfinite(value) for value in world_position + world_rpy):
             QMessageBox.warning(
                 self, translate("INVALID WORLD PRODUCT POSE"),
                 translate("The World product position and orientation must be finite numbers."),
             )
             return
-        # Loading a World-frame STL must never overwrite manually configured
-        # robot-local product poses in Parameters 2 or Parameters 3.
-        self._log_robot2_stl_pose_comparison(
-            settings, position, rpy, "Load STL World visualization"
-        )
+
+        product_frame = "world"
+        pose = world_pose
+        if self._environment_mode == "real":
+            robot1_base_position = (0.9400, 0.6550, 0.8000)
+            robot1_base_rpy = (0.0, 0.0, 180.0)
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy,
+                robot1_base_position, robot1_base_rpy,
+            )
+            pose = dict(zip(
+                ("x", "y", "z", "roll", "pitch", "yaw"),
+                (*local_position, *local_rpy),
+            ))
+            if not all(math.isfinite(value) for value in pose.values()):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
+                )
+                return
+            product_frame = "openarmx_body_link0"
+            for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+                settings.setValue(f"robot1/product_pose/{key}", pose[key])
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
+            settings.sync()
+            self._log(
+                "REAL ROBOT LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
+                f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
+                f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
+                f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
+                f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+            )
+        else:
+            self._log_robot2_stl_pose_comparison(
+                settings, world_position, world_rpy, "Load STL World visualization"
+            )
+
+        position = [pose[key] for key in ("x", "y", "z")]
+        rpy = [pose[key] for key in ("roll", "pitch", "yaw")]
         snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
         snapshot_payload = {
-            "frame_id": "world",
+            "frame_id": product_frame,
             "position": position,
             "rpy": rpy,
             "sequence": time.time_ns(),
@@ -2783,11 +2816,12 @@ class PaintingWorkPage(QFrame):
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
-                translate(f"Could not prepare the World product pose: {error}"),
+                translate(f"Could not prepare the product pose: {error}"),
             )
             return
         pose_arguments = (
-            "--product-position "
+            "--product-frame " + shlex.quote(product_frame)
+            + " --product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
