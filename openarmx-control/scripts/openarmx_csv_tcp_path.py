@@ -78,6 +78,8 @@ class OpenArmXCSVCircle(Node):
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
         self.require_complete_preflight = bool(require_complete_preflight)
+        if self.require_complete_preflight and not self.collision_checking_enabled:
+            raise ValueError("Complete preflight requires collision checking to remain enabled.")
         if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
             raise ValueError("Collision checking may only be disabled in simulation mode.")
 
