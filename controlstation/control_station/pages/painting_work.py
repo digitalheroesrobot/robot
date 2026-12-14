@@ -5307,6 +5307,12 @@ class PaintingWorkPage(QFrame):
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
         if (
+            attribute == self._conveyor_sequence_active_attribute
+            and self._conveyor_sequence is not None
+            and error == QProcess.ProcessError.FailedToStart
+        ):
+            self._conveyor_sequence_results[attribute] = -1
+        if (
             attribute == "painting_process"
             and error == QProcess.ProcessError.FailedToStart
         ):
