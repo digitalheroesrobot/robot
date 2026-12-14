@@ -5681,7 +5681,7 @@ class PaintingWorkPage(QFrame):
         if self._joint_telemetry_thread is not None:
             self._joint_telemetry_thread.join(timeout=3.0)
             self._joint_telemetry_thread = None
-        for attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "robot2_home_process", "robot3_home_process", "visualization_process", "stl_visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
+        for attribute in ("painting_process", "real_csv_painting_process", "robot2_painting_process", "robot3_painting_process", "monitor_process", "home_process", "robot2_home_process", "robot3_home_process", "visualization_process", "stl_visualization_process", "real_visualization_process", "robot2_visualization_process", "robot3_visualization_process", "rviz_process", "zero_calibration_process", "environment_process"):
             process = getattr(self, attribute, None)
             pgid = self._process_groups.get(attribute)
 
@@ -5703,7 +5703,7 @@ class PaintingWorkPage(QFrame):
                     time.sleep(0.05)
 
             if pgid and terminal_process_group_exists(pgid):
-                grace = 16.0 if attribute == "painting_process" else 5.0
+                grace = 16.0 if attribute in ("painting_process", "real_csv_painting_process") else 5.0
                 stopped = stop_terminal_process_group(
                     pgid, graceful_seconds=grace
                 )
