@@ -158,6 +158,9 @@ class PaintingWorkPage(QFrame):
         self._translation_bindings = []
         self._combo_translation_bindings = []
         self.csv_path = None
+        self.real_csv_path = None
+        self._real_visualization_signature = None
+        self._pending_real_visualization_config = None
         self.product_stl_path = None
         self._source_csv_path = None
         self.robot2_csv_path = None
@@ -194,6 +197,8 @@ class PaintingWorkPage(QFrame):
         self.monitor_process = None
         self.home_process = None
         self.painting_process = None
+        self.real_csv_painting_process = None
+        self.real_visualization_process = None
         self.visualization_process = None
         self.stl_visualization_process = None
         self.robot2_painting_process = None
@@ -364,6 +369,21 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
+
+        self.real_csv_button = self._bind_translation(
+            QPushButton(), "LOAD CSV PATH (REAL)"
+        )
+        self.real_csv_button.setMinimumHeight(40)
+        self.real_csv_button.clicked.connect(self.open_real_csv)
+        panel.add_widget(self.real_csv_button)
+        self.real_csv_filename_label = QLabel(translate("NO REAL CSV LOADED"))
+        self.real_csv_filename_label.setObjectName("CsvFilename")
+        self.real_csv_filename_label.setWordWrap(True)
+        self.real_csv_filename_label.setStyleSheet(
+            "QLabel#CsvFilename { color:#E5F7FA; font-size:12px; font-weight:700; "
+            "background:transparent; border:none; }"
+        )
+        panel.add_widget(self.real_csv_filename_label)
 
         self.csv_status = QFrame()
         self.csv_status.setObjectName("CsvStatusPanel")
@@ -1421,6 +1441,21 @@ class PaintingWorkPage(QFrame):
         self.original_csv_button.clicked.connect(self.run_original_csv)
         panel.add_widget(self.original_csv_button)
 
+        self.real_original_csv_button = self._bind_translation(
+            QPushButton(), "RUN ORIGINAL CSV (REAL)"
+        )
+        self.real_original_csv_button.setMinimumHeight(48)
+        self.real_original_csv_button.clicked.connect(self.run_original_csv_real)
+        panel.add_widget(self.real_original_csv_button)
+        self.stop_real_csv_button = self._bind_translation(
+            QPushButton(), "STOP REAL CSV"
+        )
+        self.stop_real_csv_button.setMinimumHeight(42)
+        self.stop_real_csv_button.clicked.connect(
+            lambda: self._request_stop("real_csv_painting_process")
+        )
+        panel.add_widget(self.stop_real_csv_button)
+
         self.robot2_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 2"
         )
@@ -2017,6 +2052,273 @@ class PaintingWorkPage(QFrame):
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
         self._start_csv_visualization(path)
+        self._refresh_controls()
+
+
+    def open_real_csv(self):
+        start_dir = (
+            self.real_csv_path.parent
+            if self.real_csv_path is not None else self.PAINT_DIR
+        )
+        filename, _ = QFileDialog.getOpenFileName(
+            self, translate("LOAD CSV PATH (REAL)"), str(start_dir),
+            translate("CSV files (*.csv);;All files (*)"),
+        )
+        if not filename:
+            return
+        path = Path(filename).expanduser().resolve()
+        try:
+            total, groups, duration = self._validate_csv(path)
+        except (OSError, ValueError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"REAL CSV validation failed: {exc}"),
+            )
+            return
+        collision_mesh = self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        if not collision_mesh.is_file():
+            QMessageBox.critical(
+                self, translate("PRODUCT STL NOT FOUND"),
+                translate(f"REAL CSV requires a valid product collision STL: {collision_mesh}"),
+            )
+            return
+        self.real_csv_path = path
+        self.real_csv_filename_label.setText(path.name)
+        self._log(
+            f"REAL CSV LOADED INDEPENDENTLY: {path} "
+            f"({total} waypoints, {groups} groups, {self._format_duration(duration)})."
+        )
+        if self._environment_mode == "real" and self._process_active("environment_process"):
+            self._start_real_csv_visualization(path)
+        else:
+            self._log(
+                "REAL CSV collision registration is pending until the REAL ROBOT MoveIt environment is active."
+            )
+        self._refresh_controls()
+
+    def _real_csv_product_pose(self):
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        defaults = {
+            "x": 0.35, "y": 0.65, "z": 0.40,
+            "roll": -71.85, "pitch": -23.82, "yaw": 0.0,
+        }
+        pose = {
+            key: float(settings.value(f"pump_paint_sim/product_pose/{key}", value))
+            for key, value in defaults.items()
+        }
+        values = [pose[key] for key in ("x", "y", "z", "roll", "pitch", "yaw")]
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("Robot 1 product position and orientation must be finite numbers.")
+        return pose
+
+    def _start_real_csv_visualization(self, csv_path):
+        csv_path = Path(csv_path).expanduser().resolve()
+        collision_mesh = (
+            self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        ).expanduser().resolve()
+        if self._closing or not csv_path.is_file() or not collision_mesh.is_file():
+            return False
+        try:
+            pose = self._real_csv_product_pose()
+        except (TypeError, ValueError) as exc:
+            QMessageBox.warning(
+                self, translate("INVALID REAL PRODUCT POSE"), translate(str(exc))
+            )
+            return False
+        signature = (
+            str(csv_path), str(collision_mesh),
+            tuple(pose[key] for key in ("x", "y", "z", "roll", "pitch", "yaw")),
+        )
+        if self._process_active("real_visualization_process"):
+            if signature == self._real_visualization_signature:
+                return True
+            self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
+            self._request_stop("real_visualization_process")
+            return False
+
+        visualizer = self.PUMP_SIM_DIR / "scripts" / "paint_collision_visualizer.py"
+        if not visualizer.is_file():
+            QMessageBox.critical(
+                self, translate("VISUALIZATION SCRIPT NOT FOUND"),
+                translate(f"Cannot find REAL collision visualizer: {visualizer}"),
+            )
+            return False
+
+        ack_path = Path("/tmp/openarmx_real_product_collision_scene_ack.json")
+        snapshot_path = Path("/tmp/openarmx_real_paint_visualization_snapshot.json")
+        try:
+            ack_path.unlink(missing_ok=True)
+            snapshot_path.unlink(missing_ok=True)
+        except OSError as exc:
+            self._log(f"REAL collision acknowledgement reset failed: {exc}")
+            return False
+
+        pose_args = (
+            "--product-position "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
+            + " --product-rpy "
+            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
+        )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
+            f"exec python3 {shlex.quote(str(visualizer))} "
+            f"--mesh {shlex.quote(str(collision_mesh))} "
+            f"--collision-mesh {shlex.quote(str(collision_mesh))} "
+            f"--csv {shlex.quote(str(csv_path))} "
+            "--reference-frame openarmx_body_link0 "
+            "--product-frame openarmx_body_link0 "
+            "--collision-object-id openarmx_real_product "
+            f"--collision-ack-file {shlex.quote(str(ack_path))} "
+            f"--snapshot-file {shlex.quote(str(snapshot_path))} "
+            f"{pose_args}"
+        )
+        self._real_visualization_signature = signature
+        self._log(
+            "REAL CSV PRODUCT COLLISION REGISTRATION STARTED: "
+            f"mesh={collision_mesh}; frame=openarmx_body_link0; "
+            f"position=({pose['x']:.6f}, {pose['y']:.6f}, {pose['z']:.6f}) m."
+        )
+        self._launch_managed_process(
+            "real_visualization_process", command, self.PUMP_SIM_DIR,
+            "REAL CSV PRODUCT COLLISION / PATH",
+        )
+        return True
+
+    def _real_csv_collision_acknowledged(self):
+        ack_path = Path("/tmp/openarmx_real_product_collision_scene_ack.json")
+        collision_mesh = (
+            self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        ).expanduser().resolve()
+        try:
+            pose = self._real_csv_product_pose()
+            payload = json.loads(ack_path.read_text(encoding="utf-8"))
+            expected_position = [pose[key] for key in ("x", "y", "z")]
+            actual_position = [float(value) for value in payload["position"]]
+            services = set(payload["scene_services"])
+            return (
+                payload.get("frame_id") == "openarmx_body_link0"
+                and payload.get("collision_object_id") == "openarmx_real_product"
+                and Path(payload.get("collision_mesh_path", "")).resolve() == collision_mesh
+                and len(actual_position) == 3
+                and all(abs(a - b) <= 1e-5 for a, b in zip(actual_position, expected_position))
+                and "/apply_planning_scene" in services
+                and float(payload.get("acknowledged_wall_time", 0.0)) > 0.0
+            )
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            return False
+
+    def run_original_csv_real(self):
+        if self._environment_mode != "real" or not self._process_active("environment_process"):
+            QMessageBox.warning(
+                self, translate("REAL ROBOT REQUIRED"),
+                translate("Start the REAL ROBOT environment before running the REAL CSV path."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("REAL CSV execution is blocked until ZERO POSITION is verified."),
+            )
+            return
+        for attribute in (
+            "painting_process", "home_process", "robot2_painting_process",
+            "robot3_painting_process", "real_csv_painting_process",
+        ):
+            if self._process_active(attribute) or terminal_process_group_exists(
+                self._process_groups.get(attribute)
+            ) or attribute in self._stopping:
+                QMessageBox.warning(
+                    self, translate("ROBOT MOTION IN PROGRESS"),
+                    translate(f"Wait until {attribute} has finished before starting REAL CSV."),
+                )
+                return
+        csv_path = self.real_csv_path
+        if csv_path is None or not csv_path.is_file():
+            QMessageBox.warning(
+                self, translate("CSV PATH REQUIRED"),
+                translate("Load a valid REAL CSV path before starting RUN ORIGINAL CSV (REAL)."),
+            )
+            return
+        collision_mesh = (
+            self.product_stl_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+        ).expanduser().resolve()
+        if not collision_mesh.is_file():
+            QMessageBox.warning(
+                self, translate("PRODUCT STL NOT FOUND"),
+                translate(f"REAL CSV collision STL is missing: {collision_mesh}"),
+            )
+            return
+        try:
+            self._validate_csv(csv_path)
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            velocity = float(settings.value("painting_motion/velocity_scale", 1.00))
+            acceleration = float(settings.value("painting_motion/acceleration_scale", 0.80))
+            position_tolerance = float(settings.value("tcp_verification/position_tolerance_mm", 10.0))
+            orientation_tolerance = float(settings.value("tcp_verification/orientation_tolerance_degrees", 3.0))
+            self._real_csv_product_pose()
+        except (OSError, ValueError, TypeError, UnicodeError) as exc:
+            QMessageBox.warning(
+                self, translate("INVALID REAL CSV SETTINGS"),
+                translate(f"REAL CSV settings are invalid: {exc}"),
+            )
+            return
+        if not 0.0 < velocity <= 1.0 or not 0.01 <= acceleration <= 3.0:
+            QMessageBox.warning(
+                self, translate("INVALID MOTION SCALE"),
+                translate("Velocity must be in (0, 1] and acceleration in [0.01, 3.00]."),
+            )
+            return
+        if not 0.1 <= position_tolerance <= 50.0 or not 0.1 <= orientation_tolerance <= 180.0:
+            QMessageBox.warning(
+                self, translate("INVALID TCP VERIFICATION SETTINGS"),
+                translate("TCP verification tolerances are outside the supported range."),
+            )
+            return
+        if not self._process_active("real_visualization_process"):
+            self._start_real_csv_visualization(csv_path)
+            QMessageBox.information(
+                self, translate("REAL COLLISION REGISTRATION STARTED"),
+                translate("The product collision object is being registered in MoveIt. Wait for the registration acknowledgement, then press RUN ORIGINAL CSV (REAL) again."),
+            )
+            return
+        if not self._real_csv_collision_acknowledged():
+            QMessageBox.warning(
+                self, translate("REAL COLLISION OBJECT NOT VERIFIED"),
+                translate("MoveIt has not acknowledged the selected product collision object. No robot motion was started. Check the REAL CSV collision terminal and try again after registration succeeds."),
+            )
+            return
+
+        executor = self.PAINT_DIR / "openarmx_csv_tcp_path.py"
+        if not executor.is_file():
+            QMessageBox.critical(
+                self, translate("PAINT PROGRAM NOT FOUND"),
+                translate(f"Cannot find REAL CSV executor: {executor}"),
+            )
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            "unset GTK_PATH && "
+            f"exec python3 {shlex.quote(str(executor))} "
+            f"--csv {shlex.quote(str(csv_path))} "
+            f"--velocity-scale {velocity:.2f} "
+            f"--acceleration-scale {acceleration:.2f} "
+            f"--verify-position-tolerance-mm {position_tolerance:.1f} "
+            f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f} "
+            "--require-complete-preflight"
+        )
+        self._log(
+            "STARTING INDEPENDENT REAL CSV EXECUTION: "
+            f"{csv_path}; collision mesh acknowledged in MoveIt; "
+            "complete collision-aware preflight is mandatory."
+        )
+        self._launch_managed_process(
+            "real_csv_painting_process", command, self.PAINT_DIR,
+            "RUN ORIGINAL CSV (REAL)",
+        )
         self._refresh_controls()
 
 
@@ -3514,6 +3816,10 @@ class PaintingWorkPage(QFrame):
                 translate("Stop painting before stopping the robot environment."),
             )
             return
+        if self._process_active("real_csv_painting_process"):
+            self._request_stop("real_csv_painting_process")
+        if self._process_active("real_visualization_process"):
+            self._request_stop("real_visualization_process")
         if self.rviz_renderpanel_widget is not None:
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
@@ -4853,6 +5159,15 @@ class PaintingWorkPage(QFrame):
             self._pending_stl_visualization = False
             if not self._closing:
                 QTimer.singleShot(0, self._start_stl_visualization)
+        if attribute == "real_visualization_process" and self._pending_real_visualization_config is not None:
+            pending_config = self._pending_real_visualization_config
+            self._pending_real_visualization_config = None
+            self._real_visualization_signature = None
+            if not self._closing:
+                QTimer.singleShot(
+                    0, lambda config=pending_config:
+                        self._start_real_csv_visualization(config[0])
+                )
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
             self._pending_visualization_csv = None
@@ -5038,6 +5353,22 @@ class PaintingWorkPage(QFrame):
             self._apply_state_button_style(
                 home_button, COLORS["cyan"], home_active
             )
+        real_csv_active = (
+            self._process_active("real_csv_painting_process")
+            or terminal_process_group_exists(self._process_groups.get("real_csv_painting_process"))
+            or "real_csv_painting_process" in self._stopping
+        )
+        self.real_csv_button.setEnabled(
+            not real_csv_active and not paint_active and not home_active and not self._closing
+        )
+        self.real_original_csv_button.setEnabled(
+            env_active and self._environment_mode == "real"
+            and self._zero_calibration_completed and not calibration_active and not env_stopping
+            and self.real_csv_path is not None and self.real_csv_path.is_file()
+            and not real_csv_active and not paint_active and not home_active
+            and not self._closing
+        )
+        self.stop_real_csv_button.setEnabled(real_csv_active)
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
