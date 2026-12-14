@@ -204,6 +204,9 @@ class PaintingWorkPage(QFrame):
         self._pending_stl_visualization = False
         self._pending_robot2_visualization_csv = None
         self._pending_robot3_visualization_csv = None
+        self._pending_visualization_register_collision = False
+        self._pending_robot2_visualization_register_collision = False
+        self._pending_robot3_visualization_register_collision = False
         self.rviz_process = None
         self.rviz_renderpanel_widget = None
         self._pending_rviz_restart = False
@@ -604,6 +607,7 @@ class PaintingWorkPage(QFrame):
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
         settings.setValue("conveyor/initial_product_x_m", float(value))
+        settings.setValue("pump_paint_sim/world_product_pose/x", float(value))
         settings.sync()
         self.initial_product_x_status.setText("SAVED")
 
@@ -2038,7 +2042,7 @@ class PaintingWorkPage(QFrame):
         self._start_robot2_csv_visualization(path)
         self._refresh_controls()
 
-    def _start_robot2_csv_visualization(self, csv_path):
+    def _start_robot2_csv_visualization(self, csv_path, register_collision=False):
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2050,6 +2054,7 @@ class PaintingWorkPage(QFrame):
             or "robot2_visualization_process" in self._stopping
         ):
             self._pending_robot2_visualization_csv = csv_path
+            self._pending_robot2_visualization_register_collision = bool(register_collision)
             self._request_stop("robot2_visualization_process")
             return
 
@@ -2060,6 +2065,12 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot 2 visualization script: {run_script}"),
             )
             return
+
+        collision_ack_path = Path("/tmp/openarmx_robot2_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 2 collision acknowledgement reset failed: {error}")
 
         snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
         try:
@@ -2091,6 +2102,8 @@ class PaintingWorkPage(QFrame):
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
         pose_args += " --hide-product"
+        if not register_collision:
+            pose_args += " --disable-collision-object"
         csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
         if not csv_visual_mesh.is_file():
             QMessageBox.warning(
@@ -2208,11 +2221,16 @@ class PaintingWorkPage(QFrame):
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
         )
         self._log(f"Starting Robot 2 original CSV independently: {csv_path}")
-        self._launch_managed_process(
-            "robot2_painting_process", command, self.PAINT_DIR,
-            "ROBOT 2 CSV PAINTING",
+        collision_wait_started_at = time.time()
+        self._start_robot2_csv_visualization(csv_path, register_collision=True)
+        self._wait_for_collision_registration(
+            2,
+            lambda: self._launch_managed_process(
+                "robot2_painting_process", command, self.PAINT_DIR,
+                "ROBOT 2 CSV PAINTING",
+            ),
+            collision_wait_started_at,
         )
-        self._refresh_controls()
 
     def open_robot3_csv(self):
         start_dir = (
@@ -2245,7 +2263,7 @@ class PaintingWorkPage(QFrame):
         self._start_robot3_csv_visualization(path)
         self._refresh_controls()
 
-    def _start_robot3_csv_visualization(self, csv_path):
+    def _start_robot3_csv_visualization(self, csv_path, register_collision=False):
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2257,6 +2275,7 @@ class PaintingWorkPage(QFrame):
             or "robot3_visualization_process" in self._stopping
         ):
             self._pending_robot3_visualization_csv = csv_path
+            self._pending_robot3_visualization_register_collision = bool(register_collision)
             self._request_stop("robot3_visualization_process")
             return
 
@@ -2267,6 +2286,12 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot 3 visualization script: {run_script}"),
             )
             return
+
+        collision_ack_path = Path("/tmp/openarmx_robot3_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 3 collision acknowledgement reset failed: {error}")
 
         snapshot_path = Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json")
         try:
@@ -2297,6 +2322,8 @@ class PaintingWorkPage(QFrame):
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
         )
+        if not register_collision:
+            pose_args += " --disable-collision-object"
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2391,11 +2418,16 @@ class PaintingWorkPage(QFrame):
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
         )
         self._log(f"Starting Robot 3 original CSV independently: {csv_path}")
-        self._launch_managed_process(
-            "robot3_painting_process", command, self.PAINT_DIR,
-            "ROBOT 3 CSV PAINTING",
+        collision_wait_started_at = time.time()
+        self._start_robot3_csv_visualization(csv_path, register_collision=True)
+        self._wait_for_collision_registration(
+            3,
+            lambda: self._launch_managed_process(
+                "robot3_painting_process", command, self.PAINT_DIR,
+                "ROBOT 3 CSV PAINTING",
+            ),
+            collision_wait_started_at,
         )
-        self._refresh_controls()
 
     def _return_robot_to_home(self, robot_number):
         """Move one simulation-only robot to its independently verified home pose."""
@@ -2587,7 +2619,7 @@ class PaintingWorkPage(QFrame):
             )
         settings.sync()
 
-    def _start_csv_visualization(self, csv_path, product_x=None):
+    def _start_csv_visualization(self, csv_path, product_x=None, register_collision=False):
         """Display the selected product and CSV path and register its collision mesh."""
         csv_path = Path(csv_path).resolve()
         if self._closing:
@@ -2600,6 +2632,7 @@ class PaintingWorkPage(QFrame):
             or "visualization_process" in self._stopping
         ):
             self._pending_visualization_csv = csv_path
+            self._pending_visualization_register_collision = bool(register_collision)
             self._request_stop("visualization_process")
             return
 
@@ -2610,6 +2643,12 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find visualization script: {run_script}"),
             )
             return
+
+        collision_ack_path = Path("/tmp/openarmx_robot1_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 1 collision acknowledgement reset failed: {error}")
 
         snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
         try:
@@ -2660,6 +2699,8 @@ class PaintingWorkPage(QFrame):
             )
         )
         pose_arguments += " --hide-product"
+        if not register_collision:
+            pose_arguments += " --disable-collision-object"
         csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
         self._log(f"Robot 1 CSV visualization uses default STL: {csv_visual_mesh}")
         command = (
@@ -3504,6 +3545,86 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
+    def _wait_for_collision_registration(self, robot_number, callback, started_at, attempt=0):
+        """Start motion only after this robot's current product mesh is in its MoveIt scene."""
+        robot_number = int(robot_number)
+        ack_paths = {
+            1: Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
+            2: Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
+            3: Path("/tmp/openarmx_robot3_product_collision_scene_ack.json"),
+        }
+        frames = {
+            1: "openarmx_body_link0",
+            2: "openarmx_robot2_body_link0",
+            3: "openarmx_robot3_body_link0",
+        }
+        services = {
+            1: "/apply_planning_scene",
+            2: "/robot2/apply_planning_scene",
+            3: "/robot3/apply_planning_scene",
+        }
+        pose_prefix = "robot1/product_pose" if robot_number == 1 else f"robot{robot_number}/product_pose"
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        expected_position = [
+            float(settings.value(f"{pose_prefix}/{axis}", 0.0))
+            for axis in ("x", "y", "z")
+        ]
+        expected_rpy = [
+            float(settings.value(f"{pose_prefix}/{axis}", 0.0))
+            for axis in ("roll", "pitch", "yaw")
+        ]
+        ack_path = ack_paths[robot_number]
+        try:
+            if ack_path.is_file():
+                ack = json.loads(ack_path.read_text(encoding="utf-8"))
+                actual_position = [float(value) for value in ack.get("position", [])]
+                actual_rpy = [float(value) for value in ack.get("rpy", [])]
+                ack_time = float(ack.get("acknowledged_wall_time", 0.0))
+                registered = (
+                    ack.get("frame_id") == frames[robot_number]
+                    and ack.get("collision_object_id") == "pump_collision"
+                    and services[robot_number] in ack.get("scene_services", [])
+                    and Path(ack.get("collision_mesh_path") or "").resolve()
+                    == (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL").resolve()
+                    and len(actual_position) == 3
+                    and len(actual_rpy) == 3
+                    and ack_time >= started_at - 0.5
+                    and all(abs(a - b) <= 1e-5 for a, b in zip(actual_position, expected_position))
+                    and all(abs(a - b) <= 1e-4 for a, b in zip(actual_rpy, expected_rpy))
+                )
+                if registered:
+                    self._log(
+                        f"ROBOT {robot_number} PRODUCT COLLISION OBJECT VERIFIED IN "
+                        f"{frames[robot_number]} ({services[robot_number]})."
+                    )
+                    callback()
+                    return
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+
+        if attempt >= 120:
+            if robot_number == 1:
+                self._product_arrival_pending = False
+            self._log(
+                f"ROBOT {robot_number} COLLISION REGISTRATION FAILED OR TIMED OUT; "
+                "CSV motion was not started."
+            )
+            QMessageBox.warning(
+                self, translate("PRODUCT COLLISION NOT VERIFIED"),
+                translate(
+                    f"Robot {robot_number} product collision object was not confirmed in its "
+                    "MoveIt planning scene. The CSV trajectory was not started."
+                ),
+            )
+            return
+        QTimer.singleShot(
+            250,
+            lambda: self._wait_for_collision_registration(
+                robot_number, callback, started_at, attempt + 1
+            ),
+        )
+
     def _queue_csv_run_after_product_sync(self, robot_number):
         """Calculate only the selected robot's local product pose, then run its CSV."""
         robot_number = int(robot_number)
@@ -3518,7 +3639,7 @@ class PaintingWorkPage(QFrame):
         settings.sync()
         try:
             world_position = [
-                float(settings.value("conveyor/initial_product_x_m", 0.0)),
+                float(settings.value("pump_paint_sim/world_product_pose/x", 0.590)),
                 float(settings.value("pump_paint_sim/world_product_pose/y", 0.005)),
                 float(settings.value("pump_paint_sim/world_product_pose/z", 1.2)),
             ]
@@ -3580,14 +3701,31 @@ class PaintingWorkPage(QFrame):
                 f"{local_position[2]:.6f}) m, "
                 f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f}) deg."
             )
-            csv_path = self.robot2_csv_path if robot_number == 2 else self.robot3_csv_path
-            if csv_path is not None:
-                if robot_number == 2:
-                    self._start_robot2_csv_visualization(csv_path)
-                else:
-                    self._start_robot3_csv_visualization(csv_path)
         else:
-            self._log("Robot 1 product pose is left unchanged; collision synchronization is disabled.")
+            base_position = (0.9400, 0.6550, 0.8000)
+            base_rpy = (0.0, 0.0, 180.0)
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy, base_position, base_rpy
+            )
+            if not all(math.isfinite(value) for value in (*local_position, *local_rpy)):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT PRODUCT POSITION"),
+                    translate("Robot 1 product pose calculation returned an invalid value."),
+                )
+                return
+            for axis, value in zip(("x", "y", "z"), local_position):
+                settings.setValue(f"pump_paint_sim/product_pose/{axis}", value)
+                settings.setValue(f"robot1/product_pose/{axis}", value)
+            for axis, value in zip(("roll", "pitch", "yaw"), local_rpy):
+                settings.setValue(f"pump_paint_sim/product_pose/{axis}", value)
+                settings.setValue(f"robot1/product_pose/{axis}", value)
+            settings.sync()
+            self._log(
+                "ROBOT 1 PRODUCT POSE FROM WORLD: "
+                f"position=({local_position[0]:.6f}, {local_position[1]:.6f}, "
+                f"{local_position[2]:.6f}) m, "
+                f"rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f}) deg."
+            )
 
         self._csv_test_product_pose_ready_for = robot_number
         if robot_number == 1:
@@ -3642,19 +3780,17 @@ class PaintingWorkPage(QFrame):
             f"{total} waypoints, {group_count} groups. "
             "No MegaPose snapshot or trajectory transformation will be used."
         )
-        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-        visualization_active = (
-            self._process_active("visualization_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("visualization_process")
-            )
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+        collision_wait_started_at = time.time()
+        self._start_csv_visualization(
+            source_csv, product_x=initial_x, register_collision=True
         )
-        if not visualization_active:
-            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
-            self._start_csv_visualization(source_csv, product_x=initial_x)
         self._product_arrival_pending = True
-        self.toggle_painting()
+        self._wait_for_collision_registration(
+            1, self.toggle_painting, collision_wait_started_at
+        )
 
     def _build_conveyor_preview_csv(self, settings, initial_x):
         """Merge the three original CSV paths into one static World-aligned preview."""
@@ -4840,24 +4976,33 @@ class PaintingWorkPage(QFrame):
                 QTimer.singleShot(0, self._start_stl_visualization)
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
+            register_collision = self._pending_visualization_register_collision
             self._pending_visualization_csv = None
+            self._pending_visualization_register_collision = False
             if not self._closing:
                 QTimer.singleShot(
-                    0, lambda path=pending_csv: self._start_csv_visualization(path)
+                    0, lambda path=pending_csv, enabled=register_collision:
+                    self._start_csv_visualization(path, register_collision=enabled)
                 )
         if attribute == "robot2_visualization_process" and self._pending_robot2_visualization_csv is not None:
             pending_csv = self._pending_robot2_visualization_csv
+            register_collision = self._pending_robot2_visualization_register_collision
             self._pending_robot2_visualization_csv = None
+            self._pending_robot2_visualization_register_collision = False
             if not self._closing:
                 QTimer.singleShot(
-                    0, lambda path=pending_csv: self._start_robot2_csv_visualization(path)
+                    0, lambda path=pending_csv, enabled=register_collision:
+                    self._start_robot2_csv_visualization(path, register_collision=enabled)
                 )
         if attribute == "robot3_visualization_process" and self._pending_robot3_visualization_csv is not None:
             pending_csv = self._pending_robot3_visualization_csv
+            register_collision = self._pending_robot3_visualization_register_collision
             self._pending_robot3_visualization_csv = None
+            self._pending_robot3_visualization_register_collision = False
             if not self._closing:
                 QTimer.singleShot(
-                    0, lambda path=pending_csv: self._start_robot3_csv_visualization(path)
+                    0, lambda path=pending_csv, enabled=register_collision:
+                    self._start_robot3_csv_visualization(path, register_collision=enabled)
                 )
         if attribute == "rviz_process":
             self.rviz_status_label.setText(translate("RVIZ  /  STOPPED"))

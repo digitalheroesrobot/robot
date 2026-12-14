@@ -18,7 +18,7 @@ if [[ -z "$CSV_PATH" ]]; then
 fi
 shift
 
-VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer_robot3.py"
+VISUALIZER="$SCRIPT_DIR/scripts/paint_collision_visualizer.py"
 VISUAL_MESH="$SCRIPT_DIR/meshes/pump_A.STL"
 ACTUAL_TCP_VISUALIZER="$SCRIPT_DIR/scripts/actual_tcp_path_visualizer_robot3.py"
 
@@ -44,8 +44,12 @@ nice -n 10 python3 "$VISUALIZER" \
   --csv "$CSV_PATH" \
   --snapshot-file /tmp/openarmx_robot3_paint_visualization_snapshot.json \
   --reference-frame openarmx_robot3_body_link0 \
+  --product-frame openarmx_robot3_body_link0 \
   --visualization-topic /robot3/paint_visualization \
   --node-name robot3_csv_path_visualizer \
+  --apply-scene-service /robot3/apply_planning_scene \
+  --collision-mesh "$VISUAL_MESH" \
+  --collision-ack-file /tmp/openarmx_robot3_product_collision_scene_ack.json \
   --hide-product \
-  --disable-collision-object \
+  --product-pose-is-mesh-origin \
   "$@"

@@ -61,12 +61,15 @@ VISUALIZER_ARGS=(
   --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
 )
 if [[ -n "$CSV_PATH" ]]; then
-  VISUALIZER_ARGS+=(--csv "$CSV_PATH")
+  VISUALIZER_ARGS+=(
+    --csv "$CSV_PATH"
+    --product-pose-is-mesh-origin
+    --collision-mesh "$VISUAL_MESH"
+    --collision-ack-file /tmp/openarmx_robot1_product_collision_scene_ack.json
+  )
 else
-  # STL-only loading places the file's native coordinate origin at the World pose.
-  VISUALIZER_ARGS+=(--product-pose-is-mesh-origin)
+  # STL-only loading remains a visualization operation without MoveIt scene changes.
+  VISUALIZER_ARGS+=(--product-pose-is-mesh-origin --disable-collision-object)
 fi
-
-VISUALIZER_ARGS+=(--disable-collision-object)
 
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"

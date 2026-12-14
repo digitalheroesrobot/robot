@@ -407,7 +407,7 @@ class PaintVisualizer(Node):
         )
 
         self.get_logger().info(
-            "CSV path visualizer initialized; MoveIt collision registration is disabled."
+            "CSV path visualizer initialized; MoveIt product collision registration is enabled."
         )
 
 
@@ -955,7 +955,7 @@ def main():
     parser.add_argument(
         "--collision-mesh",
         default=None,
-        help="Optional collision STL; unused when collision registration is disabled"
+        help="STL mesh registered in the MoveIt planning scene for collision checking"
     )
 
     parser.add_argument(

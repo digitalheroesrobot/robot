@@ -111,9 +111,13 @@ def update_world_derived_product_poses(settings):
         for axis, value in zip(("x", "y", "z"), local_position):
             settings.setValue(f"{prefix}/{axis}", value)
             settings.setValue(f"{product_prefix}/{axis}", value)
+            if robot_number == 1:
+                settings.setValue(f"robot1/product_pose/{axis}", value)
         for axis, value in zip(("roll", "pitch", "yaw"), local_rpy):
             settings.setValue(f"{prefix}/{axis}", value)
             settings.setValue(f"{product_prefix}/{axis}", value)
+            if robot_number == 1:
+                settings.setValue(f"robot1/product_pose/{axis}", value)
     settings.sync()
 
 
