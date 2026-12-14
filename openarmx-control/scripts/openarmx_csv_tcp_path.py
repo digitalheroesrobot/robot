@@ -2901,6 +2901,12 @@ class OpenArmXCSVCircle(Node):
                 return False, None
             if len(planned_segments) > segment_count_before_left:
                 return False, None
+            if self.require_complete_preflight:
+                self._emit_status(
+                    'LOCAL_REPLAN_ABORT',
+                    f'{label}: an unreachable waypoint range cannot be skipped in complete-preflight mode.',
+                )
+                return False, None
             self._emit_status(
                 'LOCAL_REPLAN_SKIP_UNREACHABLE',
                 f'Group {group_id}: skipping unreachable waypoint range '
