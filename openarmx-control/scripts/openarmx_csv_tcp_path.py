@@ -78,6 +78,10 @@ class OpenArmXCSVCircle(Node):
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
         self.require_complete_preflight = bool(require_complete_preflight)
+        if self.require_complete_preflight and not self.collision_checking_enabled:
+            raise ValueError("Complete preflight requires collision checking to remain enabled.")
+        if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
+            raise ValueError("Collision checking may only be disabled in simulation mode.")
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
@@ -1167,7 +1171,7 @@ class OpenArmXCSVCircle(Node):
 
         if not self.collision_checking_enabled:
             self.get_logger().info(
-                f'{label}: using Cartesian planning with collision checking disabled.'
+                f'{label}: using collision-check-free Cartesian planning in simulation.'
             )
             return self.compute_cartesian_path(
                 [target_pose],
@@ -2894,7 +2898,7 @@ class OpenArmXCSVCircle(Node):
             if not self.collision_checking_enabled:
                 self._emit_status(
                     'LOCAL_REPLAN_ABORT',
-                    f'{label}: planning with collision checking disabled could not cover every CSV waypoint; no waypoint range will be skipped.',
+                    f'{label}: collision-free simulation planning could not cover every CSV waypoint; no waypoint range will be skipped.',
                 )
                 return False, None
             if len(planned_segments) > segment_count_before_left:
@@ -3607,7 +3611,7 @@ def main(args=None):
     )
     parser.add_argument(
         '--disable-collision-checking', action='store_true',
-        help='Disable MoveIt collision checking for this CSV execution.',
+        help='Disable collision checking for simulation-only full-path testing.',
     )
     parser.add_argument(
         '--require-complete-preflight', action='store_true',
@@ -3622,6 +3626,10 @@ def main(args=None):
         help='TCP orientation verification tolerance in degrees (0 to 180; advisory after successful replanning).',
     )
     options, ros_args = parser.parse_known_args(args)
+    if options.disable_collision_checking and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
+        parser.error("--disable-collision-checking is restricted to simulation mode")
+    if options.require_complete_preflight and options.disable_collision_checking:
+        parser.error("--require-complete-preflight requires collision checking to remain enabled")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
