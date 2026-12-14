@@ -5379,6 +5379,7 @@ class PaintingWorkPage(QFrame):
             and self._live_trajectory_process is None
             and not self._product_wait_armed
             and not self._product_arrival_pending
+            and not real_csv_active
             and self._source_csv_path is not None
             and self._source_csv_path.is_file()
             and not self._closing
@@ -5391,6 +5392,7 @@ class PaintingWorkPage(QFrame):
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
+            and not real_csv_active
             and self._live_trajectory_process is None
         )
         self.stop_conveyor_button.setEnabled(
@@ -5405,7 +5407,7 @@ class PaintingWorkPage(QFrame):
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active
-            and not paint_stopping and not home_active
+            and not paint_stopping and not home_active and not real_csv_active
             and self._zero_calibration_completed
             and (
                 self._painting_cycle_completed
@@ -5419,6 +5421,7 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setEnabled(
             not self._product_wait_armed
             and not paint_active and not paint_stopping and not home_active
+            and not real_csv_active
         )
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
