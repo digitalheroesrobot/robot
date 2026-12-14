@@ -52,6 +52,7 @@ class OpenArmXCSVCircle(Node):
         ready_file=None,
         trigger_file=None,
         collision_checking=True,
+        require_complete_preflight=False,
     ):
         super().__init__('openarmx_csv_group_painting')
 
@@ -76,6 +77,7 @@ class OpenArmXCSVCircle(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.collision_checking_enabled = bool(collision_checking)
+        self.require_complete_preflight = bool(require_complete_preflight)
         if not self.collision_checking_enabled and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
             raise ValueError("Collision checking may only be disabled in simulation mode.")
 
@@ -2944,6 +2946,12 @@ class OpenArmXCSVCircle(Node):
             group_id, waypoints, 0, len(waypoints) - 1,
             start_state, global_start_wp, planned_segments,
         )
+        if self.require_complete_preflight and not success:
+            self._emit_status(
+                'LOCAL_REPLAN_FAILED',
+                f'Group {group_id}: complete waypoint coverage is required; partial plans are rejected.',
+            )
+            return None
         if not success and not self.collision_checking_enabled:
             self._emit_status(
                 'LOCAL_REPLAN_FAILED',
@@ -3174,6 +3182,13 @@ class OpenArmXCSVCircle(Node):
                 'Initial approach is unavailable; testing CSV groups from the current measured robot state.',
             )
             predicted_state = None
+            if self.require_complete_preflight:
+                self._emit_status(
+                    'JOB_PREFLIGHT_FAILED',
+                    'The REAL CSV job requires a successfully planned initial approach. No robot motion was issued.',
+                )
+                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                return False
 
         global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
@@ -3187,7 +3202,7 @@ class OpenArmXCSVCircle(Node):
             group_plan = self.plan_group_locally(
                 group_id, waypoints, predicted_state, global_start_wp
             )
-            if group_plan is None and not self.collision_checking_enabled:
+            if group_plan is None and (self.require_complete_preflight or not self.collision_checking_enabled):
                 self._emit_status(
                     'JOB_PREFLIGHT_FAILED',
                     f'Group {group_id}: not all CSV waypoints could be planned. No partial trajectory will be executed.',
@@ -3267,7 +3282,7 @@ class OpenArmXCSVCircle(Node):
                             recovery_scaling=True,
                         )
 
-                    if transition_trajectory is None and not self.collision_checking_enabled:
+                    if transition_trajectory is None and (self.require_complete_preflight or not self.collision_checking_enabled):
                         self._emit_status(
                             'JOB_PREFLIGHT_FAILED',
                             f'{transition_label}: transition could not be planned without skipping motion. No partial trajectory will be executed.',
@@ -3293,7 +3308,7 @@ class OpenArmXCSVCircle(Node):
                             })
                             predicted_state = transition_end_state
                         else:
-                            if not self.collision_checking_enabled:
+                            if self.require_complete_preflight or not self.collision_checking_enabled:
                                 self._emit_status(
                                     'JOB_PREFLIGHT_FAILED',
                                     f'{transition_label}: invalid planned endpoint. No partial trajectory will be executed.',
@@ -3315,7 +3330,7 @@ class OpenArmXCSVCircle(Node):
                 'No executable CSV trajectory was found; this robot will not report a successful painting cycle.',
             )
             self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-            return not self.collision_checking_enabled
+            return not self.collision_checking_enabled and not self.require_complete_preflight
 
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
@@ -3587,6 +3602,10 @@ def main(args=None):
         help='Disable collision checking for simulation-only full-path testing.',
     )
     parser.add_argument(
+        '--require-complete-preflight', action='store_true',
+        help='Reject the entire job before motion if any CSV waypoint range or transition cannot be planned.',
+    )
+    parser.add_argument(
         '--verify-position-tolerance-mm', type=float, default=10.0,
         help='TCP position verification tolerance in millimeters (0 to 50; advisory after successful replanning).',
     )
@@ -3624,6 +3643,7 @@ def main(args=None):
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
             collision_checking=not options.disable_collision_checking,
+            require_complete_preflight=options.require_complete_preflight,
         )
         success = node.run()
         if success:
