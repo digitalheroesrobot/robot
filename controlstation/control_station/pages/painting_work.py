@@ -157,6 +157,7 @@ class PaintingWorkPage(QFrame):
         self._combo_translation_bindings = []
         self.csv_path = None
         self.product_stl_path = None
+        self.real_csv_path = None
         self._source_csv_path = None
         self.robot2_csv_path = None
         self.robot3_csv_path = None
@@ -201,6 +202,7 @@ class PaintingWorkPage(QFrame):
         self.robot3_home_process = None
         self.robot3_visualization_process = None
         self._pending_visualization_csv = None
+        self._pending_visualization_mesh_path = None
         self._pending_stl_visualization = False
         self._pending_robot2_visualization_csv = None
         self._pending_robot3_visualization_csv = None
@@ -301,6 +303,11 @@ class PaintingWorkPage(QFrame):
         if saved_stl and Path(saved_stl).is_file():
             self.product_stl_path = Path(saved_stl).resolve()
             self.load_stl_button.setToolTip(str(self.product_stl_path))
+        saved_real_csv = str(settings.value("painting_work/real_csv_path", "") or "").strip()
+        if saved_real_csv and Path(saved_real_csv).is_file():
+            self.real_csv_path = Path(saved_real_csv).resolve()
+            self.real_csv_filename_label.setText(self.real_csv_path.name)
+            self.real_csv_filename_label.setToolTip(str(self.real_csv_path))
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
 
@@ -354,6 +361,19 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
+
+        self.real_csv_button = self._bind_translation(
+            QPushButton(), "LOAD CSV PATH (REAL)"
+        )
+        self.real_csv_button.setMinimumHeight(38)
+        self.real_csv_button.clicked.connect(self.open_real_csv_path)
+        panel.add_widget(self.real_csv_button)
+        self.real_csv_filename_label = QLabel(translate("NO REAL CSV LOADED"))
+        self.real_csv_filename_label.setWordWrap(True)
+        self.real_csv_filename_label.setStyleSheet(
+            "color:#8FA8B5; font-size:11px; background:transparent; border:none;"
+        )
+        panel.add_widget(self.real_csv_filename_label)
 
         self.csv_status = QFrame()
         self.csv_status.setObjectName("CsvStatusPanel")
@@ -2010,6 +2030,46 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(path)
         self._refresh_controls()
 
+    def open_real_csv_path(self):
+        """Load a Robot 1-base-frame CSV for the real-robot workflow."""
+        start_dir = (
+            self.real_csv_path.parent
+            if self.real_csv_path is not None else self.PAINT_DIR
+        )
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD CSV PATH (REAL)"),
+            str(start_dir),
+            translate("CSV files (*.csv);;All files (*)"),
+        )
+        if not filename:
+            return
+        path = Path(filename).expanduser().resolve()
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(path)
+        except (OSError, ValueError, UnicodeError) as error:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"Could not load CSV: {error}"),
+            )
+            return
+        self.real_csv_path = path
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("painting_work/real_csv_path", str(path))
+        settings.sync()
+        self.real_csv_filename_label.setText(path.name)
+        self.real_csv_filename_label.setToolTip(str(path))
+        self._log(
+            f"REAL ROBOT CSV LOADED IN ROBOT 1 FRAME: {path} "
+            f"({total} waypoints, {group_count} groups, "
+            f"{self._format_duration(estimated_seconds)})."
+        )
+        if self._environment_mode == "real":
+            self._start_csv_visualization(
+                path, register_collision=False,
+                mesh_path=self.product_stl_path,
+            )
+        self._refresh_controls()
 
     def open_robot2_csv(self):
         start_dir = (
@@ -2939,6 +2999,9 @@ class PaintingWorkPage(QFrame):
             1, translate("CONTROL SCRIPTS")
         )
         self._update_csv_status()
+        self.real_csv_filename_label.setText(
+            self.real_csv_path.name if self.real_csv_path else translate("NO REAL CSV LOADED")
+        )
         self._refresh_controls()
 
     def on_startup_calibration_finished(self, success, message=""):
