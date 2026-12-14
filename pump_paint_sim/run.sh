@@ -67,6 +67,9 @@ else
   VISUALIZER_ARGS+=(--product-pose-is-mesh-origin)
 fi
 
-VISUALIZER_ARGS+=(--disable-collision-object)
+VISUALIZER_ARGS+=(
+  --collision-mesh "$VISUAL_MESH"
+  --collision-ack-file /tmp/openarmx_robot1_product_collision_scene_ack.json
+)
 
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"
