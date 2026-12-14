@@ -2205,6 +2205,8 @@ class PaintingWorkPage(QFrame):
             return (
                 payload.get("frame_id") == "openarmx_body_link0"
                 and payload.get("collision_object_id") == "openarmx_real_product"
+                and self._real_visualization_signature is not None
+                and self._real_visualization_signature[0] == str(self.real_csv_path)
                 and Path(payload.get("collision_mesh_path", "")).resolve() == collision_mesh
                 and len(actual_position) == 3
                 and all(abs(a - b) <= 1e-5 for a, b in zip(actual_position, expected_position))
@@ -2225,6 +2227,16 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("ZERO CALIBRATION REQUIRED"),
                 translate("REAL CSV execution is blocked until ZERO POSITION is verified."),
+            )
+            return
+        if (
+            self._live_trajectory_process is not None
+            or self._product_wait_armed
+            or self._product_arrival_pending
+        ):
+            QMessageBox.warning(
+                self, translate("PAINTING MODE BUSY"),
+                translate("Stop the live product workflow before starting the independent REAL CSV path."),
             )
             return
         for attribute in (
@@ -5380,6 +5392,8 @@ class PaintingWorkPage(QFrame):
             and self._zero_calibration_completed and not calibration_active and not env_stopping
             and self.real_csv_path is not None and self.real_csv_path.is_file()
             and not real_csv_active and not paint_active and not home_active
+            and self._live_trajectory_process is None
+            and not self._product_wait_armed and not self._product_arrival_pending
             and not self._closing
         )
         self.stop_real_csv_button.setEnabled(real_csv_active)
