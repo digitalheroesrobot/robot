@@ -583,12 +583,38 @@ class ParametersPage(QWidget):
             self._poll_megapose_initial_pose_rpy
         )
         self._initial_pose_rpy_timer.start()
+        self._world_product_pose_sync_timer = QTimer(self)
+        self._world_product_pose_sync_timer.setInterval(500)
+        self._world_product_pose_sync_timer.timeout.connect(
+            self._refresh_world_product_pose_from_settings
+        )
+        self._world_product_pose_sync_timer.start()
         self._log("PARAMETERS PAGE READY. KP/KD monitoring and automatic ROS polling are disabled.")
         if self._initial_pose_rpy_cleanup_error:
             self._log(
                 "Could not clear stale MegaPose initial-pose event: "
                 f"{self._initial_pose_rpy_cleanup_error}"
             )
+
+    def _refresh_world_product_pose_from_settings(self):
+        """Keep World pose controls synchronized with updates from other pages."""
+        self.calibration_settings.sync()
+        changed = False
+        for key, widget in self.world_product_pose_widgets.items():
+            try:
+                value = float(self.calibration_settings.value(
+                    f"pump_paint_sim/world_product_pose/{key}", widget.value()
+                ))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(value) or abs(value - widget.value()) < 1e-9:
+                continue
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+            changed = True
+        if changed:
+            self._sync_robot_local_product_positions_from_world()
 
     def _poll_megapose_initial_pose_rpy(self):
         """Apply the calibrated MegaPose orientation to the shared World pose."""
