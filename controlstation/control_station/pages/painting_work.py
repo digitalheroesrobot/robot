@@ -2251,6 +2251,7 @@ class PaintingWorkPage(QFrame):
             or self._product_wait_armed
             or self._product_arrival_pending
             or self._conveyor_sequence is not None
+            or self._conveyor_job_config is not None
             or self._conveyor_mode_active
         ):
             QMessageBox.warning(
@@ -5473,6 +5474,8 @@ class PaintingWorkPage(QFrame):
             not real_csv_active and not paint_active and not home_active
             and self._live_trajectory_process is None
             and not self._product_wait_armed and not self._product_arrival_pending
+            and self._conveyor_sequence is None and self._conveyor_job_config is None
+            and not self._conveyor_mode_active
             and not self._closing
         )
         self.real_original_csv_button.setEnabled(
