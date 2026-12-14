@@ -2725,6 +2725,7 @@ class PaintingWorkPage(QFrame):
         settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
+        settings.sync()
         pose_defaults = {
             "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
@@ -5364,6 +5365,13 @@ class PaintingWorkPage(QFrame):
             and not self._product_arrival_pending
             and run_csv_path is not None
             and run_csv_path.is_file()
+            and (
+                self._environment_mode != "real"
+                or (
+                    self.product_stl_path is not None
+                    and self.product_stl_path.is_file()
+                )
+            )
             and not self._closing
         )
         self.stop_paint_button.setText(
