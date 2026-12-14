@@ -2062,6 +2062,12 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        collision_ack_path = Path("/tmp/openarmx_robot2_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 2 collision acknowledgement reset failed: {error}")
+
         snapshot_path = Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json")
         try:
             snapshot_path.unlink(missing_ok=True)
@@ -2209,11 +2215,16 @@ class PaintingWorkPage(QFrame):
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
         )
         self._log(f"Starting Robot 2 original CSV independently: {csv_path}")
-        self._launch_managed_process(
-            "robot2_painting_process", command, self.PAINT_DIR,
-            "ROBOT 2 CSV PAINTING",
+        collision_wait_started_at = time.time()
+        self._start_robot2_csv_visualization(csv_path)
+        self._wait_for_collision_registration(
+            2,
+            lambda: self._launch_managed_process(
+                "robot2_painting_process", command, self.PAINT_DIR,
+                "ROBOT 2 CSV PAINTING",
+            ),
+            collision_wait_started_at,
         )
-        self._refresh_controls()
 
     def open_robot3_csv(self):
         start_dir = (
@@ -2268,6 +2279,12 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot 3 visualization script: {run_script}"),
             )
             return
+
+        collision_ack_path = Path("/tmp/openarmx_robot3_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 3 collision acknowledgement reset failed: {error}")
 
         snapshot_path = Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json")
         try:
@@ -2392,11 +2409,16 @@ class PaintingWorkPage(QFrame):
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f}"
         )
         self._log(f"Starting Robot 3 original CSV independently: {csv_path}")
-        self._launch_managed_process(
-            "robot3_painting_process", command, self.PAINT_DIR,
-            "ROBOT 3 CSV PAINTING",
+        collision_wait_started_at = time.time()
+        self._start_robot3_csv_visualization(csv_path)
+        self._wait_for_collision_registration(
+            3,
+            lambda: self._launch_managed_process(
+                "robot3_painting_process", command, self.PAINT_DIR,
+                "ROBOT 3 CSV PAINTING",
+            ),
+            collision_wait_started_at,
         )
-        self._refresh_controls()
 
     def _return_robot_to_home(self, robot_number):
         """Move one simulation-only robot to its independently verified home pose."""
@@ -2611,6 +2633,12 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find visualization script: {run_script}"),
             )
             return
+
+        collision_ack_path = Path("/tmp/openarmx_robot1_product_collision_scene_ack.json")
+        try:
+            collision_ack_path.unlink(missing_ok=True)
+        except OSError as error:
+            self._log(f"Robot 1 collision acknowledgement reset failed: {error}")
 
         snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
         try:
@@ -3739,19 +3767,15 @@ class PaintingWorkPage(QFrame):
             f"{total} waypoints, {group_count} groups. "
             "No MegaPose snapshot or trajectory transformation will be used."
         )
-        snapshot_path = Path("/tmp/openarmx_paint_visualization_snapshot.json")
-        visualization_active = (
-            self._process_active("visualization_process")
-            or terminal_process_group_exists(
-                self._process_groups.get("visualization_process")
-            )
-        )
-        if not visualization_active:
-            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
-            self._start_csv_visualization(source_csv, product_x=initial_x)
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
+        initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+        collision_wait_started_at = time.time()
+        self._start_csv_visualization(source_csv, product_x=initial_x)
         self._product_arrival_pending = True
-        self.toggle_painting()
+        self._wait_for_collision_registration(
+            1, self.toggle_painting, collision_wait_started_at
+        )
 
     def _build_conveyor_preview_csv(self, settings, initial_x):
         """Merge the three original CSV paths into one static World-aligned preview."""
