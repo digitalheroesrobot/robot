@@ -3,7 +3,7 @@
 from pathlib import Path
 import json
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from ..product_pose import update_world_derived_product_poses, world_derived_pose_text
 
 from ..common import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QDoubleSpinBox, QScrollArea, COLORS, HUDPanel
@@ -65,7 +65,7 @@ class Parameters2Page(QWidget):
                 "pitch": (16.25, -360.0, 360.0, 0.1, " °"),
                 "yaw": (-93.64, -360.0, 360.0, 0.1, " °"),
             },
-            "Uses the same pump mesh and default pose as Robot 1, in Robot 2 base coordinates.",
+            "Automatically calculated from the shared World product pose in Robot 2 base coordinates. All six values are read-only.",
         )
 
         motion = HUDPanel("ROBOT 2 PAINTING MOTION")
@@ -86,6 +86,10 @@ class Parameters2Page(QWidget):
         layout.addWidget(motion)
         layout.addStretch(1)
         self._write_world_pose_file()
+        self._pose_refresh_timer = QTimer(self)
+        self._pose_refresh_timer.setInterval(500)
+        self._pose_refresh_timer.timeout.connect(self._refresh_world_derived_pose_display)
+        self._pose_refresh_timer.start()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -120,12 +124,6 @@ class Parameters2Page(QWidget):
     def _seed_robot2_settings_from_robot1(self):
         """Copy current Robot 1 settings once; Robot 2 remains independently editable."""
         pairs = {
-            "robot2/product_pose/x": "pump_paint_sim/product_pose/x",
-            "robot2/product_pose/y": "pump_paint_sim/product_pose/y",
-            "robot2/product_pose/z": "pump_paint_sim/product_pose/z",
-            "robot2/product_pose/roll": "pump_paint_sim/product_pose/roll",
-            "robot2/product_pose/pitch": "pump_paint_sim/product_pose/pitch",
-            "robot2/product_pose/yaw": "pump_paint_sim/product_pose/yaw",
             "robot2/painting_motion/velocity_scale": "painting_motion/velocity_scale",
             "robot2/painting_motion/acceleration_scale": "painting_motion/acceleration_scale",
             "robot2/motion/joint_acceleration_limit": "motion/joint_acceleration_limit",
@@ -171,9 +169,12 @@ class Parameters2Page(QWidget):
                 except (TypeError, ValueError):
                     value = default
                 widget.setValue(value)
-                widget.valueChanged.connect(
-                    lambda value, setting_key=f"{prefix}/{key}": self._save(setting_key, value)
-                )
+                if prefix.endswith("/product_pose"):
+                    widget.setReadOnly(True)
+                else:
+                    widget.valueChanged.connect(
+                        lambda value, setting_key=f"{prefix}/{key}": self._save(setting_key, value)
+                    )
                 self.widgets[f"{prefix}/{key}"] = widget
                 row.addWidget(QLabel(key.upper()))
                 row.addWidget(widget, 1)
@@ -196,10 +197,24 @@ class Parameters2Page(QWidget):
         parent_layout.addWidget(panel)
 
     def _refresh_world_derived_pose_display(self):
+        self.settings.sync()
+        update_world_derived_product_poses(self.settings)
         if hasattr(self, "world_derived_pose_label"):
             self.world_derived_pose_label.setText(
                 world_derived_pose_text(self.settings, 2)
             )
+        prefix = "robot2/product_pose"
+        for axis in ("x", "y", "z", "roll", "pitch", "yaw"):
+            widget = self.widgets.get(f"{prefix}/{axis}")
+            if widget is None:
+                continue
+            try:
+                value = float(self.settings.value(f"{prefix}/{axis}", widget.value()))
+            except (TypeError, ValueError):
+                continue
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
 
     def _add_value_row(self, panel, label, key, default, minimum, maximum, step, suffix, decimals=2):
         row = QHBoxLayout()

@@ -70,7 +70,7 @@ def world_pose_to_robot_base(world_position, world_rpy, base_position, base_rpy)
 
 
 def update_world_derived_product_poses(settings):
-    """Store comparison-only local poses without changing manual product poses."""
+    """Convert the shared World product pose into each robot base frame."""
     world_position = tuple(
         float(settings.value(f"pump_paint_sim/world_product_pose/{axis}", default))
         for axis, default in (("x", 0.590), ("y", 0.005), ("z", 1.200))
@@ -104,10 +104,16 @@ def update_world_derived_product_poses(settings):
             world_position, world_rpy, base_position, base_rpy
         )
         prefix = f"robot{robot_number}/world_derived_product_pose"
+        product_prefix = (
+            "pump_paint_sim/product_pose"
+            if robot_number == 1 else f"robot{robot_number}/product_pose"
+        )
         for axis, value in zip(("x", "y", "z"), local_position):
             settings.setValue(f"{prefix}/{axis}", value)
+            settings.setValue(f"{product_prefix}/{axis}", value)
         for axis, value in zip(("roll", "pitch", "yaw"), local_rpy):
             settings.setValue(f"{prefix}/{axis}", value)
+            settings.setValue(f"{product_prefix}/{axis}", value)
     settings.sync()
 
 
