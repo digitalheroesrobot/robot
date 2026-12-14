@@ -32,6 +32,7 @@ from .pages.parameters import ParametersPage
 from .pages.parameters2 import Parameters2Page
 from .pages.parameters3 import Parameters3Page
 from .pages.painting_work import PaintingWorkPage
+from .pages.painting_speed import PaintingSpeedPage
 from .pages.robot_control import RobotControlPage
 from .shutdown import (
     stop_process_category,
@@ -158,6 +159,9 @@ class MainWindow(QMainWindow):
             parameters2_page=self.parameters2_page,
             parameters3_page=self.parameters3_page,
         )
+        self.painting_speed_page = PaintingSpeedPage(
+            painting_page=self.painting_page,
+        )
         self.device_page.set_motor_calibration_guard(
             self.painting_page.motor_calibration_block_reason
         )
@@ -173,6 +177,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
         self.tabs.addTab(self.parameters2_page, "05  PARAMETERS 2")
         self.tabs.addTab(self.parameters3_page, "06  PARAMETERS 3")
+        self.tabs.addTab(self.painting_speed_page, "07  PAINTING SPEED")
         if self.development_mode:
             self.tabs.setTabEnabled(1, False)
             self.tabs.setTabEnabled(2, False)
@@ -236,6 +241,7 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(3, "04  PARAMETERS")
         self.tabs.setTabText(4, "05  PARAMETERS 2")
         self.tabs.setTabText(5, "06  PARAMETERS 3")
+        self.tabs.setTabText(6, "07  PAINTING SPEED")
         if hasattr(self, "painting_page"):
             self.painting_page.retranslate()
 
