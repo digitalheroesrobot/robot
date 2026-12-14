@@ -2680,7 +2680,8 @@ class PaintingWorkPage(QFrame):
         settings.sync()
 
     def _start_csv_visualization(
-        self, csv_path, product_x=None, register_collision=False, mesh_path=None
+        self, csv_path, product_x=None, register_collision=False,
+        mesh_path=None, robot1_local_pose=None
     ):
         """Display a Robot 1-frame CSV path and optionally register its selected mesh."""
         csv_path = Path(csv_path).resolve()
@@ -2737,12 +2738,26 @@ class PaintingWorkPage(QFrame):
         if product_x is not None:
             pose_values["x"] = float(product_x)
         if self._environment_mode == "real":
-            local_position, local_rpy = _world_pose_to_robot_base(
-                [pose_values["x"], pose_values["y"], pose_values["z"]],
-                [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
-                (0.9400, 0.6550, 0.8000),
-                (0.0, 0.0, 180.0),
-            )
+            if robot1_local_pose is None:
+                local_position, local_rpy = _world_pose_to_robot_base(
+                    [pose_values["x"], pose_values["y"], pose_values["z"]],
+                    [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
+                    (0.9400, 0.6550, 0.8000),
+                    (0.0, 0.0, 180.0),
+                )
+            else:
+                local_position = tuple(
+                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
+                )
+                local_rpy = tuple(
+                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+                )
+            if not all(math.isfinite(value) for value in (*local_position, *local_rpy)):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The Robot 1 product pose contains a non-finite value."),
+                )
+                return
             for key, value in zip(("x", "y", "z"), local_position):
                 settings.setValue(f"robot1/product_pose/{key}", value)
                 settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
@@ -2817,7 +2832,7 @@ class PaintingWorkPage(QFrame):
             "PAINT PATH / PRODUCT COLLISION",
         )
 
-    def _start_stl_visualization(self, product_x=None):
+    def _start_stl_visualization(self, product_x=None, robot1_local_pose=None):
         """Display the selected product STL without requiring any robot CSV path."""
         if self._closing or self.product_stl_path is None:
             return
@@ -2864,12 +2879,20 @@ class PaintingWorkPage(QFrame):
         product_frame = "world"
         pose = world_pose
         if self._environment_mode == "real":
-            robot1_base_position = (0.9400, 0.6550, 0.8000)
-            robot1_base_rpy = (0.0, 0.0, 180.0)
-            local_position, local_rpy = _world_pose_to_robot_base(
-                world_position, world_rpy,
-                robot1_base_position, robot1_base_rpy,
-            )
+            if robot1_local_pose is None:
+                robot1_base_position = (0.9400, 0.6550, 0.8000)
+                robot1_base_rpy = (0.0, 0.0, 180.0)
+                local_position, local_rpy = _world_pose_to_robot_base(
+                    world_position, world_rpy,
+                    robot1_base_position, robot1_base_rpy,
+                )
+            else:
+                local_position = tuple(
+                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
+                )
+                local_rpy = tuple(
+                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+                )
             pose = dict(zip(
                 ("x", "y", "z", "roll", "pitch", "yaw"),
                 (*local_position, *local_rpy),
@@ -3940,17 +3963,30 @@ class PaintingWorkPage(QFrame):
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
         collision_wait_started_at = time.time()
+        robot1_local_pose = None
         if self._environment_mode == "real":
+            settings.sync()
+            robot1_local_pose = {
+                key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
+                for key in ("x", "y", "z", "roll", "pitch", "yaw")
+            }
+            if not all(math.isfinite(value) for value in robot1_local_pose.values()):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The current World-to-Robot 1 product pose is invalid."),
+                )
+                return
             self._log(
-                "REAL ROBOT CSV START: refreshing the selected STL display from the "
-                "latest World product pose before registering that same STL in Robot 1."
+                "REAL ROBOT CSV START: using one World-pose snapshot for both the "
+                "selected STL display and its Robot 1 collision object."
             )
-            self._start_stl_visualization()
+            self._start_stl_visualization(robot1_local_pose=robot1_local_pose)
         self._start_csv_visualization(
             source_csv,
             product_x=initial_x,
             register_collision=True,
             mesh_path=selected_mesh,
+            robot1_local_pose=robot1_local_pose,
         )
         self._product_arrival_pending = True
         self._wait_for_collision_registration(
