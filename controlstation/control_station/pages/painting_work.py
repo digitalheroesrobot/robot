@@ -5194,6 +5194,20 @@ class PaintingWorkPage(QFrame):
                 self._process_groups.get("painting_process")
             ):
                 self._request_stop("painting_process")
+            if self._process_active("real_csv_painting_process") or terminal_process_group_exists(
+                self._process_groups.get("real_csv_painting_process")
+            ):
+                self._request_stop("real_csv_painting_process")
+            self._pending_real_visualization_config = None
+            self._real_visualization_signature = None
+            if self._process_active("real_visualization_process") or terminal_process_group_exists(
+                self._process_groups.get("real_visualization_process")
+            ):
+                self._request_stop("real_visualization_process")
+            try:
+                Path("/tmp/openarmx_real_product_collision_scene_ack.json").unlink(missing_ok=True)
+            except OSError as error:
+                self._log(f"REAL collision acknowledgement cleanup failed: {error}")
         if attribute == "home_process":
             self._log(
                 "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
