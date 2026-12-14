@@ -3026,7 +3026,7 @@ class OpenArmXCSVCircle(Node):
             group_plan = self.plan_group_locally(
                 group_id, waypoints, predicted_state, global_start_wp
             )
-            if group_plan is None:
+            if group_plan is None and (self.require_complete_preflight or not self.collision_checking_enabled):
                 self._emit_status(
                     'RECOVERY_REPLAN_FAILED',
                     f'Group {group_id} could not be replanned from the measured state.',
@@ -3081,7 +3081,7 @@ class OpenArmXCSVCircle(Node):
                     start_state=predicted_state,
                     recovery_scaling=True,
                 )
-            if transition_trajectory is None:
+            if transition_trajectory is None and (self.require_complete_preflight or not self.collision_checking_enabled):
                 self._emit_status(
                     'RECOVERY_REPLAN_FAILED',
                     f'{transition_label} could not be replanned from the updated state.',
@@ -3626,6 +3626,8 @@ def main(args=None):
     options, ros_args = parser.parse_known_args(args)
     if options.disable_collision_checking and os.environ.get("OPENARMX_SIMULATION_MODE") != "1":
         parser.error("--disable-collision-checking is restricted to simulation mode")
+    if options.require_complete_preflight and options.disable_collision_checking:
+        parser.error("--require-complete-preflight requires collision checking to remain enabled")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
