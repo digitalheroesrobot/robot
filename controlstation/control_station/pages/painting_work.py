@@ -2146,6 +2146,7 @@ class PaintingWorkPage(QFrame):
             or "stl_visualization_process" in self._stopping
         )
         if stl_visualization_busy:
+            self._pending_stl_visualization = False
             self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
             self._request_stop("stl_visualization_process")
             return False
