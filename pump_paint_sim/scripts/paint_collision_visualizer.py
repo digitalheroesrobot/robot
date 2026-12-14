@@ -255,6 +255,7 @@ class PaintVisualizer(Node):
         hide_product=False,
         disable_collision_object=False,
         product_pose_is_mesh_origin=True,
+        collision_ack_file="/tmp/openarmx_product_collision_scene_ack.json",
     ):
 
         super().__init__(node_name)
@@ -279,6 +280,7 @@ class PaintVisualizer(Node):
         self.hide_product = bool(hide_product)
         self.disable_collision_object = bool(disable_collision_object)
         self.product_pose_is_mesh_origin = bool(product_pose_is_mesh_origin)
+        self.collision_ack_file = Path(collision_ack_file)
         self.show_trajectories = False
         self.additional_scene_services = tuple(additional_scene_services)
 
@@ -573,8 +575,11 @@ class PaintVisualizer(Node):
             "position": [float(value) for value in self.product_position],
             "scene_services": sorted(self.collision_request_success_services),
             "acknowledged_wall_time": time.time(),
+            "frame_id": PRODUCT_FRAME,
+            "collision_object_id": COLLISION_OBJECT_ID,
+            "collision_mesh_path": str(self.collision_mesh_path) if self.collision_mesh_path else None,
         }
-        ack_path = Path("/tmp/openarmx_product_collision_scene_ack.json")
+        ack_path = self.collision_ack_file
         temporary = ack_path.with_suffix(".json.tmp")
         try:
             temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -972,6 +977,7 @@ def main():
     parser.add_argument("--product-frame", default=PRODUCT_FRAME)
     parser.add_argument("--visualization-topic", default=VISUALIZATION_TOPIC)
     parser.add_argument("--collision-object-id", default=COLLISION_OBJECT_ID)
+    parser.add_argument("--collision-ack-file", default="/tmp/openarmx_product_collision_scene_ack.json")
     parser.add_argument("--apply-scene-service", default=APPLY_SCENE_SERVICE)
     parser.add_argument("--additional-scene-service", action="append", default=[])
     parser.add_argument("--hide-product", action="store_true")
@@ -1017,6 +1023,7 @@ def main():
             args.hide_product,
             args.disable_collision_object,
             args.product_pose_is_mesh_origin,
+            args.collision_ack_file,
         )
 
         rclpy.spin(node)
