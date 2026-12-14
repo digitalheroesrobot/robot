@@ -3146,9 +3146,14 @@ class PaintingWorkPage(QFrame):
         settings.setValue("pump_paint_sim/product_stl_path", str(path))
         self.load_stl_button.setToolTip(str(path))
         self._log(f"PRODUCT STL SELECTED: {path}")
-        # Load STL is an explicit request to display the selected mesh.
-        # CSV preview intentionally hides product meshes during testing.
-        self._start_stl_visualization()
+        if (
+            self.real_csv_path is not None
+            and self._environment_mode == "real"
+            and self._process_active("environment_process")
+        ):
+            self._start_real_csv_visualization(self.real_csv_path)
+        else:
+            self._start_stl_visualization()
 
     def _update_csv_status(self):
         if self.csv_path is None:
@@ -5432,6 +5437,9 @@ class PaintingWorkPage(QFrame):
             and not self._closing
         )
         self.stop_real_csv_button.setEnabled(real_csv_active)
+        self.load_stl_button.setEnabled(
+            not real_csv_active and not paint_active and not home_active and not self._closing
+        )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
