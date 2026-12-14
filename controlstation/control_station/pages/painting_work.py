@@ -157,6 +157,7 @@ class PaintingWorkPage(QFrame):
         self._combo_translation_bindings = []
         self.csv_path = None
         self.product_stl_path = None
+        self.real_csv_path = None
         self._source_csv_path = None
         self.robot2_csv_path = None
         self.robot3_csv_path = None
@@ -201,7 +202,11 @@ class PaintingWorkPage(QFrame):
         self.robot3_home_process = None
         self.robot3_visualization_process = None
         self._pending_visualization_csv = None
+        self._pending_visualization_mesh_path = None
+        self._pending_visualization_product_x = None
+        self._pending_visualization_robot1_local_pose = None
         self._pending_stl_visualization = False
+        self._pending_stl_robot1_local_pose = None
         self._pending_robot2_visualization_csv = None
         self._pending_robot3_visualization_csv = None
         self._pending_visualization_register_collision = False
@@ -301,6 +306,11 @@ class PaintingWorkPage(QFrame):
         if saved_stl and Path(saved_stl).is_file():
             self.product_stl_path = Path(saved_stl).resolve()
             self.load_stl_button.setToolTip(str(self.product_stl_path))
+        saved_real_csv = str(settings.value("painting_work/real_csv_path", "") or "").strip()
+        if saved_real_csv and Path(saved_real_csv).is_file():
+            self.real_csv_path = Path(saved_real_csv).resolve()
+            self.real_csv_filename_label.setText(self.real_csv_path.name)
+            self.real_csv_filename_label.setToolTip(str(self.real_csv_path))
         self._refresh_controls()
         self._log("PAINTING WORK PAGE READY")
 
@@ -354,6 +364,19 @@ class PaintingWorkPage(QFrame):
         self.csv_button.setMinimumHeight(42)
         self.csv_button.clicked.connect(self.open_csv)
         panel.add_widget(self.csv_button)
+
+        self.real_csv_button = self._bind_translation(
+            QPushButton(), "LOAD CSV PATH (REAL)"
+        )
+        self.real_csv_button.setMinimumHeight(38)
+        self.real_csv_button.clicked.connect(self.open_real_csv_path)
+        panel.add_widget(self.real_csv_button)
+        self.real_csv_filename_label = QLabel(translate("NO REAL CSV LOADED"))
+        self.real_csv_filename_label.setWordWrap(True)
+        self.real_csv_filename_label.setStyleSheet(
+            "color:#8FA8B5; font-size:11px; background:transparent; border:none;"
+        )
+        panel.add_widget(self.real_csv_filename_label)
 
         self.csv_status = QFrame()
         self.csv_status.setObjectName("CsvStatusPanel")
@@ -2010,6 +2033,46 @@ class PaintingWorkPage(QFrame):
         self._start_csv_visualization(path)
         self._refresh_controls()
 
+    def open_real_csv_path(self):
+        """Load a Robot 1-base-frame CSV for the real-robot workflow."""
+        start_dir = (
+            self.real_csv_path.parent
+            if self.real_csv_path is not None else self.PAINT_DIR
+        )
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            translate("LOAD CSV PATH (REAL)"),
+            str(start_dir),
+            translate("CSV files (*.csv);;All files (*)"),
+        )
+        if not filename:
+            return
+        path = Path(filename).expanduser().resolve()
+        try:
+            total, group_count, estimated_seconds = self._validate_csv(path)
+        except (OSError, ValueError, UnicodeError) as error:
+            QMessageBox.critical(
+                self, translate("CSV FILE INVALID"),
+                translate(f"Could not load CSV: {error}"),
+            )
+            return
+        self.real_csv_path = path
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("painting_work/real_csv_path", str(path))
+        settings.sync()
+        self.real_csv_filename_label.setText(path.name)
+        self.real_csv_filename_label.setToolTip(str(path))
+        self._log(
+            f"REAL ROBOT CSV LOADED IN ROBOT 1 FRAME: {path} "
+            f"({total} waypoints, {group_count} groups, "
+            f"{self._format_duration(estimated_seconds)})."
+        )
+        if self._environment_mode == "real":
+            self._start_csv_visualization(
+                path, register_collision=False,
+                mesh_path=self.product_stl_path,
+            )
+        self._refresh_controls()
 
     def open_robot2_csv(self):
         start_dir = (
@@ -2619,8 +2682,11 @@ class PaintingWorkPage(QFrame):
             )
         settings.sync()
 
-    def _start_csv_visualization(self, csv_path, product_x=None, register_collision=False):
-        """Display the selected product and CSV path and register its collision mesh."""
+    def _start_csv_visualization(
+        self, csv_path, product_x=None, register_collision=False,
+        mesh_path=None, robot1_local_pose=None
+    ):
+        """Display a Robot 1-frame CSV path and optionally register its selected mesh."""
         csv_path = Path(csv_path).resolve()
         if self._closing:
             return
@@ -2632,6 +2698,13 @@ class PaintingWorkPage(QFrame):
             or "visualization_process" in self._stopping
         ):
             self._pending_visualization_csv = csv_path
+            self._pending_visualization_mesh_path = (
+                Path(mesh_path).expanduser().resolve() if mesh_path else None
+            )
+            self._pending_visualization_product_x = product_x
+            self._pending_visualization_robot1_local_pose = (
+                dict(robot1_local_pose) if robot1_local_pose is not None else None
+            )
             self._pending_visualization_register_collision = bool(register_collision)
             self._request_stop("visualization_process")
             return
@@ -2660,6 +2733,7 @@ class PaintingWorkPage(QFrame):
         settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
+        settings.sync()
         pose_defaults = {
             "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
@@ -2670,11 +2744,46 @@ class PaintingWorkPage(QFrame):
         }
         if product_x is not None:
             pose_values["x"] = float(product_x)
-        self._sync_and_log_robot_local_product_poses(
-            settings,
-            [pose_values["x"], pose_values["y"], pose_values["z"]],
-            [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
-        )
+        if self._environment_mode == "real":
+            if robot1_local_pose is None:
+                local_position, local_rpy = _world_pose_to_robot_base(
+                    [pose_values["x"], pose_values["y"], pose_values["z"]],
+                    [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
+                    (0.9400, 0.6550, 0.8000),
+                    (0.0, 0.0, 180.0),
+                )
+            else:
+                local_position = tuple(
+                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
+                )
+                local_rpy = tuple(
+                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+                )
+            if not all(math.isfinite(value) for value in (*local_position, *local_rpy)):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The Robot 1 product pose contains a non-finite value."),
+                )
+                return
+            for key, value in zip(("x", "y", "z"), local_position):
+                settings.setValue(f"robot1/product_pose/{key}", value)
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
+            for key, value in zip(("roll", "pitch", "yaw"), local_rpy):
+                settings.setValue(f"robot1/product_pose/{key}", value)
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
+            self._log(
+                "REAL ROBOT CSV WORLD-TO-ROBOT 1 TRANSFORM: "
+                f"world_xyz=({pose_values['x']:.6f}, {pose_values['y']:.6f}, {pose_values['z']:.6f}), "
+                f"world_rpy=({pose_values['roll']:.3f}, {pose_values['pitch']:.3f}, {pose_values['yaw']:.3f}), "
+                f"robot1_xyz=({local_position[0]:.6f}, {local_position[1]:.6f}, {local_position[2]:.6f}), "
+                f"robot1_rpy=({local_rpy[0]:.3f}, {local_rpy[1]:.3f}, {local_rpy[2]:.3f})."
+            )
+        else:
+            self._sync_and_log_robot_local_product_poses(
+                settings,
+                [pose_values["x"], pose_values["y"], pose_values["z"]],
+                [pose_values["roll"], pose_values["pitch"], pose_values["yaw"]],
+            )
         settings.sync()
         robot1_local_pose = {
             key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
@@ -2701,11 +2810,24 @@ class PaintingWorkPage(QFrame):
         pose_arguments += " --hide-product"
         if not register_collision:
             pose_arguments += " --disable-collision-object"
-        csv_visual_mesh = self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
-        self._log(f"Robot 1 CSV visualization uses default STL: {csv_visual_mesh}")
+        csv_visual_mesh = (
+            Path(mesh_path).expanduser().resolve()
+            if mesh_path else self.PUMP_SIM_DIR / "meshes" / "pump_A.STL"
+        )
+        if not csv_visual_mesh.is_file():
+            QMessageBox.warning(
+                self, translate("STL FILE REQUIRED"),
+                translate(f"Cannot find the selected STL mesh: {csv_visual_mesh}"),
+            )
+            return
+        mesh_environment = (
+            "OPENARMX_PRODUCT_STL=" + shlex.quote(str(csv_visual_mesh)) + " "
+            if mesh_path else "unset OPENARMX_PRODUCT_STL && "
+        )
+        self._log(f"Robot 1 CSV visualization mesh: {csv_visual_mesh}")
         command = (
-            "unset OPENARMX_PRODUCT_STL && "
-            "source /opt/ros/humble/setup.bash && "
+            mesh_environment
+            + "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.PUMP_SIM_DIR))} && "
             f"exec bash {shlex.quote(str(run_script))} "
@@ -2717,7 +2839,7 @@ class PaintingWorkPage(QFrame):
             "PAINT PATH / PRODUCT COLLISION",
         )
 
-    def _start_stl_visualization(self, product_x=None):
+    def _start_stl_visualization(self, product_x=None, robot1_local_pose=None):
         """Display the selected product STL without requiring any robot CSV path."""
         if self._closing or self.product_stl_path is None:
             return
@@ -2729,6 +2851,9 @@ class PaintingWorkPage(QFrame):
             or "stl_visualization_process" in self._stopping
         ):
             self._pending_stl_visualization = True
+            self._pending_stl_robot1_local_pose = (
+                dict(robot1_local_pose) if robot1_local_pose is not None else None
+            )
             self._request_stop("stl_visualization_process")
             return
 
@@ -2741,34 +2866,75 @@ class PaintingWorkPage(QFrame):
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.sync()
         defaults = {
             "x": 0.590, "y": 0.005, "z": 1.2,
             "roll": -71.85, "pitch": -23.82, "yaw": 180.0,
         }
-        # STL-only loading uses the shared World pose exclusively. Replace any
-        # snapshot left by a previous CSV/conveyor session before starting RViz.
-        pose = {
+        world_pose = {
             key: float(settings.value(f"pump_paint_sim/world_product_pose/{key}", value))
             for key, value in defaults.items()
         }
         if product_x is not None:
-            pose["x"] = float(product_x)
-        position = [pose["x"], pose["y"], pose["z"]]
-        rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
-        if not all(math.isfinite(value) for value in position + rpy):
+            world_pose["x"] = float(product_x)
+        world_position = [world_pose["x"], world_pose["y"], world_pose["z"]]
+        world_rpy = [world_pose["roll"], world_pose["pitch"], world_pose["yaw"]]
+        if not all(math.isfinite(value) for value in world_position + world_rpy):
             QMessageBox.warning(
                 self, translate("INVALID WORLD PRODUCT POSE"),
                 translate("The World product position and orientation must be finite numbers."),
             )
             return
-        # Loading a World-frame STL must never overwrite manually configured
-        # robot-local product poses in Parameters 2 or Parameters 3.
-        self._log_robot2_stl_pose_comparison(
-            settings, position, rpy, "Load STL World visualization"
-        )
+
+        product_frame = "world"
+        pose = world_pose
+        if self._environment_mode == "real":
+            if robot1_local_pose is None:
+                robot1_base_position = (0.9400, 0.6550, 0.8000)
+                robot1_base_rpy = (0.0, 0.0, 180.0)
+                local_position, local_rpy = _world_pose_to_robot_base(
+                    world_position, world_rpy,
+                    robot1_base_position, robot1_base_rpy,
+                )
+            else:
+                local_position = tuple(
+                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
+                )
+                local_rpy = tuple(
+                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+                )
+            pose = dict(zip(
+                ("x", "y", "z", "roll", "pitch", "yaw"),
+                (*local_position, *local_rpy),
+            ))
+            if not all(math.isfinite(value) for value in pose.values()):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
+                )
+                return
+            product_frame = "openarmx_body_link0"
+            for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+                settings.setValue(f"robot1/product_pose/{key}", pose[key])
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
+            settings.sync()
+            self._log(
+                "REAL ROBOT LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
+                f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
+                f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
+                f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
+                f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+            )
+        else:
+            self._log_robot2_stl_pose_comparison(
+                settings, world_position, world_rpy, "Load STL World visualization"
+            )
+
+        position = [pose[key] for key in ("x", "y", "z")]
+        rpy = [pose[key] for key in ("roll", "pitch", "yaw")]
         snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
         snapshot_payload = {
-            "frame_id": "world",
+            "frame_id": product_frame,
             "position": position,
             "rpy": rpy,
             "sequence": time.time_ns(),
@@ -2783,11 +2949,12 @@ class PaintingWorkPage(QFrame):
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
-                translate(f"Could not prepare the World product pose: {error}"),
+                translate(f"Could not prepare the product pose: {error}"),
             )
             return
         pose_arguments = (
-            "--product-position "
+            "--product-frame " + shlex.quote(product_frame)
+            + " --product-position "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
             + " --product-rpy "
             + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
@@ -2866,6 +3033,9 @@ class PaintingWorkPage(QFrame):
             1, translate("CONTROL SCRIPTS")
         )
         self._update_csv_status()
+        self.real_csv_filename_label.setText(
+            self.real_csv_path.name if self.real_csv_path else translate("NO REAL CSV LOADED")
+        )
         self._refresh_controls()
 
     def on_startup_calibration_finished(self, success, message=""):
@@ -3545,7 +3715,9 @@ class PaintingWorkPage(QFrame):
             self.rviz_renderpanel_widget.stop_async()
         self._request_stop("environment_process")
 
-    def _wait_for_collision_registration(self, robot_number, callback, started_at, attempt=0):
+    def _wait_for_collision_registration(
+        self, robot_number, callback, started_at, attempt=0, expected_mesh_path=None
+    ):
         """Start motion only after this robot's current product mesh is in its MoveIt scene."""
         robot_number = int(robot_number)
         ack_paths = {
@@ -3586,7 +3758,9 @@ class PaintingWorkPage(QFrame):
                     and ack.get("collision_object_id") == "pump_collision"
                     and services[robot_number] in ack.get("scene_services", [])
                     and Path(ack.get("collision_mesh_path") or "").resolve()
-                    == (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL").resolve()
+                    == Path(
+                        expected_mesh_path or (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL")
+                    ).expanduser().resolve()
                     and len(actual_position) == 3
                     and len(actual_rpy) == 3
                     and ack_time >= started_at - 0.5
@@ -3621,7 +3795,8 @@ class PaintingWorkPage(QFrame):
         QTimer.singleShot(
             250,
             lambda: self._wait_for_collision_registration(
-                robot_number, callback, started_at, attempt + 1
+                robot_number, callback, started_at, attempt + 1,
+                expected_mesh_path,
             ),
         )
 
@@ -3746,7 +3921,11 @@ class PaintingWorkPage(QFrame):
             return
         if self._live_trajectory_process is not None:
             return
-        source_csv = self._source_csv_path or self.csv_path
+        source_csv = (
+            self.real_csv_path
+            if self._environment_mode == "real"
+            else (self._source_csv_path or self.csv_path)
+        )
         if source_csv is None or not source_csv.is_file():
             QMessageBox.warning(
                 self,
@@ -3763,6 +3942,16 @@ class PaintingWorkPage(QFrame):
                 translate(f"The original CSV failed validation: {exc}"),
             )
             return
+
+        selected_mesh = None
+        if self._environment_mode == "real":
+            selected_mesh = self.product_stl_path
+            if selected_mesh is None or not selected_mesh.is_file():
+                QMessageBox.warning(
+                    self, translate("STL FILE REQUIRED"),
+                    translate("Load the product STL before running the real-robot CSV."),
+                )
+                return
 
         if self._csv_test_product_pose_ready_for != 1:
             self._queue_csv_run_after_product_sync(1)
@@ -3784,12 +3973,37 @@ class PaintingWorkPage(QFrame):
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
         collision_wait_started_at = time.time()
+        robot1_local_pose = None
+        if self._environment_mode == "real":
+            settings.sync()
+            robot1_local_pose = {
+                key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
+                for key in ("x", "y", "z", "roll", "pitch", "yaw")
+            }
+            if not all(math.isfinite(value) for value in robot1_local_pose.values()):
+                QMessageBox.warning(
+                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                    translate("The current World-to-Robot 1 product pose is invalid."),
+                )
+                return
+            self._log(
+                "REAL ROBOT CSV START: using one World-pose snapshot for both the "
+                "selected STL display and its Robot 1 collision object."
+            )
+            self._start_stl_visualization(robot1_local_pose=robot1_local_pose)
         self._start_csv_visualization(
-            source_csv, product_x=initial_x, register_collision=True
+            source_csv,
+            product_x=initial_x,
+            register_collision=True,
+            mesh_path=selected_mesh,
+            robot1_local_pose=robot1_local_pose,
         )
         self._product_arrival_pending = True
         self._wait_for_collision_registration(
-            1, self.toggle_painting, collision_wait_started_at
+            1,
+            self.toggle_painting,
+            collision_wait_started_at,
+            expected_mesh_path=selected_mesh,
         )
 
     def _build_conveyor_preview_csv(self, settings, initial_x):
@@ -4972,17 +5186,33 @@ class PaintingWorkPage(QFrame):
             )
         if attribute == "stl_visualization_process" and self._pending_stl_visualization:
             self._pending_stl_visualization = False
+            pending_local_pose = self._pending_stl_robot1_local_pose
+            self._pending_stl_robot1_local_pose = None
             if not self._closing:
-                QTimer.singleShot(0, self._start_stl_visualization)
+                QTimer.singleShot(
+                    0, lambda pose=pending_local_pose:
+                    self._start_stl_visualization(robot1_local_pose=pose)
+                )
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
+            pending_mesh = self._pending_visualization_mesh_path
+            pending_product_x = self._pending_visualization_product_x
+            pending_local_pose = self._pending_visualization_robot1_local_pose
             register_collision = self._pending_visualization_register_collision
             self._pending_visualization_csv = None
+            self._pending_visualization_mesh_path = None
+            self._pending_visualization_product_x = None
+            self._pending_visualization_robot1_local_pose = None
             self._pending_visualization_register_collision = False
             if not self._closing:
                 QTimer.singleShot(
-                    0, lambda path=pending_csv, enabled=register_collision:
-                    self._start_csv_visualization(path, register_collision=enabled)
+                    0, lambda path=pending_csv, enabled=register_collision,
+                    mesh=pending_mesh, product_x=pending_product_x,
+                    pose=pending_local_pose:
+                    self._start_csv_visualization(
+                        path, product_x=product_x, register_collision=enabled,
+                        mesh_path=mesh, robot1_local_pose=pose
+                    )
                 )
         if attribute == "robot2_visualization_process" and self._pending_robot2_visualization_csv is not None:
             pending_csv = self._pending_robot2_visualization_csv
@@ -5060,6 +5290,11 @@ class PaintingWorkPage(QFrame):
             or "environment_process" in self._stopping
         )
         env_stopping = "environment_process" in self._stopping
+        run_csv_path = (
+            self.real_csv_path
+            if self._environment_mode == "real"
+            else self._source_csv_path
+        )
         home_active = (
             self._process_active("home_process")
             or terminal_process_group_exists(self._process_groups.get("home_process"))
@@ -5171,6 +5406,14 @@ class PaintingWorkPage(QFrame):
         self.load_stl_button.setEnabled(
             not paint_active and not home_active and not self._closing
         )
+        self.real_csv_button.setEnabled(
+            not paint_active and not home_active and not self._closing
+        )
+        self.original_csv_button.setText(
+            translate("RUN ORIGINAL CSV (REAL)")
+            if self._environment_mode == "real"
+            else translate("RUN ORIGINAL CSV")
+        )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
@@ -5178,8 +5421,15 @@ class PaintingWorkPage(QFrame):
             and self._live_trajectory_process is None
             and not self._product_wait_armed
             and not self._product_arrival_pending
-            and self._source_csv_path is not None
-            and self._source_csv_path.is_file()
+            and run_csv_path is not None
+            and run_csv_path.is_file()
+            and (
+                self._environment_mode != "real"
+                or (
+                    self.product_stl_path is not None
+                    and self.product_stl_path.is_file()
+                )
+            )
             and not self._closing
         )
         self.stop_paint_button.setText(
