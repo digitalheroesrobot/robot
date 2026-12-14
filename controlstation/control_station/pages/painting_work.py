@@ -2250,6 +2250,8 @@ class PaintingWorkPage(QFrame):
             self._live_trajectory_process is not None
             or self._product_wait_armed
             or self._product_arrival_pending
+            or self._conveyor_sequence is not None
+            or self._conveyor_mode_active
         ):
             QMessageBox.warning(
                 self, translate("PAINTING MODE BUSY"),
@@ -5468,7 +5470,10 @@ class PaintingWorkPage(QFrame):
             or "real_csv_painting_process" in self._stopping
         )
         self.real_csv_button.setEnabled(
-            not real_csv_active and not paint_active and not home_active and not self._closing
+            not real_csv_active and not paint_active and not home_active
+            and self._live_trajectory_process is None
+            and not self._product_wait_armed and not self._product_arrival_pending
+            and not self._closing
         )
         self.real_original_csv_button.setEnabled(
             env_active and self._environment_mode == "real"
