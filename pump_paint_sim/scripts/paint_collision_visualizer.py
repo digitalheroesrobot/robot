@@ -271,6 +271,7 @@ class PaintVisualizer(Node):
         )
         self.csv_path = Path(csv_path).resolve() if csv_path else None
         self.product_position = tuple(float(value) for value in product_position)
+        self.product_rpy = tuple(float(value) for value in product_rpy)
         self.product_quaternion = normalize_quaternion(
             quaternion_from_rpy(*product_rpy)
         )
@@ -573,6 +574,7 @@ class PaintVisualizer(Node):
         payload = {
             "sequence": int(self.collision_request_snapshot_sequence),
             "position": [float(value) for value in self.product_position],
+            "rpy": [float(value) for value in self.product_rpy],
             "scene_services": sorted(self.collision_request_success_services),
             "acknowledged_wall_time": time.time(),
             "frame_id": PRODUCT_FRAME,
@@ -627,6 +629,7 @@ class PaintVisualizer(Node):
                 self.csv_path = csv_path
             if pose_changed:
                 self.product_position = position
+                self.product_rpy = rpy
                 self.product_quaternion = quaternion
             # Re-register only when the product pose changes; an unchanged pose
             # can be acknowledged immediately from the already registered scene.
