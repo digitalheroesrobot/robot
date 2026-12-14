@@ -203,7 +203,10 @@ class PaintingWorkPage(QFrame):
         self.robot3_visualization_process = None
         self._pending_visualization_csv = None
         self._pending_visualization_mesh_path = None
+        self._pending_visualization_product_x = None
+        self._pending_visualization_robot1_local_pose = None
         self._pending_stl_visualization = False
+        self._pending_stl_robot1_local_pose = None
         self._pending_robot2_visualization_csv = None
         self._pending_robot3_visualization_csv = None
         self._pending_visualization_register_collision = False
@@ -2698,6 +2701,10 @@ class PaintingWorkPage(QFrame):
             self._pending_visualization_mesh_path = (
                 Path(mesh_path).expanduser().resolve() if mesh_path else None
             )
+            self._pending_visualization_product_x = product_x
+            self._pending_visualization_robot1_local_pose = (
+                dict(robot1_local_pose) if robot1_local_pose is not None else None
+            )
             self._pending_visualization_register_collision = bool(register_collision)
             self._request_stop("visualization_process")
             return
@@ -2844,6 +2851,9 @@ class PaintingWorkPage(QFrame):
             or "stl_visualization_process" in self._stopping
         ):
             self._pending_stl_visualization = True
+            self._pending_stl_robot1_local_pose = (
+                dict(robot1_local_pose) if robot1_local_pose is not None else None
+            )
             self._request_stop("stl_visualization_process")
             return
 
@@ -5176,20 +5186,32 @@ class PaintingWorkPage(QFrame):
             )
         if attribute == "stl_visualization_process" and self._pending_stl_visualization:
             self._pending_stl_visualization = False
+            pending_local_pose = self._pending_stl_robot1_local_pose
+            self._pending_stl_robot1_local_pose = None
             if not self._closing:
-                QTimer.singleShot(0, self._start_stl_visualization)
+                QTimer.singleShot(
+                    0, lambda pose=pending_local_pose:
+                    self._start_stl_visualization(robot1_local_pose=pose)
+                )
         if attribute == "visualization_process" and self._pending_visualization_csv is not None:
             pending_csv = self._pending_visualization_csv
             pending_mesh = self._pending_visualization_mesh_path
+            pending_product_x = self._pending_visualization_product_x
+            pending_local_pose = self._pending_visualization_robot1_local_pose
             register_collision = self._pending_visualization_register_collision
             self._pending_visualization_csv = None
             self._pending_visualization_mesh_path = None
+            self._pending_visualization_product_x = None
+            self._pending_visualization_robot1_local_pose = None
             self._pending_visualization_register_collision = False
             if not self._closing:
                 QTimer.singleShot(
-                    0, lambda path=pending_csv, enabled=register_collision, mesh=pending_mesh:
+                    0, lambda path=pending_csv, enabled=register_collision,
+                    mesh=pending_mesh, product_x=pending_product_x,
+                    pose=pending_local_pose:
                     self._start_csv_visualization(
-                        path, register_collision=enabled, mesh_path=mesh
+                        path, product_x=product_x, register_collision=enabled,
+                        mesh_path=mesh, robot1_local_pose=pose
                     )
                 )
         if attribute == "robot2_visualization_process" and self._pending_robot2_visualization_csv is not None:
