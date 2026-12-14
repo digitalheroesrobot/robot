@@ -2129,8 +2129,13 @@ class PaintingWorkPage(QFrame):
             str(csv_path), str(collision_mesh),
             tuple(pose[key] for key in ("x", "y", "z", "roll", "pitch", "yaw")),
         )
-        if self._process_active("real_visualization_process"):
-            if signature == self._real_visualization_signature:
+        visualization_busy = (
+            self._process_active("real_visualization_process")
+            or terminal_process_group_exists(self._process_groups.get("real_visualization_process"))
+            or "real_visualization_process" in self._stopping
+        )
+        if visualization_busy:
+            if signature == self._real_visualization_signature and "real_visualization_process" not in self._stopping:
                 return True
             self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
             self._request_stop("real_visualization_process")
@@ -2274,6 +2279,12 @@ class PaintingWorkPage(QFrame):
             QMessageBox.warning(
                 self, translate("INVALID TCP VERIFICATION SETTINGS"),
                 translate("TCP verification tolerances are outside the supported range."),
+            )
+            return
+        if "real_visualization_process" in self._stopping:
+            QMessageBox.warning(
+                self, translate("REAL COLLISION REGISTRATION BUSY"),
+                translate("The previous REAL collision registration is still stopping. Wait for it to finish, then retry."),
             )
             return
         if not self._process_active("real_visualization_process"):
