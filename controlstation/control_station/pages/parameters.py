@@ -216,10 +216,7 @@ class ParametersPage(QWidget):
                 except (TypeError, ValueError):
                     saved = default
                 spin.setValue(saved)
-                spin.valueChanged.connect(
-                    lambda value, setting_key=key:
-                        self._save_product_pose(setting_key, value)
-                )
+                spin.setReadOnly(True)
                 self.product_pose_widgets[key] = spin
                 pose_row.addWidget(QLabel(key.upper()))
                 pose_row.addWidget(spin, 1)
@@ -236,8 +233,8 @@ class ParametersPage(QWidget):
         self.product_pose_status.setObjectName("Dim")
         product_pose_panel.add_widget(self.product_pose_status)
         product_pose_note = QLabel(
-            "Robot 1 product pose in the original Robot 1 base coordinates. "
-            "This setting remains independent from the shared World product pose."
+            "Robot 1 product pose is calculated automatically from the shared World "
+            "product pose and Robot 1 base transform. All six values are read-only."
         )
         product_pose_note.setObjectName("Dim")
         product_pose_note.setWordWrap(True)
@@ -276,10 +273,13 @@ class ParametersPage(QWidget):
                 except (TypeError, ValueError):
                     saved = default
                 spin.setValue(saved)
-                spin.valueChanged.connect(
-                    lambda value, setting_key=key:
-                        self._save_world_product_pose(setting_key, value)
-                )
+                if key in ("roll", "pitch", "yaw"):
+                    spin.setReadOnly(True)
+                else:
+                    spin.valueChanged.connect(
+                        lambda value, setting_key=key:
+                            self._save_world_product_pose(setting_key, value)
+                    )
                 self.world_product_pose_widgets[key] = spin
                 pose_row.addWidget(QLabel(key.upper()))
                 pose_row.addWidget(spin, 1)
@@ -289,9 +289,9 @@ class ParametersPage(QWidget):
         self.world_product_pose_status.setObjectName("Dim")
         world_product_pose_panel.add_widget(self.world_product_pose_status)
         world_product_pose_note = QLabel(
-            "Enter the shared product position in World coordinates. Robot 2 and Robot 3 "
-            "local product coordinates are synchronized from this pose. Robot 1 product "
-            "pose remains independent and is never changed by this World setting."
+            "Shared product pose in World coordinates. MegaPose updates World RPY after "
+            "the 30-sample orientation calibration. Each robot local pose is recalculated "
+            "automatically and displayed read-only."
         )
         world_product_pose_note.setObjectName("Dim")
         world_product_pose_note.setWordWrap(True)
@@ -594,50 +594,48 @@ class ParametersPage(QWidget):
             )
 
     def _poll_megapose_initial_pose_rpy(self):
-        """Apply a newly checkpointed MegaPose initial orientation to Product Pose settings."""
+        """Apply the calibrated MegaPose orientation to the shared World pose."""
         path = self.initial_pose_rpy_path
         if not path.is_file():
             return
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            rpy = {
-                key: float(payload[key])
-                for key in ("roll", "pitch", "yaw")
-            }
-            if not all(-360.0 <= value <= 360.0 for value in rpy.values()):
-                raise ValueError("Initial RPY values are outside the supported range.")
+            rpy = {key: float(payload[key]) for key in ("roll", "pitch", "yaw")}
+            if not all(math.isfinite(value) and -360.0 <= value <= 360.0
+                       for value in rpy.values()):
+                raise ValueError("World RPY values are outside the supported range.")
+            if payload.get("frame", "world") != "world":
+                raise ValueError("MegaPose orientation event is not in the World frame.")
 
             for key, value in rpy.items():
-                widget = self.product_pose_widgets[key]
+                self.calibration_settings.setValue(
+                    f"pump_paint_sim/world_product_pose/{key}", value
+                )
+                widget = self.world_product_pose_widgets[key]
                 widget.blockSignals(True)
                 widget.setValue(value)
                 widget.blockSignals(False)
-                self.calibration_settings.setValue(
-                    f"pump_paint_sim/product_pose/{key}",
-                    float(widget.value()),
-                )
             self.calibration_settings.sync()
             if self.calibration_settings.status() != QSettings.Status.NoError:
-                raise OSError("QSettings could not save the MegaPose initial RPY values.")
+                raise OSError("QSettings could not save the MegaPose World RPY values.")
 
+            self._sync_robot_local_product_positions_from_world()
             path.unlink(missing_ok=True)
-            self.product_pose_status.setText("INITIAL STANDARD RPY SAVED")
+            self.world_product_pose_status.setText("MEGAPOSE WORLD RPY SAVED")
             self._log(
-                "Pump Product Pose / RViz RPY updated from MegaPose initial pose: "
-                f"roll={rpy['roll']:.2f}, pitch={rpy['pitch']:.2f}, "
-                f"yaw={rpy['yaw']:.2f} deg."
+                "Pump Product Pose / World RPY updated from the 30-sample MegaPose "
+                f"calibration: roll={rpy['roll']:.2f}, pitch={rpy['pitch']:.2f}, "
+                f"yaw={rpy['yaw']:.2f} deg. All robot-local poses recalculated."
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            self._log(f"Failed to apply MegaPose initial standard RPY: {exc}")
+            self._log(f"Failed to apply MegaPose World RPY: {exc}")
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
         finally:
-            for key in ("roll", "pitch", "yaw"):
-                widget = self.product_pose_widgets.get(key)
-                if widget is not None:
-                    widget.blockSignals(False)
+            for widget in self.world_product_pose_widgets.values():
+                widget.blockSignals(False)
 
     def save_current_parameters(self):
         """Persist every editable value currently shown on the Parameters page."""
@@ -739,8 +737,18 @@ class ParametersPage(QWidget):
         self._log(f"World product pose saved: {key}={value:.6f}" if key in ("x", "y", "z") else f"World product pose saved: {key}={value:.3f}")
 
     def _sync_robot_local_product_positions_from_world(self):
-        """Refresh comparison-only poses without changing manually entered robot poses."""
+        """Refresh Robot 1 read-only fields from the shared World product pose."""
         update_world_derived_product_poses(self.calibration_settings)
+        for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+            widget = self.product_pose_widgets.get(key)
+            if widget is None:
+                continue
+            value = float(self.calibration_settings.value(
+                f"pump_paint_sim/product_pose/{key}", widget.value()
+            ))
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
         self.world_derived_pose_label.setText(
             world_derived_pose_text(self.calibration_settings, 1)
         )

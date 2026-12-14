@@ -2422,6 +2422,7 @@ def publish_initial_standard_pose_rpy(reference_world_quaternion):
         "yaw": float(yaw),
         "timestamp": float(time.time()),
         "source": "megapose_30_sample_calibrated_reference",
+        "frame": "world",
     }
     temporary_path = INITIAL_STANDARD_POSE_RPY_PATH.with_suffix(".tmp")
     LIVE_DIR.mkdir(parents=True, exist_ok=True)
