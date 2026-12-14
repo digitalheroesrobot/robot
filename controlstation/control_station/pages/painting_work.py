@@ -2358,7 +2358,6 @@ class PaintingWorkPage(QFrame):
             f"--acceleration-scale {acceleration:.2f} "
             f"--verify-position-tolerance-mm {position_tolerance:.1f} "
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f} "
-            "--disable-collision-checking "
             "--require-complete-preflight"
         )
         monitor_command = (
