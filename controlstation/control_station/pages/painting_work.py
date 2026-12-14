@@ -3571,6 +3571,7 @@ class PaintingWorkPage(QFrame):
                 ack_time = float(ack.get("acknowledged_wall_time", 0.0))
                 registered = (
                     ack.get("frame_id") == frames[robot_number]
+                    and ack.get("collision_object_id") == "pump_collision"
                     and services[robot_number] in ack.get("scene_services", [])
                     and Path(ack.get("collision_mesh_path") or "").resolve()
                     == (self.PUMP_SIM_DIR / "meshes" / "pump_A.STL").resolve()
