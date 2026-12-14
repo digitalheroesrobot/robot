@@ -273,13 +273,10 @@ class ParametersPage(QWidget):
                 except (TypeError, ValueError):
                     saved = default
                 spin.setValue(saved)
-                if key in ("roll", "pitch", "yaw"):
-                    spin.setReadOnly(True)
-                else:
-                    spin.valueChanged.connect(
-                        lambda value, setting_key=key:
-                            self._save_world_product_pose(setting_key, value)
-                    )
+                spin.valueChanged.connect(
+                    lambda value, setting_key=key:
+                        self._save_world_product_pose(setting_key, value)
+                )
                 self.world_product_pose_widgets[key] = spin
                 pose_row.addWidget(QLabel(key.upper()))
                 pose_row.addWidget(spin, 1)
