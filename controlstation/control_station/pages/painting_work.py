@@ -344,21 +344,10 @@ class PaintingWorkPage(QFrame):
     def _build_left_sidebar(self, root):
         panel = self._bind_panel_translation(HUDPanel("WORKFLOW CONTROL"), "WORKFLOW CONTROL")
 
-        panel.add_widget(self._bind_translation(QLabel(), "ARM MODE"))
-        self.arm_selector = QComboBox()
-        self.arm_selector.addItem("LEFT ARM", "left")
-        self.arm_selector.setEnabled(False)
-        self._bind_combo_translation(self.arm_selector, (("LEFT ARM", "left"),))
-        arm_mode_controls = QFrame()
-        arm_mode_layout = QHBoxLayout(arm_mode_controls)
-        arm_mode_layout.setContentsMargins(0, 0, 0, 0)
-        arm_mode_layout.setSpacing(6)
-        arm_mode_layout.addWidget(self.arm_selector, 1)
         self.load_stl_button = QPushButton("LOAD STL")
-        self.load_stl_button.setMinimumHeight(38)
+        self.load_stl_button.setMinimumHeight(42)
         self.load_stl_button.clicked.connect(self.open_product_stl)
-        arm_mode_layout.addWidget(self.load_stl_button)
-        panel.add_widget(arm_mode_controls)
+        panel.add_widget(self.load_stl_button)
 
         self.csv_button = self._bind_translation(QPushButton(), "LOAD CSV PATH")
         self.csv_button.setMinimumHeight(42)
