@@ -174,6 +174,8 @@ class PaintingWorkPage(QFrame):
         self._conveyor_sequence = None
         self._conveyor_sequence_stage = 0
         self._conveyor_sequence_active_attribute = None
+        self._conveyor_sequence_robot_started = False
+        self._conveyor_sequence_wait_logged = False
         self._conveyor_sequence_failed_robots = []
         self._conveyor_sequence_results = {}
         self._live_trajectory_process = None
@@ -4410,6 +4412,8 @@ class PaintingWorkPage(QFrame):
         )
         attributes = {1: "painting_process", 2: "robot2_painting_process", 3: "robot3_painting_process"}
         self._conveyor_sequence_active_attribute = attributes[robot]
+        self._conveyor_sequence_robot_started = False
+        self._conveyor_sequence_wait_logged = False
         self._log(
             f"SYNCING PRODUCT POSE AND CALLING EXISTING RUN ORIGINAL CSV "
             f"{robot} WORKFLOW."
@@ -4422,23 +4426,56 @@ class PaintingWorkPage(QFrame):
         attribute = self._conveyor_sequence_active_attribute
         if sequence is None or attribute is None or self._closing:
             return
+        robot = {
+            "robot2_painting_process": 2,
+            "painting_process": 1,
+            "robot3_painting_process": 3,
+        }.get(attribute)
+        if not self._conveyor_sequence_robot_started:
+            if attribute in self._conveyor_sequence_results:
+                self._conveyor_sequence_failed_robots.append(robot)
+                self._log(
+                    f"ROBOT {robot} CSV PROCESS FAILED TO START; "
+                    "CONVEYOR SEQUENCE HALTED AT THE CURRENT STATION."
+                )
+                self._conveyor_sequence = None
+                self._conveyor_sequence_active_attribute = None
+                self._conveyor_mode_active = False
+                self._refresh_controls()
+                return
+            if not self._conveyor_sequence_wait_logged:
+                self._log(
+                    f"ROBOT {robot} CSV START IS PENDING (COLLISION REGISTRATION "
+                    "OR PROCESS LAUNCH); CONVEYOR REMAINS STOPPED."
+                )
+                self._conveyor_sequence_wait_logged = True
+            QTimer.singleShot(250, self._conveyor_sequence_poll_robot)
+            return
+
         active = self._process_active(attribute) or terminal_process_group_exists(
             self._process_groups.get(attribute)
         )
-        if active:
+        if active or attribute not in self._conveyor_sequence_results:
             QTimer.singleShot(250, self._conveyor_sequence_poll_robot)
             return
-        robot = { "robot2_painting_process": 2, "painting_process": 1,
-                  "robot3_painting_process": 3 }.get(attribute)
-        exit_code = self._conveyor_sequence_results.get(attribute, -1)
+
+        exit_code = self._conveyor_sequence_results[attribute]
         if exit_code != 0:
             self._conveyor_sequence_failed_robots.append(robot)
             self._log(
-                f"ROBOT {robot} CSV FAILED (exit={exit_code}); failure recorded. "
-                "Conveyor will advance to the next station."
+                f"ROBOT {robot} CSV FAILED (exit={exit_code}); "
+                "CONVEYOR SEQUENCE HALTED AT THE CURRENT STATION."
             )
-        else:
-            self._log(f"ROBOT {robot} CSV PROCESS FINISHED.")
+            self._conveyor_sequence = None
+            self._conveyor_sequence_active_attribute = None
+            self._conveyor_mode_active = False
+            self._refresh_controls()
+            return
+
+        self._log(
+            f"ROBOT {robot} CSV PROCESS FINISHED SUCCESSFULLY; "
+            "CONVEYOR MAY ADVANCE TO THE NEXT STATION."
+        )
         self._conveyor_sequence_active_attribute = None
         self._conveyor_sequence_stage += 1
         QTimer.singleShot(100, self._conveyor_sequence_move_next)
@@ -4924,6 +4961,11 @@ class PaintingWorkPage(QFrame):
         return process is not None and process.state() != QProcess.ProcessState.NotRunning
 
     def _record_process_group(self, attribute, attempt):
+        if (
+            attribute == self._conveyor_sequence_active_attribute
+            and self._conveyor_sequence is not None
+        ):
+            self._conveyor_sequence_robot_started = True
         process = getattr(self, attribute, None)
         if process is None or process.state() == QProcess.ProcessState.NotRunning:
             return
