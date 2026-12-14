@@ -3176,6 +3176,8 @@ class PaintingWorkPage(QFrame):
             1, translate("CONTROL SCRIPTS")
         )
         self._update_csv_status()
+        if self.real_csv_path is None:
+            self.real_csv_filename_label.setText(translate("NO REAL CSV LOADED"))
         self._refresh_controls()
 
     def on_startup_calibration_finished(self, success, message=""):
@@ -3854,7 +3856,9 @@ class PaintingWorkPage(QFrame):
             )
             return
         self._pending_real_visualization_config = None
-        if self._process_active("real_visualization_process"):
+        if self._process_active("real_visualization_process") or terminal_process_group_exists(
+            self._process_groups.get("real_visualization_process")
+        ):
             self._request_stop("real_visualization_process")
         if self.rviz_renderpanel_widget is not None:
             self.rviz_renderpanel_widget.stop_async()
