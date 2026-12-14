@@ -15,10 +15,6 @@ class SpeedGraphWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumHeight(300)
-        self.setSizePolicy(
-            self.sizePolicy().Policy.Expanding,
-            self.sizePolicy().Policy.Expanding,
-        )
         self.samples = deque(maxlen=600)
         self.axis_max = 100.0
 
