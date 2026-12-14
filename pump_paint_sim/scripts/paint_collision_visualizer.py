@@ -566,7 +566,7 @@ class PaintVisualizer(Node):
                 self.write_collision_acknowledgement()
                 if first_registration:
                     self.get_logger().info(
-                        "SHARED WORLD PRODUCT COLLISION OBJECT REGISTERED IN ALL ROBOT SCENES."
+                        "PRODUCT COLLISION OBJECT REGISTERED IN ALL REQUESTED MOVEIT SCENES."
                     )
 
     def write_collision_acknowledgement(self):
