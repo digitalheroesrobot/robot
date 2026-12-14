@@ -3824,7 +3824,11 @@ class PaintingWorkPage(QFrame):
             return
         if self._live_trajectory_process is not None:
             return
-        source_csv = self._source_csv_path or self.csv_path
+        source_csv = (
+            self.real_csv_path
+            if self._environment_mode == "real"
+            else (self._source_csv_path or self.csv_path)
+        )
         if source_csv is None or not source_csv.is_file():
             QMessageBox.warning(
                 self,
@@ -3841,6 +3845,16 @@ class PaintingWorkPage(QFrame):
                 translate(f"The original CSV failed validation: {exc}"),
             )
             return
+
+        selected_mesh = None
+        if self._environment_mode == "real":
+            selected_mesh = self.product_stl_path
+            if selected_mesh is None or not selected_mesh.is_file():
+                QMessageBox.warning(
+                    self, translate("STL FILE REQUIRED"),
+                    translate("Load the product STL before running the real-robot CSV."),
+                )
+                return
 
         if self._csv_test_product_pose_ready_for != 1:
             self._queue_csv_run_after_product_sync(1)
@@ -3862,12 +3876,24 @@ class PaintingWorkPage(QFrame):
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
         collision_wait_started_at = time.time()
+        if self._environment_mode == "real":
+            self._log(
+                "REAL ROBOT CSV START: refreshing the selected STL display from the "
+                "latest World product pose before registering that same STL in Robot 1."
+            )
+            self._start_stl_visualization()
         self._start_csv_visualization(
-            source_csv, product_x=initial_x, register_collision=True
+            source_csv,
+            product_x=initial_x,
+            register_collision=True,
+            mesh_path=selected_mesh,
         )
         self._product_arrival_pending = True
         self._wait_for_collision_registration(
-            1, self.toggle_painting, collision_wait_started_at
+            1,
+            self.toggle_painting,
+            collision_wait_started_at,
+            expected_mesh_path=selected_mesh,
         )
 
     def _build_conveyor_preview_csv(self, settings, initial_x):
@@ -5142,6 +5168,11 @@ class PaintingWorkPage(QFrame):
             or "environment_process" in self._stopping
         )
         env_stopping = "environment_process" in self._stopping
+        run_csv_path = (
+            self.real_csv_path
+            if self._environment_mode == "real"
+            else self._source_csv_path
+        )
         home_active = (
             self._process_active("home_process")
             or terminal_process_group_exists(self._process_groups.get("home_process"))
@@ -5253,6 +5284,14 @@ class PaintingWorkPage(QFrame):
         self.load_stl_button.setEnabled(
             not paint_active and not home_active and not self._closing
         )
+        self.real_csv_button.setEnabled(
+            not paint_active and not home_active and not self._closing
+        )
+        self.original_csv_button.setText(
+            translate("RUN ORIGINAL CSV (REAL)")
+            if self._environment_mode == "real"
+            else translate("RUN ORIGINAL CSV")
+        )
         self.original_csv_button.setEnabled(
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
@@ -5260,8 +5299,8 @@ class PaintingWorkPage(QFrame):
             and self._live_trajectory_process is None
             and not self._product_wait_armed
             and not self._product_arrival_pending
-            and self._source_csv_path is not None
-            and self._source_csv_path.is_file()
+            and run_csv_path is not None
+            and run_csv_path.is_file()
             and not self._closing
         )
         self.stop_paint_button.setText(
