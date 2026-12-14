@@ -15,6 +15,9 @@ limitations under the License.
 """
 
 
+# Standard Library
+from pathlib import Path
+
 # Third Party
 import roma
 import torch
@@ -34,9 +37,19 @@ def load_SO3_grid(resolution):
     Returns:
         rotmats: [N,3,3]
     """
-    data_fname = PROJECT_DIR / f"src/megapose/data/data_{resolution}.qua"
+    filename = f"data_{resolution}.qua"
+    package_data_fname = Path(megapose.__file__).resolve().parent / "data" / filename
+    source_data_fname = PROJECT_DIR / "src" / "megapose" / "data" / filename
 
-    assert data_fname.is_file(), f"File {data_fname} not found"
+    data_fname = next(
+        (candidate for candidate in (package_data_fname, source_data_fname) if candidate.is_file()),
+        None,
+    )
+    if data_fname is None:
+        raise FileNotFoundError(
+            f"MegaPose SO(3) grid data file {filename} was not found. "
+            f"Checked: {package_data_fname} and {source_data_fname}"
+        )
 
     quats = []
     with open(data_fname) as fp:
