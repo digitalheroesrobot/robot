@@ -4401,10 +4401,6 @@ class PaintingWorkPage(QFrame):
         for axis, value in world_pose.items():
             settings.setValue(f"pump_paint_sim/world_product_pose/{axis}", float(value))
         settings.sync()
-        self._world_product_pose_signature = tuple(
-            float(world_pose[key])
-            for key in ("x", "y", "z", "roll", "pitch", "yaw")
-        )
         self._log(
             f"PRODUCT WORLD POSE CAPTURED AT ROBOT {robot} STATION: "
             f"xyz=({world_pose['x']:.6f}, {world_pose['y']:.6f}, "
