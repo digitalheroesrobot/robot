@@ -306,6 +306,13 @@ class PaintingWorkPage(QFrame):
             self.product_stl_path = Path(saved_stl).resolve()
             self.load_stl_button.setToolTip(str(self.product_stl_path))
         self._refresh_controls()
+        self._world_product_pose_signature = self._read_world_product_pose_signature()
+        self._world_product_pose_timer = QTimer(self)
+        self._world_product_pose_timer.setInterval(150)
+        self._world_product_pose_timer.timeout.connect(
+            self._refresh_world_product_pose_from_settings
+        )
+        self._world_product_pose_timer.start()
         self._log("PAINTING WORK PAGE READY")
 
         self._megapose_camera_restart_pending = False
@@ -606,6 +613,113 @@ class PaintingWorkPage(QFrame):
             if visible else "TCP TRAJECTORY DISPLAY HIDDEN."
         )
 
+    def _read_world_product_pose_signature(self):
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        settings.sync()
+        defaults = {
+            "x": 0.590,
+            "y": 0.005,
+            "z": 1.200,
+            "roll": -71.85,
+            "pitch": -23.82,
+            "yaw": 180.0,
+        }
+        return tuple(
+            float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
+            for key, default in defaults.items()
+        )
+
+    @staticmethod
+    def _write_product_pose_snapshot(path, frame_id, position, rpy):
+        payload = {
+            "frame_id": frame_id,
+            "position": [float(value) for value in position],
+            "rpy": [float(value) for value in rpy],
+            "sequence": time.time_ns(),
+        }
+        temporary_path = path.with_suffix(".json.tmp")
+        temporary_path.write_text(json.dumps(payload), encoding="utf-8")
+        temporary_path.replace(path)
+
+    def _refresh_world_product_pose_from_settings(self, force=False):
+        """Refresh the loaded product mesh and its MoveIt scene from shared World pose."""
+        try:
+            signature = self._read_world_product_pose_signature()
+            if not all(math.isfinite(value) for value in signature):
+                return
+            if (
+                not force
+                and signature == getattr(self, "_world_product_pose_signature", None)
+            ):
+                return
+            self._world_product_pose_signature = signature
+
+            world_position = signature[:3]
+            world_rpy = signature[3:]
+            settings = QSettings(
+                "DigitalHeroesRobot", "OpenArmXControlStation"
+            )
+            settings.setValue("conveyor/initial_product_x_m", world_position[0])
+
+            if hasattr(self, "initial_product_x_spin"):
+                self.initial_product_x_spin.blockSignals(True)
+                self.initial_product_x_spin.setValue(world_position[0])
+                self.initial_product_x_spin.blockSignals(False)
+                self.initial_product_x_status.setText("UPDATED")
+
+            robot1_position, robot1_rpy = _world_pose_to_robot_base(
+                world_position,
+                world_rpy,
+                (0.9400, 0.6550, 0.8000),
+                (0.0, 0.0, 180.0),
+            )
+            for key, value in zip(("x", "y", "z"), robot1_position):
+                settings.setValue(f"robot1/product_pose/{key}", value)
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
+            for key, value in zip(("roll", "pitch", "yaw"), robot1_rpy):
+                settings.setValue(f"robot1/product_pose/{key}", value)
+                settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
+            settings.sync()
+
+            real_mode = self._environment_mode == "real"
+            stl_frame = "openarmx_body_link0" if real_mode else "world"
+            stl_position = robot1_position if real_mode else world_position
+            stl_rpy = robot1_rpy if real_mode else world_rpy
+
+            if (
+                self.product_stl_path is not None
+                and self._process_active("stl_visualization_process")
+            ):
+                self._write_product_pose_snapshot(
+                    Path("/tmp/openarmx_stl_visualization_snapshot.json"),
+                    stl_frame,
+                    stl_position,
+                    stl_rpy,
+                )
+
+            if self._process_active("visualization_process"):
+                self._write_product_pose_snapshot(
+                    Path("/tmp/openarmx_paint_visualization_snapshot.json"),
+                    "openarmx_body_link0",
+                    robot1_position,
+                    robot1_rpy,
+                )
+
+            self._log(
+                "WORLD PRODUCT POSE REFRESHED: "
+                f"world_xyz=({world_position[0]:.6f}, {world_position[1]:.6f}, "
+                f"{world_position[2]:.6f}), "
+                f"world_rpy=({world_rpy[0]:.3f}, {world_rpy[1]:.3f}, "
+                f"{world_rpy[2]:.3f}). Loaded 3D product and active collision scene "
+                "were refreshed without reloading the STL."
+            )
+        except (OSError, TypeError, ValueError) as error:
+            if hasattr(self, "initial_product_x_status"):
+                self.initial_product_x_status.setText("UPDATE FAILED")
+            self._log(f"WORLD PRODUCT POSE REFRESH FAILED: {error}")
+
     def _save_initial_product_x(self, value):
         settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
@@ -613,55 +727,8 @@ class PaintingWorkPage(QFrame):
         settings.setValue("conveyor/initial_product_x_m", float(value))
         settings.setValue("pump_paint_sim/world_product_pose/x", float(value))
         settings.sync()
+        self._refresh_world_product_pose_from_settings(force=True)
         self.initial_product_x_status.setText("SAVED")
-
-        pose_defaults = {
-            "y": 0.005,
-            "z": 1.2,
-            "roll": -71.85,
-            "pitch": -23.82,
-            "yaw": 180.0,
-        }
-        try:
-            pose = {
-                key: float(
-                    settings.value(
-                        f"pump_paint_sim/world_product_pose/{key}", default
-                    )
-                )
-                for key, default in pose_defaults.items()
-            }
-            position = [float(value), pose["y"], pose["z"]]
-            rpy = [pose["roll"], pose["pitch"], pose["yaw"]]
-            if not all(
-                math.isfinite(component)
-                for component in position + rpy
-            ):
-                raise ValueError("Product pose contains a non-finite value.")
-
-            payload = {
-                "frame_id": "world",
-                "position": position,
-                "rpy": rpy,
-                "sequence": time.time_ns(),
-            }
-            for snapshot_file in (
-                Path("/tmp/openarmx_paint_visualization_snapshot.json"),
-                Path("/tmp/openarmx_stl_visualization_snapshot.json"),
-            ):
-                temporary_file = snapshot_file.with_suffix(".json.tmp")
-                temporary_file.write_text(
-                    json.dumps(payload), encoding="utf-8"
-                )
-                temporary_file.replace(snapshot_file)
-
-            self._log(
-                f"INITIAL PRODUCT X UPDATED: World X={value:.6f} m. "
-                "RViz product pose update published."
-            )
-        except (OSError, TypeError, ValueError) as error:
-            self.initial_product_x_status.setText("UPDATE FAILED")
-            self._log(f"RVIZ PRODUCT POSITION UPDATE FAILED: {error}")
 
     def _build_center_workspace(self, root):
         center = QVBoxLayout()
