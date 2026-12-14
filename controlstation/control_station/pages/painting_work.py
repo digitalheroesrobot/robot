@@ -2331,6 +2331,12 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        if not self.MONITOR_DIR.is_dir() or not (self.MONITOR_DIR / "arm_monitor_ui.py").is_file():
+            QMessageBox.critical(
+                self, translate("MONITOR PROGRAM NOT FOUND"),
+                translate(f"Cannot find the arm monitor program: {self.MONITOR_DIR / 'arm_monitor_ui.py'}"),
+            )
+            return
         executor = self.PAINT_DIR / "openarmx_csv_tcp_path.py"
         if not executor.is_file():
             QMessageBox.critical(
@@ -2351,6 +2357,39 @@ class PaintingWorkPage(QFrame):
             f"--verify-orientation-tolerance-deg {orientation_tolerance:.1f} "
             "--require-complete-preflight"
         )
+        monitor_command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.MONITOR_DIR))} && "
+            "exec python3 arm_monitor_ui.py"
+        )
+        if not (
+            self._process_active("monitor_process")
+            or terminal_process_group_exists(self._process_groups.get("monitor_process"))
+        ):
+            self._launch_managed_process(
+                "monitor_process", monitor_command, self.MONITOR_DIR, "ARM MONITOR"
+            )
+
+        self._active_paint_product_name = csv_path.stem.strip() or csv_path.name
+        self._painting_elapsed_start = None
+        self._painting_elapsed_end = None
+        self._painting_cycle_completed = False
+        self._painting_completion_signal_received = False
+        self._painting_stop_requested = False
+        self._painting_output_buffer = ""
+        self._painting_result_recorded = False
+        with self._joint_telemetry_lock:
+            self._joint_telemetry_data.update({
+                "painting_speed_active": False,
+                "painting_speed_integral": 0.0,
+                "painting_speed_duration": 0.0,
+                "painting_speed_previous": None,
+                "painting_speed_previous_time": None,
+                "painting_average_speed_mm_s": None,
+                "painting_average_ready": False,
+            })
+        self._conveyor_mode_active = False
         self._log(
             "STARTING INDEPENDENT REAL CSV EXECUTION: "
             f"{csv_path}; collision mesh acknowledged in MoveIt; "
@@ -2359,6 +2398,7 @@ class PaintingWorkPage(QFrame):
         self._launch_managed_process(
             "real_csv_painting_process", command, self.PAINT_DIR,
             "RUN ORIGINAL CSV (REAL)",
+            output_callback=self._handle_painting_output,
         )
         self._refresh_controls()
 
@@ -4842,8 +4882,11 @@ class PaintingWorkPage(QFrame):
                 + translate("seven left-arm joint positions have been verified."),
             )
             return
-        if self._process_active("painting_process") or terminal_process_group_exists(
-            self._process_groups.get("painting_process")
+        if (
+            self._process_active("painting_process")
+            or terminal_process_group_exists(self._process_groups.get("painting_process"))
+            or self._process_active("real_csv_painting_process")
+            or terminal_process_group_exists(self._process_groups.get("real_csv_painting_process"))
         ):
             QMessageBox.warning(
                 self, translate("PAINTING IS RUNNING"),
@@ -4978,7 +5021,7 @@ class PaintingWorkPage(QFrame):
             self._complete_process_stop(attribute)
             return
 
-        if attribute == "painting_process":
+        if attribute in ("painting_process", "real_csv_painting_process"):
             self._painting_stop_requested = True
         self._stopping.add(attribute)
         if attribute == "environment_process":
@@ -5053,9 +5096,9 @@ class PaintingWorkPage(QFrame):
         if attribute in ("painting_process", "robot2_painting_process", "robot3_painting_process"):
             if self._conveyor_sequence is not None:
                 self._conveyor_sequence_results[attribute] = exit_code
-        if attribute == "painting_process":
+        if attribute in ("painting_process", "real_csv_painting_process"):
             self._conveyor_mode_active = self._conveyor_sequence is not None
-            if self._conveyor_preview_only:
+            if self._conveyor_preview_only and attribute == "painting_process":
                 self._conveyor_preview_only = False
                 self._conveyor_job_config = None
                 self._painting_cycle_completed = False
@@ -5263,7 +5306,7 @@ class PaintingWorkPage(QFrame):
     def _process_error(self, attribute, error):
         self._log(f"{attribute}: process error {error}")
         if (
-            attribute == "painting_process"
+            attribute in ("painting_process", "real_csv_painting_process")
             and error == QProcess.ProcessError.FailedToStart
         ):
             self._record_painting_failure()
