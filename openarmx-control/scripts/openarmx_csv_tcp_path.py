@@ -3026,7 +3026,7 @@ class OpenArmXCSVCircle(Node):
             group_plan = self.plan_group_locally(
                 group_id, waypoints, predicted_state, global_start_wp
             )
-            if group_plan is None and (self.require_complete_preflight or not self.collision_checking_enabled):
+            if group_plan is None:
                 self._emit_status(
                     'RECOVERY_REPLAN_FAILED',
                     f'Group {group_id} could not be replanned from the measured state.',
@@ -3081,7 +3081,7 @@ class OpenArmXCSVCircle(Node):
                     start_state=predicted_state,
                     recovery_scaling=True,
                 )
-            if transition_trajectory is None and (self.require_complete_preflight or not self.collision_checking_enabled):
+            if transition_trajectory is None:
                 self._emit_status(
                     'RECOVERY_REPLAN_FAILED',
                     f'{transition_label} could not be replanned from the updated state.',
