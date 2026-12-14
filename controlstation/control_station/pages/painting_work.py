@@ -2140,6 +2140,15 @@ class PaintingWorkPage(QFrame):
             self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
             self._request_stop("real_visualization_process")
             return False
+        stl_visualization_busy = (
+            self._process_active("stl_visualization_process")
+            or terminal_process_group_exists(self._process_groups.get("stl_visualization_process"))
+            or "stl_visualization_process" in self._stopping
+        )
+        if stl_visualization_busy:
+            self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
+            self._request_stop("stl_visualization_process")
+            return False
 
         visualizer = self.PUMP_SIM_DIR / "scripts" / "paint_collision_visualizer.py"
         if not visualizer.is_file():
@@ -2174,7 +2183,7 @@ class PaintingWorkPage(QFrame):
             f"--csv {shlex.quote(str(csv_path))} "
             "--reference-frame openarmx_body_link0 "
             "--product-frame openarmx_body_link0 "
-            "--collision-object-id openarmx_real_product "
+            "--collision-object-id pump_collision "
             f"--collision-ack-file {shlex.quote(str(ack_path))} "
             f"--snapshot-file {shlex.quote(str(snapshot_path))} "
             f"{pose_args}"
@@ -2204,7 +2213,7 @@ class PaintingWorkPage(QFrame):
             services = set(payload["scene_services"])
             return (
                 payload.get("frame_id") == "openarmx_body_link0"
-                and payload.get("collision_object_id") == "openarmx_real_product"
+                and payload.get("collision_object_id") == "pump_collision"
                 and self._real_visualization_signature is not None
                 and self._real_visualization_signature[0] == str(self.real_csv_path)
                 and Path(payload.get("collision_mesh_path", "")).resolve() == collision_mesh
@@ -5185,7 +5194,7 @@ class PaintingWorkPage(QFrame):
             self._pending_stl_visualization = False
             if not self._closing:
                 QTimer.singleShot(0, self._start_stl_visualization)
-        if attribute == "real_visualization_process" and self._pending_real_visualization_config is not None:
+        if attribute in ("real_visualization_process", "stl_visualization_process") and self._pending_real_visualization_config is not None:
             pending_config = self._pending_real_visualization_config
             self._pending_real_visualization_config = None
             self._real_visualization_signature = None
