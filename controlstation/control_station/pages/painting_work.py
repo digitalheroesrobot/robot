@@ -2284,6 +2284,7 @@ class PaintingWorkPage(QFrame):
             )
             return
         if not self._real_csv_collision_acknowledged():
+            self._start_real_csv_visualization(csv_path)
             QMessageBox.warning(
                 self, translate("REAL COLLISION OBJECT NOT VERIFIED"),
                 translate("MoveIt has not acknowledged the selected product collision object. No robot motion was started. Check the REAL CSV collision terminal and try again after registration succeeds."),
@@ -3808,16 +3809,18 @@ class PaintingWorkPage(QFrame):
         button.setEnabled(False)
 
     def _stop_environment(self):
-        if self._process_active("painting_process") or terminal_process_group_exists(
-            self._process_groups.get("painting_process")
+        if (
+            self._process_active("painting_process")
+            or terminal_process_group_exists(self._process_groups.get("painting_process"))
+            or self._process_active("real_csv_painting_process")
+            or terminal_process_group_exists(self._process_groups.get("real_csv_painting_process"))
         ):
             QMessageBox.warning(
                 self, translate("PAINTING IS RUNNING"),
                 translate("Stop painting before stopping the robot environment."),
             )
             return
-        if self._process_active("real_csv_painting_process"):
-            self._request_stop("real_csv_painting_process")
+        self._pending_real_visualization_config = None
         if self._process_active("real_visualization_process"):
             self._request_stop("real_visualization_process")
         if self.rviz_renderpanel_widget is not None:
