@@ -2135,7 +2135,11 @@ class PaintingWorkPage(QFrame):
             or "real_visualization_process" in self._stopping
         )
         if visualization_busy:
-            if signature == self._real_visualization_signature and "real_visualization_process" not in self._stopping:
+            if (
+                signature == self._real_visualization_signature
+                and self._process_active("real_visualization_process")
+                and "real_visualization_process" not in self._stopping
+            ):
                 return True
             self._pending_real_visualization_config = (csv_path, collision_mesh, pose)
             self._request_stop("real_visualization_process")
