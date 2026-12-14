@@ -2214,7 +2214,9 @@ class PaintingWorkPage(QFrame):
             pose = self._real_csv_product_pose()
             payload = json.loads(ack_path.read_text(encoding="utf-8"))
             expected_position = [pose[key] for key in ("x", "y", "z")]
+            expected_rpy = [pose[key] for key in ("roll", "pitch", "yaw")]
             actual_position = [float(value) for value in payload["position"]]
+            actual_rpy = [float(value) for value in payload["rpy"]]
             services = set(payload["scene_services"])
             return (
                 payload.get("frame_id") == "openarmx_body_link0"
@@ -2222,8 +2224,9 @@ class PaintingWorkPage(QFrame):
                 and self._real_visualization_signature is not None
                 and self._real_visualization_signature[0] == str(self.real_csv_path)
                 and Path(payload.get("collision_mesh_path", "")).resolve() == collision_mesh
-                and len(actual_position) == 3
+                and len(actual_position) == 3 and len(actual_rpy) == 3
                 and all(abs(a - b) <= 1e-5 for a, b in zip(actual_position, expected_position))
+                and all(abs(a - b) <= 1e-4 for a, b in zip(actual_rpy, expected_rpy))
                 and "/apply_planning_scene" in services
                 and float(payload.get("acknowledged_wall_time", 0.0)) > 0.0
             )
