@@ -49,6 +49,8 @@ nice -n 10 python3 "$VISUALIZER" \
   --product-frame openarmx_robot2_body_link0 \
   --visualization-topic /robot2/paint_visualization \
   --node-name robot2_csv_path_visualizer \
-  --disable-collision-object \
+  --apply-scene-service /robot2/apply_planning_scene \
+  --collision-mesh "$VISUAL_MESH" \
+  --collision-ack-file /tmp/openarmx_robot2_product_collision_scene_ack.json \
   --product-pose-is-mesh-origin \
   "$@"
