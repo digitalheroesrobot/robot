@@ -62,10 +62,9 @@ VISUALIZER_ARGS=(
 )
 if [[ -n "$CSV_PATH" ]]; then
   VISUALIZER_ARGS+=(--csv "$CSV_PATH")
-else
-  # STL-only loading places the file's native coordinate origin at the World pose.
-  VISUALIZER_ARGS+=(--product-pose-is-mesh-origin)
 fi
+# The shared World pose always describes the native STL file origin.
+VISUALIZER_ARGS+=(--product-pose-is-mesh-origin)
 
 VISUALIZER_ARGS+=(
   --collision-mesh "$VISUAL_MESH"
