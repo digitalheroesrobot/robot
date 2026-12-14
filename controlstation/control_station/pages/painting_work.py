@@ -4389,18 +4389,36 @@ class PaintingWorkPage(QFrame):
             self._refresh_controls()
             return
         self._log(f"CONVEYOR STOPPED AT ROBOT {robot} STATION X={sequence['current_x']:.3f} m.")
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        world_pose = {
+            "x": sequence["current_x"],
+            "y": sequence["product_y"],
+            "z": sequence["product_z"],
+            "roll": sequence["rpy"][0],
+            "pitch": sequence["rpy"][1],
+            "yaw": sequence["rpy"][2],
+        }
+        for axis, value in world_pose.items():
+            settings.setValue(f"pump_paint_sim/world_product_pose/{axis}", float(value))
+        settings.sync()
+        self._world_product_pose_signature = tuple(
+            float(world_pose[key])
+            for key in ("x", "y", "z", "roll", "pitch", "yaw")
+        )
+        self._log(
+            f"PRODUCT WORLD POSE CAPTURED AT ROBOT {robot} STATION: "
+            f"xyz=({world_pose['x']:.6f}, {world_pose['y']:.6f}, "
+            f"{world_pose['z']:.6f}) m, "
+            f"rpy=({world_pose['roll']:.3f}, {world_pose['pitch']:.3f}, "
+            f"{world_pose['yaw']:.3f}) deg."
+        )
         attributes = {1: "painting_process", 2: "robot2_painting_process", 3: "robot3_painting_process"}
         self._conveyor_sequence_active_attribute = attributes[robot]
-        self._csv_test_product_pose_ready_for = robot
         self._log(
-            f"CALLING EXISTING RUN ORIGINAL CSV{' ' + str(robot) if robot > 1 else ''} HANDLER."
+            f"SYNCING PRODUCT POSE AND CALLING EXISTING RUN ORIGINAL CSV "
+            f"{robot} WORKFLOW."
         )
-        if robot == 2:
-            self.run_original_csv2()
-        elif robot == 1:
-            self.run_original_csv()
-        else:
-            self.run_original_csv3()
+        self._queue_csv_run_after_product_sync(robot)
         QTimer.singleShot(250, self._conveyor_sequence_poll_robot)
 
     def _conveyor_sequence_poll_robot(self):
