@@ -57,7 +57,7 @@ def _setup(context):
             )
         except (FileNotFoundError, subprocess.TimeoutExpired) as error:
             raise RuntimeError(f"Cannot inspect {can_interface}: {error}") from error
-        if result.returncode != 0 or not re.search(r"<[^>]*\\bUP\\b", result.stdout):
+        if result.returncode != 0 or not re.search(r"<[^>]*\bUP\b", result.stdout):
             raise RuntimeError(
                 f"Real hardware launch blocked: {can_interface} does not exist or is not UP."
             )
