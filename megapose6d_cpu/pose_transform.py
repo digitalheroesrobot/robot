@@ -30,6 +30,11 @@ def camera_pose_to_world_pose(
         T_WO = inverse(T_CW) @ T_CO
     """
 
+    WORLD_ORIGIN_OFFSET = np.array(
+        [0.9400, 0.6550, 0.8000],
+        dtype=np.float64
+    )
+    
     T_CW = np.asarray(T_CW, dtype=np.float64)
     camera_position = np.asarray(
         camera_position, dtype=np.float64
@@ -77,6 +82,9 @@ def camera_pose_to_world_pose(
 
     # Object -> World
     T_WO = T_WC @ T_CO
+
+    # Apply World origin translation correction.
+    T_WO[:3, 3] += WORLD_ORIGIN_OFFSET
 
     # Extract World position
     world_position = T_WO[:3, 3].copy()
