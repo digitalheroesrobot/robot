@@ -1026,7 +1026,7 @@ class MainWindow(QMainWindow):
         self.robot_settings_button = QPushButton("ROBOT ARM SETTINGS")
         self.robot_settings_button.setObjectName("PrimaryButton")
         self.robot_settings_button.setToolTip(
-            "Set painting travel speed and the future spray-point control frequency."
+            "Set painting travel speed and the maximum spacing between spray trajectory points."
         )
         self.robot_settings_button.clicked.connect(self._open_robot_settings)
         layout.addWidget(self.robot_settings_button)
@@ -2660,7 +2660,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(
             "ROBOT SETTINGS SAVED | "
             f"PAINTING SPEED: {self.robot_settings['painting_speed_mm_s']:.1f} mm/s | "
-            f"CONTROL: {self.robot_settings['control_frequency_hz']:.1f} Hz"
+            f"WAYPOINT SPACING: {self.robot_settings['waypoint_spacing_mm']:.1f} mm"
         )
 
     def _open_sprayer_settings(self):
@@ -2774,7 +2774,9 @@ class MainWindow(QMainWindow):
                 raise ValueError("Sprayer settings produced invalid spray point spacing.")
             self.viewer.update_interactive_sprayer_profile(
                 profile,
-                sampling_spacing=spacing_mm / mm_per_unit,
+                sampling_spacing=(
+                    float(self.robot_settings["waypoint_spacing_mm"]) / mm_per_unit
+                ),
             )
 
         # Keep the visible Stage 3 nozzle-point stand-off synchronized without
@@ -4272,10 +4274,8 @@ class MainWindow(QMainWindow):
                 standoff=float(parameters["standoff_mm"]) / mm_per_unit,
                 cone_angle_deg=float(footprint["included_angle_deg"]),
                 sampling_spacing=(
-                    float(footprint["nominal_track_spacing_mm"])
-                    if float(footprint["nominal_track_spacing_mm"]) > 0.0
-                    else 1.0
-                ) / mm_per_unit,
+                    float(self.robot_settings["waypoint_spacing_mm"]) / mm_per_unit
+                ),
                 sprayer_profile=parameters["sprayer_profile"],
                 coating_process=parameters["coating_process"],
                 excluded_face_mask=(
