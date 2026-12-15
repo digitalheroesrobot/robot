@@ -12,7 +12,8 @@
              bimanual:=false
              can_fd:=^|false
              control_mode:=^|mit
-             hardware_type:=^|v10">
+             hardware_type:=^|v10
+             node_namespace:=''">
 
     <ros2_control name="openarmx_hardware_interface" type="system">
         <hardware>
@@ -26,6 +27,7 @@
           <xacro:if value="${use_fake_hardware == False or use_fake_hardware == 'false' or use_fake_hardware == '0'}">
             <plugin>openarmx_hardware/OpenArmX_${hardware_type}HW</plugin>
             <param name="can_interface">${can_interface}</param>
+            <param name="node_namespace">${node_namespace}</param>
             <param name="arm_prefix">${arm_prefix}</param>
             <param name="hand">${hand}</param>
             <param name="can_fd">${can_fd}</param>
