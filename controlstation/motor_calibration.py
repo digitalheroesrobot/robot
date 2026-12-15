@@ -59,8 +59,23 @@ GRIPPER_MAX_EFFORT = 14.0
 
 class OpenArmNode:
 
-    def __init__(self):
-        self.node = rclpy.create_node("openarmx_motor_dashboard")
+    def __init__(self, robot_number=1):
+        if robot_number not in (1, 2, 3):
+            raise ValueError("robot_number must be 1, 2, or 3.")
+        self.robot_number = robot_number
+        self.namespace = "" if robot_number == 1 else f"/robot{robot_number}"
+        prefix = "" if robot_number == 1 else f"robot{robot_number}_"
+        self.left_joints = [
+            f"openarmx_{prefix}left_joint{i}" for i in range(1, 8)
+        ]
+        self.controller_name = (
+            "left_joint_trajectory_controller" if robot_number == 1
+            else f"robot{robot_number}_left_joint_trajectory_controller"
+        )
+        self.node = rclpy.create_node(
+            "openarmx_motor_dashboard" if robot_number == 1
+            else f"openarmx_robot{robot_number}_motor_dashboard"
+        )
 
         self.lock = threading.Lock()
 
@@ -82,7 +97,7 @@ class OpenArmNode:
         # Joint feedback
         self.joint_sub = self.node.create_subscription(
             JointState,
-            "/joint_states",
+            f"{self.namespace}/joint_states" if self.namespace else "/joint_states",
             self.joint_callback,
             20
         )
@@ -90,7 +105,7 @@ class OpenArmNode:
         # Arm controller command feedback
         self.left_state_sub = self.node.create_subscription(
             JointTrajectoryControllerState,
-            "/left_joint_trajectory_controller/state",
+            f"{self.namespace}/{self.controller_name}/state",
             lambda msg: self.controller_callback(msg),
             10
         )
@@ -99,7 +114,7 @@ class OpenArmNode:
         self.left_arm_client = ActionClient(
             self.node,
             FollowJointTrajectory,
-            "/left_joint_trajectory_controller/follow_joint_trajectory"
+            f"{self.namespace}/{self.controller_name}/follow_joint_trajectory"
         )
 
         # Gripper actions
@@ -235,8 +250,8 @@ class OpenArmNode:
     def zero_position(self, duration=DEFAULT_DURATION):
         """Command the seven left-arm joints to zero using the dashboard trajectory path."""
         self.send_arm(
-            "left", LEFT_JOINTS,
-            {name: 0.0 for name in LEFT_JOINTS}, duration
+            "left", self.left_joints,
+            {name: 0.0 for name in self.left_joints}, duration
         )
 
     def _dispatch_pending_arm_goal(self, side):
@@ -432,7 +447,7 @@ class OpenArmNode:
 
                         self.requested_arm_targets[side] = {}
 
-                        for name in LEFT_JOINTS:
+                        for name in self.left_joints:
                             self.command_targets.pop(name, None)
 
                     if (
@@ -1091,7 +1106,7 @@ class Dashboard:
 AUTO_ZERO_TOLERANCE = 0.03
 
 
-def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
+def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0, robot_number=1):
     """Calibrate and verify LEFT ARM joints 1-7 only.
 
     Wait for fresh left-arm feedback and its action server, retry transient
@@ -1102,8 +1117,8 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
     if not math.isfinite(timeout) or timeout < 10.0:
         raise ValueError("Startup timeout must be at least 10 seconds.")
 
-    joints = LEFT_JOINTS
-    targets = {name: 0.0 for name in joints}
+    joints = None
+    targets = None
     max_attempts = 3
     settle_timeout = max(10.0, duration + 8.0)
 
@@ -1112,7 +1127,9 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
     executor = None
     spin_thread = None
     try:
-        ros = OpenArmNode()
+        ros = OpenArmNode(robot_number)
+        joints = ros.left_joints
+        targets = {name: 0.0 for name in joints}
         executor = MultiThreadedExecutor(num_threads=3)
         executor.add_node(ros.node)
         spin_thread = threading.Thread(
@@ -1123,8 +1140,8 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
         spin_thread.start()
 
         print(
-            "[AUTO ZERO] LEFT ARM ONLY: waiting for fresh feedback on "
-            "joints 1-7 and the left trajectory action server...",
+            f"[AUTO ZERO] ROBOT {robot_number}: waiting for fresh feedback "
+            "on left-arm joints 1-7 and its trajectory action server...",
             flush=True,
         )
 
@@ -1144,8 +1161,8 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
             time.sleep(0.1)
         else:
             raise RuntimeError(
-                "LEFT ARM is not ready: fresh feedback for all 7 left joints "
-                "and /left_joint_trajectory_controller action server are required."
+                f"ROBOT {robot_number} is not ready: fresh feedback for all seven "
+                "left joints and its trajectory action server are required."
             )
 
         for attempt in range(1, max_attempts + 1):
@@ -1165,8 +1182,8 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                 ros.arm_target_valid["left"] = False
 
             print(
-                f"[AUTO ZERO] LEFT ARM attempt {attempt}/{max_attempts}: "
-                f"commanding 7 joints to 0 rad over {duration:.1f} seconds.",
+                f"[AUTO ZERO] ROBOT {robot_number} attempt {attempt}/{max_attempts}: "
+                f"commanding seven left-arm joints to 0 rad over {duration:.1f} seconds.",
                 flush=True,
             )
             ros.send_arm("left", joints, targets, duration)
@@ -1207,9 +1224,8 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                         for name in joints
                     ):
                         print(
-                            "[AUTO ZERO] SUCCESS: LEFT ARM joints 1-7 "
-                            f"verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad. "
-                            "Only left-arm joints were commanded and verified.",
+                            f"[AUTO ZERO] ROBOT {robot_number} SUCCESS: all seven "
+                            f"left-arm joints verified within ±{AUTO_ZERO_TOLERANCE:.3f} rad.",
                             flush=True,
                         )
                         return 0
@@ -1245,7 +1261,7 @@ def run_auto_zero(duration=DEFAULT_DURATION, timeout=180.0):
                 or abs(actual[name]) > AUTO_ZERO_TOLERANCE
             )
         raise RuntimeError(
-            f"LEFT ARM zero calibration failed after {max_attempts} attempts. "
+            f"ROBOT {robot_number} zero calibration failed after {max_attempts} attempts. "
             + (", ".join(details) if details else last_failure)
         )
     finally:
@@ -1268,6 +1284,10 @@ def main():
         help="wait for live controllers and automatically run ZERO POSITION",
     )
     parser.add_argument(
+        "--robot", type=int, choices=[1, 2, 3], default=1,
+        help="robot number to calibrate (default: 1)",
+    )
+    parser.add_argument(
         "--duration", type=float, default=DEFAULT_DURATION,
         help="ZERO POSITION trajectory duration in seconds (default: 5)",
     )
@@ -1279,7 +1299,7 @@ def main():
 
     if args.auto_zero:
         try:
-            return run_auto_zero(args.duration, args.timeout)
+            return run_auto_zero(args.duration, args.timeout, args.robot)
         except Exception as exc:
             print(f"[AUTO ZERO] FAILED: {exc}", flush=True)
             return 1
