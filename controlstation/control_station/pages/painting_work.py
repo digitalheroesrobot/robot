@@ -2176,16 +2176,6 @@ class PaintingWorkPage(QFrame):
                 translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
-        if self._environment_mode == "real":
-            answer = QMessageBox.warning(
-                self,
-                translate("REAL ROBOT PAINTING"),
-                translate("Start Robot 2 CSV painting on the physical robot? Verify the work area is clear."),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
         csv_path = self.robot2_csv_path
         if csv_path is None or not csv_path.is_file():
             QMessageBox.warning(
@@ -2224,6 +2214,16 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(2)
             return
         self._csv_test_product_pose_ready_for = None
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 2 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2389,16 +2389,6 @@ class PaintingWorkPage(QFrame):
                 translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
-        if self._environment_mode == "real":
-            answer = QMessageBox.warning(
-                self,
-                translate("REAL ROBOT PAINTING"),
-                translate("Start Robot 3 CSV painting on the physical robot? Verify the work area is clear."),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
         csv_path = self.robot3_csv_path
         if csv_path is None or not csv_path.is_file():
             QMessageBox.warning(
@@ -2437,6 +2427,16 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(3)
             return
         self._csv_test_product_pose_ready_for = None
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 3 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
