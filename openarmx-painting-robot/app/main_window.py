@@ -6,7 +6,7 @@ import traceback
 import numpy as np
 
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -377,6 +377,9 @@ class MainWindow(QMainWindow):
 
         self.project_root = Path(project_root).resolve()
         self.fonts = fonts
+        self.product_file_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXPaintingRobot"
+        )
 
         self.sprayer_config_path = (
             self.project_root / "config" / "sprayer_profiles.json"
@@ -475,37 +478,8 @@ class MainWindow(QMainWindow):
 
         self._refresh_workflow_ui()
 
-        models_dir = self.project_root / "models"
-        preferred_step_candidates = [
-            models_dir / "product.step",
-            models_dir / "product.STEP",
-            models_dir / "product.stp",
-            models_dir / "product.STP",
-        ]
-        discovered_step_candidates = sorted(
-            (
-                path for path in models_dir.iterdir()
-                if path.is_file() and path.suffix.lower() in (".step", ".stp")
-            ),
-            key=lambda path: path.name.lower(),
-        ) if models_dir.is_dir() else []
-
-        # Prefer the conventional product filename, then use an available
-        # STEP model (for example valvemodel.STEP) before falling back to STL.
-        step_candidates = preferred_step_candidates + discovered_step_candidates
-        seen_step_paths = set()
-        default_step = None
-        for candidate in step_candidates:
-            resolved = candidate.resolve()
-            if resolved in seen_step_paths:
-                continue
-            seen_step_paths.add(resolved)
-            if candidate.is_file():
-                default_step = candidate
-                break
-
-        if default_step is not None:
-            self.load_part(default_step)
+        # Product files are loaded only when explicitly selected by the operator.
+        # The last successfully loaded STEP file is remembered for the next dialog.
 
     # ========================================================
     # UI HELPERS
@@ -3599,11 +3573,21 @@ class MainWindow(QMainWindow):
         if self._operation_running:
             return
 
-        initial_dir = self.project_root / "models"
+        models_dir = self.project_root / "models"
+        last_product_path = Path(
+            str(self.product_file_settings.value("product/last_step_path", ""))
+        ).expanduser()
+        if last_product_path.is_file():
+            dialog_start_path = last_product_path
+        elif last_product_path.parent.is_dir():
+            dialog_start_path = last_product_path.parent
+        else:
+            dialog_start_path = models_dir
+
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "Select STEP Product CAD",
-            str(initial_dir),
+            str(dialog_start_path),
             "STEP CAD Files (*.step *.stp *.STEP *.STP)",
         )
         if file_path:
@@ -3634,6 +3618,10 @@ class MainWindow(QMainWindow):
 
         self.current_mesh = mesh
         self.current_stl_path = selected_path
+        self.product_file_settings.setValue(
+            "product/last_step_path", str(selected_path)
+        )
+        self.product_file_settings.sync()
         self.current_step_report = mesh.metadata.get("step_geometry_report")
         self.current_step_report_path = None
         if self.current_step_report is not None:
