@@ -2,15 +2,15 @@ import numpy as np
 
 # Board origin position in World coordinates (meters)
 t_WB = np.array([
-    0,
-    0.42,
-    1.04
+    -0.306,
+    -0.255,
+    0.93
 ], dtype=np.float64)
 
 # Board orientation in World coordinates
 R_WB = np.array([
-    [0,  1,  0],
-    [1,  0, 0],
+    [0,  -1,  0],
+    [-1,  0, 0],
     [0,  0,  -1]
 ], dtype=np.float64)
 
