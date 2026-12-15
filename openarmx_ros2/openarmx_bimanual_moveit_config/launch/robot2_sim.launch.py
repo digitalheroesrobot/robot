@@ -7,8 +7,6 @@ import math
 import os
 import re
 import subprocess
-import re
-import subprocess
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
