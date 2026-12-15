@@ -1517,8 +1517,8 @@ class ProductViewer(QWidget):
         """Export the recorded spray points exactly as stored.
 
         The CSV is a direct serialization of the current spray records.
-        Robot control frequency is not used for resampling, interpolation,
-        timing, or point generation.
+        Configured waypoint spacing is enforced during route generation;
+        export does not add, remove, or resample recorded points.
         """
         records = list(getattr(self, "_interactive_spray_records", []))
         if not records:
