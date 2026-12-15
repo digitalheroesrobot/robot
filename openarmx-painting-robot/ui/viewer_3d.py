@@ -1403,19 +1403,28 @@ class ProductViewer(QWidget):
         return panel
 
     def set_robot_motion_settings(self, settings):
-        """Apply robot speed for route-time estimates; frequency is stored for later export."""
+        """Apply robot speed and spatial waypoint spacing to interactive routes."""
         values = dict(settings or {})
         speed = float(values.get("painting_speed_mm_s", 150.0))
-        frequency = float(values.get("control_frequency_hz", 100.0))
+        spacing_mm = float(values.get("waypoint_spacing_mm", 5.0))
         if not np.isfinite(speed) or speed <= 0.0:
             raise ValueError("Robot painting speed must be a positive finite value.")
-        if not np.isfinite(frequency) or frequency <= 0.0:
-            raise ValueError("Robot control frequency must be a positive finite value.")
+        if not np.isfinite(spacing_mm) or spacing_mm <= 0.0:
+            raise ValueError("Trajectory point spacing must be a positive finite value.")
         self._robot_motion_settings = {
             "painting_speed_mm_s": speed,
-            "control_frequency_hz": frequency,
+            "waypoint_spacing_mm": spacing_mm,
         }
-        # Changing robot speed invalidates only the timing, never route geometry.
+
+        # Convert millimetres to the active CAD source unit before sampling.
+        source_mm_factor = self._get_source_mm_factor()
+        if source_mm_factor is not None and source_mm_factor > 0.0:
+            self._interactive_spray_sampling_spacing = spacing_mm / source_mm_factor
+            self._interactive_spray_sampling_previous_pose = None
+            self._interactive_spray_sampling_distance_accumulator = 0.0
+
+        # Changing robot speed invalidates only timing; spacing affects newly
+        # recorded strokes and never silently rewrites existing route points.
         self._interactive_recorded_replay_timing = None
 
     def set_recorded_path_page(self, page):
@@ -7698,8 +7707,9 @@ class ProductViewer(QWidget):
             self._interactive_hole_circle_mode = False
             return 0
 
+        # Arc-length spacing is a hard upper bound around the complete circle.
+        # Do not cap this count: a cap would silently violate the operator setting.
         count = max(36, int(math.ceil(2.0 * math.pi * radius / spacing)))
-        count = min(count, 720)
         angles = np.linspace(0.0, 2.0 * math.pi, count, endpoint=False)
 
         # Validate every route sample before writing any records. A single
