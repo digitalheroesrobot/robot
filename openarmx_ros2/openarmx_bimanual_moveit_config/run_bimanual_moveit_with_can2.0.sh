@@ -47,11 +47,16 @@ fi
 
 
 JOINT_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-1}"
-if [[ ! "${JOINT_ACCELERATION_LIMIT}" =~ ^([1-9]|10)$ ]]; then
-    echo "Error: Joint acceleration limit must be an integer from 1 to 10." >&2
-    exit 1
-fi
-echo "MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all seven left-arm joints)"
+ROBOT2_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT2_JOINT_ACCELERATION_LIMIT:-1}"
+ROBOT3_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT3_JOINT_ACCELERATION_LIMIT:-1}"
+for entry in "Robot 1:${JOINT_ACCELERATION_LIMIT}" "Robot 2:${ROBOT2_JOINT_ACCELERATION_LIMIT}" "Robot 3:${ROBOT3_JOINT_ACCELERATION_LIMIT}"; do
+    value="${entry#*:}"
+    if [[ ! "${value}" =~ ^([1-9]|10)$ ]]; then
+        echo "Error: ${entry%%:*} joint acceleration limit must be an integer from 1 to 10." >&2
+        exit 1
+    fi
+done
+echo "MoveIt acceleration limits: R1=${JOINT_ACCELERATION_LIMIT}, R2=${ROBOT2_JOINT_ACCELERATION_LIMIT}, R3=${ROBOT3_JOINT_ACCELERATION_LIMIT} rad/s^2"
 
 echo "Setting up CAN interfaces for OpenArmX Bimanual MoveIt Demo..."
 
@@ -99,7 +104,7 @@ cleanup_robots() {
         fi
     done
 }
-trap cleanup_robots EXIT INT TERM
+trap cleanup_robots EXIT
 
 echo "Starting Robot 1 on can0..."
 if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
