@@ -4327,8 +4327,11 @@ class PaintingWorkPage(QFrame):
             if hasattr(self, "product_tracking_mode_combo") else "virtual"
         )
         try:
+            live_megapose_x = self._last_megapose_x
             initial_x = float(
-                settings.value(
+                live_megapose_x
+                if tracking_mode == "megapose" and live_megapose_x is not None
+                else settings.value(
                     "pump_paint_sim/world_product_pose/x"
                     if tracking_mode == "megapose"
                     else "conveyor/initial_product_x_m",
@@ -5028,12 +5031,14 @@ class PaintingWorkPage(QFrame):
     def stop_conveyor(self):
         if not self._conveyor_mode_active:
             return
+        active_attribute = self._conveyor_sequence_active_attribute
         self._conveyor_sequence = None
         self._conveyor_sequence_waiting_for_pose = False
+        self._conveyor_mode_active = False
+        self._conveyor_sequence_active_attribute = None
         self.product_tracking_mode_combo.setEnabled(not self._closing)
         if self._process_active("conveyor_motion_process"):
             self._request_stop("conveyor_motion_process")
-        active_attribute = self._conveyor_sequence_active_attribute
         if active_attribute and self._process_active(active_attribute):
             self._request_stop(active_attribute)
         self._log(
