@@ -1914,6 +1914,7 @@ class ProductViewer(QWidget):
             return False
 
         self._interactive_recorded_replay_timer.stop()
+        self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_records = records
         self._interactive_recorded_replay_timing = {
             "safety_status": "SAFE",
@@ -4160,6 +4161,7 @@ class ProductViewer(QWidget):
         # Entering route recording ends any post-FINISH single-point edit.
         self._interactive_selected_spray_point_index = None
         self._interactive_spray_point_drag_state = None
+        self._interactive_deleted_point_undo_stack = []
         self._interactive_remove_selected_point_visuals()
         self._interactive_end_point_edit_mode()
 
@@ -4321,6 +4323,7 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._interactive_completed_stroke_preview_actors = []
+        self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_records = list(existing_records)
         self._interactive_pending_spray_strokes = []
         self._interactive_spray_stroke_input_poses = []
