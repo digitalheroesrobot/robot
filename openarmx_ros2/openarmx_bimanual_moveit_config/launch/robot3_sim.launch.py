@@ -4,6 +4,8 @@
 import copy
 import json
 import os
+import re
+import subprocess
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
@@ -34,7 +36,41 @@ def _setup(context):
     description_share = get_package_share_directory("openarmx_description")
     config_share = get_package_share_directory("openarmx_bimanual_moveit_config")
     model_path = os.path.join(description_share, "urdf", "robot", "robot3_v10_1.urdf.xacro")
-    robot_description = xacro.process_file(model_path).toprettyxml(indent="  ")
+    use_fake_text = context.perform_substitution(LaunchConfiguration("use_fake_hardware")).strip().lower()
+    if use_fake_text not in ("true", "false", "1", "0"):
+        raise RuntimeError("use_fake_hardware must be true or false")
+    use_fake_hardware = use_fake_text in ("true", "1")
+    can_interface = context.perform_substitution(LaunchConfiguration("can_interface")).strip()
+    can_fd_text = context.perform_substitution(LaunchConfiguration("can_fd")).strip().lower()
+    control_mode = context.perform_substitution(LaunchConfiguration("control_mode")).strip().lower()
+    if not can_interface:
+        raise RuntimeError("can_interface must not be empty")
+    if can_fd_text not in ("true", "false", "1", "0"):
+        raise RuntimeError("can_fd must be true or false")
+    if control_mode not in ("mit", "csp"):
+        raise RuntimeError("control_mode must be mit or csp")
+    if not use_fake_hardware:
+        try:
+            result = subprocess.run(
+                ["ip", "-details", "link", "show", "dev", can_interface],
+                capture_output=True, text=True, check=False, timeout=3.0,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Cannot inspect {can_interface}: {error}") from error
+        if result.returncode != 0 or not re.search(r"<[^>]*\\bUP\\b", result.stdout):
+            raise RuntimeError(
+                f"Real hardware launch blocked: {can_interface} does not exist or is not UP."
+            )
+    robot_description = xacro.process_file(
+        model_path,
+        mappings={
+            "can_interface": can_interface,
+            "use_fake_hardware": "true" if use_fake_hardware else "false",
+            "fake_sensor_commands": "true" if use_fake_hardware else "false",
+            "can_fd": "true" if can_fd_text in ("true", "1") else "false",
+            "control_mode": control_mode,
+        },
+    ).toprettyxml(indent="  ")
 
     moveit = MoveItConfigsBuilder(
         "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
@@ -176,6 +212,22 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "start_rviz", default_value="false",
             description="Start a separate Robot 3 RViz window",
+        ),
+        DeclareLaunchArgument(
+            "use_fake_hardware", default_value="true",
+            description="true keeps the existing simulation; false selects physical CAN hardware.",
+        ),
+        DeclareLaunchArgument(
+            "can_interface", default_value="can2",
+            description="Dedicated CAN interface for this robot.",
+        ),
+        DeclareLaunchArgument(
+            "can_fd", default_value="false",
+            description="Enable CAN-FD only if the connected motor bus supports it.",
+        ),
+        DeclareLaunchArgument(
+            "control_mode", default_value="mit", choices=["mit", "csp"],
+            description="Motor control mode for physical hardware.",
         ),
         DeclareLaunchArgument(
             "joint_acceleration_limit",
