@@ -8589,6 +8589,111 @@ class ProductViewer(QWidget):
             "paintable": paintable,
         }
 
+    @staticmethod
+    def _interactive_fit_closed_circle(points, spacing):
+        """Fit a 3D circle only when the drawn stroke is clearly closed and planar."""
+        points = np.asarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 3 or len(points) < 10:
+            return None
+        if not np.all(np.isfinite(points)):
+            return None
+
+        centered = points - np.mean(points, axis=0)
+        try:
+            _, singular_values, vt = np.linalg.svd(centered, full_matrices=False)
+        except np.linalg.LinAlgError:
+            return None
+        if len(singular_values) < 2 or singular_values[1] <= 1e-10:
+            return None
+
+        normal = vt[-1]
+        axis_u = vt[0]
+        axis_v = np.cross(normal, axis_u)
+        axis_v_length = float(np.linalg.norm(axis_v))
+        if axis_v_length <= 1e-10:
+            return None
+        axis_v /= axis_v_length
+        origin = np.mean(points, axis=0)
+        local_x = centered @ axis_u
+        local_y = centered @ axis_v
+
+        # Algebraic least-squares circle fit in the best-fit plane.
+        matrix = np.column_stack((local_x, local_y, np.ones(len(points))))
+        target = -(local_x * local_x + local_y * local_y)
+        try:
+            coefficients, _, rank, _ = np.linalg.lstsq(matrix, target, rcond=None)
+        except np.linalg.LinAlgError:
+            return None
+        if rank < 3:
+            return None
+        center_x = -0.5 * float(coefficients[0])
+        center_y = -0.5 * float(coefficients[1])
+        radius_squared = (
+            center_x * center_x + center_y * center_y - float(coefficients[2])
+        )
+        if not np.isfinite(radius_squared) or radius_squared <= 0.0:
+            return None
+        radius = math.sqrt(radius_squared)
+        if radius < max(float(spacing) * 2.0, 1e-6):
+            return None
+
+        radial = np.sqrt(
+            (local_x - center_x) ** 2 + (local_y - center_y) ** 2
+        )
+        radial_error = np.abs(radial - radius)
+        plane_error = np.abs(centered @ normal)
+        if float(np.sqrt(np.mean(radial_error ** 2))) > radius * 0.07:
+            return None
+        if float(np.max(radial_error)) > radius * 0.18:
+            return None
+        if float(np.sqrt(np.mean(plane_error ** 2))) > max(
+            radius * 0.025, float(spacing) * 0.5
+        ):
+            return None
+
+        # A circle must return close to its starting point and cover almost
+        # one full revolution in the actual drawing order.
+        closure = float(np.linalg.norm(points[-1] - points[0]))
+        if closure > max(radius * 0.25, float(spacing) * 2.5):
+            return None
+        angles = np.unwrap(np.arctan2(
+            local_y - center_y, local_x - center_x
+        ))
+        angle_steps = np.diff(angles)
+        meaningful = angle_steps[np.abs(angle_steps) > 1e-4]
+        if len(meaningful) < 8:
+            return None
+        direction = 1.0 if float(np.sum(meaningful)) >= 0.0 else -1.0
+        directed_steps = meaningful * direction
+        consistent = float(np.count_nonzero(directed_steps > -0.08)) / len(
+            directed_steps
+        )
+        if consistent < 0.82 or abs(float(np.sum(meaningful))) < math.radians(300.0):
+            return None
+
+        center_world = origin + center_x * axis_u + center_y * axis_v
+        circumference = 2.0 * math.pi * radius
+        # Dense analytic samples keep the subsequent surface projection close
+        # to the fitted circle; final route samples are still spaced separately.
+        sample_count = max(
+            48, int(math.ceil(circumference / max(float(spacing) * 0.20, 1e-6)))
+        )
+        sample_angles = np.linspace(
+            float(angles[0]), float(angles[0]) + direction * 2.0 * math.pi,
+            sample_count + 1,
+        )
+        circle_points = (
+            center_world[None, :]
+            + radius * np.cos(sample_angles)[:, None] * axis_u[None, :]
+            + radius * np.sin(sample_angles)[:, None] * axis_v[None, :]
+        )
+        return {
+            "points": circle_points,
+            "center": center_world,
+            "radius": radius,
+            "normal": normal,
+        }
+
     def _interactive_catmull_rom_point(self, p0, p1, p2, p3, t):
         """Evaluate one uniform Catmull-Rom segment for a smooth mouse path."""
         t2 = t * t
@@ -8642,10 +8747,29 @@ class ProductViewer(QWidget):
         for raw_segment_index, raw_segment in enumerate(raw_segments):
             if raw_segment_index:
                 dense.append(None)  # Explicit excluded-region boundary.
-            control = [
+            original_control = [
                 np.asarray(item["surface_point_world"], dtype=np.float64)
                 for item in raw_segment
             ]
+            circle_fit = self._interactive_fit_closed_circle(
+                original_control, spacing
+            )
+            if circle_fit is not None:
+                control = circle_fit["points"]
+                # Carry nearby measured surface metadata onto the analytic
+                # circle samples; the points themselves remain on the fitted
+                # geometric circle before projection back onto the CAD.
+                circle_metadata = []
+                for circle_point in control:
+                    nearest_index = int(np.argmin(np.linalg.norm(
+                        np.asarray(original_control) - circle_point, axis=1
+                    )))
+                    circle_metadata.append(raw_segment[nearest_index])
+                curve_kind = "FITTED_CLOSED_CIRCLE"
+            else:
+                control = original_control
+                circle_metadata = raw_segment
+                curve_kind = "CATMULL_ROM"
 
             def append_curve_sample(curve_point, first_raw, second_raw, t):
                 timestamp = (
@@ -8720,31 +8844,39 @@ class ProductViewer(QWidget):
                 )
                 continue
 
-            for segment_index in range(len(raw_segment) - 1):
+            for segment_index in range(len(control) - 1):
                 p1 = control[segment_index]
                 p2 = control[segment_index + 1]
-                p0 = control[max(segment_index - 1, 0)]
-                p3 = control[min(segment_index + 2, len(control) - 1)]
-                chord = float(np.linalg.norm(p2 - p1))
-                subdivisions = int(np.clip(
-                    math.ceil(chord / max(spacing * 0.12, 1e-4)),
-                    8, 256,
-                ))
+                if curve_kind == "FITTED_CLOSED_CIRCLE":
+                    # The analytic circle is already densely sampled. Linear
+                    # interpolation avoids adding spline curvature error.
+                    subdivisions = 1
+                else:
+                    p0 = control[max(segment_index - 1, 0)]
+                    p3 = control[min(segment_index + 2, len(control) - 1)]
+                    chord = float(np.linalg.norm(p2 - p1))
+                    subdivisions = int(np.clip(
+                        math.ceil(chord / max(spacing * 0.12, 1e-4)),
+                        8, 256,
+                    ))
                 for step in range(subdivisions):
                     t = float(step) / float(subdivisions)
-                    curve_point = self._interactive_catmull_rom_point(
-                        p0, p1, p2, p3, t
-                    )
+                    if curve_kind == "FITTED_CLOSED_CIRCLE":
+                        curve_point = p1 * (1.0 - t) + p2 * t
+                    else:
+                        curve_point = self._interactive_catmull_rom_point(
+                            p0, p1, p2, p3, t
+                        )
                     append_curve_sample(
                         curve_point,
-                        raw_segment[segment_index],
-                        raw_segment[segment_index + 1],
+                        circle_metadata[segment_index],
+                        circle_metadata[segment_index + 1],
                         t,
                     )
                     if step % 64 == 0:
                         QApplication.processEvents()
             append_curve_sample(
-                control[-1], raw_segment[-1], raw_segment[-1], 0.0
+                control[-1], circle_metadata[-1], circle_metadata[-1], 0.0
             )
 
         # Only explicit excluded-face boundaries split the trajectory.
