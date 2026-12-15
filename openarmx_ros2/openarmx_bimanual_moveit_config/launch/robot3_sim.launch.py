@@ -206,10 +206,10 @@ def _setup(context):
             for key in world_pose:
                 value = float(saved_pose[key])
                 if not (-5.0 <= value <= 5.0 if key in ("x", "y", "z") else -360.0 <= value <= 360.0):
-                    raise ValueError(f"Robot 2 world pose value out of range: {key}")
+                    raise ValueError(f"Robot 3 world pose value out of range: {key}")
                 world_pose[key] = value
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"Could not load Robot 2 world pose: {error}") from error
+            raise RuntimeError(f"Could not load Robot 3 world pose: {error}") from error
 
     world_tf = Node(
         package="tf2_ros",
