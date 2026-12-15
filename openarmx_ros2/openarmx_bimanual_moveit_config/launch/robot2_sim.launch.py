@@ -3,7 +3,10 @@
 
 import copy
 import json
+import math
 import os
+import re
+import subprocess
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
@@ -30,11 +33,91 @@ def _rename(value):
     return value
 
 
+
+def _preflight_real_hardware(can_interface, can_fd):
+    """Check CAN bitrate and all seven motor positions without enabling motors."""
+    from openarmx_arm_driver.robot import Arm
+    try:
+        result = subprocess.run(
+            ["ip", "-details", "link", "show", "dev", can_interface],
+            capture_output=True, text=True, check=False, timeout=3.0,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"Could not inspect {can_interface}: {error}") from error
+    output = result.stdout + result.stderr
+    if result.returncode != 0:
+        raise RuntimeError(f"CAN interface {can_interface} is unavailable: {output.strip()}")
+    first_line = output.splitlines()[0] if output.splitlines() else ""
+    if not re.search(r"<[^>]*\bUP\b", first_line) and not re.search(r"\bstate\s+UP\b", output):
+        raise RuntimeError(f"CAN interface {can_interface} is not UP.")
+    bitrate = re.search(r"\bbitrate\s+(\d+)\b", output)
+    if not bitrate or int(bitrate.group(1)) != 1000000:
+        actual = bitrate.group(1) if bitrate else "unknown"
+        raise RuntimeError(f"{can_interface} nominal bitrate must be 1000000 bit/s; detected {actual}.")
+    fd_enabled = bool(re.search(r"\bfd\s+on\b", output))
+    if fd_enabled != can_fd:
+        raise RuntimeError(f"{can_interface} CAN-FD mode does not match the launch argument.")
+
+    arm = None
+    try:
+        arm = Arm(
+            can_channel=can_interface, side="left",
+            motor_ids=list(range(1, 8)), auto_enable_can=False,
+            bitrate=1000000,
+        )
+        if list(arm.motor_ids) != list(range(1, 8)):
+            raise RuntimeError("Motor list must be restricted to IDs 1-7.")
+        for motor_id in range(1, 8):
+            status = arm.get_status(motor_id, timeout=0.5)
+            if not isinstance(status, dict) or "angle" not in status:
+                raise RuntimeError(f"Motor {motor_id}: no valid position feedback.")
+            angle = float(status["angle"])
+            if not math.isfinite(angle):
+                raise RuntimeError(f"Motor {motor_id}: invalid position feedback.")
+            limits = arm.get_motor_limits(motor_id)
+            p_min, p_max = float(limits["P_MIN"]), float(limits["P_MAX"])
+            if not (math.isfinite(p_min) and math.isfinite(p_max) and p_min <= angle <= p_max):
+                raise RuntimeError(f"Motor {motor_id}: feedback is outside configured position limits.")
+            if abs(angle) > math.radians(30):
+                raise RuntimeError(f"Motor {motor_id}: position exceeds 30 degrees from zero.")
+            print(f"[PREFLIGHT] {can_interface} motor {motor_id}: {angle:.6f} rad OK")
+        print(f"[PREFLIGHT] {can_interface}: seven motors checked; no enable or motion command issued.")
+    finally:
+        if arm is not None:
+            arm.close()
+
+
 def _setup(context):
     description_share = get_package_share_directory("openarmx_description")
     config_share = get_package_share_directory("openarmx_bimanual_moveit_config")
     model_path = os.path.join(description_share, "urdf", "robot", "robot2_v10_1.urdf.xacro")
-    robot_description = xacro.process_file(model_path).toprettyxml(indent="  ")
+    use_fake_text = context.perform_substitution(LaunchConfiguration("use_fake_hardware")).strip().lower()
+    if use_fake_text not in ("true", "false", "1", "0"):
+        raise RuntimeError("use_fake_hardware must be true or false")
+    use_fake_hardware = use_fake_text in ("true", "1")
+    can_interface = context.perform_substitution(LaunchConfiguration("can_interface")).strip()
+    can_fd_text = context.perform_substitution(LaunchConfiguration("can_fd")).strip().lower()
+    control_mode = context.perform_substitution(LaunchConfiguration("control_mode")).strip().lower()
+    if not can_interface:
+        raise RuntimeError("can_interface must not be empty")
+    if can_fd_text not in ("true", "false", "1", "0"):
+        raise RuntimeError("can_fd must be true or false")
+    if control_mode not in ("mit", "csp"):
+        raise RuntimeError("control_mode must be mit or csp")
+    if not use_fake_hardware:
+        _preflight_real_hardware(
+            can_interface, can_fd_text in ("true", "1")
+        )
+    robot_description = xacro.process_file(
+        model_path,
+        mappings={
+            "can_interface": can_interface,
+            "use_fake_hardware": "true" if use_fake_hardware else "false",
+            "fake_sensor_commands": "true" if use_fake_hardware else "false",
+            "can_fd": "true" if can_fd_text in ("true", "1") else "false",
+            "control_mode": control_mode,
+        },
+    ).toprettyxml(indent="  ")
 
     moveit = MoveItConfigsBuilder(
         "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
@@ -176,6 +259,22 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "start_rviz", default_value="false",
             description="Start a separate Robot 2 RViz window",
+        ),
+        DeclareLaunchArgument(
+            "use_fake_hardware", default_value="true",
+            description="true keeps the existing simulation; false selects physical CAN hardware.",
+        ),
+        DeclareLaunchArgument(
+            "can_interface", default_value="can1",
+            description="Dedicated CAN interface for this robot.",
+        ),
+        DeclareLaunchArgument(
+            "can_fd", default_value="false",
+            description="Enable CAN-FD only if the connected motor bus supports it.",
+        ),
+        DeclareLaunchArgument(
+            "control_mode", default_value="mit", choices=["mit", "csp"],
+            description="Motor control mode for physical hardware.",
         ),
         DeclareLaunchArgument(
             "joint_acceleration_limit",

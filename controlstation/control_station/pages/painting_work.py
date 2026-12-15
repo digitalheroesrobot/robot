@@ -2359,10 +2359,16 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("robot2_painting_process")
         ):
             return
-        if self._environment_mode != "simulation" or not self._process_active("environment_process"):
+        if self._environment_mode not in ("simulation", "real") or not self._process_active("environment_process"):
             QMessageBox.warning(
-                self, translate("SIMULATION REQUIRED"),
-                translate("Start the simulation environment before running Robot 2 CSV."),
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before running Robot 2 CSV."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
         csv_path = self.robot2_csv_path
@@ -2403,6 +2409,16 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(2)
             return
         self._csv_test_product_pose_ready_for = None
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 2 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2556,10 +2572,16 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("robot3_painting_process")
         ):
             return
-        if self._environment_mode != "simulation" or not self._process_active("environment_process"):
+        if self._environment_mode not in ("simulation", "real") or not self._process_active("environment_process"):
             QMessageBox.warning(
-                self, translate("SIMULATION REQUIRED"),
-                translate("Start the simulation environment before running Robot 3 CSV."),
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate("Start the simulation or real robot environment before running Robot 3 CSV."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
         csv_path = self.robot3_csv_path
@@ -2600,6 +2622,16 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(3)
             return
         self._csv_test_product_pose_ready_for = None
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 3 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
@@ -2625,16 +2657,22 @@ class PaintingWorkPage(QFrame):
         )
 
     def _return_robot_to_home(self, robot_number):
-        """Move one simulation-only robot to its independently verified home pose."""
-        if self._environment_mode != "simulation" or not (
+        """Move one robot to its independently verified home pose."""
+        if self._environment_mode not in ("simulation", "real") or not (
             self._process_active("environment_process")
             or terminal_process_group_exists(
                 self._process_groups.get("environment_process")
             )
         ):
             QMessageBox.warning(
-                self, translate("SIMULATION ENVIRONMENT REQUIRED"),
-                translate(f"Start the simulation environment before returning Robot {robot_number} home."),
+                self, translate("ROBOT ENVIRONMENT REQUIRED"),
+                translate(f"Start the simulation or real robot environment before returning Robot {robot_number} home."),
+            )
+            return
+        if not self._zero_calibration_completed:
+            QMessageBox.warning(
+                self, translate("ZERO CALIBRATION REQUIRED"),
+                translate("Complete and verify ZERO POSITION for all three robots first."),
             )
             return
 
@@ -2664,6 +2702,17 @@ class PaintingWorkPage(QFrame):
                 translate(f"Cannot find Robot {robot_number} home program: {script}"),
             )
             return
+
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT HOME MOTION"),
+                translate(f"Move Robot {robot_number} to its zero home pose? Ensure its workspace is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
 
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -3212,7 +3261,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = self._bind_translation(QLabel(), "Checking left-arm CAN1 and verifying all seven left-arm joints at zero...")
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0, CAN1, CAN2 and verifying all seven joints on each robot at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -3249,11 +3298,14 @@ class PaintingWorkPage(QFrame):
         if self._environment_mode == mode:
             if not self._zero_calibration_completed:
                 return
-            if (
-                self._process_active("painting_process")
-                or terminal_process_group_exists(self._process_groups.get("painting_process"))
-                or self._process_active("home_process")
-                or terminal_process_group_exists(self._process_groups.get("home_process"))
+            motion_attributes = (
+                "painting_process", "robot2_painting_process", "robot3_painting_process",
+                "home_process", "robot2_home_process", "robot3_home_process",
+            )
+            if any(
+                self._process_active(attribute)
+                or terminal_process_group_exists(self._process_groups.get(attribute))
+                for attribute in motion_attributes
             ):
                 QMessageBox.warning(
                     self, translate("ROBOT MOTION IN PROGRESS"),
@@ -3405,7 +3457,7 @@ class PaintingWorkPage(QFrame):
             "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
             "Starting the robot environment while the 3D viewport loads independently, "
-            "then verifying the left arm's seven joint positions at zero. Please wait..."
+            "then verifying all seven left-arm joints on Robot 1, Robot 2, and Robot 3 at zero. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -3499,7 +3551,11 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.CONTROLSTATION_DIR))} && "
-            "exec python3 motor_calibration.py --auto-zero "
+            "python3 motor_calibration.py --auto-zero --robot 1 "
+            "--duration 5 --timeout 180 && "
+            "python3 motor_calibration.py --auto-zero --robot 2 "
+            "--duration 5 --timeout 180 && "
+            "exec python3 motor_calibration.py --auto-zero --robot 3 "
             "--duration 5 --timeout 180"
         )
         self._zero_calibration_failed = False
@@ -3507,8 +3563,9 @@ class PaintingWorkPage(QFrame):
             translate("STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION...")
         )
         self._log(
-            "RViz is running. Starting motor_calibration.py --auto-zero; "
-            "waiting for fresh feedback on all seven left-arm joints and the left arm controller."
+            "RViz is running. Starting sequential ZERO calibration for Robot 1, "
+            "Robot 2, and Robot 3; each robot must provide fresh feedback on all "
+            "seven joints and its own trajectory controller."
         )
         self._launch_managed_process(
             "zero_calibration_process", command,
@@ -5658,7 +5715,8 @@ class PaintingWorkPage(QFrame):
             or "zero_calibration_process" in self._stopping
         )
         self.robot2_original_csv_button.setEnabled(
-            env_active and self._environment_mode == "simulation"
+            env_active and self._environment_mode in ("simulation", "real")
+            and self._zero_calibration_completed and not calibration_active
             and self.robot2_csv_path is not None and self.robot2_csv_path.is_file()
             and not self._process_active("robot2_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
@@ -5668,7 +5726,8 @@ class PaintingWorkPage(QFrame):
             and "robot2_painting_process" not in self._stopping and not self._closing
         )
         self.robot3_original_csv_button.setEnabled(
-            env_active and self._environment_mode == "simulation"
+            env_active and self._environment_mode in ("simulation", "real")
+            and self._zero_calibration_completed and not calibration_active
             and self.robot3_csv_path is not None and self.robot3_csv_path.is_file()
             and not self._process_active("robot3_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
@@ -5704,7 +5763,8 @@ class PaintingWorkPage(QFrame):
                 if home_active else translate(f"⌂ RETURN TO HOME {robot_number}")
             )
             home_button.setEnabled(
-                env_active and self._environment_mode == "simulation"
+                env_active and self._environment_mode in ("simulation", "real")
+                and self._zero_calibration_completed and not calibration_active
                 and not paint_active and not home_active and not self._closing
             )
             self._apply_state_button_style(

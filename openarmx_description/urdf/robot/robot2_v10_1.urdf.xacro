@@ -6,15 +6,24 @@
   <xacro:include filename="$(find openarmx_description)/urdf/arm/openarmx_arm.xacro"/>
   <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body.xacro"/>
 
+  <!-- 기본값은 기존 시뮬레이션 유지. 실물 실행 시 launch 인자로 전환한다. -->
+  <xacro:arg name="can_interface" default="can1"/>
+  <xacro:arg name="use_fake_hardware" default="true"/>
+  <xacro:arg name="fake_sensor_commands" default="true"/>
+  <xacro:arg name="can_fd" default="false"/>
+  <xacro:arg name="control_mode" default="mit"/>
+
   <xacro:openarmx_arm_ros2_control
     arm_type="v10_1"
-    can_interface="can1"
-    use_fake_hardware="true"
-    fake_sensor_commands="true"
+    can_interface="$(arg can_interface)"
+    use_fake_hardware="$(arg use_fake_hardware)"
+    fake_sensor_commands="$(arg fake_sensor_commands)"
     arm_prefix="robot2_left_"
     hand="false"
-    can_fd="false"
-    control_mode="mit"/>
+    can_fd="$(arg can_fd)"
+    control_mode="$(arg control_mode)"
+    hardware_type="v10"
+    node_namespace="robot2"/>
 
   <xacro:openarmx_body
     body_type="v10"
