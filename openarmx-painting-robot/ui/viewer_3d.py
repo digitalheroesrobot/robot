@@ -12829,9 +12829,9 @@ class ProductViewer(QWidget):
         camera = self.plotter.camera
         view_angle = max(float(camera.GetViewAngle()), 10.0)
         distance = half_diagonal / max(math.sin(math.radians(view_angle * 0.5)), 0.1) * 1.08
-        # Robot-base front view: camera is on -X, looking toward +X.
-        # +Y therefore appears on screen-left and +Z appears upward.
-        direction = np.array([-1.0, 0.0, 0.0], dtype=float)
+        # World-frame front view: camera is on +X, looking toward -X.
+        # +Y appears on screen-right and +Z appears upward.
+        direction = np.array([1.0, 0.0, 0.0], dtype=float)
         position = center + direction * distance
         camera.SetPosition(*position.tolist())
         camera.SetFocalPoint(*center.tolist())
@@ -12840,12 +12840,12 @@ class ProductViewer(QWidget):
         self.plotter.reset_camera_clipping_range()
 
     def _set_standard_camera(self):
-        # Robot-base front view: camera is on -X and looks toward +X.
-        # Robot-left (+Y) is screen-left; robot-up (+Z) is screen-up.
+        # World-frame front view: camera is on +X and looks toward -X.
+        # World +Y is screen-right; World +Z is screen-up.
         center = np.zeros(3, dtype=float)
         distance = max(float(np.linalg.norm(self.workspace_dimensions)), 100.0)
         camera_position = center + np.array(
-            [-distance, 0.0, 0.0],
+            [distance, 0.0, 0.0],
             dtype=float,
         )
 
