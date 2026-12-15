@@ -22,7 +22,8 @@
     hand="false"
     can_fd="$(arg can_fd)"
     control_mode="$(arg control_mode)"
-    hardware_type="v10"/>
+    hardware_type="v10"
+    node_namespace="robot3"/>
 
   <xacro:openarmx_body
     body_type="v10"
