@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from openarmx_painting_robot.core.world_pose import (
+from core.world_pose import (
     build_cad_to_world_transform,
     world_rpy_to_rotation_matrix,
 )
