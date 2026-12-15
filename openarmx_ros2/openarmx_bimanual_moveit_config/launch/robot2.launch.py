@@ -114,19 +114,19 @@ def check_motor_status(
 
     first_line = output.splitlines()[0] if output.splitlines() else ""
     if (
-        not re.search(r"<[^>]*\\bUP\\b", first_line)
-        and not re.search(r"\\bstate\\s+UP\\b", output)
+        not re.search(r"<[^>]*\bUP\b", first_line)
+        and not re.search(r"\bstate\s+UP\b", output)
     ):
         raise RuntimeError(f"CAN interface {can_name} is not UP.")
 
-    bitrate = re.search(r"\\bbitrate\\s+(\\d+)\\b", output)
+    bitrate = re.search(r"\bbitrate\s+(\d+)\b", output)
     if not bitrate or int(bitrate.group(1)) != 1000000:
         actual = bitrate.group(1) if bitrate else "unknown"
         raise RuntimeError(
             f"{can_name} nominal bitrate must be 1000000 bit/s; detected {actual}."
         )
 
-    fd_enabled = bool(re.search(r"\\bfd\\s+on\\b", output))
+    fd_enabled = bool(re.search(r"\bfd\s+on\b", output))
     if fd_enabled != can_fd_enabled:
         raise RuntimeError(
             f"{can_name} CAN-FD mode does not match the launch argument."
