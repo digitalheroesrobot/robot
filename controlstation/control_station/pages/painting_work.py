@@ -2942,7 +2942,7 @@ class PaintingWorkPage(QFrame):
         progress.setMaximumWidth(420)
         layout.addWidget(progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._startup_title_label = title
-        self._startup_message_label = self._bind_translation(QLabel(), "Checking left-arm CAN1 and verifying all seven left-arm joints at zero...")
+        self._startup_message_label = self._bind_translation(QLabel(), "Checking CAN0, CAN1, CAN2 and verifying all seven joints on each robot at zero...")
         self._startup_message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._startup_message_label.setWordWrap(True)
         self._startup_message_label.setStyleSheet(
@@ -3138,7 +3138,7 @@ class PaintingWorkPage(QFrame):
             "Hardware checks are disabled."
             if self.DEVELOPMENT_MODE else
             "Starting the robot environment while the 3D viewport loads independently, "
-            "then verifying the left arm's seven joint positions at zero. Please wait..."
+            "then verifying all seven left-arm joints on Robot 1, Robot 2, and Robot 3 at zero. Please wait..."
         )
         self._show_mode_initialization_overlay(mode, startup_message)
         self._environment_mode = mode
@@ -5153,7 +5153,8 @@ class PaintingWorkPage(QFrame):
             or "zero_calibration_process" in self._stopping
         )
         self.robot2_original_csv_button.setEnabled(
-            env_active and self._environment_mode == "simulation"
+            env_active and self._environment_mode in ("simulation", "real")
+            and self._zero_calibration_completed and not calibration_active
             and self.robot2_csv_path is not None and self.robot2_csv_path.is_file()
             and not self._process_active("robot2_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot2_painting_process"))
@@ -5163,7 +5164,8 @@ class PaintingWorkPage(QFrame):
             and "robot2_painting_process" not in self._stopping and not self._closing
         )
         self.robot3_original_csv_button.setEnabled(
-            env_active and self._environment_mode == "simulation"
+            env_active and self._environment_mode in ("simulation", "real")
+            and self._zero_calibration_completed and not calibration_active
             and self.robot3_csv_path is not None and self.robot3_csv_path.is_file()
             and not self._process_active("robot3_painting_process")
             and not terminal_process_group_exists(self._process_groups.get("robot3_painting_process"))
@@ -5199,7 +5201,8 @@ class PaintingWorkPage(QFrame):
                 if home_active else translate(f"⌂ RETURN TO HOME {robot_number}")
             )
             home_button.setEnabled(
-                env_active and self._environment_mode == "simulation"
+                env_active and self._environment_mode in ("simulation", "real")
+                and self._zero_calibration_completed and not calibration_active
                 and not paint_active and not home_active and not self._closing
             )
             self._apply_state_button_style(
