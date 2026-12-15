@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
-    "control_frequency_hz": 100.0,
+    "waypoint_spacing_mm": 5.0,
 }
 
 
@@ -39,7 +39,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
     config.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "painting_speed_mm_s": float(settings["painting_speed_mm_s"]),
-        "control_frequency_hz": float(settings["control_frequency_hz"]),
+        "waypoint_spacing_mm": float(settings["waypoint_spacing_mm"]),
     }
     temporary = config.with_suffix(config.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -47,7 +47,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
 
 
 class RobotSettingsDialog(QDialog):
-    """Robot arm motion settings; control frequency is stored for future export."""
+    """Robot travel speed and spatial spray-waypoint settings."""
 
     def __init__(self, settings: dict, parent=None):
         super().__init__(parent)
@@ -73,18 +73,19 @@ class RobotSettingsDialog(QDialog):
         self.speed_spin.setValue(float(self.settings["painting_speed_mm_s"]))
         form.addRow("Painting travel speed", self.speed_spin)
 
-        self.frequency_spin = QDoubleSpinBox()
-        self.frequency_spin.setRange(1.0, 2000.0)
-        self.frequency_spin.setDecimals(1)
-        self.frequency_spin.setSuffix(" Hz")
-        self.frequency_spin.setValue(float(self.settings["control_frequency_hz"]))
-        form.addRow("Control frequency", self.frequency_spin)
+        self.spacing_spin = QDoubleSpinBox()
+        self.spacing_spin.setRange(0.5, 100.0)
+        self.spacing_spin.setDecimals(1)
+        self.spacing_spin.setSingleStep(0.5)
+        self.spacing_spin.setSuffix(" mm")
+        self.spacing_spin.setValue(float(self.settings["waypoint_spacing_mm"]))
+        form.addRow("Trajectory point spacing", self.spacing_spin)
 
         root.addLayout(form)
         note = QLabel(
-            "Painting speed determines the estimated total route time and simulation duration. "
-            "Control frequency is saved for future spray-point export; it does not affect "
-            "route geometry or simulation timing yet."
+            "Painting speed determines the estimated route time. Trajectory point spacing "
+            "sets the maximum arc-length distance between generated spray points along each "
+            "stroke. Curved strokes are smoothed and resampled along the curve."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #9FB3C1;")
@@ -103,12 +104,15 @@ class RobotSettingsDialog(QDialog):
 
     def _accept_settings(self):
         speed = float(self.speed_spin.value())
-        frequency = float(self.frequency_spin.value())
-        if speed <= 0.0 or frequency <= 0.0:
-            QMessageBox.warning(self, "Invalid settings", "Both values must be greater than zero.")
+        spacing = float(self.spacing_spin.value())
+        if speed <= 0.0 or spacing <= 0.0:
+            QMessageBox.warning(
+                self, "Invalid settings",
+                "Painting speed and trajectory point spacing must be greater than zero.",
+            )
             return
         self.settings = {
             "painting_speed_mm_s": speed,
-            "control_frequency_hz": frequency,
+            "waypoint_spacing_mm": spacing,
         }
         self.accept()
