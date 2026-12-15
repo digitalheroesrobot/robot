@@ -317,6 +317,7 @@ def map_film_thickness_to_rgb(thickness_um, target_um):
 class ProductViewer(QWidget):
 
     pose_confirmed = Signal(dict)
+    product_transform_changed = Signal(object)
     patch_selected = Signal(int)
     route_readiness_changed = Signal(bool)
     spray_samples_changed = Signal()
@@ -3470,6 +3471,31 @@ class ProductViewer(QWidget):
             self._cad_axes_actor.SetUserMatrix(
                 self._vtk_matrix_from_numpy(self._cad_axes_display_matrix(matrix))
             )
+        self.product_transform_changed.emit(matrix.copy())
+
+    def restore_product_transform(self, transform):
+        """Restore the saved CAD-to-World pose and synchronize the RPY controls."""
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            raise ValueError("Saved product transform must be a finite 4x4 matrix.")
+        if not np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8):
+            raise ValueError("Saved product transform has an invalid homogeneous row.")
+        rotation = self._interactive_product_rotation_matrix(matrix[:3, :3])
+        normalized = np.eye(4, dtype=np.float64)
+        normalized[:3, :3] = rotation
+        normalized[:3, 3] = matrix[:3, 3]
+        rpy = self._rotation_to_rpy(rotation)
+        for field, value in zip(self.rpy_inputs, rpy):
+            field.blockSignals(True)
+            field.setValue(float(value))
+            field.blockSignals(False)
+        for field, value in zip(self.world_position_inputs, normalized[:3, 3]):
+            field.blockSignals(True)
+            field.setValue(float(value))
+            field.blockSignals(False)
+        self._apply_product_transform_to_display_actors(normalized)
+        self._update_pose_readout()
+        self.plotter.render()
 
     def _apply_rpy_inputs(self):
         """Apply absolute Control Station World-frame RPY about the STEP origin."""
@@ -3511,6 +3537,8 @@ class ProductViewer(QWidget):
         delta = desired - current
         actor_position = np.asarray(self._pose_actor.GetPosition(), dtype=float)
         self._pose_actor.SetPosition(*(actor_position + delta).tolist())
+        self._last_product_transform = self._actor_matrix_array().copy()
+        self.product_transform_changed.emit(self._last_product_transform.copy())
 
     def _on_hook_length_changed(self, value):
         self.hook_length_source_units = float(value)
@@ -3522,6 +3550,8 @@ class ProductViewer(QWidget):
         delta = target - point_world
         actor_position = np.asarray(self._pose_actor.GetPosition(), dtype=float)
         self._pose_actor.SetPosition(*(actor_position + delta).tolist())
+        self._last_product_transform = self._actor_matrix_array().copy()
+        self.product_transform_changed.emit(self._last_product_transform.copy())
         self.hook_world_position = target
         self._sync_world_position_inputs()
         self._render_product(reset_camera=False)
