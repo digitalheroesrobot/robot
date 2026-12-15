@@ -7845,6 +7845,12 @@ class ProductViewer(QWidget):
 
     def _interactive_delete_selected_point(self):
         """Delete the selected recorded spray point and retain an undo snapshot."""
+        focus_widget = QApplication.focusWidget()
+        if focus_widget is not None and any(
+            focus_widget.inherits(class_name)
+            for class_name in ("QLineEdit", "QTextEdit", "QPlainTextEdit", "QAbstractSpinBox")
+        ):
+            return False
         if not self._interactive_is_postfinish_point_editing():
             return False
         index = self._interactive_selected_spray_point_index
@@ -9128,7 +9134,10 @@ class ProductViewer(QWidget):
 
     def _interactive_route_undo(self):
         """Undo a deleted point first, then the latest drawn spray stroke."""
-        if self._interactive_is_postfinish_point_editing():
+        if (
+            not self._interactive_spray_active
+            and getattr(self, "_interactive_deleted_point_undo_stack", [])
+        ):
             if self._interactive_undo_deleted_point():
                 return True
         if not (
