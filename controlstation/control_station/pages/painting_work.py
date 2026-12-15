@@ -2176,6 +2176,16 @@ class PaintingWorkPage(QFrame):
                 translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 2 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         csv_path = self.robot2_csv_path
         if csv_path is None or not csv_path.is_file():
             QMessageBox.warning(
@@ -2379,6 +2389,16 @@ class PaintingWorkPage(QFrame):
                 translate("Wait until all three robots have completed and verified ZERO POSITION."),
             )
             return
+        if self._environment_mode == "real":
+            answer = QMessageBox.warning(
+                self,
+                translate("REAL ROBOT PAINTING"),
+                translate("Start Robot 3 CSV painting on the physical robot? Verify the work area is clear."),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         csv_path = self.robot3_csv_path
         if csv_path is None or not csv_path.is_file():
             QMessageBox.warning(
@@ -2442,7 +2462,7 @@ class PaintingWorkPage(QFrame):
         )
 
     def _return_robot_to_home(self, robot_number):
-        """Move one simulation-only robot to its independently verified home pose."""
+        """Move one robot to its independently verified home pose."""
         if self._environment_mode not in ("simulation", "real") or not (
             self._process_active("environment_process")
             or terminal_process_group_exists(
