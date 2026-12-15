@@ -479,7 +479,10 @@ class ProductViewer(QWidget):
         self._interactive_recorded_replay_end_times = np.empty(0, dtype=np.float64)
         self._interactive_recorded_replay_started_at = None
         self._interactive_recorded_replay_timing = None
-        self._robot_motion_settings = {"painting_speed_mm_s": 150.0, "control_frequency_hz": 100.0}
+        self._robot_motion_settings = {
+            "painting_speed_mm_s": 150.0,
+            "waypoint_spacing_mm": 5.0,
+        }
         self._interactive_spray_path_actor = None
         self._interactive_spray_route_actors = []
         self._interactive_spray_points_actor = None
@@ -1997,11 +2000,8 @@ class ProductViewer(QWidget):
             raise ValueError("A known source coordinate unit is required for route distances.")
         settings = getattr(self, "_robot_motion_settings", {})
         speed = float(settings.get("painting_speed_mm_s", 150.0))
-        frequency = float(settings.get("control_frequency_hz", 100.0))
         if not np.isfinite(speed) or speed <= 0.0:
             raise ValueError("Robot painting speed must be greater than zero.")
-        if not np.isfinite(frequency) or frequency <= 0.0:
-            raise ValueError("Robot control frequency must be greater than zero.")
         points = np.asarray([r["nozzle_point_product"] for r in records], dtype=np.float64)
         stroke_ids = np.asarray([r["stroke_id"] for r in records], dtype=np.int64)
         spray_distance = 0.0
@@ -2010,7 +2010,9 @@ class ProductViewer(QWidget):
             if len(ids) > 1:
                 spray_distance += float(np.sum(np.linalg.norm(np.diff(points[ids], axis=0), axis=1)) * mm_factor)
         timeline, elapsed = [], 0.0
-        off_tick = 1.0 / frequency
+        # Transfer motion is planned separately by MoveIt2; this is only a
+        # short spray-off timeline marker, not a robot controller frequency.
+        off_tick = 0.01
         for i in range(1, len(records)):
             first, second = records[i - 1], records[i]
             if int(first["stroke_id"]) != int(second["stroke_id"]):
@@ -7342,7 +7344,6 @@ class ProductViewer(QWidget):
 
         def show_circle(radius):
             count = max(36, int(math.ceil(2.0 * math.pi * radius / spacing)))
-            count = min(count, 720)
             angles = np.linspace(0.0, 2.0 * math.pi, count + 1)
             self._interactive_hole_circle_preview_points = [
                 center + radius * (
