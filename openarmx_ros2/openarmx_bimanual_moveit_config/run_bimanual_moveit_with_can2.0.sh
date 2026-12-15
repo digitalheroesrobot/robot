@@ -96,6 +96,21 @@ ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py \
     start_rviz:=false joint_acceleration_limit:="${ROBOT3_JOINT_ACCELERATION_LIMIT}" &
 ROBOT3_LAUNCH_PID=$!
 
+wait_for_launch_process() {
+    local launch_pid="$1"
+    local robot_label="$2"
+    for attempt in {1..30}; do
+        if ! kill -0 "${launch_pid}" 2>/dev/null; then
+            echo "ERROR: ${robot_label} MoveIt launch exited during startup." >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+}
+
+wait_for_launch_process "${ROBOT2_LAUNCH_PID}" "Robot 2"
+wait_for_launch_process "${ROBOT3_LAUNCH_PID}" "Robot 3"
+
 cleanup_robots() {
     for launch_pid in "${ROBOT3_LAUNCH_PID:-}" "${ROBOT2_LAUNCH_PID:-}"; do
         if [[ -n "${launch_pid}" ]] && kill -0 "${launch_pid}" 2>/dev/null; then
