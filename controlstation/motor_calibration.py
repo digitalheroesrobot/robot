@@ -1304,6 +1304,8 @@ def main():
             print(f"[AUTO ZERO] FAILED: {exc}", flush=True)
             return 1
 
+    if args.robot != 1:
+        parser.error("--robot 2 or 3 is supported with --auto-zero only.")
     rclpy.init()
     ros = OpenArmNode()
     executor = MultiThreadedExecutor(num_threads=2)
