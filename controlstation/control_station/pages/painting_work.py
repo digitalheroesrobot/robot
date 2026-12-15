@@ -166,6 +166,7 @@ class PaintingWorkPage(QFrame):
         self._last_megapose_sequence = None
         self._last_megapose_x = None
         self._last_megapose_pose_received_at = None
+        self._last_megapose_settings_sync_at = 0.0
         self._conveyor_sequence_waiting_for_pose = False
         self._product_arrival_pending = False
         self._conveyor_job_config = None
@@ -1119,7 +1120,9 @@ class PaintingWorkPage(QFrame):
                 settings.setValue(
                     "pump_paint_sim/world_product_pose/x", object_x
                 )
-                settings.sync()
+                if now - self._last_megapose_settings_sync_at >= 0.10:
+                    settings.sync()
+                    self._last_megapose_settings_sync_at = now
 
             active_sequence = self._conveyor_sequence
             if (
@@ -4347,14 +4350,16 @@ class PaintingWorkPage(QFrame):
                 translate("Conveyor and product pose parameters must be numeric."),
             )
             return
-        values = [initial_x, target_x, product_y, product_z, conveyor_speed, *product_rpy]
+        values = [initial_x, target_x, product_y, product_z, *product_rpy]
+        if tracking_mode == "virtual":
+            values.append(conveyor_speed)
         if not all(math.isfinite(value) for value in values):
             QMessageBox.warning(
                 self, translate("INVALID CONVEYOR PARAMETERS"),
                 translate("Conveyor parameters contain a non-finite value."),
             )
             return
-        if not 0.0 <= conveyor_speed <= 30.0:
+        if tracking_mode == "virtual" and not 0.0 <= conveyor_speed <= 30.0:
             QMessageBox.warning(
                 self, translate("INVALID CONVEYOR SPEED"),
                 translate("Conveyor speed must be between 0 and 30 mm/s."),
@@ -4423,10 +4428,19 @@ class PaintingWorkPage(QFrame):
             for robot in (1, 2, 3)
         }
         ordered = [(2, trigger_x[2]), (1, trigger_x[1]), (3, trigger_x[3])]
-        if not (initial_x <= ordered[0][1] < ordered[1][1] < ordered[2][1] <= target_x):
+        valid_station_order = (
+            initial_x <= ordered[0][1] < ordered[1][1] < ordered[2][1] <= target_x
+            if tracking_mode == "virtual"
+            else initial_x < ordered[1][1] < ordered[2][1] <= target_x
+        )
+        if not valid_station_order:
             QMessageBox.warning(
                 self, translate("INVALID CONVEYOR STATION ORDER"),
-                translate("Set Initial Product X before Robot 2, then Robot 1, then Robot 3, with all stations before the final position."),
+                translate(
+                    "Virtual mode requires the initial X before Robot 2, then Robot 1, "
+                    "then Robot 3. MegaPose mode requires the live product X before "
+                    "Robot 1 and Robot 3; Robot 2 may already have been reached."
+                ),
             )
             self._conveyor_job_config = None
             return
