@@ -2759,19 +2759,11 @@ class MainWindow(QMainWindow):
         if self._operation_running:
             return
 
-        # Apply the current sprayer geometry to the live interactive route
-        # preview as soon as the profile is accepted. Recalculate point spacing
-        # from circular-cone footprint width and configured overlap.
+        # Apply sprayer geometry without allowing its footprint overlap to
+        # override the independent robot waypoint-spacing setting.
         if getattr(self.viewer, "_interactive_spray_active", False):
             profile = dict(self.sprayer_profile)
-            working_distance_mm = float(profile["standoff_mm"])
-            footprint = _calculate_spray_footprint(
-                profile, working_distance_mm
-            )
             mm_per_unit = float(MM_PER_UNIT[self.coordinate_unit])
-            spacing_mm = float(footprint["nominal_track_spacing_mm"])
-            if not np.isfinite(spacing_mm) or spacing_mm <= 0.0:
-                raise ValueError("Sprayer settings produced invalid spray point spacing.")
             self.viewer.update_interactive_sprayer_profile(
                 profile,
                 sampling_spacing=(
