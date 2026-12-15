@@ -3200,7 +3200,11 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.CONTROLSTATION_DIR))} && "
-            "exec python3 motor_calibration.py --auto-zero "
+            "exec python3 motor_calibration.py --auto-zero --robot 1 "
+            "--duration 5 --timeout 180 && "
+            "python3 motor_calibration.py --auto-zero --robot 2 "
+            "--duration 5 --timeout 180 && "
+            "python3 motor_calibration.py --auto-zero --robot 3 "
             "--duration 5 --timeout 180"
         )
         self._zero_calibration_failed = False
@@ -3208,8 +3212,9 @@ class PaintingWorkPage(QFrame):
             translate("STATUS: WAITING FOR JOINT FEEDBACK / ZERO CALIBRATION...")
         )
         self._log(
-            "RViz is running. Starting motor_calibration.py --auto-zero; "
-            "waiting for fresh feedback on all seven left-arm joints and the left arm controller."
+            "RViz is running. Starting sequential ZERO calibration for Robot 1, "
+            "Robot 2, and Robot 3; each robot must provide fresh feedback on all "
+            "seven joints and its own trajectory controller."
         )
         self._launch_managed_process(
             "zero_calibration_process", command,
