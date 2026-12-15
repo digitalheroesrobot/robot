@@ -3252,11 +3252,11 @@ class PaintingWorkPage(QFrame):
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
             f"cd {shlex.quote(str(self.CONTROLSTATION_DIR))} && "
-            "exec python3 motor_calibration.py --auto-zero --robot 1 "
+            "python3 motor_calibration.py --auto-zero --robot 1 "
             "--duration 5 --timeout 180 && "
             "python3 motor_calibration.py --auto-zero --robot 2 "
             "--duration 5 --timeout 180 && "
-            "python3 motor_calibration.py --auto-zero --robot 3 "
+            "exec python3 motor_calibration.py --auto-zero --robot 3 "
             "--duration 5 --timeout 180"
         )
         self._zero_calibration_failed = False
