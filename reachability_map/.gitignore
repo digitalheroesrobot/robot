@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: NONE
+#
+# SPDX-License-Identifier: CC0-1.0
+elise_robot/elise_first_joint_moveit_config/*
+build/*
+install/*
+log/*
+__pycache__/*
+.vscode/*
+*.swp
