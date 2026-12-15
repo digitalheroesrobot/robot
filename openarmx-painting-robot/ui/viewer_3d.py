@@ -1649,7 +1649,7 @@ class ProductViewer(QWidget):
             f"Exported {len(output_rows):,} recorded spray points in "
             f"{len({row['group_id'] for row in output_rows})} groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
-            "CSV columns: t, XYZ (product-local meters), XYZW quaternion, group_id.\\n"
+            "CSV columns: t (ignored), XYZ (product-local meters), XYZW quaternion, group_id.\\n"
             "No robot control-frequency resampling, interpolation, or extra spray points were generated.",
         )
         return True
@@ -1705,18 +1705,10 @@ class ProductViewer(QWidget):
         )
         parsed = []
         try:
-            previous_t = -float("inf")
             for row_number, row in enumerate(rows, start=2):
-                try:
-                    t = float(row["t"])
-                except (TypeError, ValueError):
-                    raise ValueError(f"Line {row_number}: t must be numeric.")
-                if not np.isfinite(t):
-                    raise ValueError(f"Line {row_number}: t must be finite.")
-                if t < 0.0 or t <= previous_t:
-                    raise ValueError(f"Line {row_number}: t must be non-negative and strictly increasing.")
-                if row_number == 2 and abs(t) > 1e-9:
-                    raise ValueError("The first trajectory timestamp must be 0 seconds.")
+                # CSV timestamps are intentionally ignored. Route geometry and
+                # group order define the imported path; playback timing is
+                # reconstructed from spatial distance and the configured speed.
                 # In the current 9-column format every row is a spray
                 # pose. Group-ID changes alone mark SPRAY-OFF transfer
                 # boundaries. Read on/off only for legacy 10-column files.
@@ -1736,7 +1728,7 @@ class ProductViewer(QWidget):
                         raise ValueError(
                             f"Line {row_number}: spray-OFF rows must leave x,y,z,qx,qy,qz,qw empty."
                         )
-                    parsed.append({"t": t, "spray_on": False, "pose": None, "group_id": group_id})
+                    parsed.append({"spray_on": False, "pose": None, "group_id": group_id})
                 else:
                     if not all(pose_fields):
                         raise ValueError(
@@ -1788,11 +1780,39 @@ class ProductViewer(QWidget):
                         "face_index": cell_id,
                         "cell_id": cell_id,
                     }
-                    parsed.append({"t": t, "spray_on": True, "pose": pose, "group_id": group_id})
-                previous_t = t
+                    parsed.append({"spray_on": True, "pose": pose, "group_id": group_id})
         except (ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as exc:
             QMessageBox.critical(self, "Import trajectory", f"Invalid trajectory data:\n{exc}")
             return False
+
+        # Build a fresh playback timeline from geometry. The CSV 't' column
+        # is metadata only and may be negative, repeated, blank, or non-numeric.
+        motion_settings = getattr(self, "_robot_motion_settings", {})
+        speed_mm_s = max(
+            float(motion_settings.get("painting_speed_mm_s", 150.0)), 1e-6
+        )
+        spacing_mm = max(
+            float(motion_settings.get("waypoint_spacing_mm", 5.0)), 1e-6
+        )
+        minimum_interval_s = spacing_mm / speed_mm_s
+        parsed[0]["t"] = 0.0
+        previous_pose = parsed[0]["pose"]
+        for index in range(1, len(parsed)):
+            previous = parsed[index - 1]
+            current = parsed[index]
+            interval_s = minimum_interval_s
+            if (
+                previous["spray_on"] and current["spray_on"]
+                and int(previous["group_id"]) == int(current["group_id"])
+                and previous["pose"] is not None
+                and current["pose"] is not None
+            ):
+                distance_mm = float(np.linalg.norm(
+                    np.asarray(current["pose"]["nozzle_point_world"], dtype=np.float64)
+                    - np.asarray(previous["pose"]["nozzle_point_world"], dtype=np.float64)
+                )) * mm_factor
+                interval_s = max(distance_mm / speed_mm_s, minimum_interval_s)
+            current["t"] = float(previous["t"]) + interval_s
 
         # Validate operator-drawn order, then compact sparse IDs. Older
         # exports can retain gaps after undo (for example groups 1 and 3).
@@ -1935,7 +1955,7 @@ class ProductViewer(QWidget):
             
         }
         self._interactive_spray_route_optimization = {
-            "algorithm": "IMPORTED_TIME_PARAMETERIZED_CSV",
+            "algorithm": "IMPORTED_SPATIAL_ROUTE_WITH_DERIVED_TIMING",
             "stroke_count": max(int(item["group_id"]) for item in parsed if item["spray_on"]),
             "optimality": "EXTERNAL_SEQUENCE_PRESERVED",
         }
@@ -1951,7 +1971,8 @@ class ProductViewer(QWidget):
         QMessageBox.information(
             self, "Import trajectory",
             f"Loaded {len(records):,} samples for simulation.\\n"
-            "CSV rows contain product-local XYZ in meters, XYZW quaternion, and group_id; all rows are spray poses.\\n"
+            "CSV timestamps are ignored; playback timing is derived from spatial distance and configured painting speed.\\n"
+            "Rows contain product-local XYZ in meters, XYZW quaternion, and group_id; all rows are spray poses.\\n"
             "A group_id change marks an implicit SPRAY-OFF transfer boundary; no connector is interpolated.\\n"
             "Legacy CSV files containing the on/off column are also accepted."
         )
