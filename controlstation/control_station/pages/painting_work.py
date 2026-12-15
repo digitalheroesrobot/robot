@@ -165,6 +165,8 @@ class PaintingWorkPage(QFrame):
         self._product_arrival_auto_triggered = False
         self._last_megapose_sequence = None
         self._last_megapose_x = None
+        self._last_megapose_pose_received_at = None
+        self._conveyor_sequence_waiting_for_pose = False
         self._product_arrival_pending = False
         self._conveyor_job_config = None
         self._pending_csv_test_product_sync = None
@@ -574,6 +576,17 @@ class PaintingWorkPage(QFrame):
         left_sidebar.setMaximumWidth(390)
         root.addWidget(left_sidebar)
 
+    def _save_product_tracking_mode(self, index):
+        mode = self.product_tracking_mode_combo.itemData(index)
+        if mode not in ("virtual", "megapose"):
+            mode = "virtual"
+        settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        settings.setValue("conveyor/product_tracking_mode", mode)
+        settings.sync()
+        self._log(f"PRODUCT TRACKING MODE SELECTED: {mode.upper()}.")
+
     def _toggle_trajectory_visibility(self):
         visible = not self._trajectory_visible
         try:
@@ -756,6 +769,37 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addWidget(self.rviz_status_label)
         rviz_toolbar.addStretch(1)
 
+        tracking_mode_label = self._bind_translation(
+            QLabel(), "PRODUCT TRACKING MODE"
+        )
+        rviz_toolbar.addWidget(tracking_mode_label)
+        self.product_tracking_mode_combo = QComboBox()
+        tracking_mode_entries = (
+            ("VIRTUAL", "virtual"),
+            ("MEGAPOSE", "megapose"),
+        )
+        for label, value in tracking_mode_entries:
+            self.product_tracking_mode_combo.addItem(translate(label), value)
+        self._bind_combo_translation(
+            self.product_tracking_mode_combo, tracking_mode_entries
+        )
+        tracking_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        saved_tracking_mode = str(
+            tracking_settings.value("conveyor/product_tracking_mode", "virtual")
+        ).strip().lower()
+        mode_index = self.product_tracking_mode_combo.findData(
+            saved_tracking_mode if saved_tracking_mode in ("virtual", "megapose")
+            else "virtual"
+        )
+        self.product_tracking_mode_combo.setCurrentIndex(max(0, mode_index))
+        self.product_tracking_mode_combo.currentIndexChanged.connect(
+            self._save_product_tracking_mode
+        )
+        self.product_tracking_mode_combo.setMinimumWidth(112)
+        rviz_toolbar.addWidget(self.product_tracking_mode_combo)
+
         product_x_label = self._bind_translation(
             QLabel(), "INITIAL PRODUCT X POSITION"
         )
@@ -903,6 +947,9 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_widget.stopped.connect(
             self._on_megapose_camera_stopped
         )
+        self.megapose_camera_widget.pose_updated.connect(
+            self._on_megapose_pose_updated
+        )
         camera_layout.addWidget(self.megapose_camera_widget, 1)
         self.view_tabs.addTab(camera_page, translate("CAMERA VIEW"))
         center.addWidget(self.view_tabs, 1)
@@ -1032,31 +1079,18 @@ class PaintingWorkPage(QFrame):
         self.megapose_camera_reset_button.setEnabled(True)
 
     def _on_megapose_pose_updated(self, pose):
-        """Trigger product arrival when consecutive live X samples cross the saved target."""
-        if (
-            not self._product_wait_armed
-            or self._product_arrival_auto_triggered
-            or self._product_wait_armed_at is None
-        ):
+        """Update shared World X and trigger the active MegaPose station sequence."""
+        sequence_id = pose.get("sequence")
+        if sequence_id is None or sequence_id == self._last_megapose_sequence:
             return
-
-        sequence = pose.get("sequence")
-        if sequence is None or sequence == self._last_megapose_sequence:
-            return
-        self._last_megapose_sequence = sequence
+        self._last_megapose_sequence = sequence_id
 
         try:
             object_x = float(pose["x"])
             sample_time = float(pose["monotonic_timestamp"])
-            target_x = float(QSettings(
-                "DigitalHeroesRobot", "OpenArmXControlStation"
-            ).value("pump_paint_sim/product_pose/x", 0.12))
         except (KeyError, TypeError, ValueError):
             return
-
-        if not all(math.isfinite(value) for value in (
-            object_x, sample_time, target_x
-        )):
+        if not all(math.isfinite(value) for value in (object_x, sample_time)):
             return
 
         now = time.monotonic()
@@ -1064,17 +1098,72 @@ class PaintingWorkPage(QFrame):
         if sample_age < -0.05 or sample_age > 1.0:
             return
 
-        previous_x = self._last_megapose_x
         self._last_megapose_x = object_x
-        if previous_x is None:
+        self._last_megapose_pose_received_at = now
+
+        tracking_mode = (
+            self.product_tracking_mode_combo.currentData()
+            if hasattr(self, "product_tracking_mode_combo") else "virtual"
+        )
+        if tracking_mode == "megapose":
+            settings = QSettings(
+                "DigitalHeroesRobot", "OpenArmXControlStation"
+            )
+            try:
+                previous_world_x = float(settings.value(
+                    "pump_paint_sim/world_product_pose/x", object_x
+                ))
+            except (TypeError, ValueError):
+                previous_world_x = object_x
+            if abs(previous_world_x - object_x) > 1e-7:
+                settings.setValue(
+                    "pump_paint_sim/world_product_pose/x", object_x
+                )
+                settings.sync()
+
+            active_sequence = self._conveyor_sequence
+            if (
+                active_sequence is not None
+                and active_sequence.get("tracking_mode") == "megapose"
+            ):
+                active_sequence["current_x"] = object_x
+                if self._conveyor_sequence_waiting_for_pose:
+                    stage = self._conveyor_sequence_stage
+                    stations = active_sequence["stations"]
+                    if stage < len(stations):
+                        robot, destination_x = stations[stage]
+                        if object_x >= destination_x:
+                            self._conveyor_sequence_waiting_for_pose = False
+                            self._log(
+                                f"MEGAPOSE PRODUCT ARRIVED AT ROBOT {robot} STATION: "
+                                f"target_x={destination_x:.6f} m, "
+                                f"measured_x={object_x:.6f} m."
+                            )
+                            self._conveyor_sequence_arrived(robot)
             return
 
+        # Preserve the legacy single-product trigger for callers that still arm it.
+        if (
+            not self._product_wait_armed
+            or self._product_arrival_auto_triggered
+            or self._product_wait_armed_at is None
+        ):
+            return
+        try:
+            target_x = float(QSettings(
+                "DigitalHeroesRobot", "OpenArmXControlStation"
+            ).value("pump_paint_sim/product_pose/x", 0.12))
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(target_x):
+            return
+        previous_x = getattr(self, "_legacy_megapose_previous_x", None)
+        self._legacy_megapose_previous_x = object_x
+        if previous_x is None:
+            return
         crossed_target = (
-            object_x == target_x
-            or previous_x < target_x < object_x
-            or previous_x > target_x > object_x
-            or previous_x < target_x == object_x
-            or previous_x > target_x == object_x
+            previous_x <= target_x <= object_x
+            or previous_x >= target_x >= object_x
         )
         if not crossed_target:
             return
@@ -4230,8 +4319,19 @@ class PaintingWorkPage(QFrame):
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        tracking_mode = (
+            self.product_tracking_mode_combo.currentData()
+            if hasattr(self, "product_tracking_mode_combo") else "virtual"
+        )
         try:
-            initial_x = float(settings.value("conveyor/initial_product_x_m", 0.0))
+            initial_x = float(
+                settings.value(
+                    "pump_paint_sim/world_product_pose/x"
+                    if tracking_mode == "megapose"
+                    else "conveyor/initial_product_x_m",
+                    0.590 if tracking_mode == "megapose" else 0.0,
+                )
+            )
             target_x = 5.1
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
@@ -4260,12 +4360,31 @@ class PaintingWorkPage(QFrame):
                 translate("Conveyor speed must be between 0 and 30 mm/s."),
             )
             return
-        if abs(initial_x - target_x) > 1e-6 and conveyor_speed <= 0.0:
+        if (
+            tracking_mode == "virtual"
+            and abs(initial_x - target_x) > 1e-6
+            and conveyor_speed <= 0.0
+        ):
             QMessageBox.warning(
                 self, translate("CONVEYOR SPEED REQUIRED"),
                 translate("Set a positive conveyor speed before waiting for the product."),
             )
             return
+
+        if tracking_mode == "megapose":
+            pose_age = (
+                time.monotonic() - self._last_megapose_pose_received_at
+                if self._last_megapose_pose_received_at is not None else float("inf")
+            )
+            if pose_age > 1.0 or self._last_megapose_x is None:
+                QMessageBox.warning(
+                    self, translate("MEGAPOSE TRACKING REQUIRED"),
+                    translate(
+                        "Wait until MegaPose is providing fresh product position data "
+                        "before starting the MegaPose conveyor sequence."
+                    ),
+                )
+                return
 
         try:
             total, group_count, estimated_seconds = self._validate_csv(self.csv_path)
@@ -4317,29 +4436,81 @@ class PaintingWorkPage(QFrame):
             "speed": conveyor_speed, "rpy": product_rpy,
             "preview_csv": preview_csv,
             "stations": ordered,
+            "tracking_mode": tracking_mode,
         }
+        self._conveyor_sequence_waiting_for_pose = False
         self._conveyor_sequence_stage = 0
         self._conveyor_sequence_failed_robots = []
         self._conveyor_sequence_results = {}
         self._conveyor_mode_active = True
         self._conveyor_job_config = None
         self._log(
-            "BUTTON-DRIVEN CONVEYOR SEQUENCE ARMED: "
+            f"{tracking_mode.upper()} PRODUCT SEQUENCE ARMED: "
             "Robot 2 RUN ORIGINAL CSV 2 -> Robot 1 RUN ORIGINAL CSV -> "
             "Robot 3 RUN ORIGINAL CSV 3. Each existing button handler is reused."
         )
-        self._log(
-            "COMMON WORLD PRODUCT TEST: "
-            f"mesh-center path X={initial_x:.4f}..{target_x:.4f} m, "
-            f"Y={product_y:.4f} m, Z={product_z:.4f} m, "
-            f"speed={conveyor_speed:.2f} mm/s. Conveyor is open-loop."
-        )
+        if tracking_mode == "virtual":
+            self._log(
+                "VIRTUAL CONVEYOR: "
+                f"mesh-center path X={initial_x:.4f}..{target_x:.4f} m, "
+                f"Y={product_y:.4f} m, Z={product_z:.4f} m, "
+                f"speed={conveyor_speed:.2f} mm/s."
+            )
+        else:
+            self._log(
+                "MEGAPOSE TRACKING: virtual conveyor motion is disabled; "
+                "station arrival is driven by live MegaPose World X."
+            )
+        self.product_tracking_mode_combo.setEnabled(False)
         self._conveyor_sequence_move_next()
 
     def _conveyor_sequence_move_next(self):
         sequence = self._conveyor_sequence
         if sequence is None or self._closing:
             return
+        if sequence.get("tracking_mode") == "megapose":
+            if self._conveyor_sequence_stage >= len(sequence["stations"]):
+                self._log(
+                    "MEGAPOSE PRODUCT SEQUENCE FINISHED: "
+                    "Robot 2 -> Robot 1 -> Robot 3 completed successfully."
+                )
+                self._conveyor_sequence = None
+                self._conveyor_sequence_active_attribute = None
+                self._conveyor_sequence_waiting_for_pose = False
+                self._conveyor_mode_active = False
+                self.product_tracking_mode_combo.setEnabled(not self._closing)
+                self._refresh_controls()
+                return
+            robot, destination_x = sequence["stations"][
+                self._conveyor_sequence_stage
+            ]
+            current_x = self._last_megapose_x
+            pose_age = (
+                time.monotonic() - self._last_megapose_pose_received_at
+                if self._last_megapose_pose_received_at is not None else float("inf")
+            )
+            if current_x is None or pose_age > 1.0:
+                self._conveyor_sequence_waiting_for_pose = True
+                self._log(
+                    "MEGAPOSE POSITION IS STALE; waiting for a fresh live World X sample."
+                )
+                return
+            sequence["current_x"] = current_x
+            if current_x >= destination_x:
+                self._conveyor_sequence_waiting_for_pose = False
+                self._log(
+                    f"MEGAPOSE PRODUCT ALREADY AT OR PAST ROBOT {robot} STATION: "
+                    f"target_x={destination_x:.6f} m, measured_x={current_x:.6f} m."
+                )
+                self._conveyor_sequence_arrived(robot)
+            else:
+                self._conveyor_sequence_waiting_for_pose = True
+                self._log(
+                    f"WAITING FOR MEGAPOSE PRODUCT AT ROBOT {robot} STATION: "
+                    f"target_x={destination_x:.6f} m, current_x={current_x:.6f} m."
+                )
+            return
+
         stations = sequence["stations"]
         if self._conveyor_sequence_stage < len(stations):
             robot, destination_x = stations[self._conveyor_sequence_stage]
@@ -4390,7 +4561,10 @@ class PaintingWorkPage(QFrame):
             self._conveyor_mode_active = False
             self._refresh_controls()
             return
-        self._log(f"CONVEYOR STOPPED AT ROBOT {robot} STATION X={sequence['current_x']:.3f} m.")
+        self._conveyor_sequence_waiting_for_pose = False
+        self._log(
+            f"PRODUCT AT ROBOT {robot} STATION X={sequence['current_x']:.3f} m."
+        )
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         world_pose = {
             "x": sequence["current_x"],
@@ -4440,7 +4614,9 @@ class PaintingWorkPage(QFrame):
                 )
                 self._conveyor_sequence = None
                 self._conveyor_sequence_active_attribute = None
+                self._conveyor_sequence_waiting_for_pose = False
                 self._conveyor_mode_active = False
+                self.product_tracking_mode_combo.setEnabled(not self._closing)
                 self._refresh_controls()
                 return
             if not self._conveyor_sequence_wait_logged:
@@ -4468,7 +4644,9 @@ class PaintingWorkPage(QFrame):
             )
             self._conveyor_sequence = None
             self._conveyor_sequence_active_attribute = None
+            self._conveyor_sequence_waiting_for_pose = False
             self._conveyor_mode_active = False
+            self.product_tracking_mode_combo.setEnabled(not self._closing)
             self._refresh_controls()
             return
 
@@ -4837,6 +5015,8 @@ class PaintingWorkPage(QFrame):
         if not self._conveyor_mode_active:
             return
         self._conveyor_sequence = None
+        self._conveyor_sequence_waiting_for_pose = False
+        self.product_tracking_mode_combo.setEnabled(not self._closing)
         if self._process_active("conveyor_motion_process"):
             self._request_stop("conveyor_motion_process")
         active_attribute = self._conveyor_sequence_active_attribute
@@ -5513,6 +5693,10 @@ class PaintingWorkPage(QFrame):
         self.stop_conveyor_button.setEnabled(
             self._conveyor_mode_active and not paint_stopping and not self._closing
         )
+        if hasattr(self, "product_tracking_mode_combo"):
+            self.product_tracking_mode_combo.setEnabled(
+                not self._conveyor_mode_active and not self._closing
+            )
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
         )
