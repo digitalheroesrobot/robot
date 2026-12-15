@@ -3,7 +3,10 @@
 
 import copy
 import json
+import math
 import os
+import re
+import subprocess
 import re
 import subprocess
 
@@ -14,6 +17,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
+from openarmx_arm_driver.robot import Arm
 
 
 def _rename(value):
@@ -30,6 +34,59 @@ def _rename(value):
             .replace("left_arm", "robot3_left_arm")
         )
     return value
+
+
+
+def _preflight_real_hardware(can_interface, can_fd):
+    """Check CAN bitrate and all seven motor positions without enabling motors."""
+    try:
+        result = subprocess.run(
+            ["ip", "-details", "link", "show", "dev", can_interface],
+            capture_output=True, text=True, check=False, timeout=3.0,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"Could not inspect {can_interface}: {error}") from error
+    output = result.stdout + result.stderr
+    if result.returncode != 0:
+        raise RuntimeError(f"CAN interface {can_interface} is unavailable: {output.strip()}")
+    first_line = output.splitlines()[0] if output.splitlines() else ""
+    if not re.search(r"<[^>]*\bUP\b", first_line) and not re.search(r"\bstate\s+UP\b", output):
+        raise RuntimeError(f"CAN interface {can_interface} is not UP.")
+    bitrate = re.search(r"\bbitrate\s+(\d+)\b", output)
+    if not bitrate or int(bitrate.group(1)) != 1000000:
+        actual = bitrate.group(1) if bitrate else "unknown"
+        raise RuntimeError(f"{can_interface} nominal bitrate must be 1000000 bit/s; detected {actual}.")
+    fd_enabled = bool(re.search(r"\bfd\s+on\b", output))
+    if fd_enabled != can_fd:
+        raise RuntimeError(f"{can_interface} CAN-FD mode does not match the launch argument.")
+
+    arm = None
+    try:
+        arm = Arm(
+            can_channel=can_interface, side="left",
+            motor_ids=list(range(1, 8)), auto_enable_can=False,
+            bitrate=1000000,
+        )
+        if list(arm.motor_ids) != list(range(1, 8)):
+            raise RuntimeError("Motor list must be restricted to IDs 1-7.")
+        for motor_id in range(1, 8):
+            status = arm.get_status(motor_id, timeout=0.5)
+            if not isinstance(status, dict) or "angle" not in status:
+                raise RuntimeError(f"Motor {motor_id}: no valid position feedback.")
+            angle = float(status["angle"])
+            if not math.isfinite(angle):
+                raise RuntimeError(f"Motor {motor_id}: invalid position feedback.")
+            limits = arm.get_motor_limits(motor_id)
+            p_min, p_max = float(limits["P_MIN"]), float(limits["P_MAX"])
+            if not (math.isfinite(p_min) and math.isfinite(p_max) and p_min <= angle <= p_max):
+                raise RuntimeError(f"Motor {motor_id}: feedback is outside configured position limits.")
+            if abs(angle) > math.radians(30):
+                raise RuntimeError(f"Motor {motor_id}: position exceeds 30 degrees from zero.")
+            print(f"[PREFLIGHT] {can_interface} motor {motor_id}: {angle:.6f} rad OK")
+        print(f"[PREFLIGHT] {can_interface}: seven motors checked; no enable or motion command issued.")
+    finally:
+        if arm is not None:
+            arm.close()
 
 
 def _setup(context):
@@ -50,17 +107,9 @@ def _setup(context):
     if control_mode not in ("mit", "csp"):
         raise RuntimeError("control_mode must be mit or csp")
     if not use_fake_hardware:
-        try:
-            result = subprocess.run(
-                ["ip", "-details", "link", "show", "dev", can_interface],
-                capture_output=True, text=True, check=False, timeout=3.0,
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError(f"Cannot inspect {can_interface}: {error}") from error
-        if result.returncode != 0 or not re.search(r"<[^>]*\bUP\b", result.stdout):
-            raise RuntimeError(
-                f"Real hardware launch blocked: {can_interface} does not exist or is not UP."
-            )
+        _preflight_real_hardware(
+            can_interface, can_fd_text in ("true", "1")
+        )
     robot_description = xacro.process_file(
         model_path,
         mappings={
