@@ -489,6 +489,7 @@ class ProductViewer(QWidget):
         self._interactive_spray_point_picker = vtkPointPicker()
         self._interactive_spray_point_picker.SetTolerance(0.02)
         self._interactive_selected_spray_point_index = None
+        self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_edit_gun_actors = []
         self._interactive_spray_edit_marker_actor = None
         self._interactive_spray_point_drag_state = None
@@ -602,6 +603,16 @@ class ProductViewer(QWidget):
         self._interactive_route_undo_shortcut.setAutoRepeat(False)
         self._interactive_route_undo_shortcut.activated.connect(
             self._interactive_route_undo
+        )
+        self._interactive_delete_point_shortcut = QShortcut(
+            QKeySequence(Qt.Key_Delete), self
+        )
+        self._interactive_delete_point_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self._interactive_delete_point_shortcut.setAutoRepeat(False)
+        self._interactive_delete_point_shortcut.activated.connect(
+            self._interactive_delete_selected_point
         )
         # Discrete quarter-turn camera controls in the product-local frame.
         # Each key press rotates exactly 90 degrees; auto-repeat is disabled.
@@ -7832,6 +7843,68 @@ class ProductViewer(QWidget):
                 pass
         self._interactive_spray_edit_marker_actor = None
 
+    def _interactive_delete_selected_point(self):
+        """Delete the selected recorded spray point and retain an undo snapshot."""
+        if not self._interactive_is_postfinish_point_editing():
+            return False
+        index = self._interactive_selected_spray_point_index
+        records = self._interactive_spray_records
+        if index is None or index < 0 or index >= len(records):
+            return False
+
+        # Preserve the complete record, including product-frame pose,
+        # orientation, stroke/group IDs, and timing metadata.
+        removed_record = copy.deepcopy(records[index])
+        self._interactive_deleted_point_undo_stack.append({
+            "index": int(index),
+            "record": removed_record,
+        })
+        del records[index]
+
+        self._interactive_selected_spray_point_index = None
+        self._interactive_spray_point_drag_state = None
+        self._interactive_remove_selected_point_visuals()
+        self._interactive_end_point_edit_mode()
+        self._interactive_recorded_replay_timing = None
+        self._refresh_interactive_recorded_path_actor()
+        self._optimize_interactive_recorded_path()
+        self._refresh_interactive_recorded_path_actor()
+        self.recorded_path_replay_button.setEnabled(len(records) >= 2)
+        self.recorded_path_export_button.setEnabled(len(records) >= 2)
+        self.recorded_path_status_label.setText(
+            f"POINT DELETED · {len(records)} POINTS REMAIN"
+        )
+        self.plotter.render()
+        return True
+
+    def _interactive_undo_deleted_point(self):
+        """Restore the most recently deleted spray point at its original index."""
+        history = getattr(self, "_interactive_deleted_point_undo_stack", [])
+        if not history:
+            return False
+        entry = history.pop()
+        index = int(np.clip(entry["index"], 0, len(self._interactive_spray_records)))
+        self._interactive_spray_records.insert(
+            index, copy.deepcopy(entry["record"])
+        )
+        self._interactive_selected_spray_point_index = index
+        self._interactive_spray_point_drag_state = None
+        self._interactive_recorded_replay_timing = None
+        self._refresh_interactive_recorded_path_actor()
+        self._optimize_interactive_recorded_path()
+        self._refresh_interactive_recorded_path_actor()
+        self.recorded_path_replay_button.setEnabled(
+            len(self._interactive_spray_records) >= 2
+        )
+        self.recorded_path_export_button.setEnabled(
+            len(self._interactive_spray_records) >= 2
+        )
+        self._interactive_show_selected_point()
+        self.recorded_path_status_label.setText(
+            f"POINT RESTORED · {len(self._interactive_spray_records)} POINTS"
+        )
+        return True
+
     def _interactive_show_selected_point(self):
         self._interactive_remove_selected_point_visuals()
         index = self._interactive_selected_spray_point_index
@@ -9054,7 +9127,10 @@ class ProductViewer(QWidget):
         self._interactive_spray_stroke_input_poses = []
 
     def _interactive_route_undo(self):
-        """Undo the most recently drawn spray stroke during route creation."""
+        """Undo a deleted point first, then the latest drawn spray stroke."""
+        if self._interactive_is_postfinish_point_editing():
+            if self._interactive_undo_deleted_point():
+                return True
         if not (
             self._interactive_spray_active
             and getattr(self, "_interactive_route_generation_only", False)
