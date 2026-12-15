@@ -1,4 +1,4 @@
 {
   "painting_speed_mm_s": 150.0,
-  "control_frequency_hz": 100.0
+  "waypoint_spacing_mm": 5.0
 }
