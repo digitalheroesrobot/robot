@@ -15,7 +15,6 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
-from openarmx_arm_driver.robot import Arm
 
 
 def _rename(value):
@@ -37,6 +36,7 @@ def _rename(value):
 
 def _preflight_real_hardware(can_interface, can_fd):
     """Check CAN bitrate and all seven motor positions without enabling motors."""
+    from openarmx_arm_driver.robot import Arm
     try:
         result = subprocess.run(
             ["ip", "-details", "link", "show", "dev", can_interface],
