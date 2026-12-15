@@ -55,34 +55,59 @@ echo "MoveIt joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2 (all 
 
 echo "Setting up CAN interfaces for OpenArmX Bimanual MoveIt Demo..."
 
-# The Control Station configures and verifies the left-arm CAN1 interface.
-echo "Verifying the left-arm CAN1 interface..."
-if ! ip link show can1 &>/dev/null; then
-    echo "ERROR: CAN1 is not available. Connect the left-arm CAN adapter first." >&2
-    exit 1
-fi
-if ! ip -details link show can1 | grep -q "UP"; then
-    echo "ERROR: CAN1 is not UP. Configure it from the Control Station Device page." >&2
-    exit 1
-fi
-echo "CAN1 is UP."
-echo ""
-echo "CAN1 verified. Starting left-arm MoveIt demo with CAN 2.0 (non-FD)..."
-echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
-echo ""
-
-# Check if launch file exists
-if ros2 pkg list 2>/dev/null | grep -q "openarmx_bimanual_moveit_config"; then
-    echo "Package openarmx_bimanual_moveit_config found"
-    # Launch MoveIt demo with CAN 2.0 configuration
-    if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
-        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
-    else
-        ros2 launch openarmx_bimanual_moveit_config demo.launch.py can_fd:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+# Verify all three dedicated SocketCAN interfaces before starting any robot.
+for can_if in can0 can1 can2; do
+    can_info="$(ip -details link show "${can_if}" 2>/dev/null)" || {
+        echo "ERROR: ${can_if} is unavailable." >&2; exit 1;
+    }
+    if ! grep -q "UP" <<<"${can_info}"; then
+        echo "ERROR: ${can_if} is not UP. Configure it from the Control Station Device page." >&2
+        exit 1
     fi
-else
-    echo "Error: Package 'openarmx_bimanual_moveit_config' not found"
-    echo "Available packages:"
-    ros2 pkg list 2>/dev/null | grep openarmx || echo "No openarmx packages found"
+    if ! grep -Eq "bitrate 1000000" <<<"${can_info}"; then
+        echo "ERROR: ${can_if} must use 1000000 bit/s." >&2; exit 1
+    fi
+    if grep -Eq "fd on" <<<"${can_info}"; then
+        echo "ERROR: ${can_if} must use classic CAN 2.0, not CAN-FD." >&2; exit 1
+    fi
+    echo "${can_if}: UP, 1 Mbit/s, classic CAN."
+done
+
+if ! ros2 pkg list 2>/dev/null | grep -q "openarmx_bimanual_moveit_config"; then
+    echo "ERROR: Package openarmx_bimanual_moveit_config not found." >&2
     exit 1
+fi
+
+# Preserve Robot 1's established MoveIt launch and add independent Robot 2/3 stacks.
+echo "Starting Robot 2 on can1..."
+ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py \
+    use_fake_hardware:=false can_interface:=can1 can_fd:=false \
+    start_rviz:=false joint_acceleration_limit:="${ROBOT2_JOINT_ACCELERATION_LIMIT}" &
+ROBOT2_LAUNCH_PID=$!
+
+echo "Starting Robot 3 on can2..."
+ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py \
+    use_fake_hardware:=false can_interface:=can2 can_fd:=false \
+    start_rviz:=false joint_acceleration_limit:="${ROBOT3_JOINT_ACCELERATION_LIMIT}" &
+ROBOT3_LAUNCH_PID=$!
+
+cleanup_robots() {
+    for launch_pid in "${ROBOT3_LAUNCH_PID:-}" "${ROBOT2_LAUNCH_PID:-}"; do
+        if [[ -n "${launch_pid}" ]] && kill -0 "${launch_pid}" 2>/dev/null; then
+            kill -INT "${launch_pid}" 2>/dev/null || true
+            wait "${launch_pid}" 2>/dev/null || true
+        fi
+    done
+}
+trap cleanup_robots EXIT INT TERM
+
+echo "Starting Robot 1 on can0..."
+if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
+    ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
+        left_can_interface:=can0 can_fd:=false start_rviz:=false \
+        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+else
+    ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
+        left_can_interface:=can0 can_fd:=false \
+        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
 fi
