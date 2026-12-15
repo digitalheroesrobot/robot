@@ -3574,12 +3574,19 @@ class MainWindow(QMainWindow):
             return
 
         models_dir = self.project_root / "models"
-        last_product_path = Path(
-            str(self.product_file_settings.value("product/last_step_path", ""))
-        ).expanduser()
-        if last_product_path.is_file():
+        last_product_path_value = str(
+            self.product_file_settings.value("product/last_step_path", "")
+        ).strip()
+        last_product_path = (
+            Path(last_product_path_value).expanduser()
+            if last_product_path_value else None
+        )
+        if last_product_path is not None and last_product_path.is_file():
             dialog_start_path = last_product_path
-        elif last_product_path.parent.is_dir():
+        elif (
+            last_product_path is not None
+            and last_product_path.parent.is_dir()
+        ):
             dialog_start_path = last_product_path.parent
         else:
             dialog_start_path = models_dir
