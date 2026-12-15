@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Independent simulation stack for OpenArmX Robot 2 (V10_1 left arm)."""
+"""Independent simulation stack for OpenArmX Robot 3 (V10_1 left arm)."""
 
 import copy
 import json
 import math
 import os
-import re
-import subprocess
 import re
 import subprocess
 
