@@ -20,6 +20,7 @@ from core.coating_deposition import (
 )
 from core.coating_process import coating_model_readiness
 from core.coating_process import DEFAULT_COATING_PROCESS
+from core.world_pose import build_cad_to_world_transform
 from core.spray_coverage_optimizer import (
     append_correction_strokes_to_trajectory,
     build_coverage_correction_plan,
@@ -357,8 +358,8 @@ class ProductViewer(QWidget):
         self.hook_world_position = None
         self._hook_pick_active = False
 
-        # Default display rotation is 180 degrees about local Z, centered
-        # on the product bounding box; source CAD geometry remains unchanged.
+        # Product orientation is applied in the fixed Control Station World frame.
+        # The STEP CAD origin is the rotation pivot; source CAD geometry is immutable.
         self._pose_actor = None
         self._world_orientation_widget = None
         self._world_orientation_axes = None
@@ -3448,25 +3449,22 @@ class ProductViewer(QWidget):
             )
 
     def _apply_rpy_inputs(self):
-        """Set absolute World-frame ZYX Roll/Pitch/Yaw orientation."""
+        """Apply absolute Control Station World-frame RPY about the STEP origin."""
         if self._pose_actor is None:
             return
-        roll, pitch, yaw = np.radians([field.value() for field in self.rpy_inputs])
-        cr, sr = math.cos(roll), math.sin(roll)
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        cy, sy = math.cos(yaw), math.sin(yaw)
-        rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]], dtype=float)
-        ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]], dtype=float)
-        rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]], dtype=float)
 
-        # Preserve the current CAD-origin world translation while replacing
-        # its absolute orientation with R = Rz(yaw) * Ry(pitch) * Rx(roll).
-        matrix = self._actor_matrix_array()
-        matrix[:3, :3] = rz @ ry @ rx
-        self._apply_product_transform_to_display_actors(matrix)
+        rpy_deg = [float(field.value()) for field in self.rpy_inputs]
+        current_transform = self._actor_matrix_array()
+        cad_origin_world = current_transform[:3, 3].copy()
+
+        # The CAD origin remains fixed in World. Only its orientation changes.
+        # The shared helper uses the same ZYX convention as Control Station:
+        # R_world = Rz(yaw) @ Ry(pitch) @ Rx(roll).
+        transform = build_cad_to_world_transform(rpy_deg, cad_origin_world)
+        self._apply_product_transform_to_display_actors(transform)
         self._update_pose_readout()
         self.pose_status_label.setText(
-            "ATTITUDE UPDATED  |  Product geometry rotated in the World frame."
+            "ATTITUDE UPDATED  |  STEP origin fixed; rotation applied in Control Station World XYZ."
         )
         self.plotter.render()
 
@@ -3658,9 +3656,9 @@ class ProductViewer(QWidget):
         return {
             "world_frame": "WORLD_XYZ",
             "world_axis_definition": {
-                "origin": "WORK_CELL_BOX_GEOMETRIC_CENTER",
-                "X": "BOX_WIDTH_CENTERLINE / OPERATOR_RIGHT",
-                "Y": "CONVEYOR_TRAVEL_DIRECTION / INTO_WORKCELL",
+                "origin": "CONTROL_STATION_WORLD_ORIGIN",
+                "X": "CONVEYOR_TRAVEL_DIRECTION",
+                "Y": "LATERAL_AXIS",
                 "Z": "VERTICALLY_DOWN",
             },
             "hook_length_source_units": self.hook_length_source_units,
@@ -11563,8 +11561,9 @@ class ProductViewer(QWidget):
         lx, ly, lz = np.asarray(self.workspace_dimensions, dtype=float)
         hx, hy, hz = lx * 0.5, ly * 0.5, lz * 0.5
 
-        # Box corners: World origin is the geometric center.
-        # +X = right, +Y = into the work cell, +Z = downward.
+        # Box corners are centered on the World origin.
+        # Control Station axes: +X follows conveyor travel; +Y is lateral.
+        # The positive vertical direction is kept identical to Control Station.
         corners = np.array([
             [-hx, -hy, -hz], [hx, -hy, -hz],
             [hx, hy, -hz], [-hx, hy, -hz],

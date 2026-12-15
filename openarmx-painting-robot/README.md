@@ -35,9 +35,9 @@ PySide6, PyVista, PyVistaQt, Trimesh, NumPy and SciPy remain the application and
 
 ## Manual reference pose capture
 
-The manual pose viewer uses a fixed **World XYZ** work-cell frame whose origin is the chain entry point: +X follows chain travel toward screen right, +Y points inward into the work area, and +Z points vertically downward. A configurable wireframe box and bottom-plane grid provide spatial context. Box dimensions are visualization bounds entered by the operator, not measured work-cell dimensions.
+The manual pose viewer uses the same fixed **World XYZ** work-cell frame as Control Station. The World origin is the conveyor reference origin, +X follows conveyor travel, +Y is the lateral axis, and the positive vertical direction follows the Control Station World convention. RPY uses the absolute ZYX convention `R = Rz(yaw) · Ry(pitch) · Rx(roll)`. A configurable wireframe box and XY reference grid provide spatial context. Box dimensions are visualization bounds entered by the operator, not measured work-cell dimensions.
 
-The product frame is the STEP **CAD frame**. Its rotation pivot is always the STEP file's existing CAD origin (0, 0, 0); no hook pivot is requested or inferred. Drag the product to rotate it about that CAD origin. Set the CAD origin's world position with the World X/Y/Z fields. The live readout reports the CAD origin position in World XYZ and its roll-pitch-yaw. **CONFIRM & SAVE POSE** appends a reference pose to:
+The product frame is the STEP **CAD frame**. Its rotation pivot is always the STEP file's existing CAD origin (0, 0, 0); no hook pivot or mesh-bounding-box center is used. RPY changes rotate the CAD geometry around the fixed World X/Y/Z axes while keeping the STEP origin at its current World XYZ position. Drag the product to rotate it about that CAD origin. Set the CAD origin's world position with the World X/Y/Z fields. The live readout reports the CAD origin position in World XYZ and its roll-pitch-yaw. **CONFIRM & SAVE POSE** appends a reference pose to:
 
     results/<product>/stage1/reference_poses.json
 
