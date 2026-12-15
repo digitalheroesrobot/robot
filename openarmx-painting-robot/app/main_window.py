@@ -6,7 +6,7 @@ import traceback
 import numpy as np
 
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -478,8 +478,63 @@ class MainWindow(QMainWindow):
 
         self._refresh_workflow_ui()
 
-        # Product files are loaded only when explicitly selected by the operator.
-        # The last successfully loaded STEP file is remembered for the next dialog.
+        # Restore only the STEP product explicitly selected in the previous
+        # session, together with its last saved World-frame CAD transform.
+        QTimer.singleShot(0, self._restore_last_product_session)
+
+    def _save_product_transform(self, transform):
+        """Persist the current STEP-origin World position and rotation."""
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            return
+        self.product_file_settings.setValue(
+            "product/last_pose_matrix", json.dumps(matrix.tolist())
+        )
+        if self.current_stl_path is not None:
+            self.product_file_settings.setValue(
+                "product/last_pose_path", str(self.current_stl_path.resolve())
+            )
+        self.product_file_settings.sync()
+
+    def _restore_product_pose_for_path(self, selected_path):
+        """Restore a pose only for the exact STEP file it was saved with."""
+        selected_path = Path(selected_path).expanduser().resolve()
+        saved_path = str(
+            self.product_file_settings.value("product/last_pose_path", "")
+        ).strip()
+        if saved_path != str(selected_path):
+            self._save_product_transform(np.eye(4, dtype=np.float64))
+            return
+
+        raw_matrix = self.product_file_settings.value(
+            "product/last_pose_matrix", ""
+        )
+        try:
+            matrix = np.asarray(json.loads(str(raw_matrix)), dtype=np.float64)
+            self.viewer.restore_product_transform(matrix)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            self.status_bar.showMessage(
+                f"Saved product pose could not be restored: {exc}", 10000
+            )
+
+    def _restore_last_product_session(self):
+        """Reload the last selected STEP product and its saved World pose."""
+        if self.current_mesh is not None:
+            return
+        last_path = str(
+            self.product_file_settings.value("product/last_step_path", "")
+        ).strip()
+        if not last_path:
+            return
+        path = Path(last_path).expanduser()
+        if not path.is_file():
+            self.status_bar.showMessage(
+                "The previously loaded STEP product is no longer available. "
+                "Use LOAD STEP PRODUCT to select it again.",
+                12000,
+            )
+            return
+        self.load_part(path)
 
     # ========================================================
     # UI HELPERS
@@ -672,6 +727,9 @@ class MainWindow(QMainWindow):
         self.viewer = ProductViewer()
         self.viewer.set_robot_motion_settings(self.robot_settings)
         self.viewer.pose_confirmed.connect(self._save_reference_pose)
+        self.viewer.product_transform_changed.connect(
+            self._save_product_transform
+        )
         self.viewer.patch_selected.connect(
             self._on_viewer_patch_selected
         )
@@ -3675,6 +3733,7 @@ class MainWindow(QMainWindow):
         self.active_stage = STAGE_GEOMETRY_INSPECTION
 
         self.viewer.show_product(mesh)
+        self._restore_product_pose_for_path(selected_path)
 
         # STEP is translated into canonical millimetres by Open CASCADE.
         # Detect internal cylindrical surfaces immediately after import so
