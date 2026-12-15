@@ -6,7 +6,7 @@
   <xacro:include filename="$(find openarmx_description)/urdf/arm/openarmx_arm.xacro"/>
   <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body.xacro"/>
 
-  <!-- 기본값은 기존 시뮬레이션 유지. 실물 실행 시 launch 인자로 전환한다. -->
+  <!-- Keep the existing simulation as the default; select physical hardware through launch arguments. -->
   <xacro:arg name="can_interface" default="can1"/>
   <xacro:arg name="use_fake_hardware" default="true"/>
   <xacro:arg name="fake_sensor_commands" default="true"/>
