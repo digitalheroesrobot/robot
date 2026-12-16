@@ -83,6 +83,7 @@ def analyze_interactive_trajectory(
         transformed_csv = work / "robot1_left_robot_frame.csv"
         report_csv = work / "robot1_left_report.csv"
         trajectory_csv = work / "robot1_left_joint_trajectory.csv"
+        reachability_csv = work / "robot1_left_reachability.csv"
         reachability_dir = Path(reachability_dir).expanduser().resolve()
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
@@ -129,6 +130,7 @@ def analyze_interactive_trajectory(
             "--frame", "world",
             "--report-csv", str(report_csv),
             "--trajectory-csv", str(trajectory_csv),
+            "--reachability-csv", str(reachability_csv),
             "--resume", "false",
             "--max-candidates", "80",
         ]
