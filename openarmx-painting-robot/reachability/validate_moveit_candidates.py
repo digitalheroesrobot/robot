@@ -39,7 +39,8 @@ def main():
     xml,_=expand_xacro(a.workspace_root.resolve(),cfg)
     _,limits=parse_chain(xml,cfg["base"],cfg["tcp"],cfg["joints"])
     lower,upper=limits[:,0],limits[:,1]
-    velocity=np.array([16.754666,16.754666,5.445426,5.445426,20.943946,20.943946,20.943946])
+     # Match the MoveIt default velocity scaling factor of 0.1.
+    velocity=0.1*np.array([16.754666,16.754666,5.445426,5.445426,20.943946,20.943946,20.943946])
     rclpy.init()
     node=Node(a.robot+"_headless_map_validator")
     ik=node.create_client(GetPositionIK,ns+"/compute_ik")
@@ -100,16 +101,21 @@ def main():
     accepted=[]; seed=np.zeros(7); prev_pos=prev_quat=prev_q=prev_vel=None
     try:
         for item in payload["candidates"]:
-            pos=np.asarray(item["position_m"],float); choices=[]
+            pos=np.asarray(item["position_m"],float); selected=None
             for o in item["orientations"]:
-                stats["orientation_attempts"]+=1; quat=np.asarray(o["orientation_xyzw"],float); quat/=np.linalg.norm(quat)
+                stats["orientation_attempts"]+=1; quat=np.asarray(o["orientation_xyzw"],float)
+                norm=float(np.linalg.norm(quat))
+                if not np.isfinite(norm) or norm<1e-9:
+                    stats["rejections"]["invalid_quaternion"]=stats["rejections"].get("invalid_quaternion",0)+1
+                    continue
+                quat/=norm
                 outcome,reason=check(pos,quat,seed if prev_q is None else prev_q)
                 if outcome is None:
                     stats["rejections"][reason]=stats["rejections"].get(reason,0)+1; continue
-                q,sigma=outcome; choices.append((float(np.linalg.norm(q-(prev_q if prev_q is not None else seed))),q,quat,sigma))
-            if not choices:
+                q,sigma=outcome; selected=(q,quat,sigma); break
+            if selected is None:
                 prev_pos=prev_quat=prev_q=prev_vel=None; continue
-            _,q,quat,sigma=min(choices,key=lambda x:x[0])
+            q,quat,sigma=selected
             if prev_pos is not None:
                 dist=float(np.linalg.norm(pos-prev_pos))
                 if dist>1e-6:
