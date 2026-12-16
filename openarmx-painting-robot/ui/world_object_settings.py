@@ -35,7 +35,7 @@ class WorldObjectSettingsDialog(QDialog):
             field = QDoubleSpinBox()
             field.setRange(-100000000.0, 100000000.0)
             field.setDecimals(4)
-            field.setSingleStep(1.0)
+            field.setSingleStep(0.01 if label == "World X" else 1.0)
             field.setValue(float(value))
             self.position_fields.append(field)
             if label == "World X":
