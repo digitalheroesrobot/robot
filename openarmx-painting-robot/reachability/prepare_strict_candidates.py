@@ -54,7 +54,7 @@ def orientation_for_nozzle_axis(axis: np.ndarray) -> list[float]:
     return quaternion_from_matrix(np.column_stack((x_axis, y_axis, z_axis)))
 
 
-def make_orientations(count: int, max_tilt_rad: float) -> list[dict]:
+def make_orientations(count: int) -> list[dict]:
     """Uniformly sample spray axes over the sphere; tilt is represented explicitly."""
     result = []
     golden = math.pi * (3.0 - math.sqrt(5.0))
@@ -120,7 +120,7 @@ def main() -> int:
         low = np.ceil(centers.min(axis=0) / args.spacing) * args.spacing
         high = np.floor(centers.max(axis=0) / args.spacing) * args.spacing
         axes = [np.arange(low[i], high[i] + args.spacing * 0.25, args.spacing) for i in range(3)]
-        orientations = make_orientations(24, math.radians(15.0))
+        orientations = make_orientations(24)
         candidates = []
         # Snake traversal minimizes artificial jumps between adjacent grid rows.
         for ix, x in enumerate(axes[0]):
@@ -132,23 +132,15 @@ def main() -> int:
                     distance, _ = tree.query(point, k=1)
                     if float(distance) > args.prefilter_radius:
                         continue
-                    poses = []
-                    for item in orientations:
-                        normal = np.asarray(item["surface_normal"], dtype=np.float64)
-                        surface_point = point - normal * standoff
-                        poses.append({
-                            "orientation_xyzw": item["orientation_xyzw"],
-                            "position_m": point.tolist(),
-                        })
-                    # surface normal and point are orientation-dependent; the
-                    # validator merges these fields into each pose before IK.
+                    # Each sampled spray axis defines its corresponding surface normal
+                    # and a virtual surface point at the active profile standoff.
                     per_pose = []
-                    for pose, orientation in zip(poses, orientations):
-                        normal = orientation["surface_normal"]
+                    for orientation in orientations:
+                        normal = np.asarray(orientation["surface_normal"], dtype=np.float64)
                         per_pose.append({
-                            "orientation_xyzw": pose["orientation_xyzw"],
-                            "surface_normal": normal,
-                            "surface_point_m": (point - np.asarray(normal) * standoff).tolist(),
+                            "orientation_xyzw": orientation["orientation_xyzw"],
+                            "surface_normal": orientation["surface_normal"],
+                            "surface_point_m": (point - normal * standoff).tolist(),
                         })
                     candidates.append({
                         "position_m": point.tolist(),
