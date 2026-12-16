@@ -66,6 +66,17 @@ def _unit_quaternion(q: list[float]) -> np.ndarray:
     return value / norm
 
 
+def _quat_multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ], dtype=np.float64)
+
+
 def _rotate_vector(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     xyz = q[:3]
     w = q[3]
@@ -99,7 +110,7 @@ class MoveItPaintabilityValidator(Node):
 
     def _call(self, client, request, label):
         if not client.wait_for_service(timeout_sec=self.timeout_s):
-            raise RuntimeError(f"MoveIt service unavailable: {client.srv_name}")
+            raise RuntimeError(f"MoveIt service unavailable during {label} validation")
         future = client.call_async(request)
         rclpy.spin_until_future_complete(self, future, timeout_sec=self.timeout_s)
         if not future.done() or future.exception() is not None:
@@ -247,7 +258,8 @@ class MoveItPaintabilityValidator(Node):
                 probe_p = np.asarray([probe.position.x, probe.position.y, probe.position.z])
                 jacobian[:3, column] = (probe_p - actual_p) / (direction * epsilon)
                 probe_q = _unit_quaternion([probe.orientation.x, probe.orientation.y, probe.orientation.z, probe.orientation.w])
-                rel = probe_q * np.array([-actual_q[0], -actual_q[1], -actual_q[2], actual_q[3]])
+                inverse_actual_q = np.array([-actual_q[0], -actual_q[1], -actual_q[2], actual_q[3]])
+                rel = _quat_multiply(probe_q, inverse_actual_q)
                 angle = 2.0 * math.atan2(float(np.linalg.norm(rel[:3])), max(1e-12, abs(float(rel[3]))))
                 if angle > 1e-12:
                     jacobian[3:, column] = (rel[:3] / np.linalg.norm(rel[:3])) * angle / (direction * epsilon)
