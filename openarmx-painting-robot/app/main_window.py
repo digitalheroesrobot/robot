@@ -3948,22 +3948,18 @@ class MainWindow(QMainWindow):
         )
 
     def _on_three_robot_simulation_started(self):
-        """Start the reachability data feed only when Route Generation needs it."""
-        if self.active_stage == STAGE_SPRAY_TRAJECTORY:
-            self._surface_reachability_sync_timer.start()
-            self._sync_surface_reachability_from_simulation()
+        """Precompute surface reachability while the simulation is running."""
+        self._surface_reachability_sync_timer.start()
+        self._sync_surface_reachability_from_simulation()
 
     def _set_route_reachability_page_active(self, active):
-        """Limit reachability overlay updates and visibility to Route Generation."""
+        """Control only viewport visibility; simulation-side precomputation continues."""
         self.viewer.set_surface_reachability_page_visible(active)
         if active:
             simulation = self.three_robot_simulation
             process = getattr(simulation, "_simulation_process", None)
             if process is not None and process.poll() is None:
-                self._surface_reachability_sync_timer.start()
                 self._sync_surface_reachability_from_simulation()
-        else:
-            self._surface_reachability_sync_timer.stop()
 
     def _log_surface_reachability_status(self, message):
         """Write each changed overlay diagnostic once to the simulation log."""
@@ -3975,9 +3971,7 @@ class MainWindow(QMainWindow):
         )
 
     def _sync_surface_reachability_from_simulation(self):
-        """Feed live robot TF transforms into the Route Generation 3D Object View."""
-        if self.active_stage != STAGE_SPRAY_TRAJECTORY:
-            return
+        """Precompute surface reachability from the live simulation transforms."""
         simulation = self.three_robot_simulation
         process = getattr(simulation, "_simulation_process", None)
         if process is None or process.poll() is not None:
