@@ -57,6 +57,11 @@ class ThreeRobotSimulationWidget(QWidget):
         self._embed_timer = QTimer(self)
         self._embed_timer.setInterval(250)
         self._embed_timer.timeout.connect(self._try_embed)
+        self._reachability_start_timer = QTimer(self)
+        self._reachability_start_timer.setSingleShot(True)
+        self._reachability_start_timer.timeout.connect(
+            self._start_reachability_map_publisher
+        )
 
         self.setObjectName("ThreeRobotSimulationWidget")
         self.setStyleSheet(
@@ -193,7 +198,7 @@ class ThreeRobotSimulationWidget(QWidget):
         self._simulation_log_path = self._runtime_dir / "simulation.log"
         self._rviz_log_path = self._runtime_dir / "rviz.log"
         self._rviz_log_path.touch()
-        self._domain_id = 100 + (os.getpid() % 120)
+        self._domain_id = 136
 
         command = (
             f"source {self._quote(ros_setup)} && "
@@ -325,6 +330,10 @@ class ThreeRobotSimulationWidget(QWidget):
             self._simulation_failed(f"Could not start the RViz host: {exc}")
             return
 
+        # Start the map publisher after the RViz host has had time to create
+        # its MarkerArray subscription. The embed-success path also starts it
+        # immediately and cancels this fallback timer.
+        self._reachability_start_timer.start(5000)
         self._embed_deadline = time.monotonic() + 30.0
         self._embed_timer.start()
         self._set_status("WAITING FOR RVIZ RENDER PANEL...")
@@ -419,6 +428,7 @@ class ThreeRobotSimulationWidget(QWidget):
                 self._run_x11(["xdotool", "windowraise", hex(self._window_id)])
                 self._set_status("ROBOT 1  |  ROBOT 2  |  ROBOT 3  —  RVIZ CONNECTED")
                 self._start_world_stl_bridge()
+                self._reachability_start_timer.stop()
                 self._start_reachability_map_publisher()
                 self.rviz_ready.emit()
                 return
@@ -483,9 +493,15 @@ class ThreeRobotSimulationWidget(QWidget):
             self.failed.emit(f"Could not start the World STL RViz bridge: {exc}")
 
     def _start_reachability_map_publisher(self):
-        """Add saved reachability voxels to the existing RViz MarkerArray display."""
+        """Publish saved reachability voxels to the dedicated RViz MarkerArray display."""
         process = self._reachability_map_process
         if process is not None and process.poll() is None:
+            return
+        if not self._process_group_exists(self._simulation_process):
+            self.log_event("Reachability map publisher not started; simulation is not running.")
+            return
+        if not self._process_group_exists(self._rviz_process):
+            self.log_event("Reachability map publisher not started; RViz host is not running.")
             return
 
         ros_setup = Path("/opt/ros/humble/setup.bash")
@@ -541,7 +557,7 @@ class ThreeRobotSimulationWidget(QWidget):
             self.log_event(
                 "20 mm reachability map publisher started: "
                 f"pid={self._reachability_map_process.pid}, "
-                f"topic=/paint_visualization, map_dir={map_dir}"
+                f"topic=/reachability/position_map, map_dir={map_dir}"
             )
         except OSError as exc:
             self._reachability_map_process = None
@@ -619,6 +635,7 @@ class ThreeRobotSimulationWidget(QWidget):
     def _simulation_failed(self, message):
         self._host_start_timer.stop()
         self._embed_timer.stop()
+        self._reachability_start_timer.stop()
         self._set_status("SIMULATION ERROR")
         self._show_placeholder(message)
         self.failed.emit(message)
@@ -659,6 +676,7 @@ class ThreeRobotSimulationWidget(QWidget):
         self._host_start_timer.stop()
         self._stop_world_stl_bridge()
         self._embed_timer.stop()
+        self._reachability_start_timer.stop()
         try:
             self._stop_reachability_map_publisher()
             self._stop_process_group(self._rviz_process)
