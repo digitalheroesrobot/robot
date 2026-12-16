@@ -8013,10 +8013,10 @@ class ProductViewer(QWidget):
             return
         record = records[index]
         nozzle = np.asarray(record["nozzle_point_world"], dtype=np.float64)
-        direction = np.asarray(record["spray_direction_world"], dtype=np.float64)
-        self._interactive_spray_edit_gun_actors, _ = (
-            self._interactive_build_gun_visual(nozzle, direction, render=True)
-        )
+        # Point editing keeps only the selected-point marker. The spray-gun
+        # body and column remain available during initial route creation, but
+        # obscure nearby samples when selecting or dragging recorded points.
+        self._interactive_spray_edit_gun_actors = []
         diagonal = max(float(getattr(self, "_interactive_mesh_diagonal", 0.0)), 1.0)
         marker_radius = max(diagonal * 0.006, 0.5)
         marker = pv.Sphere(radius=marker_radius, center=nozzle, theta_resolution=20, phi_resolution=16)
