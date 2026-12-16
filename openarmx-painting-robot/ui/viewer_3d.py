@@ -8674,30 +8674,15 @@ class ProductViewer(QWidget):
         # the first click and isolated points on either side of a stroke break.
         if control_points:
             control_array = np.asarray(control_points, dtype=np.float64)
-            mesh_diagonal = max(
-                float(getattr(self, "_interactive_mesh_diagonal", 0.0)), 1.0
-            )
-            marker_radius = max(
-                float(self._interactive_spray_sampling_spacing) * 0.9,
-                mesh_diagonal * 0.0015,
-                0.75,
-            )
-            control_data = pv.PolyData(control_array)
-            control_glyphs = control_data.glyph(
-                geom=pv.Sphere(
-                    radius=marker_radius,
-                    theta_resolution=14,
-                    phi_resolution=12,
-                ),
-                scale=False,
-            )
-            self._interactive_spray_stroke_control_actor = self.plotter.add_mesh(
-                control_glyphs,
+            # Pixel-sized markers remain legible regardless of the CAD source
+            # unit, zoom level, or product dimensions.
+            self._interactive_spray_stroke_control_actor = self.plotter.add_points(
+                control_array,
                 color="#FFB000",
-                ambient=0.45,
-                diffuse=0.55,
-                specular=0.15,
-                lighting=True,
+                point_size=14.0,
+                render_points_as_spheres=True,
+                opacity=1.0,
+                lighting=False,
                 pickable=False,
             )
 
@@ -8707,6 +8692,10 @@ class ProductViewer(QWidget):
 
         route_colors = ["#246BFD", "#00CFE8", "#FFE45C", "#F04438"]
         line_actors = []
+        interpolated_preview_points = []
+        sample_spacing = max(
+            float(self._interactive_spray_sampling_spacing), 1e-4
+        )
         for segment in curve_segments:
             segment_lengths = np.linalg.norm(np.diff(segment, axis=0), axis=1)
             cumulative_distance = np.concatenate((
@@ -8719,6 +8708,27 @@ class ProductViewer(QWidget):
                 if total_distance > 1e-12
                 else np.linspace(0.0, 1.0, len(segment))
             )
+            if total_distance > 1e-12:
+                sample_distances = np.arange(
+                    0.0, total_distance, sample_spacing, dtype=np.float64
+                )
+                if (
+                    not len(sample_distances)
+                    or total_distance - sample_distances[-1] > 1e-8
+                ):
+                    sample_distances = np.append(
+                        sample_distances, total_distance
+                    )
+                else:
+                    sample_distances[-1] = total_distance
+                interpolated_preview_points.extend(
+                    np.column_stack([
+                        np.interp(
+                            sample_distances, cumulative_distance, segment[:, axis]
+                        )
+                        for axis in range(3)
+                    ])
+                )
             path = pv.PolyData(segment)
             path.lines = np.asarray(
                 [len(segment), *range(len(segment))], dtype=np.int64
@@ -8735,6 +8745,18 @@ class ProductViewer(QWidget):
                 pickable=False,
             )
             line_actors.append(actor)
+
+        if interpolated_preview_points:
+            sample_actor = self.plotter.add_points(
+                np.asarray(interpolated_preview_points, dtype=np.float64),
+                color="#EAFBFF",
+                point_size=5.0,
+                render_points_as_spheres=True,
+                opacity=0.95,
+                lighting=False,
+                pickable=False,
+            )
+            line_actors.append(sample_actor)
 
         if line_actors:
             self._interactive_spray_stroke_preview_actor = line_actors[0]
