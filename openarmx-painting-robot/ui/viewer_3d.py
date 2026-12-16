@@ -370,6 +370,7 @@ class ProductViewer(QWidget):
         self._pose_actor = None
         self._surface_reachability_map_cache = None
         self._surface_reachability_map_dir = None
+        self._surface_reachability_loaded_map_dir = None
         self._surface_reachability_base_transforms = None
         self._surface_reachability_standoff_mm = None
         self._surface_reachability_actors = {}
@@ -13198,6 +13199,7 @@ class ProductViewer(QWidget):
         self._world_stl_mesh = mesh
         self._world_stl_transform = matrix.copy()
         self._render_world_stl_overlay()
+        self._refresh_surface_reachability_overlay()
         self.plotter.render()
 
     def set_surface_reachability_context(
@@ -13260,9 +13262,10 @@ class ProductViewer(QWidget):
         try:
             if (
                 self._surface_reachability_map_cache is None
-                or self._surface_reachability_map_dir != str(map_dir)
+                or self._surface_reachability_loaded_map_dir != str(map_dir)
             ):
                 self._surface_reachability_map_cache = load_position_maps(map_dir)
+                self._surface_reachability_loaded_map_dir = str(map_dir)
             points_by_robot, statistics = filter_maps_at_surface_standoff(
                 maps=self._surface_reachability_map_cache,
                 robot_base_world_transforms=base_transforms,
