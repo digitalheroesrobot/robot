@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QAbstractItemView,
     QListWidget,
-    QListWidgetItem
+    QListWidgetItem,
+    QTabWidget,
 )
 
 from core.step_loader import load_step, convert_step_report_units
@@ -47,6 +48,7 @@ from stages.stage3_spray_trajectory import (
 )
 
 from ui.viewer_3d import ProductViewer
+from ui.three_robot_simulation import ThreeRobotSimulationWidget
 from ui.coating_process_settings import CoatingProcessSettingsDialog
 from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
 from ui.sprayer_settings import (
@@ -740,6 +742,45 @@ class MainWindow(QMainWindow):
             self._on_spray_samples_changed
         )
 
+        # Keep the product editor and the isolated three-robot RViz view
+        # in separate tabs. The simulation starts only when requested.
+        self.view_tabs = QTabWidget()
+        self.view_tabs.setDocumentMode(True)
+        self.view_tabs.addTab(self.viewer, "3D OBJECT VIEW")
+        self.three_robot_simulation = ThreeRobotSimulationWidget(
+            self.project_root.parent
+        )
+        self.three_robot_simulation.failed.connect(
+            lambda message: QMessageBox.warning(
+                self,
+                "Three-Robot Simulation",
+                message,
+            )
+        )
+        self.view_tabs.addTab(
+            self.three_robot_simulation,
+            "3-ROBOT SIMULATION",
+        )
+        self.view_tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #203B4B;
+                background: #07111A;
+            }
+            QTabBar::tab {
+                background: #14232E;
+                color: #AFC3D0;
+                border: 1px solid #203B4B;
+                padding: 9px 18px;
+                min-width: 150px;
+                font-weight: 800;
+            }
+            QTabBar::tab:selected {
+                background: #183849;
+                color: #00E5FF;
+                border-bottom: 2px solid #00E5FF;
+            }
+        """)
+
         # Left sidebar
         self.left_panel = self._build_left_panel()
         self.left_panel.setFixedWidth(330)
@@ -802,7 +843,7 @@ class MainWindow(QMainWindow):
         # ----------------------------------------------------
 
         workspace.addWidget(self.left_panel)
-        workspace.addWidget(self.viewer, 1)
+        workspace.addWidget(self.view_tabs, 1)
 
         workspace.addWidget(
             self.right_sidebar_toggle,
@@ -5348,5 +5389,6 @@ class MainWindow(QMainWindow):
             if self._worker.isRunning():
                 self._worker.wait()
 
+        self.three_robot_simulation.stop()
         self.viewer.close()
         event.accept()
