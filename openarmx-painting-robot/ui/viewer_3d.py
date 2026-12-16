@@ -2172,7 +2172,7 @@ class ProductViewer(QWidget):
         )
         starts = np.r_[0, np.flatnonzero(np.diff(segment_ids) != 0) + 1]
         ends = np.r_[starts[1:], len(records)]
-        route_colors = ["#246BFD", "#00CFE8", "#FFE45C", "#F04438"]
+        route_colors = ["#246BFD", "#F04438"]
         sample_progress = np.zeros(len(records), dtype=np.float64)
 
         for start_index, end_index in zip(starts, ends):
@@ -2215,14 +2215,62 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(actor)
 
-            # Distinct endpoint markers identify stroke direction without
-            # adding labels, arrows, or markers to every 5 mm sample.
+            # Sparse arrows show the actual nozzle spray direction without
+            # overwhelming the 5 mm trajectory samples.
+            directions = np.asarray([
+                records[index]["spray_direction_world"]
+                for index in range(int(start_index), int(end_index))
+            ], dtype=np.float64)
+            direction_lengths = np.linalg.norm(directions, axis=1)
+            valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
+            arrow_stride = max(
+                1,
+                int(round(
+                    25.0 / max(
+                        float(self._interactive_spray_sampling_spacing), 1e-6
+                    )
+                )),
+            )
+            arrow_indices = np.arange(0, len(points), arrow_stride, dtype=np.int64)
+            arrow_indices = arrow_indices[valid[arrow_indices]]
+            if len(arrow_indices):
+                arrow_directions = directions[arrow_indices] / direction_lengths[
+                    arrow_indices, None
+                ]
+                arrow_data = pv.PolyData(points[arrow_indices])
+                arrow_data["spray_direction"] = arrow_directions
+                arrow_length = max(
+                    float(self._interactive_spray_sampling_spacing) * 3.0,
+                    2.0,
+                )
+                arrow_source = pv.Arrow(
+                    start=(0.0, 0.0, 0.0),
+                    direction=(0.0, 0.0, 1.0),
+                    scale=arrow_length,
+                    tip_length=0.35,
+                    tip_radius=0.14,
+                    shaft_radius=0.045,
+                )
+                arrow_mesh = arrow_data.glyph(
+                    orient="spray_direction",
+                    scale=False,
+                    geom=arrow_source,
+                )
+                arrow_actor = self.plotter.add_mesh(
+                    arrow_mesh,
+                    color="#F5F5F5",
+                    lighting=False,
+                    pickable=False,
+                )
+                self._interactive_spray_route_actors.append(arrow_actor)
+
+            # Small blue and red endpoint markers identify route direction.
             endpoint_radius = max(
-                float(self._interactive_spray_sampling_spacing) * 1.5,
-                2.0,
+                float(self._interactive_spray_sampling_spacing) * 0.55,
+                0.8,
             )
             for endpoint, color in (
-                (points[0], "#00E676"),
+                (points[0], "#246BFD"),
                 (points[-1], "#F04438"),
             ):
                 marker = pv.Sphere(
@@ -8679,18 +8727,72 @@ class ProductViewer(QWidget):
             self._interactive_spray_stroke_control_actor = self.plotter.add_points(
                 control_array,
                 color="#FFB000",
-                point_size=14.0,
+                point_size=8.0,
                 render_points_as_spheres=True,
                 opacity=1.0,
                 lighting=False,
                 pickable=False,
             )
 
+        # Draw spray-direction arrows at the actual nozzle positions of the
+        # clicked control points, using the stored world-space spray vectors.
+        arrow_points = []
+        arrow_directions = []
+        for raw_segment in raw_segments:
+            for item in raw_segment:
+                direction = np.asarray(
+                    item.get("spray_direction_world", []), dtype=np.float64
+                )
+                nozzle = np.asarray(
+                    item.get("nozzle_point_world", []), dtype=np.float64
+                )
+                if (
+                    direction.shape == (3,)
+                    and nozzle.shape == (3,)
+                    and np.all(np.isfinite(direction))
+                    and np.all(np.isfinite(nozzle))
+                    and np.linalg.norm(direction) > 1e-12
+                ):
+                    arrow_points.append(nozzle)
+                    arrow_directions.append(
+                        direction / np.linalg.norm(direction)
+                    )
+        if arrow_points:
+            arrow_data = pv.PolyData(np.asarray(arrow_points, dtype=np.float64))
+            arrow_data["spray_direction"] = np.asarray(
+                arrow_directions, dtype=np.float64
+            )
+            arrow_length = max(
+                float(self._interactive_spray_sampling_spacing) * 3.0,
+                2.0,
+            )
+            arrow_mesh = arrow_data.glyph(
+                orient="spray_direction",
+                scale=False,
+                geom=pv.Arrow(
+                    start=(0.0, 0.0, 0.0),
+                    direction=(0.0, 0.0, 1.0),
+                    scale=arrow_length,
+                    tip_length=0.35,
+                    tip_radius=0.14,
+                    shaft_radius=0.045,
+                ),
+            )
+            arrow_actor = self.plotter.add_mesh(
+                arrow_mesh,
+                color="#F5F5F5",
+                lighting=False,
+                pickable=False,
+            )
+            self._interactive_spray_stroke_preview_extra_actors.append(
+                arrow_actor
+            )
+
         # A single clicked point has a marker but correctly has no connecting line.
         if not curve_segments:
             return
 
-        route_colors = ["#246BFD", "#00CFE8", "#FFE45C", "#F04438"]
+        route_colors = ["#246BFD", "#F04438"]
         line_actors = []
         interpolated_preview_points = []
         sample_spacing = max(
@@ -8747,10 +8849,19 @@ class ProductViewer(QWidget):
             line_actors.append(actor)
 
         if interpolated_preview_points:
-            sample_actor = self.plotter.add_points(
-                np.asarray(interpolated_preview_points, dtype=np.float64),
-                color="#EAFBFF",
-                point_size=5.0,
+            preview_sample_data = pv.PolyData(
+                np.asarray(interpolated_preview_points, dtype=np.float64)
+            )
+            preview_sample_data["route_progress"] = np.linspace(
+                0.0, 1.0, preview_sample_data.n_points
+            )
+            sample_actor = self.plotter.add_mesh(
+                preview_sample_data,
+                scalars="route_progress",
+                cmap=route_colors,
+                clim=(0.0, 1.0),
+                show_scalar_bar=False,
+                point_size=4.0,
                 render_points_as_spheres=True,
                 opacity=0.95,
                 lighting=False,
@@ -8760,7 +8871,9 @@ class ProductViewer(QWidget):
 
         if line_actors:
             self._interactive_spray_stroke_preview_actor = line_actors[0]
-            self._interactive_spray_stroke_preview_extra_actors = line_actors[1:]
+            self._interactive_spray_stroke_preview_extra_actors.extend(
+                line_actors[1:]
+            )
 
     def _interactive_project_smoothed_surface_point(self, point_world):
         """Project a smoothed world-space curve point back onto the CAD surface."""
