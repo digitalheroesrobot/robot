@@ -8140,15 +8140,13 @@ class ProductViewer(QWidget):
                     )
                     contact_distances.append(nearest_distance)
 
-            # Group neighboring generator hits by distance. The nominal
-            # standoff contour stays bold; continuation segments fade smoothly
-            # as their first surface hit moves farther away.
+            # Use the same green/yellow/red status colors as the
+            # painting-coverage visualization. Color encodes distance from
+            # the configured standoff; opacity remains fully opaque.
             distance_bands = (
-                (1.05, 0.92),
-                (1.35, 0.68),
-                (1.75, 0.43),
-                (2.25, 0.22),
-                (float("inf"), 0.10),
+                (1.05, "#00E676"),  # nominal spray-distance zone
+                (1.75, "#FFD740"),  # extended spray zone
+                (float("inf"), "#FF5252"),  # far extension
             )
             band_segments = [[] for _ in distance_bands]
             for ray_index in range(edge_ray_count):
@@ -8167,12 +8165,12 @@ class ProductViewer(QWidget):
                     / max(standoff, 1e-9)
                 )
                 band_index = next(
-                    i for i, (limit, _opacity) in enumerate(distance_bands)
+                    i for i, (limit, _color) in enumerate(distance_bands)
                     if mean_ratio <= limit
                 )
                 band_segments[band_index].append((first_point, second_point))
 
-            for segments, (_limit, opacity) in zip(
+            for segments, (_limit, color) in zip(
                 band_segments, distance_bands
             ):
                 if not segments:
@@ -8182,9 +8180,9 @@ class ProductViewer(QWidget):
                     continue
                 boundary_actor = self.plotter.add_mesh(
                     contact_boundary,
-                    color="#FFF4CC",
-                    opacity=opacity,
-                    line_width=2.5 if opacity > 0.8 else 2.0,
+                    color=color,
+                    opacity=1.0,
+                    line_width=2.5,
                     lighting=False,
                     pickable=False,
                 )
