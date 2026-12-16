@@ -274,9 +274,9 @@ class ThreeRobotSimulationWidget(QWidget):
         if result is None or result.returncode != 0:
             return None
         import re
-        parent = re.search(r"Parent window id:\\s*(0x[0-9a-fA-F]+)", result.stdout)
-        width = re.search(r"Width:\\s*(\\d+)", result.stdout)
-        height = re.search(r"Height:\\s*(\\d+)", result.stdout)
+        parent = re.search(r"Parent window id:\s*(0x[0-9a-fA-F]+)", result.stdout)
+        width = re.search(r"Width:\s*(\d+)", result.stdout)
+        height = re.search(r"Height:\s*(\d+)", result.stdout)
         mapped = "Map State: IsViewable" in result.stdout
         if parent is None or width is None or height is None:
             return None
