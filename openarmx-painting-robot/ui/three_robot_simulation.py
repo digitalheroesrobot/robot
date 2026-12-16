@@ -23,6 +23,7 @@ class ThreeRobotSimulationWidget(QWidget):
     """Run the existing three-robot simulation in a private ROS domain."""
 
     failed = Signal(str)
+    rviz_ready = Signal()
 
     WINDOW_TITLE = "OpenArmX RViz RenderPanel Test"
 
@@ -38,6 +39,7 @@ class ThreeRobotSimulationWidget(QWidget):
 
         self._simulation_process = None
         self._rviz_process = None
+        self._world_stl_bridge_process = None
         self._log_file = None
         self._runtime_dir = None
         self._window_id = None
@@ -346,6 +348,8 @@ class ThreeRobotSimulationWidget(QWidget):
                     self._placeholder = None
                 self._run_x11(["xdotool", "windowraise", hex(self._window_id)])
                 self._set_status("ROBOT 1  |  ROBOT 2  |  ROBOT 3  —  RVIZ CONNECTED")
+                self._start_world_stl_bridge()
+                self.rviz_ready.emit()
                 return
 
         if time.monotonic() >= self._embed_deadline:
@@ -354,6 +358,72 @@ class ThreeRobotSimulationWidget(QWidget):
                 "RViz could not be embedded into this tab. "
                 "Check the RViz log and X11 session."
             )
+
+    def _start_world_stl_bridge(self):
+        """Start a visualization-only ROS bridge in this simulation's ROS domain."""
+        if self._world_stl_bridge_process is not None and self._world_stl_bridge_process.poll() is None:
+            return
+        ros_setup = Path("/opt/ros/humble/setup.bash")
+        workspace_setup = self.workspace_root / "install" / "setup.bash"
+        bridge_script = self.workspace_root / "openarmx-painting-robot" / "ros" / "rviz_world_stl_bridge.py"
+        if not bridge_script.is_file():
+            self.failed.emit(f"World STL RViz bridge not found: {bridge_script}")
+            return
+        command = (
+            f"source {self._quote(ros_setup)} && "
+            f"source {self._quote(workspace_setup)} && "
+            f"export ROS_DOMAIN_ID={self._domain_id} && "
+            f"exec python3 {self._quote(bridge_script)}"
+        )
+        try:
+            self._world_stl_bridge_process = subprocess.Popen(
+                ["/bin/bash", "-lc", command],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            )
+        except OSError as exc:
+            self._world_stl_bridge_process = None
+            self.failed.emit(f"Could not start the World STL RViz bridge: {exc}")
+
+    def publish_world_stl(self, stl_path, transform):
+        """Send the STL mesh URI and World transform to the RViz bridge."""
+        process = self._world_stl_bridge_process
+        if process is None or process.poll() is not None:
+            return False
+        import json
+        import numpy as np
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+            raise ValueError("World STL transform must be a finite 4x4 matrix.")
+        payload = {
+            "mesh_resource": Path(stl_path).resolve().as_uri(),
+            "position": matrix[:3, 3].tolist(),
+            "rotation": matrix[:3, :3].tolist(),
+        }
+        try:
+            process.stdin.write(json.dumps(payload) + "\n")
+            process.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            self.failed.emit(f"World STL RViz bridge is not available: {exc}")
+            return False
+
+    def _stop_world_stl_bridge(self):
+        process = self._world_stl_bridge_process
+        self._world_stl_bridge_process = None
+        if process is None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+            process.terminate()
+            process.wait(timeout=2.0)
+        except Exception:
+            try:
+                process.kill()
+                process.wait(timeout=1.0)
+            except Exception:
+                pass
 
     def _simulation_failed(self, message):
         self._host_start_timer.stop()
@@ -396,6 +466,7 @@ class ThreeRobotSimulationWidget(QWidget):
 
     def stop(self):
         self._host_start_timer.stop()
+        self._stop_world_stl_bridge()
         self._embed_timer.stop()
         try:
             self._stop_process_group(self._rviz_process)
