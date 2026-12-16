@@ -4340,6 +4340,20 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Analyse trajectory", str(exc))
             return
 
+        self._reachability_input_snapshot = [
+            {
+                "nozzle_point_product": np.asarray(
+                    record["nozzle_point_product"], dtype=np.float64
+                ).copy(),
+                "quaternion_product_xyzw": np.asarray(
+                    record["quaternion_product_xyzw"], dtype=np.float64
+                ).copy(),
+                "group_id": int(record.get("group_id", 1)),
+            }
+            for record in records
+        ]
+        self._reachability_transform_snapshot = product_transform.copy()
+
         self._start_operation_ui("ROBOT1 LEFT ARM REACHABILITY ANALYSIS")
         self._worker = OperationWorker(
             analyze_interactive_trajectory,
@@ -4359,8 +4373,52 @@ class MainWindow(QMainWindow):
 
     def _on_interactive_reachability_complete(self, result):
         try:
+            current_records = getattr(
+                self.viewer, "_interactive_spray_records", []
+            ) or []
+            snapshot = getattr(self, "_reachability_input_snapshot", [])
+            if len(current_records) != len(snapshot):
+                raise RuntimeError(
+                    "The recorded route changed while reachability analysis was running. "
+                    "Run the analysis again on the current route."
+                )
+            for index, (record, original) in enumerate(zip(current_records, snapshot)):
+                current_position = np.asarray(
+                    record["nozzle_point_product"], dtype=np.float64
+                )
+                current_quaternion = np.asarray(
+                    record["quaternion_product_xyzw"], dtype=np.float64
+                )
+                original_quaternion = original["quaternion_product_xyzw"]
+                quaternion_match = abs(float(np.dot(
+                    current_quaternion / max(float(np.linalg.norm(current_quaternion)), 1e-12),
+                    original_quaternion / max(float(np.linalg.norm(original_quaternion)), 1e-12),
+                ))) > 1.0 - 1e-8
+                if (
+                    not np.allclose(
+                        current_position, original["nozzle_point_product"], atol=1e-9
+                    )
+                    or not quaternion_match
+                    or int(record.get("group_id", 1)) != original["group_id"]
+                ):
+                    raise RuntimeError(
+                        f"Trajectory point {index + 1} changed during analysis. "
+                        "Run the analysis again on the current route."
+                    )
+            if not np.allclose(
+                self.viewer.get_product_transform(),
+                self._reachability_transform_snapshot,
+                atol=1e-9,
+            ):
+                raise RuntimeError(
+                    "The product pose changed while reachability analysis was running. "
+                    "Run the analysis again with the current product pose."
+                )
+
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
+            self._reachability_input_snapshot = None
+            self._reachability_transform_snapshot = None
             self._finish_operation_ui(True)
             self.status_bar.showMessage(
                 "ROBOT1 LEFT ARM ANALYSIS COMPLETE  |  "
@@ -4389,6 +4447,8 @@ class MainWindow(QMainWindow):
             )
 
     def _on_interactive_reachability_failed(self, error_message):
+        self._reachability_input_snapshot = None
+        self._reachability_transform_snapshot = None
         self._finish_operation_ui(False)
         QMessageBox.critical(
             self,
