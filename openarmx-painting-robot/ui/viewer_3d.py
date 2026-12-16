@@ -8850,8 +8850,8 @@ class ProductViewer(QWidget):
                 interpolated_preview_progress.extend(sample_progress.tolist())
 
                 # Interpolate nozzle positions and spray directions at every
-                # generated route sample so each preview point has its own
-                # independently editable spray orientation.
+                # generated route sample so every preview point has a matching
+                # spray-direction arrow.
                 control_surface = np.asarray(
                     [item["surface_point_world"] for item in raw_segment],
                     dtype=np.float64,
