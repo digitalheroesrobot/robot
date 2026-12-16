@@ -41,6 +41,8 @@ class ThreeRobotSimulationWidget(QWidget):
         self._rviz_process = None
         self._world_stl_bridge_process = None
         self._reachability_map_process = None
+        self._robot_base_tf_monitor_process = None
+        self._robot_base_tf_path = None
         self._bridge_log_file = None
         self._log_terminal_process = None
         self._log_file = None
@@ -196,6 +198,7 @@ class ThreeRobotSimulationWidget(QWidget):
         )
         self._window_id_file = self._runtime_dir / "rviz-window-id"
         self._simulation_log_path = self._runtime_dir / "simulation.log"
+        self._robot_base_tf_path = self._runtime_dir / "robot_base_transforms.json"
         self._rviz_log_path = self._runtime_dir / "rviz.log"
         self._rviz_log_path.touch()
         self._domain_id = 136
@@ -430,6 +433,7 @@ class ThreeRobotSimulationWidget(QWidget):
                 self._start_world_stl_bridge()
                 self._reachability_start_timer.stop()
                 self._start_reachability_map_publisher()
+                self._start_robot_base_tf_monitor()
                 self.rviz_ready.emit()
                 return
 
@@ -563,6 +567,71 @@ class ThreeRobotSimulationWidget(QWidget):
             self._reachability_map_process = None
             self.log_event(f"Reachability map publisher launch failed: {exc}")
 
+    def _start_robot_base_tf_monitor(self):
+        """Continuously expose the live robot-base transforms to the 3D Object View."""
+        process = self._robot_base_tf_monitor_process
+        if process is not None and process.poll() is None:
+            return
+        if not self._process_group_exists(self._simulation_process):
+            self.log_event("Robot base TF monitor not started; simulation is not running.")
+            return
+        ros_setup = Path("/opt/ros/humble/setup.bash")
+        workspace_setup = self.workspace_root / "install" / "setup.bash"
+        monitor_script = (
+            self.workspace_root
+            / "openarmx-painting-robot"
+            / "reachability"
+            / "robot_base_tf_monitor.py"
+        )
+        output_path = self._robot_base_tf_path
+        if (
+            output_path is None
+            or not ros_setup.is_file()
+            or not workspace_setup.is_file()
+            or not monitor_script.is_file()
+        ):
+            self.log_event(
+                "Robot base TF monitor prerequisites missing: "
+                f"ros_setup={ros_setup.is_file()}, "
+                f"workspace_setup={workspace_setup.is_file()}, "
+                f"script={monitor_script.is_file()}, output={output_path}"
+            )
+            return
+        command = (
+            f"source {self._quote(ros_setup)} && "
+            f"source {self._quote(workspace_setup)} && "
+            f"export ROS_DOMAIN_ID={self._domain_id} && "
+            f"exec python3 {self._quote(monitor_script)} "
+            f"--output {self._quote(output_path)}"
+        )
+        try:
+            self._robot_base_tf_monitor_process = subprocess.Popen(
+                ["/bin/bash", "-lc", command],
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_file or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            self.log_event(
+                "Robot base TF monitor started: "
+                f"pid={self._robot_base_tf_monitor_process.pid}, "
+                f"output={output_path}"
+            )
+        except OSError as exc:
+            self._robot_base_tf_monitor_process = None
+            self.log_event(f"Robot base TF monitor launch failed: {exc}")
+
+    def _stop_robot_base_tf_monitor(self):
+        process = self._robot_base_tf_monitor_process
+        self._robot_base_tf_monitor_process = None
+        if process is None:
+            return
+        try:
+            self._stop_process_group(process)
+        except RuntimeError as exc:
+            self.log_event(f"Robot base TF monitor shutdown warning: {exc}")
+        self.log_event("Robot base TF monitor stopped.")
+
     def _stop_reachability_map_publisher(self):
         process = self._reachability_map_process
         self._reachability_map_process = None
@@ -675,6 +744,8 @@ class ThreeRobotSimulationWidget(QWidget):
     def stop(self):
         self._host_start_timer.stop()
         self._stop_world_stl_bridge()
+        self._stop_robot_base_tf_monitor()
+        self._robot_base_tf_path = None
         self._embed_timer.stop()
         self._reachability_start_timer.stop()
         try:
