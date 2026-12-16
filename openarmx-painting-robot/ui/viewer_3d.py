@@ -13118,56 +13118,13 @@ class ProductViewer(QWidget):
         # -------------------------------------------------
         # PRODUCT CAD CONTOURS
         # -------------------------------------------------
-        # Show real geometric boundaries and sharp CAD edges without drawing
-        # every tessellation triangle. This keeps the painted surface legible
-        # in product, route, and simulation views.
+        # Do not extract or render mesh edges. Imported STEP/STL tessellations
+        # can contain dense or slightly non-planar triangle boundaries that
+        # appear as unwanted diagonal lines across otherwise smooth faces.
+        # Edge extraction is also an O(number of mesh edges) operation on each
+        # redraw. The shaded surface actor above is sufficient for clean,
+        # low-overhead product rendering.
         self._product_edge_actor = None
-        if (
-            self._pose_actor is not None
-            and self.display_mode in (
-                "product",
-                "classification",
-                "patches",
-                "spray_point_preview",
-                "trajectory",
-            )
-        ):
-            try:
-                # current_mesh is a Trimesh object. Convert it to
-                # PyVista PolyData before asking VTK to extract CAD-like
-                # boundary and sharp-feature edges.
-                product_polydata = self._to_polydata(self.current_mesh)
-                edge_mesh = product_polydata.extract_feature_edges(
-                    # Keep only genuine sharp CAD features. Boundary and
-                    # non-manifold edges often include every triangle seam in
-                    # imported tessellated meshes, producing a dirty wireframe.
-                    feature_angle=45.0,
-                    boundary_edges=False,
-                    non_manifold_edges=False,
-                    feature_edges=True,
-                    manifold_edges=False,
-                )
-                if edge_mesh.n_cells > 0:
-                    self._product_edge_actor = self.plotter.add_mesh(
-                        edge_mesh,
-                        color="#263640",
-                        opacity=0.92,
-                        style="wireframe",
-                        line_width=1.35,
-                        lighting=False,
-                        render_lines_as_tubes=False,
-                        pickable=False,
-                        name="product_cad_contour_edges",
-                    )
-                    self._product_edge_actor.SetOrigin(0.0, 0.0, 0.0)
-                    self._product_edge_actor.SetUserMatrix(
-                        self._pose_actor.GetMatrix()
-                    )
-            except Exception as exc:
-                print(
-                    "[PRODUCT EDGE WARNING] Could not create CAD contours: "
-                    f"{type(exc).__name__}: {exc}"
-                )
 
         # -------------------------------------------------
         # COMMON VIEWER ELEMENTS
