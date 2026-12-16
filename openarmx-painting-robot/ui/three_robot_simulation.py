@@ -79,6 +79,7 @@ class ThreeRobotSimulationWidget(QWidget):
         toolbar_layout = QHBoxLayout(toolbar)
         toolbar_layout.setContentsMargins(12, 8, 12, 8)
         toolbar_layout.setSpacing(10)
+        self._toolbar_layout = toolbar_layout
 
         self.start_button = QPushButton("START 3-ROBOT SIMULATION")
         self.start_button.clicked.connect(self.start)
@@ -105,6 +106,15 @@ class ThreeRobotSimulationWidget(QWidget):
         self._show_placeholder(
             "START THE SIMULATION TO DISPLAY ROBOT 1, ROBOT 2 AND ROBOT 3."
         )
+
+
+    def add_world_x_control(self, label, field):
+        """Place the original World-X editor in this simulation toolbar."""
+        self._toolbar_layout.insertWidget(2, label)
+        self._toolbar_layout.insertWidget(3, field)
+        label.setStyleSheet("color:#D8E5ED; font-weight:700;")
+        field.setMinimumWidth(130)
+        field.setToolTip("Move the loaded STL object along the World X axis.")
 
     @staticmethod
     def _process_group_exists(process):
