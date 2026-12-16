@@ -371,7 +371,7 @@ def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
     return candidates
 
 
-def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, base: str, tcp: str, voxel_size: float, candidate_count: int) -> dict[str, Any]:
+def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, base: str, tcp: str, voxel_size: float, candidate_count: int, joint_limits: dict[str, tuple[float, float, float, float]]) -> dict[str, Any]:
     if not accepted:
         raise RuntimeError(f"{robot}: no accepted points; existing NPZ was not changed")
     points = np.asarray([item["position_m"] for item in accepted], dtype=np.float64)
@@ -389,6 +389,7 @@ def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, bas
         "strict_validation": True, "position_only": False, "orientation_checked": True,
         "collision_checked": True, "path_continuity_checked": True,
         "acceptance_limits": limits_as_dict(PaintabilityLimits()),
+        "joint_limits": {name: list(values) for name, values in joint_limits.items()},
         "interpretation": "Only strictly accepted TCP poses are stored; validity depends on the exact MoveIt scene, tool axis, sprayer profile, geometry and candidate order."}
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -565,6 +566,7 @@ def main() -> int:
             "tcp_link": node.config["tcp"],
             "validation_mode": "moveit_ik_fk_collision_jacobian_path",
             "limits": limits_as_dict(PaintabilityLimits()),
+            "joint_limits": {name: list(values) for name, values in limits.items()},
             "candidate_count": len(candidates),
             "accepted_count": len(accepted_points),
             "results": results,
@@ -574,7 +576,7 @@ def main() -> int:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
         if args.output_npz is not None:
-            map_result = write_strict_npz(args.output_npz, accepted_points, args.robot, node.config["base"], node.config["tcp"], args.voxel_size, len(candidates))
+            map_result = write_strict_npz(args.output_npz, accepted_points, args.robot, node.config["base"], node.config["tcp"], args.voxel_size, len(candidates), limits)
             output["npz_generation"] = map_result
             args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
             node.get_logger().info("Strict NPZ generated: " + map_result["output_npz"] + "; backup=" + str(map_result["backup_npz"]))
