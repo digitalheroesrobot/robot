@@ -40,6 +40,8 @@ class ThreeRobotSimulationWidget(QWidget):
         self._simulation_process = None
         self._rviz_process = None
         self._world_stl_bridge_process = None
+        self._bridge_log_file = None
+        self._log_terminal_process = None
         self._log_file = None
         self._runtime_dir = None
         self._window_id = None
@@ -190,6 +192,7 @@ class ThreeRobotSimulationWidget(QWidget):
 
         try:
             self._log_file = open(self._simulation_log_path, "ab", buffering=0)
+            self._open_log_terminal()
             self._simulation_process = subprocess.Popen(
                 ["/bin/bash", "-lc", command],
                 stdin=subprocess.DEVNULL,
@@ -213,6 +216,42 @@ class ThreeRobotSimulationWidget(QWidget):
         )
         # The existing launch script starts Robot 2 and Robot 3 first, then Robot 1.
         self._host_start_timer.start(9000)
+
+    def _open_log_terminal(self):
+        """Open a dedicated terminal that follows all three-robot diagnostics."""
+        terminal = shutil.which("x-terminal-emulator")
+        if terminal is None:
+            terminal = shutil.which("gnome-terminal")
+        if terminal is None:
+            terminal = shutil.which("xterm")
+        if terminal is None:
+            self.failed.emit(
+                "No terminal emulator found. Install xterm or gnome-terminal "
+                "to view three-robot diagnostics."
+            )
+            return
+        log_path = self._simulation_log_path
+        tail_command = (
+            f"echo '3-ROBOT SIMULATION / RVIZ / WORLD STL BRIDGE LOG'; "
+            f"echo 'Log: {self._quote(log_path)}'; "
+            f"tail -n 100 -F {self._quote(log_path)}"
+        )
+        try:
+            if Path(terminal).name == "gnome-terminal":
+                args = [terminal, "--title=3-ROBOT SIMULATION LOG",
+                        "--", "bash", "-lc", tail_command]
+            elif Path(terminal).name == "xterm":
+                args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
+                        "-e", "bash", "-lc", tail_command]
+            else:
+                args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
+                        "-e", "bash", "-lc", tail_command]
+            self._log_terminal_process = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except OSError as exc:
+            self._log_terminal_process = None
+            self.failed.emit(f"Could not open the simulation log terminal: {exc}")
 
     @staticmethod
     def _quote(path):
@@ -376,10 +415,11 @@ class ThreeRobotSimulationWidget(QWidget):
             f"exec python3 {self._quote(bridge_script)}"
         )
         try:
+            self._bridge_log_file = open(self._simulation_log_path, "ab", buffering=0)
             self._world_stl_bridge_process = subprocess.Popen(
                 ["/bin/bash", "-lc", command],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                stdin=subprocess.PIPE, stdout=self._bridge_log_file,
+                stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
         except OSError as exc:
             self._world_stl_bridge_process = None
@@ -424,6 +464,12 @@ class ThreeRobotSimulationWidget(QWidget):
                 process.wait(timeout=1.0)
             except Exception:
                 pass
+        if self._bridge_log_file is not None:
+            try:
+                self._bridge_log_file.close()
+            except OSError:
+                pass
+            self._bridge_log_file = None
 
     def _simulation_failed(self, message):
         self._host_start_timer.stop()
@@ -485,6 +531,16 @@ class ThreeRobotSimulationWidget(QWidget):
         if getattr(self, "_rviz_log_file", None) is not None:
             self._rviz_log_file.close()
             self._rviz_log_file = None
+        if self._log_terminal_process is not None:
+            try:
+                self._log_terminal_process.terminate()
+                self._log_terminal_process.wait(timeout=1.0)
+            except Exception:
+                try:
+                    self._log_terminal_process.kill()
+                except Exception:
+                    pass
+            self._log_terminal_process = None
         self._close_log()
         self._cleanup_runtime_dir()
         self.start_button.setEnabled(True)
