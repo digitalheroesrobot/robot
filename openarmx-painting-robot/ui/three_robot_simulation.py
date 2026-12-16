@@ -266,7 +266,7 @@ class ThreeRobotSimulationWidget(QWidget):
             return
         try:
             with open(path, "a", encoding="utf-8") as stream:
-                stream.write(f"[PAINTING GUI] {message}\\n")
+                stream.write(f"[PAINTING GUI] {message}\n")
                 stream.flush()
         except OSError:
             pass
@@ -418,13 +418,23 @@ class ThreeRobotSimulationWidget(QWidget):
 
     def _start_world_stl_bridge(self):
         """Start a visualization-only ROS bridge in this simulation's ROS domain."""
-        if self._world_stl_bridge_process is not None and self._world_stl_bridge_process.poll() is None:
+        process = self._world_stl_bridge_process
+        if process is not None and process.poll() is None:
+            self.log_event(f"World STL bridge already running: pid={process.pid}")
             return
+        self.log_event("World STL bridge startup requested.")
         ros_setup = Path("/opt/ros/humble/setup.bash")
         workspace_setup = self.workspace_root / "install" / "setup.bash"
         bridge_script = self.workspace_root / "openarmx-painting-robot" / "ros" / "rviz_world_stl_bridge.py"
-        if not bridge_script.is_file():
-            self.failed.emit(f"World STL RViz bridge not found: {bridge_script}")
+        self.log_event(
+            f"World STL bridge paths: ros_setup_exists={ros_setup.is_file()}, "
+            f"workspace_setup_exists={workspace_setup.is_file()}, "
+            f"script_exists={bridge_script.is_file()}, domain={self._domain_id}"
+        )
+        if not ros_setup.is_file() or not workspace_setup.is_file() or not bridge_script.is_file():
+            message = f"World STL RViz bridge prerequisites missing: {bridge_script}"
+            self.log_event(message)
+            self.failed.emit(message)
             return
         command = (
             f"source {self._quote(ros_setup)} && "
@@ -439,14 +449,33 @@ class ThreeRobotSimulationWidget(QWidget):
                 stdin=subprocess.PIPE, stdout=self._bridge_log_file,
                 stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
+            self.log_event(
+                f"World STL bridge process launched: pid={self._world_stl_bridge_process.pid}"
+            )
         except OSError as exc:
             self._world_stl_bridge_process = None
+            self.log_event(f"World STL bridge launch failed: {exc}")
             self.failed.emit(f"Could not start the World STL RViz bridge: {exc}")
 
     def publish_world_stl(self, stl_path, transform):
         """Send the STL mesh URI and World transform to the RViz bridge."""
         process = self._world_stl_bridge_process
         if process is None or process.poll() is not None:
+            exit_code = process.poll() if process is not None else None
+            self.log_event(
+                f"World STL bridge unavailable before publish: "
+                f"process_missing={process is None}, exit_code={exit_code}; retrying startup."
+            )
+            self._start_world_stl_bridge()
+            process = self._world_stl_bridge_process
+        if process is None or process.poll() is not None:
+            exit_code = process.poll() if process is not None else None
+            self.log_event(
+                f"World STL bridge startup did not produce a live process: exit_code={exit_code}"
+            )
+            return False
+        if process.stdin is None:
+            self.log_event("World STL bridge process has no stdin pipe.")
             return False
         import json
         import numpy as np
