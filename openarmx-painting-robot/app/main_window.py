@@ -4045,7 +4045,7 @@ class MainWindow(QMainWindow):
                 for name in ("robot1", "robot2", "robot3")
             )
             self._log_surface_reachability_status(
-                f"Computed with standoff={standoff_mm:.1f} mm; "
+                f"Tracking with standoff={standoff_mm:.1f} mm; "
                 f"visible page={self.active_stage == STAGE_SPRAY_TRAJECTORY}; "
                 f"cached robots={sum(bool(len(cached_points.get(name, ()))) for name in ('robot1', 'robot2', 'robot3'))}; "
                 f"rendered actors={len(actors)}; total paint points={total_points:,}; {summary}"
