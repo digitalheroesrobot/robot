@@ -768,6 +768,9 @@ class MainWindow(QMainWindow):
                 message,
             )
         )
+        self.three_robot_simulation.rviz_ready.connect(
+            self._publish_world_stl_to_rviz
+        )
         self.view_tabs.addTab(
             self.three_robot_simulation,
             "3-ROBOT SIMULATION",
@@ -3921,6 +3924,17 @@ class MainWindow(QMainWindow):
             f"DISPLAY UNIT: {self.unit_selector.currentText()}"
         )
 
+    def _publish_world_stl_to_rviz(self):
+        """Publish the independent STL as a visualization-only RViz marker."""
+        if self.world_stl_mesh is None or self.world_stl_path is None:
+            return
+        try:
+            self.three_robot_simulation.publish_world_stl(
+                self.world_stl_path, self.world_stl_transform
+            )
+        except Exception as exc:
+            self.status_bar.showMessage(f"RViz World STL update failed: {exc}", 10000)
+
     def _save_world_stl_config(self):
         """Save auxiliary STL settings only to this application's config folder."""
         matrix = np.asarray(self.world_stl_transform, dtype=np.float64)
@@ -3981,6 +3995,7 @@ class MainWindow(QMainWindow):
             self.world_stl_transform = transform
             self.viewer.set_world_stl_object(mesh, transform)
             self._save_world_stl_config()
+            self._publish_world_stl_to_rviz()
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
             self.status_bar.showMessage(
                 f"WORLD STL OBJECT LOADED | {self.world_stl_path.name}", 10000
@@ -4016,6 +4031,7 @@ class MainWindow(QMainWindow):
             self.world_stl_transform = matrix
             self.viewer.set_world_stl_object(mesh, matrix)
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
+            self._publish_world_stl_to_rviz()
         except Exception as exc:
             self.status_bar.showMessage(
                 f"Saved World STL object could not be restored: {exc}", 10000
@@ -4035,6 +4051,7 @@ class MainWindow(QMainWindow):
             if self.world_stl_mesh is not None:
                 self.viewer.set_world_stl_object(self.world_stl_mesh, transform)
             self._save_world_stl_config()
+            self._publish_world_stl_to_rviz()
             self.status_bar.showMessage(
                 "WORLD STL OBJECT POSE SAVED TO PAINTING CONTROL SYSTEM CONFIG", 8000
             )
