@@ -40,6 +40,7 @@ class ThreeRobotSimulationWidget(QWidget):
         self._simulation_process = None
         self._rviz_process = None
         self._world_stl_bridge_process = None
+        self._reachability_map_process = None
         self._bridge_log_file = None
         self._log_terminal_process = None
         self._log_file = None
@@ -418,6 +419,7 @@ class ThreeRobotSimulationWidget(QWidget):
                 self._run_x11(["xdotool", "windowraise", hex(self._window_id)])
                 self._set_status("ROBOT 1  |  ROBOT 2  |  ROBOT 3  —  RVIZ CONNECTED")
                 self._start_world_stl_bridge()
+                self._start_reachability_map_publisher()
                 self.rviz_ready.emit()
                 return
 
@@ -479,6 +481,79 @@ class ThreeRobotSimulationWidget(QWidget):
             self._world_stl_bridge_process = None
             self.log_event(f"World STL bridge launch failed: {exc}")
             self.failed.emit(f"Could not start the World STL RViz bridge: {exc}")
+
+    def _start_reachability_map_publisher(self):
+        """Add saved reachability voxels to the existing RViz MarkerArray display."""
+        process = self._reachability_map_process
+        if process is not None and process.poll() is None:
+            return
+
+        ros_setup = Path("/opt/ros/humble/setup.bash")
+        workspace_setup = self.workspace_root / "install" / "setup.bash"
+        publisher_script = (
+            self.workspace_root
+            / "openarmx-painting-robot"
+            / "reachability"
+            / "publish_position_maps.py"
+        )
+        map_dir = (
+            Path.home()
+            / ".local"
+            / "share"
+            / "OpenArmXControlStation"
+            / "reachability_maps"
+        )
+        expected_maps = [
+            map_dir / f"robot{index}_position_map.npz"
+            for index in range(1, 4)
+        ]
+        missing = [str(path) for path in expected_maps if not path.is_file()]
+        if missing:
+            self.log_event(
+                "Reachability map publisher not started; missing 20 mm map files: "
+                + ", ".join(missing)
+            )
+            return
+        if not ros_setup.is_file() or not workspace_setup.is_file() or not publisher_script.is_file():
+            self.log_event(
+                "Reachability map publisher prerequisites missing: "
+                f"ros_setup={ros_setup.is_file()}, "
+                f"workspace_setup={workspace_setup.is_file()}, "
+                f"script={publisher_script.is_file()}"
+            )
+            return
+
+        command = (
+            f"source {self._quote(ros_setup)} && "
+            f"source {self._quote(workspace_setup)} && "
+            f"export ROS_DOMAIN_ID={self._domain_id} && "
+            f"exec python3 {self._quote(publisher_script)} "
+            f"--map-dir {self._quote(map_dir)}"
+        )
+        try:
+            self._reachability_map_process = subprocess.Popen(
+                ["/bin/bash", "-lc", command],
+                stdin=subprocess.DEVNULL,
+                stdout=self._log_file or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            self.log_event(
+                "20 mm reachability map publisher started: "
+                f"pid={self._reachability_map_process.pid}, "
+                f"topic=/paint_visualization, map_dir={map_dir}"
+            )
+        except OSError as exc:
+            self._reachability_map_process = None
+            self.log_event(f"Reachability map publisher launch failed: {exc}")
+
+    def _stop_reachability_map_publisher(self):
+        process = self._reachability_map_process
+        self._reachability_map_process = None
+        if process is None:
+            return
+        self._stop_process_group(process)
+        self.log_event("Reachability map publisher stopped.")
 
     def publish_world_stl(self, stl_path, transform):
         """Send the STL mesh URI and World transform to the RViz bridge."""
@@ -585,6 +660,7 @@ class ThreeRobotSimulationWidget(QWidget):
         self._stop_world_stl_bridge()
         self._embed_timer.stop()
         try:
+            self._stop_reachability_map_publisher()
             self._stop_process_group(self._rviz_process)
             self._stop_process_group(self._simulation_process)
         except RuntimeError as exc:
