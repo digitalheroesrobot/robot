@@ -846,6 +846,17 @@ class MainWindow(QMainWindow):
         self.spray_settings_layout.addWidget(interaction_controls)
         interaction_controls.show()
 
+        waypoint_panel = self.viewer.waypoint_selector_panel
+        viewer_layout.removeWidget(waypoint_panel)
+        waypoint_panel.setParent(self.route_controls_scroll.widget())
+        waypoint_panel.setMinimumWidth(0)
+        waypoint_panel.setSizePolicy(
+            QSizePolicy.Expanding,
+            QSizePolicy.Maximum,
+        )
+        self.route_controls_layout.insertWidget(0, waypoint_panel)
+        waypoint_panel.show()
+
         for widget in (
             self.viewer.interactive_recorded_path_panel,
             self.viewer.display_control_panel,
