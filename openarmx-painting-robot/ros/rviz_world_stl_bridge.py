@@ -78,11 +78,18 @@ class WorldStlMarkerBridge(Node):
         array = MarkerArray()
         array.markers.append(marker)
         self.publisher.publish(array)
+        self.get_logger().info(
+            "Published World STL marker: "
+            f"topic=/paint_visualization namespace={marker.ns} "
+            f"mesh={resource} position={position} "
+            f"rviz_subscribers={self.publisher.get_subscription_count()}"
+        )
 
 
 def main():
     rclpy.init()
     node = WorldStlMarkerBridge()
+    node.get_logger().info("World STL bridge process started; waiting for JSON commands on stdin.")
     try:
         for line in sys.stdin:
             if line.strip():
