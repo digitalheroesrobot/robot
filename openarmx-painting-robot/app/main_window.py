@@ -4015,11 +4015,6 @@ class MainWindow(QMainWindow):
 
     def _publish_world_stl_to_rviz(self):
         """Publish the independent STL as a visualization-only RViz marker."""
-        if (
-            getattr(self.three_robot_simulation, "_simulation_process", None) is not None
-            and self.three_robot_simulation._simulation_process.poll() is None
-        ):
-            self._surface_reachability_sync_timer.start()
         if self.world_stl_mesh is None or self.world_stl_path is None:
             return
         self.three_robot_simulation.log_event(
