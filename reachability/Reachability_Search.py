@@ -463,6 +463,8 @@ def candidate_poses(
         )
 
         for phi in spin_angles:
+            if len(stage2) >= max(0, int(max_candidates)):
+                break
 
             label = (
                 f"position_{dx:.3f}_{dy:.3f}_{dz:.3f}_"
@@ -472,6 +474,9 @@ def candidate_poses(
             stage2.append(
                 make_pose(xyz, phi, label)
             )
+
+        if len(stage2) >= max(0, int(max_candidates)):
+            break
 
     return stage1, stage2
 
