@@ -787,6 +787,8 @@ class MainWindow(QMainWindow):
         )
         self._surface_reachability_sync_timer = QTimer(self)
         self._surface_reachability_sync_timer.setInterval(1000)
+        self._surface_reachability_tf_mtime_ns = None
+        self._surface_reachability_last_tf_transforms = None
         self._surface_reachability_sync_timer.timeout.connect(
             self._sync_surface_reachability_from_simulation
         )
@@ -3949,6 +3951,8 @@ class MainWindow(QMainWindow):
 
     def _on_three_robot_simulation_started(self):
         """Precompute surface reachability while the simulation is running."""
+        self._surface_reachability_tf_mtime_ns = None
+        self._surface_reachability_last_tf_transforms = None
         self._surface_reachability_sync_timer.start()
         self._sync_surface_reachability_from_simulation()
 
@@ -3983,6 +3987,8 @@ class MainWindow(QMainWindow):
 
         monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
         if monitor is None or monitor.poll() is not None:
+            self._surface_reachability_tf_mtime_ns = None
+            self._surface_reachability_last_tf_transforms = None
             simulation._start_robot_base_tf_monitor()
             monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
             if monitor is None or monitor.poll() is not None:
@@ -4004,16 +4010,23 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            payload = json.loads(
-                Path(transform_path).read_text(encoding="utf-8")
-            )
-            transforms = payload.get("transforms", {})
-            if set(transforms) != {"robot1", "robot2", "robot3"}:
-                self._log_surface_reachability_status(
-                    "Waiting: TF file does not contain all three robot transforms."
-                )
-                return
+            tf_file = Path(transform_path)
+            tf_mtime_ns = tf_file.stat().st_mtime_ns
+            if (
+                self._surface_reachability_last_tf_transforms is None
+                or tf_mtime_ns != self._surface_reachability_tf_mtime_ns
+            ):
+                payload = json.loads(tf_file.read_text(encoding="utf-8"))
+                transforms = payload.get("transforms", {})
+                if set(transforms) != {"robot1", "robot2", "robot3"}:
+                    self._log_surface_reachability_status(
+                        "Waiting: TF file does not contain all three robot transforms."
+                    )
+                    return
+                self._surface_reachability_last_tf_transforms = transforms
+                self._surface_reachability_tf_mtime_ns = tf_mtime_ns
 
+            transforms = self._surface_reachability_last_tf_transforms
             map_dir = (
                 Path.home()
                 / ".local"
