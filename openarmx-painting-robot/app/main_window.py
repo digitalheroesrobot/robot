@@ -4368,7 +4368,7 @@ class MainWindow(QMainWindow):
         log_layout.addWidget(log_heading)
         self._reachability_log_view = QPlainTextEdit()
         self._reachability_log_view.setReadOnly(True)
-        self._reachability_log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self._reachability_log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self._reachability_log_view.setStyleSheet(
             "QPlainTextEdit { background: #071018; color: #B8E6C1; "
             "font-family: monospace; font-size: 9pt; border: 1px solid #294454; }"
@@ -4387,7 +4387,7 @@ class MainWindow(QMainWindow):
             product_transform,
             self.coordinate_unit,
             str(reachability_dir),
-            progress_callback=self._append_reachability_log,
+            progress_callback=lambda message: self._worker.progress.emit(message),
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
