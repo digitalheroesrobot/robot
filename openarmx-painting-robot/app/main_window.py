@@ -431,6 +431,9 @@ class MainWindow(QMainWindow):
         self.world_stl_mesh = None
         self.world_stl_path = None
         self.world_stl_transform = np.eye(4, dtype=np.float64)
+        # This file belongs exclusively to OpenArmX Painting Control System.
+        # It is intentionally separate from Control Station settings and QSettings.
+        self.world_stl_config_path = self.project_root / "config" / "world_stl_object.json"
         self.current_step_report = None
         self.current_step_report_path = None
 
@@ -3918,55 +3921,105 @@ class MainWindow(QMainWindow):
             f"DISPLAY UNIT: {self.unit_selector.currentText()}"
         )
 
+    def _save_world_stl_config(self):
+        """Save auxiliary STL settings only to this application's config folder."""
+        matrix = np.asarray(self.world_stl_transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            raise ValueError("World STL pose must be a finite 4x4 matrix.")
+        rotation = matrix[:3, :3]
+        rpy = self.viewer._rotation_to_rpy(rotation)
+        payload = {
+            "version": 1,
+            "stl_path": str(self.world_stl_path) if self.world_stl_path else "",
+            "world_position_xyz": [float(v) for v in matrix[:3, 3]],
+            "world_rpy_deg": [float(v) for v in rpy],
+            "transform_matrix": matrix.tolist(),
+        }
+        config_path = self.world_stl_config_path
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = config_path.with_suffix(config_path.suffix + ".tmp")
+        temporary_path.write_text(
+            json.dumps(payload, indent=2) + "\\n", encoding="utf-8"
+        )
+        temporary_path.replace(config_path)
+
+    def _read_world_stl_config(self):
+        """Read the independent Painting Control System STL configuration."""
+        config_path = self.world_stl_config_path
+        if not config_path.is_file():
+            return None
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("World STL config must contain a JSON object.")
+        return payload
+
     def _load_world_stl_dialog(self):
         """Load a separate STL overlay; never replace the STEP analysis product."""
-        start_path = str(self.world_stl_path.parent) if self.world_stl_path else str(self.project_root / "models")
+        start_path = (
+            str(self.world_stl_path.parent)
+            if self.world_stl_path
+            else str(self.project_root / "models")
+        )
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Select World STL Object", start_path, "STL Files (*.stl *.STL)"
         )
         if not file_path:
             return
         try:
-            mesh = load_stl(file_path)
-            raw_pose = self.product_file_settings.value("world_stl/pose_matrix", "")
+            selected_path = Path(file_path).expanduser().resolve()
+            mesh = load_stl(selected_path)
             transform = np.eye(4, dtype=np.float64)
-            if raw_pose:
-                candidate = np.asarray(json.loads(str(raw_pose)), dtype=np.float64)
+            saved = self._read_world_stl_config()
+            if saved and str(saved.get("stl_path", "")).strip() == str(selected_path):
+                candidate = np.asarray(
+                    saved.get("transform_matrix", np.eye(4)), dtype=np.float64
+                )
                 if candidate.shape == (4, 4) and np.all(np.isfinite(candidate)):
                     transform = candidate
             self.world_stl_mesh = mesh
-            self.world_stl_path = Path(file_path).expanduser().resolve()
+            self.world_stl_path = selected_path
             self.world_stl_transform = transform
             self.viewer.set_world_stl_object(mesh, transform)
-            self.product_file_settings.setValue("world_stl/path", str(self.world_stl_path))
-            self.product_file_settings.setValue("world_stl/pose_matrix", json.dumps(transform.tolist()))
-            self.product_file_settings.sync()
+            self._save_world_stl_config()
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
-            self.status_bar.showMessage(f"WORLD STL OBJECT LOADED | {self.world_stl_path.name}", 10000)
+            self.status_bar.showMessage(
+                f"WORLD STL OBJECT LOADED | {self.world_stl_path.name}", 10000
+            )
         except Exception as exc:
             QMessageBox.critical(self, "STL Object Loading Error", str(exc))
 
     def _restore_world_stl_object_session(self):
-        """Restore only the separately saved World STL overlay."""
-        saved_path = str(self.product_file_settings.value("world_stl/path", "")).strip()
-        if not saved_path:
-            return
-        path = Path(saved_path).expanduser()
-        if not path.is_file():
-            return
+        """Restore the separately configured World STL object on startup."""
         try:
+            saved = self._read_world_stl_config()
+            if not saved:
+                return
+            saved_path = str(saved.get("stl_path", "")).strip()
+            if not saved_path:
+                return
+            path = Path(saved_path).expanduser()
+            if not path.is_file():
+                self.status_bar.showMessage(
+                    f"Saved World STL file not found: {path}", 10000
+                )
+                return
             mesh = load_stl(path)
-            raw_pose = self.product_file_settings.value("world_stl/pose_matrix", "")
-            transform = np.asarray(json.loads(str(raw_pose)), dtype=np.float64) if raw_pose else np.eye(4)
-            if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
-                raise ValueError("Saved STL World pose is invalid.")
+            matrix = np.asarray(
+                saved.get("transform_matrix", np.eye(4)), dtype=np.float64
+            )
+            if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+                xyz = np.asarray(saved.get("world_position_xyz", [0, 0, 0]), dtype=float)
+                rpy = np.asarray(saved.get("world_rpy_deg", [0, 0, 0]), dtype=float)
+                matrix = build_cad_to_world_transform(rpy, xyz)
             self.world_stl_mesh = mesh
             self.world_stl_path = path.resolve()
-            self.world_stl_transform = transform
-            self.viewer.set_world_stl_object(mesh, transform)
+            self.world_stl_transform = matrix
+            self.viewer.set_world_stl_object(mesh, matrix)
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
         except Exception as exc:
-            self.status_bar.showMessage(f"Saved World STL object could not be restored: {exc}", 10000)
+            self.status_bar.showMessage(
+                f"Saved World STL object could not be restored: {exc}", 10000
+            )
 
     def _open_world_object_settings(self):
         position = self.world_stl_transform[:3, 3]
@@ -3981,9 +4034,10 @@ class MainWindow(QMainWindow):
             self.world_stl_transform = transform
             if self.world_stl_mesh is not None:
                 self.viewer.set_world_stl_object(self.world_stl_mesh, transform)
-            self.product_file_settings.setValue("world_stl/pose_matrix", json.dumps(transform.tolist()))
-            self.product_file_settings.sync()
-            self.status_bar.showMessage("WORLD STL OBJECT POSE UPDATED", 8000)
+            self._save_world_stl_config()
+            self.status_bar.showMessage(
+                "WORLD STL OBJECT POSE SAVED TO PAINTING CONTROL SYSTEM CONFIG", 8000
+            )
         except Exception as exc:
             QMessageBox.warning(self, "Invalid World Pose", str(exc))
 
