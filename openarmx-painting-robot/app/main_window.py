@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import copy
 import json
 import traceback
 
@@ -47,6 +48,7 @@ from stages.stage3_spray_trajectory import (
 )
 
 from ui.viewer_3d import ProductViewer
+from core.trajectory_reachability import analyze_interactive_trajectory
 from ui.coating_process_settings import CoatingProcessSettingsDialog
 from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
 from ui.sprayer_settings import (
@@ -946,6 +948,19 @@ class MainWindow(QMainWindow):
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             csv_buttons.addWidget(button, 1)
         csv_layout.addLayout(csv_buttons)
+
+        self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
+        self.analyse_trajectory_button.setToolTip(
+            "Check every recorded spray pose with the Robot1 left arm and correct nearby reachable poses."
+        )
+        self.analyse_trajectory_button.setMinimumHeight(40)
+        self.analyse_trajectory_button.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
+        )
+        self.analyse_trajectory_button.clicked.connect(
+            self._analyse_interactive_trajectory
+        )
+        csv_layout.addWidget(self.analyse_trajectory_button)
 
         right_panel_layout = self.right_panel.layout()
         # _build_right_panel already places a stretch before the action footer.
@@ -3006,6 +3021,11 @@ class MainWindow(QMainWindow):
                 recorded_path_button.setChecked(True)
         self._refresh_recorded_spray_path_panel()
         self.simulation_csv_footer.setVisible(simulation_page)
+        analysis_records = getattr(self.viewer, "_interactive_spray_records", []) or []
+        self.analyse_trajectory_button.setEnabled(
+            simulation_page and len(analysis_records) >= 2
+            and not self._operation_running
+        )
         # Product setup loads the default model automatically when the
         # application starts, so the redundant LOAD STL PRODUCT action is
         # not shown. Keep this shared action button for later workflow stages.
@@ -4281,6 +4301,100 @@ class MainWindow(QMainWindow):
             "PAINT COLOR  " + self.viewer._trajectory_paint_color_hex
         )
         self.viewer._interactive_refresh_recorded_paint_color()
+
+    def _analyse_interactive_trajectory(self):
+        """Run Robot1 left-arm reachability on a detached snapshot of the route."""
+        if (
+            self._operation_running
+            or self.active_stage != STAGE_SPRAY_SIMULATION
+            or self.current_mesh is None
+        ):
+            return
+
+        records = copy.deepcopy(
+            getattr(self.viewer, "_interactive_spray_records", []) or []
+        )
+        if len(records) < 2:
+            QMessageBox.warning(
+                self,
+                "Analyse trajectory",
+                "Record at least two spray points before running reachability analysis.",
+            )
+            return
+        if not self._source_unit_ready():
+            QMessageBox.warning(
+                self,
+                "Coordinate unit required",
+                "Select the actual product coordinate unit before analysing the trajectory.",
+            )
+            return
+
+        try:
+            product_transform = self.viewer.get_product_transform().copy()
+            reachability_dir = self.project_root.parent / "reachability"
+            if not (reachability_dir / "Main.py").is_file():
+                raise FileNotFoundError(
+                    f"Reachability/Main.py was not found: {reachability_dir / 'Main.py'}"
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Analyse trajectory", str(exc))
+            return
+
+        self._start_operation_ui("ROBOT1 LEFT ARM REACHABILITY ANALYSIS")
+        self._worker = OperationWorker(
+            analyze_interactive_trajectory,
+            records,
+            product_transform,
+            self.coordinate_unit,
+            str(reachability_dir),
+        )
+        self._worker.succeeded.connect(
+            self._on_interactive_reachability_complete
+        )
+        self._worker.failed.connect(
+            self._on_interactive_reachability_failed
+        )
+        self._worker.finished.connect(self._on_worker_thread_finished)
+        self._worker.start()
+
+    def _on_interactive_reachability_complete(self, result):
+        try:
+            summary = self.viewer.apply_reachability_analysis(result)
+            self._refresh_recorded_spray_path_panel()
+            self._finish_operation_ui(True)
+            self.status_bar.showMessage(
+                "ROBOT1 LEFT ARM ANALYSIS COMPLETE  |  "
+                f"REACHABLE: {summary['pass_count']}  |  "
+                f"CORRECTED: {summary['corrected_count']}  |  "
+                f"UNREACHABLE: {summary['fail_count']}"
+            )
+            QMessageBox.information(
+                self,
+                "Analyse trajectory",
+                "Robot1 left-arm reachability analysis completed.\n\n"
+                f"Total points: {summary['input_count']}\n"
+                f"Reachable: {summary['pass_count']}\n"
+                f"Corrected: {summary['corrected_count']}\n"
+                f"Unreachable (black): {summary['fail_count']}\n\n"
+                "Original reachable points were preserved. Corrected points "
+                "were returned to the product coordinate frame.",
+            )
+        except Exception as exc:
+            traceback.print_exc()
+            self._finish_operation_ui(False)
+            QMessageBox.critical(
+                self,
+                "Reachability display error",
+                str(exc),
+            )
+
+    def _on_interactive_reachability_failed(self, error_message):
+        self._finish_operation_ui(False)
+        QMessageBox.critical(
+            self,
+            "Robot1 reachability analysis failed",
+            error_message,
+        )
 
     def _import_interactive_spray_route_csv(self):
         """Import an existing CSV before drawing, then resume additive route editing."""
