@@ -469,6 +469,8 @@ class ProductViewer(QWidget):
         # Final route poses are generated only after an explicit GROUP SAVE.
         self._interactive_spray_stroke_input_poses = []
         self._interactive_spray_stroke_preview_actor = None
+        self._interactive_spray_stroke_control_actor = None
+        self._interactive_spray_stroke_preview_extra_actors = []
         self._interactive_completed_stroke_preview_actors = []
         # Undo history contains only newly drawn raw route strokes.
         # Existing strokes loaded with ADD EXISTING are never added here.
@@ -4344,13 +4346,10 @@ class ProductViewer(QWidget):
         self._interactive_spray_locator.SetDataSet(self._interactive_spray_surface)
         self._interactive_spray_locator.BuildLocator()
         self._interactive_spray_latest_pose = None
-        for preview_actor in getattr(
+        for preview_group in getattr(
             self, "_interactive_completed_stroke_preview_actors", []
         ):
-            try:
-                self.plotter.remove_actor(preview_actor, render=False)
-            except Exception:
-                pass
+            self._interactive_remove_preview_actor_group(preview_group)
         self._interactive_completed_stroke_preview_actors = []
         self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_records = list(existing_records)
@@ -8582,40 +8581,66 @@ class ProductViewer(QWidget):
         # face normal. Only the target point translates with the cursor.
         self._interactive_update_cursor(pose)
 
-    def _interactive_remove_stroke_preview(self):
-        actor = getattr(self, "_interactive_spray_stroke_preview_actor", None)
-        if actor is not None:
+    def _interactive_remove_preview_actor_group(self, preview_group):
+        """Remove all VTK actors that make up one temporary route preview."""
+        if preview_group is None:
+            return
+        actors = (
+            preview_group
+            if isinstance(preview_group, (tuple, list))
+            else (preview_group,)
+        )
+        for actor in actors:
+            if actor is None:
+                continue
             try:
                 self.plotter.remove_actor(actor, render=False)
             except Exception:
                 pass
+
+    def _interactive_remove_stroke_preview(self):
+        actors = (
+            getattr(self, "_interactive_spray_stroke_preview_actor", None),
+            getattr(self, "_interactive_spray_stroke_control_actor", None),
+            *getattr(self, "_interactive_spray_stroke_preview_extra_actors", []),
+        )
+        self._interactive_remove_preview_actor_group(actors)
         self._interactive_spray_stroke_preview_actor = None
+        self._interactive_spray_stroke_control_actor = None
+        self._interactive_spray_stroke_preview_extra_actors = []
 
     def _interactive_refresh_stroke_preview(self):
-        """Draw a lightweight smoothed preview without expensive CAD projection."""
+        """Show clicked control points and their smoothed connecting preview."""
         self._interactive_remove_stroke_preview()
         raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
-        if not getattr(self, "_interactive_route_generation_only", False) or len(raw) < 2:
+        if not getattr(self, "_interactive_route_generation_only", False):
             return
 
         raw_segments = []
         current_raw = []
         for item in raw:
             if item.get("_stroke_break", False):
-                if len(current_raw) >= 2:
+                if current_raw:
                     raw_segments.append(current_raw)
                 current_raw = []
                 continue
             current_raw.append(item)
-        if len(current_raw) >= 2:
+        if current_raw:
             raw_segments.append(current_raw)
+        if not raw_segments:
+            return
 
         curve_segments = []
+        control_points = []
         for raw_segment in raw_segments:
             control = [
                 np.asarray(item["surface_point_world"], dtype=np.float64)
                 for item in raw_segment
             ]
+            control_points.extend(control)
+            if len(control) < 2:
+                continue
+
             curve = []
             for index in range(len(control) - 1):
                 p0 = control[max(index - 1, 0)]
@@ -8625,36 +8650,89 @@ class ProductViewer(QWidget):
                 # Keep preview computation bounded; final CAD projection and
                 # exact fixed-spacing sampling happen only on FINISH.
                 count = int(np.clip(
-                    math.ceil(np.linalg.norm(p2 - p1) /
-                              max(float(self._interactive_spray_sampling_spacing), 1e-4)),
-                    4, 12,
+                    math.ceil(
+                        np.linalg.norm(p2 - p1)
+                        / max(float(self._interactive_spray_sampling_spacing), 1e-4)
+                    ),
+                    4,
+                    12,
                 ))
                 for step in range(count):
                     curve.append(self._interactive_catmull_rom_point(
                         p0, p1, p2, p3, float(step) / float(count)
                     ))
             curve.append(control[-1])
-            if len(curve) >= 2:
-                curve_segments.append(np.asarray(curve, dtype=np.float64))
+            curve_segments.append(np.asarray(curve, dtype=np.float64))
 
+        # Show every operator-clicked control point immediately, including
+        # the first click and isolated points on either side of a stroke break.
+        if control_points:
+            control_array = np.asarray(control_points, dtype=np.float64)
+            mesh_diagonal = max(
+                float(getattr(self, "_interactive_mesh_diagonal", 0.0)), 1.0
+            )
+            marker_radius = max(
+                float(self._interactive_spray_sampling_spacing) * 0.9,
+                mesh_diagonal * 0.0015,
+                0.75,
+            )
+            control_data = pv.PolyData(control_array)
+            control_glyphs = control_data.glyph(
+                geom=pv.Sphere(
+                    radius=marker_radius,
+                    theta_resolution=14,
+                    phi_resolution=12,
+                ),
+                scale=False,
+            )
+            self._interactive_spray_stroke_control_actor = self.plotter.add_mesh(
+                control_glyphs,
+                color="#FFB000",
+                ambient=0.45,
+                diffuse=0.55,
+                specular=0.15,
+                lighting=True,
+                pickable=False,
+            )
+
+        # A single clicked point has a marker but correctly has no connecting line.
         if not curve_segments:
             return
-        points = np.vstack(curve_segments)
-        line_cells = []
-        offset = 0
+
+        route_colors = ["#246BFD", "#00CFE8", "#FFE45C", "#F04438"]
+        line_actors = []
         for segment in curve_segments:
-            count = len(segment)
-            line_cells.extend([count, *range(offset, offset + count)])
-            offset += count
-        path = pv.PolyData(points)
-        path.lines = np.asarray(line_cells, dtype=np.int64)
-        self._interactive_spray_stroke_preview_actor = self.plotter.add_mesh(
-            path,
-            color="#7CFFB2",
-            line_width=4.0,
-            lighting=False,
-            pickable=False,
-        )
+            segment_lengths = np.linalg.norm(np.diff(segment, axis=0), axis=1)
+            cumulative_distance = np.concatenate((
+                np.asarray([0.0], dtype=np.float64),
+                np.cumsum(segment_lengths),
+            ))
+            total_distance = float(cumulative_distance[-1])
+            progress = (
+                cumulative_distance / total_distance
+                if total_distance > 1e-12
+                else np.linspace(0.0, 1.0, len(segment))
+            )
+            path = pv.PolyData(segment)
+            path.lines = np.asarray(
+                [len(segment), *range(len(segment))], dtype=np.int64
+            )
+            path["route_progress"] = progress
+            actor = self.plotter.add_mesh(
+                path,
+                scalars="route_progress",
+                cmap=route_colors,
+                clim=(0.0, 1.0),
+                show_scalar_bar=False,
+                line_width=4.5,
+                lighting=False,
+                pickable=False,
+            )
+            line_actors.append(actor)
+
+        if line_actors:
+            self._interactive_spray_stroke_preview_actor = line_actors[0]
+            self._interactive_spray_stroke_preview_extra_actors = line_actors[1:]
 
     def _interactive_project_smoothed_surface_point(self, point_world):
         """Project a smoothed world-space curve point back onto the CAD surface."""
@@ -9170,10 +9248,18 @@ class ProductViewer(QWidget):
         for raw_stroke in getattr(self, "_interactive_route_undo_stack", []):
             self._interactive_spray_stroke_input_poses = list(raw_stroke)
             self._interactive_refresh_stroke_preview()
-            actor = self._interactive_spray_stroke_preview_actor
-            if actor is not None:
-                self._interactive_completed_stroke_preview_actors.append(actor)
+            preview_group = (
+                self._interactive_spray_stroke_preview_actor,
+                self._interactive_spray_stroke_control_actor,
+                *self._interactive_spray_stroke_preview_extra_actors,
+            )
+            if any(actor is not None for actor in preview_group):
+                self._interactive_completed_stroke_preview_actors.append(
+                    preview_group
+                )
                 self._interactive_spray_stroke_preview_actor = None
+                self._interactive_spray_stroke_control_actor = None
+                self._interactive_spray_stroke_preview_extra_actors = []
 
         self._interactive_spray_stroke_input_poses = []
 
@@ -9450,8 +9536,15 @@ class ProductViewer(QWidget):
             if completed is None:
                 completed = []
                 self._interactive_completed_stroke_preview_actors = completed
-            completed.append(preview_actor)
+            preview_group = (
+                preview_actor,
+                self._interactive_spray_stroke_control_actor,
+                *self._interactive_spray_stroke_preview_extra_actors,
+            )
+            completed.append(preview_group)
             self._interactive_spray_stroke_preview_actor = None
+            self._interactive_spray_stroke_control_actor = None
+            self._interactive_spray_stroke_preview_extra_actors = []
 
         return len(raw_stroke)
 
@@ -9624,13 +9717,10 @@ class ProductViewer(QWidget):
 
         # Temporary per-stroke previews are replaced by the exact finalized
         # spray-point route once FINISH has completed its projection step.
-        for preview_actor in getattr(
+        for preview_group in getattr(
             self, "_interactive_completed_stroke_preview_actors", []
         ):
-            try:
-                self.plotter.remove_actor(preview_actor, render=False)
-            except Exception:
-                pass
+            self._interactive_remove_preview_actor_group(preview_group)
         self._interactive_completed_stroke_preview_actors = []
         self._interactive_remove_stroke_preview()
 
