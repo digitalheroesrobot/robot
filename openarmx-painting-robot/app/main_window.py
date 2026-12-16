@@ -3929,9 +3929,14 @@ class MainWindow(QMainWindow):
         if self.world_stl_mesh is None or self.world_stl_path is None:
             return
         try:
-            self.three_robot_simulation.publish_world_stl(
+            published = self.three_robot_simulation.publish_world_stl(
                 self.world_stl_path, self.world_stl_transform
             )
+            if not published:
+                self.status_bar.showMessage(
+                    "World STL was not sent: start 3-ROBOT SIMULATION and check its log terminal.",
+                    10000,
+                )
         except Exception as exc:
             self.status_bar.showMessage(f"RViz World STL update failed: {exc}", 10000)
 
