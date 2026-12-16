@@ -45,6 +45,11 @@ def test_surface_reachability_calculator_caches_results_until_product_pose_chang
 
     map_loads = []
     calculations = []
+    surface_builds = []
+
+    def fake_build_surface(*args, **kwargs):
+        surface_builds.append((args, kwargs))
+        return object()
 
     def fake_load_position_maps(map_dir):
         map_loads.append(str(map_dir))
@@ -65,6 +70,7 @@ def test_surface_reachability_calculator_caches_results_until_product_pose_chang
         }
         return points, stats
 
+    monkeypatch.setattr(surface_map, "_build_surface", fake_build_surface)
     monkeypatch.setattr(surface_map, "load_position_maps", fake_load_position_maps)
     monkeypatch.setattr(
         surface_map, "filter_maps_at_surface_standoff",
@@ -97,6 +103,7 @@ def test_surface_reachability_calculator_caches_results_until_product_pose_chang
 
     assert len(map_loads) == 1
     assert len(calculations) == 2
+    assert len(surface_builds) == 1
     assert np.isclose(
         calculator.points_by_robot["robot1"][0, 0], 0.25
     )
