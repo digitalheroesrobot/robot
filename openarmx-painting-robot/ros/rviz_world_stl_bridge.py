@@ -73,7 +73,9 @@ class WorldStlMarkerBridge(Node):
             marker.pose.orientation.z,
             marker.pose.orientation.w,
         ) = rotation_matrix_to_quaternion(rotation)
-        marker.scale.x = marker.scale.y = marker.scale.z = 1.0
+        # pump_A.STL stores mesh coordinates in millimeters; ROS world poses use meters.
+        # Apply unit conversion to the RViz mesh only, without changing its pose.
+        marker.scale.x = marker.scale.y = marker.scale.z = 0.001
         marker.color.r, marker.color.g, marker.color.b, marker.color.a = 0.15, 0.75, 0.95, 1.0
         array = MarkerArray()
         array.markers.append(marker)
