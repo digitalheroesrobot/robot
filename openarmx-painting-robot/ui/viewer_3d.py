@@ -378,7 +378,6 @@ class ProductViewer(QWidget):
             "robot3": True,
         }
         self._surface_reachability_page_visible = False
-        self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
         self._surface_reachability_recompute_timer = QTimer(self)
         self._surface_reachability_recompute_timer.setSingleShot(True)
@@ -13256,7 +13255,6 @@ class ProductViewer(QWidget):
                 lambda checked, name=robot_name:
                     self._on_surface_reachability_visibility_changed(name, checked)
             )
-            self._surface_reachability_checkboxes[robot_name] = checkbox
             row.addWidget(checkbox)
         row.addStretch(1)
         return panel
@@ -13271,18 +13269,20 @@ class ProductViewer(QWidget):
 
     def set_surface_reachability_page_visible(self, visible):
         """Show reachability points only while the Route Generation page is active."""
-        self._surface_reachability_page_visible = bool(visible)
-        self.surface_reachability_panel.setVisible(
-            self._surface_reachability_page_visible
-        )
-        if self._surface_reachability_page_visible and not self._surface_reachability_actors:
+        visible = bool(visible)
+        self._surface_reachability_page_visible = visible
+        self.surface_reachability_panel.setVisible(visible)
+
+        if visible and not self._surface_reachability_actors:
             self._render_surface_reachability_actors()
-        for robot_name, actor in self._surface_reachability_actors.items():
-            actor.SetVisibility(
-                self._surface_reachability_page_visible
-                and bool(self._surface_reachability_visibility.get(robot_name, True))
-            )
-        self._update_surface_reachability_legend()
+        else:
+            for robot_name, actor in self._surface_reachability_actors.items():
+                actor.SetVisibility(
+                    visible
+                    and bool(self._surface_reachability_visibility.get(robot_name, True))
+                )
+            self._update_surface_reachability_legend()
+
         self.plotter.render()
 
     def _on_surface_reachability_visibility_changed(self, robot_name, visible):
