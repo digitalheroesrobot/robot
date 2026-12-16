@@ -374,6 +374,12 @@ class ProductViewer(QWidget):
         self._surface_reachability_base_transforms = None
         self._surface_reachability_standoff_mm = None
         self._surface_reachability_actors = {}
+        self._surface_reachability_visibility = {
+            "robot1": True,
+            "robot2": True,
+            "robot3": True,
+        }
+        self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
@@ -697,6 +703,8 @@ class ProductViewer(QWidget):
         self.pose_control_panel.setMinimumHeight(42)
         self.pose_control_panel.setMaximumHeight(48)
         layout.addWidget(self.pose_control_panel)
+        self.surface_reachability_panel = self._build_surface_reachability_controls()
+        layout.addWidget(self.surface_reachability_panel)
         layout.addWidget(self.plotter.interactor, 1)
 
         self.plotter.set_background("#07111D", top="#142B40")
@@ -13192,6 +13200,107 @@ class ProductViewer(QWidget):
         if self._pose_actor is not None:
             self._update_pose_readout()
 
+    def _build_surface_reachability_controls(self):
+        """Build independent visibility controls for each robot's reachable area."""
+        panel = QFrame(self)
+        panel.setObjectName("SurfaceReachabilityControls")
+        panel.setStyleSheet("""
+            QFrame#SurfaceReachabilityControls {
+                background-color: #10212D;
+                border: 1px solid #294657;
+                border-radius: 4px;
+            }
+            QFrame#SurfaceReachabilityControls QLabel {
+                color: #D8E5ED;
+                font-weight: 600;
+                padding: 2px 4px;
+            }
+            QFrame#SurfaceReachabilityControls QCheckBox {
+                color: #E1EAF0;
+                spacing: 6px;
+                padding: 2px 5px;
+            }
+            QFrame#SurfaceReachabilityControls QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border: 1px solid #9BB2C0;
+                border-radius: 3px;
+                background-color: #172A35;
+            }
+            QFrame#SurfaceReachabilityControls QCheckBox::indicator:checked {
+                background-color: #00A878;
+                border: 1px solid #62E6B5;
+            }
+        """)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(8, 3, 8, 3)
+        row.setSpacing(12)
+        row.addWidget(QLabel("SURFACE REACHABILITY:"))
+        for robot_name, label in (
+            ("robot1", "ROBOT 1"),
+            ("robot2", "ROBOT 2"),
+            ("robot3", "ROBOT 3"),
+        ):
+            checkbox = QCheckBox(label, panel)
+            checkbox.setChecked(self._surface_reachability_visibility[robot_name])
+            checkbox.setToolTip(
+                f"Show or hide only {label.title()}'s reachable surface points."
+            )
+            checkbox.toggled.connect(
+                lambda checked, name=robot_name:
+                    self._on_surface_reachability_visibility_changed(name, checked)
+            )
+            self._surface_reachability_checkboxes[robot_name] = checkbox
+            row.addWidget(checkbox)
+        row.addStretch(1)
+        return panel
+
+    def _on_surface_reachability_visibility_changed(self, robot_name, visible):
+        """Toggle one robot's point cloud without recalculating any reachability."""
+        if robot_name not in self._surface_reachability_visibility:
+            return
+        self._surface_reachability_visibility[robot_name] = bool(visible)
+        actor = self._surface_reachability_actors.get(robot_name)
+        if actor is not None:
+            actor.SetVisibility(bool(visible))
+        self._update_surface_reachability_legend()
+        self.plotter.render()
+
+    def _update_surface_reachability_legend(self):
+        """Keep the viewport legend consistent with the selected robot areas."""
+        if self._surface_reachability_legend_actor is not None:
+            try:
+                self.plotter.remove_actor(
+                    self._surface_reachability_legend_actor,
+                    reset_camera=False,
+                )
+            except Exception:
+                pass
+            self._surface_reachability_legend_actor = None
+        if self._surface_reachability_standoff_mm is None:
+            return
+        visible = [
+            (name, label)
+            for name, label in (
+                ("robot1", "ROBOT 1  BLUE"),
+                ("robot2", "ROBOT 2  GREEN"),
+                ("robot3", "ROBOT 3  ORANGE"),
+            )
+            if self._surface_reachability_visibility.get(name, True)
+            and name in self._surface_reachability_actors
+        ]
+        if not visible:
+            return
+        legend_lines = "   |   ".join(label for _, label in visible)
+        self._surface_reachability_legend_actor = self.plotter.add_text(
+            f"ROBOT REACHABILITY  |  STANDOFF {float(self._surface_reachability_standoff_mm):.1f} mm\\n"
+            f"{legend_lines}",
+            position="lower_left",
+            font_size=10,
+            color="#E1EAF0",
+            shadow=True,
+        )
+
     def set_world_stl_object(self, mesh, transform):
         """Display an independent STL object in World without changing the STEP product."""
         matrix = np.asarray(transform, dtype=np.float64)
@@ -13311,24 +13420,12 @@ class ProductViewer(QWidget):
                     pickable=False,
                     name=f"surface_reachability_{robot_name}",
                 )
+                actor.SetVisibility(
+                    bool(self._surface_reachability_visibility.get(robot_name, True))
+                )
                 self._surface_reachability_actors[robot_name] = actor
 
-            if self._surface_reachability_legend_actor is not None:
-                try:
-                    self.plotter.remove_actor(
-                        self._surface_reachability_legend_actor,
-                        reset_camera=False,
-                    )
-                except Exception:
-                    pass
-            self._surface_reachability_legend_actor = self.plotter.add_text(
-                f"ROBOT REACHABILITY  |  STANDOFF {float(standoff_mm):.1f} mm\\n"
-                "ROBOT 1  BLUE   |   ROBOT 2  GREEN   |   ROBOT 3  ORANGE",
-                position="lower_left",
-                font_size=10,
-                color="#E1EAF0",
-                shadow=True,
-            )
+            self._update_surface_reachability_legend()
             self._surface_reachability_statistics = statistics
             self._surface_reachability_cache_key = cache_key
             summary = " | ".join(
