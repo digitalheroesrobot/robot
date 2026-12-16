@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QPushButton,
     QSlider,
+    QSpinBox,
     QProgressBar,
     QColorDialog,
     QFileDialog,
@@ -2905,6 +2906,37 @@ class ProductViewer(QWidget):
             self.trajectory_checkboxes[key] = checkbox
 
         root.addLayout(display_row)
+
+        waypoint_row = QHBoxLayout()
+        waypoint_row.setSpacing(7)
+        waypoint_label = QLabel("WAYPOINT")
+        waypoint_label.setStyleSheet(
+            "color: #8EADBC; font-size: 9px; font-weight: 800;"
+        )
+        waypoint_row.addWidget(waypoint_label)
+        self.interactive_waypoint_index_spin = QSpinBox()
+        self.interactive_waypoint_index_spin.setRange(0, 0)
+        self.interactive_waypoint_index_spin.setValue(0)
+        self.interactive_waypoint_index_spin.setSpecialValueText("—")
+        self.interactive_waypoint_index_spin.setPrefix("# ")
+        self.interactive_waypoint_index_spin.setToolTip(
+            "Shows the selected waypoint number. Enter a number and press Enter "
+            "to select that waypoint in the 3D view."
+        )
+        self.interactive_waypoint_index_spin.setFixedWidth(100)
+        self.interactive_waypoint_index_spin.setStyleSheet("""
+            QSpinBox {
+                background: #1C303B; color: #EAF4F8;
+                border: 1px solid #405B69; border-radius: 4px;
+                padding: 3px 5px; min-height: 23px;
+            }
+        """)
+        self.interactive_waypoint_index_spin.editingFinished.connect(
+            self._select_interactive_waypoint_from_input
+        )
+        waypoint_row.addWidget(self.interactive_waypoint_index_spin)
+        waypoint_row.addStretch(1)
+        root.addLayout(waypoint_row)
 
         self.trajectory_safety_label = QLabel(
             "SAFETY CHECK | No Stage 3 safety data"
@@ -8234,6 +8266,47 @@ class ProductViewer(QWidget):
             )
         self.plotter.render()
 
+    def _sync_interactive_waypoint_index_input(self):
+        widget = getattr(self, "interactive_waypoint_index_spin", None)
+        if widget is None:
+            return
+        records = self._interactive_spray_records
+        selected = self._interactive_selected_spray_point_index
+        widget.blockSignals(True)
+        widget.setRange(0, len(records))
+        widget.setValue(
+            selected + 1
+            if selected is not None and 0 <= selected < len(records)
+            else 0
+        )
+        widget.blockSignals(False)
+
+    def _select_interactive_waypoint_from_input(self):
+        widget = getattr(self, "interactive_waypoint_index_spin", None)
+        if widget is None:
+            return
+        waypoint_number = int(widget.value())
+        records = self._interactive_spray_records
+        if (
+            waypoint_number < 1
+            or waypoint_number > len(records)
+            or not self._interactive_is_postfinish_point_editing()
+        ):
+            self._sync_interactive_waypoint_index_input()
+            return
+
+        point_index = waypoint_number - 1
+        self._interactive_selected_spray_point_index = point_index
+        self._interactive_spray_point_drag_state = None
+        self._interactive_begin_point_edit_mode()
+        record = records[point_index]
+        self._interactive_spray_standoff = float(np.linalg.norm(
+            np.asarray(record["surface_point_world"], dtype=np.float64)
+            - np.asarray(record["nozzle_point_world"], dtype=np.float64)
+        ))
+        self._sync_interactive_waypoint_index_input()
+        self._interactive_show_selected_point()
+
     def _interactive_update_selected_record(self, pose):
         index = self._interactive_selected_spray_point_index
         if index is None or index < 0 or index >= len(self._interactive_spray_records):
@@ -8348,11 +8421,13 @@ class ProductViewer(QWidget):
         ):
             self._interactive_selected_spray_point_index = None
             self._interactive_spray_point_drag_state = None
+            self._sync_interactive_waypoint_index_input()
             self._interactive_remove_selected_point_visuals()
             self._interactive_end_point_edit_mode()
             return
 
         self._interactive_selected_spray_point_index = point_index
+        self._sync_interactive_waypoint_index_input()
         self._interactive_begin_point_edit_mode()
         record = self._interactive_spray_records[point_index]
         pose = self._interactive_record_pose_for_edit(record)
