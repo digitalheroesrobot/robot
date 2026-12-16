@@ -105,6 +105,7 @@ class MoveItPaintabilityValidator(Node):
         self.valid_client = self.create_client(GetStateValidity, f"{prefix}/check_state_validity")
         self.parameters_client = self.create_client(GetParameters, f"{prefix}/move_group/get_parameters")
         self.joint_state = None
+        self.acceleration_limit_fallback_used = False
         self.create_subscription(JointState, self.config["joint_state_topic"], self._joint_state_cb, 10)
         self.marker_pub = self.create_publisher(MarkerArray, "/reachability/paintability_map", 10)
 
@@ -159,6 +160,7 @@ class MoveItPaintabilityValidator(Node):
                 if acceleration_fallback is None or not math.isfinite(acceleration_fallback) or acceleration_fallback <= 0.0:
                     raise RuntimeError(f"MoveIt has no positive acceleration limit for {joint}; provide an explicit conservative --acceleration-limit-fallback")
                 amax = float(acceleration_fallback)
+                self.acceleration_limit_fallback_used = True
                 self.get_logger().warning(
                     f"Using explicit validation acceleration cap {amax:.3f} rad/s^2 for {joint}; this is not a verified hardware limit."
                 )
@@ -371,7 +373,7 @@ def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
     return candidates
 
 
-def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, base: str, tcp: str, voxel_size: float, candidate_count: int, joint_limits: dict[str, tuple[float, float, float, float]]) -> dict[str, Any]:
+def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, base: str, tcp: str, voxel_size: float, candidate_count: int, joint_limits: dict[str, tuple[float, float, float, float]], acceleration_limit_fallback_used: bool) -> dict[str, Any]:
     if not accepted:
         raise RuntimeError(f"{robot}: no accepted points; existing NPZ was not changed")
     points = np.asarray([item["position_m"] for item in accepted], dtype=np.float64)
@@ -390,6 +392,7 @@ def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, bas
         "collision_checked": True, "path_continuity_checked": True,
         "acceptance_limits": limits_as_dict(PaintabilityLimits()),
         "joint_limits": {name: list(values) for name, values in joint_limits.items()},
+        "acceleration_limit_fallback_used": bool(acceleration_limit_fallback_used),
         "interpretation": "Only strictly accepted TCP poses are stored; validity depends on the exact MoveIt scene, tool axis, sprayer profile, geometry and candidate order."}
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -567,6 +570,7 @@ def main() -> int:
             "validation_mode": "moveit_ik_fk_collision_jacobian_path",
             "limits": limits_as_dict(PaintabilityLimits()),
             "joint_limits": {name: list(values) for name, values in limits.items()},
+            "acceleration_limit_fallback_used": node.acceleration_limit_fallback_used,
             "candidate_count": len(candidates),
             "accepted_count": len(accepted_points),
             "results": results,
@@ -576,7 +580,7 @@ def main() -> int:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
         if args.output_npz is not None:
-            map_result = write_strict_npz(args.output_npz, accepted_points, args.robot, node.config["base"], node.config["tcp"], args.voxel_size, len(candidates), limits)
+            map_result = write_strict_npz(args.output_npz, accepted_points, args.robot, node.config["base"], node.config["tcp"], args.voxel_size, len(candidates), limits, node.acceleration_limit_fallback_used)
             output["npz_generation"] = map_result
             args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
             node.get_logger().info("Strict NPZ generated: " + map_result["output_npz"] + "; backup=" + str(map_result["backup_npz"]))
