@@ -3928,9 +3928,15 @@ class MainWindow(QMainWindow):
         """Publish the independent STL as a visualization-only RViz marker."""
         if self.world_stl_mesh is None or self.world_stl_path is None:
             return
+        self.three_robot_simulation.log_event(
+            f"RViz marker publish requested: path={self.world_stl_path}"
+        )
         try:
             published = self.three_robot_simulation.publish_world_stl(
                 self.world_stl_path, self.world_stl_transform
+            )
+            self.three_robot_simulation.log_event(
+                f"RViz marker bridge write result: {'SUCCESS' if published else 'FAILED'}"
             )
             if not published:
                 self.status_bar.showMessage(
@@ -3938,6 +3944,10 @@ class MainWindow(QMainWindow):
                     10000,
                 )
         except Exception as exc:
+            self.three_robot_simulation.log_event(
+                f"RViz marker publish exception: {type(exc).__name__}: {exc}"
+            )
+            traceback.print_exc()
             self.status_bar.showMessage(f"RViz World STL update failed: {exc}", 10000)
 
     def _save_world_stl_config(self):
@@ -3984,9 +3994,15 @@ class MainWindow(QMainWindow):
         )
         if not file_path:
             return
+        self.three_robot_simulation.log_event(f"STL load requested: {file_path}")
         try:
             selected_path = Path(file_path).expanduser().resolve()
+            self.three_robot_simulation.log_event(f"Resolving STL path: {selected_path}")
             mesh = load_stl(selected_path)
+            self.three_robot_simulation.log_event(
+                f"STL parsed successfully: {selected_path.name}; "
+                f"vertices={len(mesh.vertices)}; faces={len(mesh.faces)}"
+            )
             transform = np.eye(4, dtype=np.float64)
             saved = self._read_world_stl_config()
             if saved and str(saved.get("stl_path", "")).strip() == str(selected_path):
@@ -4001,11 +4017,18 @@ class MainWindow(QMainWindow):
             self.viewer.set_world_stl_object(mesh, transform)
             self._save_world_stl_config()
             self._publish_world_stl_to_rviz()
+            self.three_robot_simulation.log_event(
+                f"STL loaded into 3D editor and publish requested: {self.world_stl_path}"
+            )
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
             self.status_bar.showMessage(
                 f"WORLD STL OBJECT LOADED | {self.world_stl_path.name}", 10000
             )
         except Exception as exc:
+            self.three_robot_simulation.log_event(
+                f"STL LOAD FAILED: {type(exc).__name__}: {exc}"
+            )
+            traceback.print_exc()
             QMessageBox.critical(self, "STL Object Loading Error", str(exc))
 
     def _restore_world_stl_object_session(self):
