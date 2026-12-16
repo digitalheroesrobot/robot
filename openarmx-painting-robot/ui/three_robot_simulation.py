@@ -44,6 +44,8 @@ class ThreeRobotSimulationWidget(QWidget):
         self._log_terminal_process = None
         self._log_file = None
         self._runtime_dir = None
+        self._simulation_log_path = None
+        self._rviz_log_path = None
         self._window_id = None
         self._viewport_window_id = None
         self._domain_id = None
@@ -185,7 +187,7 @@ class ThreeRobotSimulationWidget(QWidget):
         command = (
             f"source {self._quote(ros_setup)} && "
             f"source {self._quote(workspace_setup)} && "
-            f"export ROS_DOMAIN_ID={self._domain_id} && "
+            f"export ROS_DOMAIN_ID={domain_id} && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"cd {self._quote(self.simulation_script.parent)} && "
             f"exec bash {self._quote(self.simulation_script)}"
@@ -423,13 +425,24 @@ class ThreeRobotSimulationWidget(QWidget):
             self.log_event(f"World STL bridge already running: pid={process.pid}")
             return
         self.log_event("World STL bridge startup requested.")
+        log_path = getattr(self, "_simulation_log_path", None)
+        domain_id = getattr(self, "_domain_id", None)
+        simulation_process = getattr(self, "_simulation_process", None)
+        if log_path is None or domain_id is None or not self._process_group_exists(simulation_process):
+            message = (
+                "World STL RViz bridge cannot start: the three-robot simulation "
+                "runtime is not active. Start the three-robot simulation first."
+            )
+            self.log_event(message)
+            self.failed.emit(message)
+            return
         ros_setup = Path("/opt/ros/humble/setup.bash")
         workspace_setup = self.workspace_root / "install" / "setup.bash"
         bridge_script = self.workspace_root / "openarmx-painting-robot" / "ros" / "rviz_world_stl_bridge.py"
         self.log_event(
             f"World STL bridge paths: ros_setup_exists={ros_setup.is_file()}, "
             f"workspace_setup_exists={workspace_setup.is_file()}, "
-            f"script_exists={bridge_script.is_file()}, domain={self._domain_id}"
+            f"script_exists={bridge_script.is_file()}, domain={domain_id}"
         )
         if not ros_setup.is_file() or not workspace_setup.is_file() or not bridge_script.is_file():
             message = f"World STL RViz bridge prerequisites missing: {bridge_script}"
@@ -443,7 +456,7 @@ class ThreeRobotSimulationWidget(QWidget):
             f"exec python3 {self._quote(bridge_script)}"
         )
         try:
-            self._bridge_log_file = open(self._simulation_log_path, "ab", buffering=0)
+            self._bridge_log_file = open(log_path, "ab", buffering=0)
             self._world_stl_bridge_process = subprocess.Popen(
                 ["/bin/bash", "-lc", command],
                 stdin=subprocess.PIPE, stdout=self._bridge_log_file,
