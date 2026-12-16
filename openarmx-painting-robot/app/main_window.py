@@ -3162,9 +3162,11 @@ class MainWindow(QMainWindow):
         self.save_spray_group_button.setText(
             f"SAVE GROUP {max(existing_group_ids, default=0) + pending_groups + 1}"
         )
+        # Keep GROUP SAVE available throughout route editing. The handler
+        # validates the current points and reports when fewer than two
+        # distinct control points are available.
         self.save_spray_group_button.setEnabled(
-            route_page and recording and len(current_control_points) >= 2
-            and not self._operation_running
+            route_page and recording and not self._operation_running
         )
         self.import_route_csv_button.setVisible(
             route_page and not route_exists and not route_has_unfinished_samples
