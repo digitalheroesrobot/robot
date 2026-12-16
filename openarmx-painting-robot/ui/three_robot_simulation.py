@@ -292,7 +292,7 @@ class ThreeRobotSimulationWidget(QWidget):
             f"source {self._quote(ros_setup)} && "
             f"source {self._quote(workspace_setup)} && "
             "unset GTK_PATH LD_PRELOAD LD_AUDIT && "
-            f"export ROS_DOMAIN_ID={self._domain_id} && "
+            f"export ROS_DOMAIN_ID={domain_id} && "
             f"export OPENARMX_RVIZ_WINDOW_ID_FILE={self._quote(self._window_id_file)} && "
             f"export OPENARMX_RVIZ_WIDTH={max(1, round(self.viewport.width() * self.viewport.devicePixelRatioF()))} && "
             f"export OPENARMX_RVIZ_HEIGHT={max(1, round(self.viewport.height() * self.viewport.devicePixelRatioF()))} && "
