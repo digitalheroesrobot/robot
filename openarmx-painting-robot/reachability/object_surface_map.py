@@ -102,9 +102,8 @@ def filter_maps_at_surface_standoff(
         auto_orient_normals=True,
         inplace=False,
     )
-    if surface.n_cells == 0 or "Normals" not in surface.cell_data:
-        raise ValueError("Could not calculate product surface normals.")
-    cell_normals = np.asarray(surface.cell_data["Normals"], dtype=np.float64)
+    if surface.n_cells == 0:
+        raise ValueError("Could not construct the product surface.")
 
     object_rotation = object_transform[:3, :3]
     object_translation = object_transform[:3, 3]
@@ -144,19 +143,15 @@ def filter_maps_at_surface_standoff(
         if len(candidates):
             for start in range(0, len(candidates), int(chunk_size)):
                 points = candidates[start:start + int(chunk_size)]
-                cell_ids, closest_points = surface.find_closest_cell(
-                    points, return_closest_point=True
-                )
-                cell_ids = np.asarray(cell_ids, dtype=np.int64).reshape(-1)
-                closest_points = np.asarray(closest_points, dtype=np.float64).reshape(-1, 3)
-                delta = points - closest_points
-                distances = np.linalg.norm(delta, axis=1)
-                signed_offsets = np.einsum(
-                    "ij,ij->i", delta, cell_normals[cell_ids]
+                point_cloud = pv.PolyData(points)
+                distance_cloud = point_cloud.compute_implicit_distance(surface)
+                signed_offsets = np.asarray(
+                    distance_cloud.point_data["implicit_distance"],
+                    dtype=np.float64,
                 )
                 keep = (
                     (signed_offsets > 0.0)
-                    & (np.abs(distances - standoff_m) <= tolerance_m)
+                    & (np.abs(signed_offsets - standoff_m) <= tolerance_m)
                 )
                 if np.any(keep):
                     selected_chunks.append(points[keep])
