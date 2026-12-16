@@ -157,7 +157,8 @@ topics publishing:
     python3 openarmx-painting-robot/reachability/regenerate_strict_position_maps.py \
       --map-dir ~/.local/share/OpenArmXControlStation/reachability_maps_5mm \
       --profile-json openarmx-painting-robot/config/sprayer_profiles.json \
-      --sample-period 1.0
+      --sample-period <actual_seconds_for_each_10cm_sample> \\
+      --acceleration-limit-fallback 1.0
 
 The sample-period is the actual time for a 10 cm painting-path sample at the
 active process speed; do not use an arbitrary value. The nozzle axis defaults
@@ -170,7 +171,10 @@ validation, the active three-map set remains unchanged. Reports and candidate
 JSON files are stored in strict_candidates/ and the map directory.
 
 Robot 1 currently has acceleration limits disabled in the shared MoveIt
-joint_limits.yaml. The validator deliberately fails closed if MoveIt does
-not expose a positive acceleration limit; do not silently treat the disabled
-zero value as a valid acceleration limit. Configure a verified Robot 1
-planning acceleration limit before running the all-robot regeneration.
+`joint_limits.yaml`. The all-robot regeneration command supplies a conservative
+validation-only fallback cap of 1.0 rad/s^2 when MoveIt reports no positive
+acceleration limit. This matches the default cap used by the Robot 2/3
+simulation launch files, but is not a verified hardware specification and
+does not modify Robot 1's planner or controller. The fallback use is recorded
+in each generated NPZ. Confirm the physical robot's acceleration capability
+before using any generated path on hardware.
