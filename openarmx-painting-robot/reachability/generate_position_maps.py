@@ -241,7 +241,11 @@ def generate_robot_map(robot_name, workspace_root, output_dir, voxel_size,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate position-only sampled FK reachability maps for OpenArmX."
+        description="Generate legacy position-only FK maps. Strict paintability maps must use moveit_paintability_validator.py."
+    )
+    parser.add_argument(
+        "--allow-position-only", action="store_true",
+        help="Explicitly allow the legacy position-only generator; this does not apply strict paintability criteria.",
     )
     parser.add_argument("--robot", choices=["robot1", "robot2", "robot3", "all"], default="all")
     parser.add_argument(
@@ -257,6 +261,13 @@ def main():
     parser.add_argument("--batch-size", type=int, default=8192)
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args()
+    if not args.allow_position_only:
+        parser.error(
+            "This legacy generator does not check orientation, IK, joint margins, "
+            "singularity, spray geometry, collision, or path continuity. "
+            "Use moveit_paintability_validator.py with --output-npz for strict maps, "
+            "or pass --allow-position-only only when you explicitly want the old estimate."
+        )
     if not math.isfinite(args.voxel_size) or not 0.002 <= args.voxel_size <= 0.10:
         parser.error("--voxel-size must be between 0.002 and 0.10 meters.")
     if args.samples < 1024:
