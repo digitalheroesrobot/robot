@@ -76,7 +76,7 @@ def main():
                 "orientation_samples_per_position":24,
                 "position_only":True,"orientation_checked":True,
                 "ik_checked":True,"fk_checked":True,"joint_limits_checked":True,
-                "singularity_checked":True,"collision_checked":True,
+                "singularity_checked":True,"collision_checked":True,"collision_scope":"robot_self_collision_only_no_product_or_environment_objects",
                 "path_continuity_checked":True,"velocity_checked":True,
                 "acceleration_checked":True,"moveit_validation_performed":True,
                 "validation_thresholds":result["thresholds"],
