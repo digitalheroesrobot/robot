@@ -98,7 +98,7 @@ def main():
         if not collision_free(q): return None,"collision"
         return (q,sigma),"ok"
     stats={"candidate_positions":len(payload["candidates"]),"orientation_attempts":0,"accepted_positions":0,"rejections":{},"path_failures":0,"dynamics_failures":0}
-    accepted=[]; seed=np.zeros(7); prev_pos=prev_quat=prev_q=prev_vel=None
+    accepted=[]; pending_anchor=None; seed=np.zeros(7); prev_pos=prev_quat=prev_q=prev_vel=None
     try:
         for item in payload["candidates"]:
             pos=np.asarray(item["position_m"],float); selected=None
@@ -114,21 +114,28 @@ def main():
                     stats["rejections"][reason]=stats["rejections"].get(reason,0)+1; continue
                 q,sigma=outcome; selected=(q,quat,sigma); break
             if selected is None:
-                prev_pos=prev_quat=prev_q=prev_vel=None; continue
+                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
             q,quat,sigma=selected
-            if prev_pos is not None:
-                dist=float(np.linalg.norm(pos-prev_pos))
-                if dist>1e-6:
-                    mid=(pos+prev_pos)/2
-                    midquat=Slerp([0,1],Rotation.from_quat([prev_quat,quat]))([0.5])[0].as_quat()
-                    midresult,reason=check(mid,midquat,prev_q)
-                    if midresult is None:
-                        stats["path_failures"]+=1; prev_pos=prev_quat=prev_q=prev_vel=None; continue
-                    dt=dist/a.tcp_speed; vel=(q-prev_q)/dt
-                    if np.any(np.abs(vel)>velocity) or (prev_vel is not None and np.any(np.abs((vel-prev_vel)/dt)>a.acceleration_limit)):
-                        stats["dynamics_failures"]+=1; prev_pos=prev_quat=prev_q=prev_vel=None; continue
-                    prev_vel=vel
-            accepted.append({"position_m":pos.tolist(),"orientation_xyzw":quat.tolist(),"joint_positions_rad":q.tolist(),"minimum_jacobian_sigma":sigma})
+            current={"position_m":pos.tolist(),"orientation_xyzw":quat.tolist(),"joint_positions_rad":q.tolist(),"minimum_jacobian_sigma":sigma}
+            if prev_pos is None:
+                pending_anchor=current
+                prev_pos,prev_quat,prev_q=pos,quat,q
+                continue
+            dist=float(np.linalg.norm(pos-prev_pos))
+            if dist<=1e-6:
+                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+            mid=(pos+prev_pos)/2
+            midquat=Slerp([0,1],Rotation.from_quat([prev_quat,quat]))([0.5])[0].as_quat()
+            midresult,reason=check(mid,midquat,prev_q)
+            if midresult is None:
+                stats["path_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+            dt=dist/a.tcp_speed; vel=(q-prev_q)/dt
+            if np.any(np.abs(vel)>velocity) or (prev_vel is not None and np.any(np.abs((vel-prev_vel)/dt)>a.acceleration_limit)):
+                stats["dynamics_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+            if pending_anchor is not None:
+                accepted.append(pending_anchor); pending_anchor=None
+            accepted.append(current)
+            prev_vel=vel
             prev_pos,prev_quat,prev_q=pos,quat,q
         stats["accepted_positions"]=len(accepted)
         out={"schema_version":1,"robot":a.robot,"base_frame":payload["base_frame"],"tcp_link":tcp,
