@@ -155,6 +155,10 @@ def main() -> int:
         output.write_text(json.dumps({
             "schema_version": 1, "robot": robot, "base_frame": base_frame,
             "source_map": str(source), "source_map_is_prefilter_only": True,
+            "sprayer_profile": active_name, "standoff_m": standoff,
+            "grid_spacing_m": args.spacing,
+            "orientation_samples_per_position": 24,
+            "orientations_are_candidates_only": True,
             "candidates": candidates,
         }, separators=(",", ":")), encoding="utf-8")
         report["robots"][robot] = {
