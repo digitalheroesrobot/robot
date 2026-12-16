@@ -782,9 +782,6 @@ class MainWindow(QMainWindow):
                 message,
             )
         )
-        self.three_robot_simulation.rviz_ready.connect(
-            self._publish_world_stl_to_rviz
-        )
         self._surface_reachability_sync_timer = QTimer(self)
         self._surface_reachability_sync_timer.setInterval(250)
         self._surface_reachability_sync_timer.timeout.connect(
@@ -4092,7 +4089,6 @@ class MainWindow(QMainWindow):
             self._set_world_x_field(float(transform[0, 3]))
             self.viewer.set_world_stl_object(mesh, transform)
             self._save_world_stl_config()
-            self._publish_world_stl_to_rviz()
             self.three_robot_simulation.log_event(
                 f"STL loaded into 3D editor and publish requested: {self.world_stl_path}"
             )
@@ -4136,7 +4132,6 @@ class MainWindow(QMainWindow):
             self._set_world_x_field(float(matrix[0, 3]))
             self.viewer.set_world_stl_object(mesh, matrix)
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
-            self._publish_world_stl_to_rviz()
         except Exception as exc:
             self.status_bar.showMessage(
                 f"Saved World STL object could not be restored: {exc}", 10000
@@ -4156,7 +4151,6 @@ class MainWindow(QMainWindow):
                     self.world_stl_mesh, self.world_stl_transform
                 )
             self._save_world_stl_config()
-            self._publish_world_stl_to_rviz()
             self.status_bar.showMessage(
                 f"WORLD STL X POSITION: {float(value):.4f}", 4000
             )
@@ -4187,7 +4181,6 @@ class MainWindow(QMainWindow):
             if self.world_stl_mesh is not None:
                 self.viewer.set_world_stl_object(self.world_stl_mesh, transform)
             self._save_world_stl_config()
-            self._publish_world_stl_to_rviz()
             self.status_bar.showMessage(
                 "WORLD STL OBJECT POSE SAVED TO PAINTING CONTROL SYSTEM CONFIG", 8000
             )
