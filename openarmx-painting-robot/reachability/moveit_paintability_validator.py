@@ -135,7 +135,7 @@ class MoveItPaintabilityValidator(Node):
             raise RuntimeError("Joint state is missing: " + ", ".join(missing))
         return self.joint_state
 
-    def read_joint_limits(self) -> dict[str, tuple[float, float]]:
+    def read_joint_limits(self, acceleration_fallback: float | None = None) -> dict[str, tuple[float, float, float, float]]:
         names = []
         for joint in self.config["joints"]:
             names.extend([
@@ -150,11 +150,19 @@ class MoveItPaintabilityValidator(Node):
         limits = {}
         for index, joint in enumerate(self.config["joints"]):
             low, high, velocity, acceleration = response.values[4 * index:4 * index + 4]
-            if any(item.type == 0 for item in (low, high, velocity, acceleration)):
-                raise RuntimeError(f"MoveIt has incomplete position/velocity/acceleration limits for {joint}")
+            if any(item.type == 0 for item in (low, high, velocity)):
+                raise RuntimeError(f"MoveIt has incomplete position/velocity limits for {joint}")
             lo, hi = float(low.double_value), float(high.double_value)
-            vmax, amax = float(velocity.double_value), float(acceleration.double_value)
-            if not all(math.isfinite(v) for v in (lo, hi, vmax, amax)) or lo >= hi or vmax <= 0 or amax <= 0:
+            vmax = float(velocity.double_value)
+            amax = float(acceleration.double_value) if acceleration.type != 0 else 0.0
+            if (not math.isfinite(amax) or amax <= 0.0):
+                if acceleration_fallback is None or not math.isfinite(acceleration_fallback) or acceleration_fallback <= 0.0:
+                    raise RuntimeError(f"MoveIt has no positive acceleration limit for {joint}; provide an explicit conservative --acceleration-limit-fallback")
+                amax = float(acceleration_fallback)
+                self.get_logger().warning(
+                    f"Using explicit validation acceleration cap {amax:.3f} rad/s^2 for {joint}; this is not a verified hardware limit."
+                )
+            if not all(math.isfinite(v) for v in (lo, hi, vmax, amax)) or lo >= hi or vmax <= 0:
                 raise RuntimeError(f"Invalid MoveIt joint limits for {joint}")
             limits[joint] = (lo, hi, vmax, amax)
         return limits
@@ -415,6 +423,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=2.0)
     parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
+    parser.add_argument("--acceleration-limit-fallback", type=float, default=None,
+                        help="Optional conservative validation cap in rad/s^2 when MoveIt has acceleration limits disabled; not a hardware specification.")
     parser.add_argument("--sample-period", type=float, required=True,
                         help="Actual time interval in seconds between consecutive target samples")
     args, ros_args = parser.parse_known_args()
@@ -429,7 +439,7 @@ def main() -> int:
             args.robot, args.nozzle_axis_local, args.timeout, args.characteristic_length
         )
         current = node.wait_for_state()
-        limits = node.read_joint_limits()
+        limits = node.read_joint_limits(args.acceleration_limit_fallback)
         seed = node.make_state(current)
         results = []
         accepted_points = []
