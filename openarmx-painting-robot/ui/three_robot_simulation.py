@@ -179,6 +179,7 @@ class ThreeRobotSimulationWidget(QWidget):
         self._window_id_file = self._runtime_dir / "rviz-window-id"
         self._simulation_log_path = self._runtime_dir / "simulation.log"
         self._rviz_log_path = self._runtime_dir / "rviz.log"
+        self._rviz_log_path.touch()
         self._domain_id = 100 + (os.getpid() % 120)
 
         command = (
@@ -231,10 +232,12 @@ class ThreeRobotSimulationWidget(QWidget):
             )
             return
         log_path = self._simulation_log_path
+        rviz_log_path = self._rviz_log_path
         tail_command = (
-            f"echo '3-ROBOT SIMULATION / RVIZ / WORLD STL BRIDGE LOG'; "
-            f"echo 'Log: {self._quote(log_path)}'; "
-            f"tail -n 100 -F {self._quote(log_path)}"
+            "printf '\\n=== 3-ROBOT SIMULATION + RVIZ + WORLD STL DIAGNOSTICS ===\\n'; "
+            f"printf 'Simulation log: %s\\nRViz log: %s\\n\\n' "
+            f"{self._quote(log_path)} {self._quote(rviz_log_path)}; "
+            f"tail -n 100 -F {self._quote(log_path)} {self._quote(rviz_log_path)}"
         )
         try:
             if Path(terminal).name == "gnome-terminal":
@@ -244,7 +247,8 @@ class ThreeRobotSimulationWidget(QWidget):
                 args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
                         "-e", "bash", "-lc", tail_command]
             elif Path(terminal).name == "x-terminal-emulator":
-                args = [terminal, "-e", f"bash -lc {self._quote(tail_command)}"]
+                args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
+                        "-e", "bash", "-lc", tail_command]
             else:
                 args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
                         "-e", "bash", "-lc", tail_command]
@@ -254,6 +258,18 @@ class ThreeRobotSimulationWidget(QWidget):
         except OSError as exc:
             self._log_terminal_process = None
             self.failed.emit(f"Could not open the simulation log terminal: {exc}")
+
+    def log_event(self, message):
+        """Append a GUI-side diagnostic to the live three-robot log."""
+        path = getattr(self, "_simulation_log_path", None)
+        if path is None:
+            return
+        try:
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write(f"[PAINTING GUI] {message}\\n")
+                stream.flush()
+        except OSError:
+            pass
 
     @staticmethod
     def _quote(path):
