@@ -785,6 +785,11 @@ class MainWindow(QMainWindow):
         self.three_robot_simulation.rviz_ready.connect(
             self._publish_world_stl_to_rviz
         )
+        self._surface_reachability_sync_timer = QTimer(self)
+        self._surface_reachability_sync_timer.setInterval(250)
+        self._surface_reachability_sync_timer.timeout.connect(
+            self._sync_surface_reachability_from_simulation
+        )
         self.view_tabs.addTab(
             self.three_robot_simulation,
             "3-ROBOT SIMULATION",
@@ -3938,8 +3943,52 @@ class MainWindow(QMainWindow):
             f"DISPLAY UNIT: {self.unit_selector.currentText()}"
         )
 
+    def _sync_surface_reachability_from_simulation(self):
+        """Feed the live three-robot TF transforms into the 3D Object View."""
+        simulation = self.three_robot_simulation
+        process = getattr(simulation, "_simulation_process", None)
+        if process is None or process.poll() is not None:
+            self._surface_reachability_sync_timer.stop()
+            self.viewer.clear_surface_reachability_overlay()
+            return
+        transform_path = getattr(simulation, "_robot_base_tf_path", None)
+        if transform_path is None or not Path(transform_path).is_file():
+            return
+        if self.world_stl_mesh is None:
+            return
+        try:
+            payload = json.loads(
+                Path(transform_path).read_text(encoding="utf-8")
+            )
+            transforms = payload.get("transforms", {})
+            if set(transforms) != {"robot1", "robot2", "robot3"}:
+                return
+            map_dir = (
+                Path.home()
+                / ".local"
+                / "share"
+                / "OpenArmXControlStation"
+                / "reachability_maps_5mm"
+            )
+            standoff_mm = float(self.sprayer_profile["standoff_mm"])
+            self.viewer.set_surface_reachability_context(
+                transforms,
+                map_dir,
+                standoff_mm,
+            )
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            simulation.log_event(
+                "Object surface reachability sync skipped: "
+                f"{type(exc).__name__}: {exc}"
+            )
+
     def _publish_world_stl_to_rviz(self):
         """Publish the independent STL as a visualization-only RViz marker."""
+        if (
+            getattr(self.three_robot_simulation, "_simulation_process", None) is not None
+            and self.three_robot_simulation._simulation_process.poll() is None
+        ):
+            self._surface_reachability_sync_timer.start()
         if self.world_stl_mesh is None or self.world_stl_path is None:
             return
         self.three_robot_simulation.log_event(
