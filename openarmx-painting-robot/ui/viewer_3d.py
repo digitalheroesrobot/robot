@@ -8013,13 +8013,44 @@ class ProductViewer(QWidget):
         self._interactive_spray_edit_gun_actors = []
         diagonal = max(float(getattr(self, "_interactive_mesh_diagonal", 0.0)), 1.0)
         marker_radius = max(diagonal * 0.006, 0.5)
-        marker = pv.Sphere(radius=marker_radius, center=nozzle, theta_resolution=20, phi_resolution=16)
+
+        # Use three orthogonal dashed great circles as a transparent
+        # selection outline. A filled marker would hide the nozzle position
+        # and make small translation/angle changes difficult to inspect.
+        circle_segments = 48
+        dash_period = 4
+        dash_segments = 2
+        line_points = []
+        line_cells = []
+        circle_planes = (
+            (0, 1),
+            (0, 2),
+            (1, 2),
+        )
+        for axis_a, axis_b in circle_planes:
+            circle = []
+            for segment_index in range(circle_segments):
+                angle = 2.0 * math.pi * segment_index / circle_segments
+                point = nozzle.copy()
+                point[axis_a] += marker_radius * math.cos(angle)
+                point[axis_b] += marker_radius * math.sin(angle)
+                circle.append(point)
+            for segment_index in range(circle_segments):
+                if segment_index % dash_period >= dash_segments:
+                    continue
+                next_index = (segment_index + 1) % circle_segments
+                first_id = len(line_points)
+                line_points.extend((circle[segment_index], circle[next_index]))
+                line_cells.extend((2, first_id, first_id + 1))
+
+        outline = pv.PolyData(np.asarray(line_points, dtype=np.float64))
+        outline.lines = np.asarray(line_cells, dtype=np.int64)
         self._interactive_spray_edit_marker_actor = self.plotter.add_mesh(
-            marker,
+            outline,
             color="#00E5A8",
-            opacity=1.0,
-            smooth_shading=True,
-            lighting=True,
+            line_width=2.0,
+            lighting=False,
+            render_lines_as_tubes=False,
             pickable=False,
         )
         self.plotter.render()
