@@ -87,46 +87,31 @@ This first overlay is position-only. It does not test TCP orientation, spray dir
 
 
 
-## Geometric position-candidate map regeneration (no MoveIt)
+## Strict NPZ regeneration with headless MoveIt 2
 
-The active 5 mm NPZ maps can be regenerated using geometric candidate filtering
-only. This workflow does not start ROS nodes and does not call MoveIt services.
+The production map generator keeps the existing three NPZ filenames, 5 mm voxel arrays, base-frame metadata, and RViz/3D Object View readers unchanged. Only the regeneration pipeline is replaced.
 
-The existing three NPZ files are used only as conservative spatial prefilters.
-For each robot, the generator:
-- Samples candidate TCP positions on a 0.10 m Cartesian grid.
-- Retains a grid position only when it is within 0.10 m of an occupied position
-  in that robot's existing map.
-- Reads the active sprayer profile and its positive standoff distance.
-- Generates 24 uniformly distributed candidate nozzle-axis orientations per
-  retained position. The nozzle axis convention is TCP local +Z.
-- Writes only the candidate positions into the existing 5 mm voxel-map schema,
-  preserving the robot-specific base frames and active filenames.
+The current 5 mm maps are used as a conservative spatial prefilter. Those maps were originally generated from each robot's seven-joint FK samples. Candidate TCP positions are sampled on a 0.10 m grid inside that previously sampled workspace, and 24 nozzle-axis orientations are generated per candidate. The MoveIt validator then tests the actual poses against the matching robot's MoveIt model.
 
-The 24 orientations are generated as candidate directions only. They are not
-tested for IK reachability or any other robot kinematic feasibility. The
-standoff is used to construct a virtual geometric surface point; the product
-STL surface itself is not tested by this generator.
-
-The following checks are deliberately not performed:
-- MoveIt IK or FK, exact TCP pose residuals, or joint-limit margin.
-- Jacobian singularity or dexterity checks.
-- Collision checking.
-- Continuous path feasibility, joint velocity, or acceleration limits.
-- Physical nozzle mounting verification.
-
-Run from the workspace root. No ROS sourcing or active MoveIt simulation is
-required:
+Run from the workspace root. This starts the existing Robot 1/2/3 simulation MoveGroup stacks with RViz disabled, runs the validator, and shuts the stacks down afterward:
 
     cd ~/openarmx_ws
+    source /opt/ros/humble/setup.bash
+    source install/setup.bash
     python3 openarmx-painting-robot/reachability/regenerate_strict_position_maps.py
 
-The generator stages all three NPZ files, verifies their schema and metadata,
-backs up all three existing files under `backups/`, and only then replaces the
-active files. If candidate generation or staging fails, the active files are
-not replaced. The report is saved as
-`geometric_regeneration_report_<timestamp>.json`.
+The validator uses the MoveIt services `compute_ik`, `compute_fk`, and `check_state_validity`. It checks:
+- IK success for at least one of the 24 candidate spray poses.
+- FK position and orientation residuals (5 mm and 2 degrees by default).
+- URDF joint bounds with a 0.05 rad margin.
+- A numerical 6x7 TCP Jacobian and minimum singular-value threshold.
+- MoveIt state validity, including robot self-collision.
+- Cartesian midpoint IK between neighboring retained candidates, plus joint velocity and acceleration estimates.
 
-**Interpretation:** the output is a geometrically filtered, position-only
-candidate map. It is not a certified robot reachability map and must not be
-treated as proof that a robot can execute a painting pose or trajectory.
+The current simulation's default joint velocity scaling (0.1) is applied. The default TCP speed used for dynamics checks is 0.03 m/s and the simulation's configured acceleration limit is 1 rad/s^2. These are explicit validation assumptions and can be changed with command-line options. Every retained position must belong to a validated neighboring path segment; isolated points are discarded.
+
+**Collision scope:** the current MoveIt PlanningScene checks robot self-collision. The existing three-robot simulation does not automatically load the moving product STL as a collision object into each independent MoveGroup PlanningScene. Therefore this map does not claim product-surface or external-obstacle collision clearance. That requires adding the same product/environment geometry to each PlanningScene before running the generator.
+
+The NPZ remains position-only for compatibility: a voxel is retained when at least one sampled orientation at that position passes. The companion `*_moveit_validated.json` files retain the selected orientation and joint solution for each accepted position. All three new NPZ files are staged and checked before the originals are backed up and replaced. If any robot fails validation or staging, none of the active NPZ files are replaced.
+
+The run report is saved as `strict_regeneration_report_<timestamp>.json`, and backups are stored in the map directory's `backups/` folder. This pipeline does not launch RViz and does not modify the existing trajectory-point filtering, NPZ publisher, RViz markers, or 3D Object View code.
