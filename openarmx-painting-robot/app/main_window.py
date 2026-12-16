@@ -797,6 +797,7 @@ class MainWindow(QMainWindow):
             self.three_robot_simulation,
             "3-ROBOT SIMULATION",
         )
+        self.view_tabs.setTabEnabled(1, False)
         self.view_tabs.setStyleSheet("""
             QTabWidget::pane {
                 border: 1px solid #203B4B;
