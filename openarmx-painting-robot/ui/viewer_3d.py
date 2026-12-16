@@ -380,7 +380,6 @@ class ProductViewer(QWidget):
         self._surface_reachability_page_visible = False
         self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
-        self._surface_reachability_statistics = {}
         self._surface_reachability_recompute_timer = QTimer(self)
         self._surface_reachability_recompute_timer.setSingleShot(True)
         self._surface_reachability_recompute_timer.setInterval(400)
@@ -13396,7 +13395,6 @@ class ProductViewer(QWidget):
         self._surface_reachability_recompute_timer.stop()
         self._surface_reachability_base_transforms = None
         self._surface_reachability_calculator.clear_result()
-        self._surface_reachability_statistics = {}
         self.plotter.render()
 
     def _render_surface_reachability_actors(self):
@@ -13459,15 +13457,13 @@ class ProductViewer(QWidget):
             if not updated:
                 return
 
-            self._surface_reachability_statistics = (
-                self._surface_reachability_calculator.statistics
-            )
+            statistics = self._surface_reachability_calculator.statistics
             if self._surface_reachability_page_visible:
                 self._render_surface_reachability_actors()
 
             summary = " | ".join(
                 f"{name.upper()}: "
-                f"{self._surface_reachability_statistics[name]['paint_distance_points']:,}"
+                f"{statistics[name]['paint_distance_points']:,}"
                 for name in ("robot1", "robot2", "robot3")
             )
             print(
