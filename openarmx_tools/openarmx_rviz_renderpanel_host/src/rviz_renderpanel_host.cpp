@@ -117,6 +117,7 @@ public:
     addMarkerArrayDisplay("Robot 2 Product and CSV Trajectory", "/robot2/paint_visualization");
     addMarkerArrayDisplay("Robot 3 Actual TCP Path", "/robot3/actual_tcp_path");
     addMarkerArrayDisplay("Robot 3 Product and CSV Trajectory", "/robot3/paint_visualization");
+    addMarkerArrayDisplay("Position Reachability - Robots 1/2/3", "/reachability/position_map");
     startWorldAxesPublisher(node);
 
     auto * move_camera =
