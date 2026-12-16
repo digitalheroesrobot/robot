@@ -101,19 +101,32 @@ def main():
     stats={"candidate_positions":len(payload["candidates"]),"orientation_attempts":0,"accepted_positions":0,"rejections":{},"path_failures":0,"dynamics_failures":0}
     accepted=[]; pending_anchor=None; seed=np.zeros(7); prev_pos=prev_quat=prev_q=prev_vel=None
     total=len(payload["candidates"]); started=time.monotonic()
-    bar_width=28
-    def progress(done, stage="", orientation_fraction=0.0):
+    bar_width=24
+    last_progress_time=0.0
+    last_progress_candidate=-1
+    def progress(done, stage="", orientation_fraction=0.0, force=False):
+        nonlocal last_progress_time, last_progress_candidate
+        now=time.monotonic()
+        # Refresh at most once per second, or when a candidate boundary advances
+        # by ten positions. This keeps the terminal readable during slow IK calls.
+        if not force and now-last_progress_time<1.0 and done-last_progress_candidate<10:
+            return
+        last_progress_time=now
+        last_progress_candidate=done
         fraction=min(1.0,max(0.0,(done+orientation_fraction)/max(total,1)))
         filled=int(bar_width*fraction)
-        elapsed=time.monotonic()-started
+        elapsed=now-started
         rate=(done+orientation_fraction)/elapsed if elapsed>0 else 0.0
         remaining=(total-done-orientation_fraction)/rate if rate>0 else 0.0
-        bar="#"*filled+"-"*(bar_width-filled)
-        msg=(f"\\r[{bar}] {fraction*100:6.2f}%  positions {done}/{total}  "
-             f"IK/FK attempts {stats['orientation_attempts']}  accepted {len(accepted)}  "
-             f"elapsed {elapsed/60:.1f}m  ETA {remaining/60:.1f}m")
-        if stage: msg += f"  | {stage}"
-        sys.stdout.write(msg[:240].ljust(240)); sys.stdout.flush()
+        bar="#"*filled+"."*(bar_width-filled)
+        eta=f"{remaining/60:.1f} min" if rate>0 else "calculating"
+        msg=(f"[{bar}] {fraction*100:5.1f}%  "
+             f"{done+1 if done<total else total}/{total} positions  "
+             f"orientation {stage.split('orientation ')[-1].split(' ')[0] if 'orientation ' in stage else '-'}  "
+             f"attempts {stats['orientation_attempts']}  accepted {len(accepted)}  "
+             f"elapsed {elapsed/60:.1f} min  ETA {eta}")
+        sys.stdout.write("\\r\\x1b[2K"+msg)
+        sys.stdout.flush()
     print(f"{a.robot}: validating {total} candidate positions; six checks enabled...",flush=True)
     try:
         for candidate_index,item in enumerate(payload["candidates"]):
