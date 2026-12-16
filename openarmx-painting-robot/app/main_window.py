@@ -32,7 +32,8 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QAbstractItemView,
     QListWidget,
-    QListWidgetItem
+    QListWidgetItem,
+    QPlainTextEdit
 )
 
 from core.step_loader import load_step, convert_step_report_units
@@ -273,6 +274,7 @@ def get_display_volume_factor(source_unit, display_unit):
 class OperationWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
+    progress = Signal(str)
 
     def __init__(self, operation, *args, **kwargs):
         super().__init__()
@@ -4355,13 +4357,39 @@ class MainWindow(QMainWindow):
         self._reachability_transform_snapshot = product_transform.copy()
 
         self._start_operation_ui("ROBOT1 LEFT ARM REACHABILITY ANALYSIS")
+
+        # Display subprocess output in a dedicated live console window.
+        self._reachability_log_dialog = QDialog(self)
+        self._reachability_log_dialog.setWindowTitle("ROBOT1 REACHABILITY - LIVE LOG")
+        self._reachability_log_dialog.resize(900, 560)
+        log_layout = QVBoxLayout(self._reachability_log_dialog)
+        log_heading = QLabel("ROBOT1 LEFT ARM REACHABILITY PROCESS")
+        log_heading.setStyleSheet("color: #00E5FF; font-weight: 800;")
+        log_layout.addWidget(log_heading)
+        self._reachability_log_view = QPlainTextEdit()
+        self._reachability_log_view.setReadOnly(True)
+        self._reachability_log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self._reachability_log_view.setStyleSheet(
+            "QPlainTextEdit { background: #071018; color: #B8E6C1; "
+            "font-family: monospace; font-size: 9pt; border: 1px solid #294454; }"
+        )
+        log_layout.addWidget(self._reachability_log_view)
+        self._reachability_log_view.appendPlainText(
+            "[CONTROL STATION] Starting Robot1 left-arm reachability analysis..."
+        )
+        self._reachability_log_dialog.show()
+        self._reachability_log_dialog.raise_()
+        self._reachability_log_dialog.activateWindow()
+
         self._worker = OperationWorker(
             analyze_interactive_trajectory,
             records,
             product_transform,
             self.coordinate_unit,
             str(reachability_dir),
+            progress_callback=self._append_reachability_log,
         )
+        self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
             self._on_interactive_reachability_complete
         )
@@ -4415,6 +4443,9 @@ class MainWindow(QMainWindow):
                     "Run the analysis again with the current product pose."
                 )
 
+            self._append_reachability_log(
+                "[PROCESS COMPLETE] Applying reachability results to the 3D route."
+            )
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
             self._reachability_input_snapshot = None
@@ -4448,7 +4479,15 @@ class MainWindow(QMainWindow):
                 str(exc),
             )
 
+    def _append_reachability_log(self, message):
+        view = getattr(self, "_reachability_log_view", None)
+        if view is not None:
+            view.appendPlainText(str(message))
+            scrollbar = view.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+
     def _on_interactive_reachability_failed(self, error_message):
+        self._append_reachability_log("[FAILED] " + str(error_message))
         self._reachability_input_snapshot = None
         self._reachability_transform_snapshot = None
         self._finish_operation_ui(False)
