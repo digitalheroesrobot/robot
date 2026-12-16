@@ -517,7 +517,7 @@ class ThreeRobotSimulationWidget(QWidget):
             / ".local"
             / "share"
             / "OpenArmXControlStation"
-            / "reachability_maps"
+            / "reachability_maps_5mm"
         )
         expected_maps = [
             map_dir / f"robot{index}_position_map.npz"
@@ -526,7 +526,7 @@ class ThreeRobotSimulationWidget(QWidget):
         missing = [str(path) for path in expected_maps if not path.is_file()]
         if missing:
             self.log_event(
-                "Reachability map publisher not started; missing 20 mm map files: "
+                "Reachability map publisher not started; missing 5 mm map files: "
                 + ", ".join(missing)
             )
             return
@@ -544,7 +544,7 @@ class ThreeRobotSimulationWidget(QWidget):
             f"source {self._quote(workspace_setup)} && "
             f"export ROS_DOMAIN_ID={self._domain_id} && "
             f"exec python3 {self._quote(publisher_script)} "
-            f"--map-dir {self._quote(map_dir)}"
+            f"--map-dir {self._quote(map_dir)} --point-size 0.005"
         )
         try:
             self._reachability_map_process = subprocess.Popen(
@@ -555,7 +555,7 @@ class ThreeRobotSimulationWidget(QWidget):
                 start_new_session=True,
             )
             self.log_event(
-                "20 mm reachability map publisher started: "
+                "5 mm reachability map publisher started: "
                 f"pid={self._reachability_map_process.pid}, "
                 f"topic=/reachability/position_map, map_dir={map_dir}"
             )
