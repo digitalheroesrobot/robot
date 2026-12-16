@@ -8093,11 +8093,14 @@ class ProductViewer(QWidget):
             edge_v /= max(float(np.linalg.norm(edge_v)), 1e-12)
 
             contact_points = []
-            contact_hit = []
-            edge_ray_count = 48
+            contact_distances = []
+            edge_ray_count = 144
+            # Extend each cone generator well beyond the configured standoff.
+            # Hits within the nominal spray distance are emphasized; farther
+            # first-hit points visualize the cone's geometric continuation.
             edge_ray_length = (
                 standoff / max(math.cos(half_angle), 1e-6)
-            ) * 1.02
+            ) * 2.5
             for ray_index in range(edge_ray_count):
                 phi = 2.0 * math.pi * ray_index / edge_ray_count
                 radial = math.cos(phi) * edge_u + math.sin(phi) * edge_v
@@ -8118,8 +8121,8 @@ class ProductViewer(QWidget):
                     intersected_cells,
                 )
                 nearest_point = None
+                nearest_distance = float("inf")
                 if hit and intersections.GetNumberOfPoints() > 0:
-                    nearest_distance = float("inf")
                     for hit_index in range(intersections.GetNumberOfPoints()):
                         candidate = np.asarray(
                             intersections.GetPoint(hit_index), dtype=np.float64
@@ -8128,36 +8131,66 @@ class ProductViewer(QWidget):
                         if distance < nearest_distance:
                             nearest_distance = distance
                             nearest_point = candidate
-                contact_hit.append(nearest_point is not None)
                 if nearest_point is None:
                     contact_points.append(None)
+                    contact_distances.append(None)
                 else:
                     contact_points.append(
                         (transform @ np.append(nearest_point, 1.0))[:3]
                     )
+                    contact_distances.append(nearest_distance)
 
-            boundary_segments = []
+            # Group neighboring generator hits by distance. The nominal
+            # standoff contour stays bold; continuation segments fade smoothly
+            # as their first surface hit moves farther away.
+            distance_bands = (
+                (1.05, 0.92),
+                (1.35, 0.68),
+                (1.75, 0.43),
+                (2.25, 0.22),
+                (float("inf"), 0.10),
+            )
+            band_segments = [[] for _ in distance_bands]
             for ray_index in range(edge_ray_count):
                 next_index = (ray_index + 1) % edge_ray_count
-                if contact_hit[ray_index] and contact_hit[next_index]:
-                    boundary_segments.append((
-                        contact_points[ray_index],
-                        contact_points[next_index],
-                    ))
-            if boundary_segments:
-                contact_boundary = self._build_line_polydata(boundary_segments)
-                if contact_boundary is not None:
-                    boundary_actor = self.plotter.add_mesh(
-                        contact_boundary,
-                        color="#FFF4CC",
-                        opacity=0.80,
-                        line_width=2.5,
-                        lighting=False,
-                        pickable=False,
-                    )
-                    self._interactive_spray_edit_footprint_actors.append(
-                        boundary_actor
-                    )
+                first_point = contact_points[ray_index]
+                second_point = contact_points[next_index]
+                first_distance = contact_distances[ray_index]
+                second_distance = contact_distances[next_index]
+                if (
+                    first_point is None or second_point is None
+                    or first_distance is None or second_distance is None
+                ):
+                    continue
+                mean_ratio = (
+                    0.5 * (first_distance + second_distance)
+                    / max(standoff, 1e-9)
+                )
+                band_index = next(
+                    i for i, (limit, _opacity) in enumerate(distance_bands)
+                    if mean_ratio <= limit
+                )
+                band_segments[band_index].append((first_point, second_point))
+
+            for segments, (_limit, opacity) in zip(
+                band_segments, distance_bands
+            ):
+                if not segments:
+                    continue
+                contact_boundary = self._build_line_polydata(segments)
+                if contact_boundary is None:
+                    continue
+                boundary_actor = self.plotter.add_mesh(
+                    contact_boundary,
+                    color="#FFF4CC",
+                    opacity=opacity,
+                    line_width=2.5 if opacity > 0.8 else 2.0,
+                    lighting=False,
+                    pickable=False,
+                )
+                self._interactive_spray_edit_footprint_actors.append(
+                    boundary_actor
+                )
         except Exception as exc:
             print(
                 "[POINT EDIT FOOTPRINT WARNING] "
