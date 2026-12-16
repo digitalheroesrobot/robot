@@ -676,6 +676,7 @@ class ProductViewer(QWidget):
         # Keep Hook Control at the very top of the 3D viewer whenever it is visible.
         self.hole_control_panel = self._build_hole_controls()
         layout.addWidget(self.hole_control_panel)
+        self.waypoint_selector_panel = self._build_waypoint_selector_panel()
         self.display_control_panel = self._build_trajectory_controls()
         layout.addWidget(self.display_control_panel)
         self.pose_control_panel = self._build_pose_controls()
@@ -2906,37 +2907,6 @@ class ProductViewer(QWidget):
             self.trajectory_checkboxes[key] = checkbox
 
         root.addLayout(display_row)
-
-        waypoint_row = QHBoxLayout()
-        waypoint_row.setSpacing(7)
-        waypoint_label = QLabel("WAYPOINT")
-        waypoint_label.setStyleSheet(
-            "color: #8EADBC; font-size: 9px; font-weight: 800;"
-        )
-        waypoint_row.addWidget(waypoint_label)
-        self.interactive_waypoint_index_spin = QSpinBox()
-        self.interactive_waypoint_index_spin.setRange(0, 0)
-        self.interactive_waypoint_index_spin.setValue(0)
-        self.interactive_waypoint_index_spin.setSpecialValueText("—")
-        self.interactive_waypoint_index_spin.setPrefix("# ")
-        self.interactive_waypoint_index_spin.setToolTip(
-            "Shows the selected waypoint number. Enter a number and press Enter "
-            "to select that waypoint in the 3D view."
-        )
-        self.interactive_waypoint_index_spin.setFixedWidth(100)
-        self.interactive_waypoint_index_spin.setStyleSheet("""
-            QSpinBox {
-                background: #1C303B; color: #EAF4F8;
-                border: 1px solid #405B69; border-radius: 4px;
-                padding: 3px 5px; min-height: 23px;
-            }
-        """)
-        self.interactive_waypoint_index_spin.editingFinished.connect(
-            self._select_interactive_waypoint_from_input
-        )
-        waypoint_row.addWidget(self.interactive_waypoint_index_spin)
-        waypoint_row.addStretch(1)
-        root.addLayout(waypoint_row)
 
         self.trajectory_safety_label = QLabel(
             "SAFETY CHECK | No Stage 3 safety data"
@@ -8265,6 +8235,50 @@ class ProductViewer(QWidget):
                 f"{type(exc).__name__}: {exc}"
             )
         self.plotter.render()
+
+    def _build_waypoint_selector_panel(self):
+        panel = QFrame()
+        panel.setObjectName("WaypointSelectorPanel")
+        panel.setStyleSheet("""
+            QFrame#WaypointSelectorPanel {
+                background: #14232D;
+                border: 1px solid #344B58;
+                border-radius: 6px;
+            }
+            QFrame#WaypointSelectorPanel QLabel {
+                color: #8EADBC;
+                font-size: 9px;
+                font-weight: 800;
+            }
+            QFrame#WaypointSelectorPanel QSpinBox {
+                background: #1C303B;
+                color: #EAF4F8;
+                border: 1px solid #405B69;
+                border-radius: 4px;
+                padding: 3px 5px;
+                min-height: 23px;
+            }
+        """)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(9, 7, 9, 7)
+        row.setSpacing(8)
+        row.addWidget(QLabel("WAYPOINT"))
+        self.interactive_waypoint_index_spin = QSpinBox()
+        self.interactive_waypoint_index_spin.setRange(0, 0)
+        self.interactive_waypoint_index_spin.setValue(0)
+        self.interactive_waypoint_index_spin.setSpecialValueText("—")
+        self.interactive_waypoint_index_spin.setPrefix("# ")
+        self.interactive_waypoint_index_spin.setToolTip(
+            "Shows the selected waypoint number. Enter a number and press Enter "
+            "to select that waypoint in the 3D view."
+        )
+        self.interactive_waypoint_index_spin.setFixedWidth(110)
+        self.interactive_waypoint_index_spin.editingFinished.connect(
+            self._select_interactive_waypoint_from_input
+        )
+        row.addWidget(self.interactive_waypoint_index_spin)
+        row.addStretch(1)
+        return panel
 
     def _sync_interactive_waypoint_index_input(self):
         widget = getattr(self, "interactive_waypoint_index_spin", None)
