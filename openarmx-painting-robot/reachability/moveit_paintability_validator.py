@@ -331,9 +331,20 @@ def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
             raise ValueError(f"Candidate {index} must contain exactly 24 orientation poses")
         if not {"position_m", "surface_normal", "standoff_m", "measured_standoff_m"} <= set(candidate):
             raise ValueError(f"Candidate {index} is missing surface/standoff data")
+        position = np.asarray(candidate["position_m"], dtype=np.float64)
         normal = np.asarray(candidate["surface_normal"], dtype=np.float64)
+        standoff = float(candidate["standoff_m"])
+        measured_standoff = float(candidate["measured_standoff_m"])
+        max_axis_error = float(candidate.get("max_spray_axis_error_rad", math.radians(15.0)))
+        max_standoff_error = float(candidate.get("max_standoff_error_m", 0.005))
+        if position.shape != (3,) or not np.isfinite(position).all():
+            raise ValueError(f"Candidate {index} has an invalid TCP position")
         if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-9:
             raise ValueError(f"Candidate {index} has an invalid surface normal")
+        if not all(math.isfinite(v) for v in (standoff, measured_standoff, max_axis_error, max_standoff_error)):
+            raise ValueError(f"Candidate {index} has non-finite standoff/profile data")
+        if standoff <= 0.0 or measured_standoff <= 0.0 or not 0.0 < max_axis_error <= math.pi or max_standoff_error <= 0.0:
+            raise ValueError(f"Candidate {index} has invalid standoff/profile limits")
         for pose in candidate["orientations"]:
             _unit_quaternion(pose["orientation_xyzw"])
             pose["position_m"] = candidate["position_m"]
