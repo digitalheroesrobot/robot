@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -351,11 +354,55 @@ def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
     return candidates
 
 
+def write_strict_npz(path: Path, accepted: list[dict[str, Any]], robot: str, base: str, tcp: str, voxel_size: float, candidate_count: int) -> dict[str, Any]:
+    if not accepted:
+        raise RuntimeError(f"{robot}: no accepted points; existing NPZ was not changed")
+    points = np.asarray([item["position_m"] for item in accepted], dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+        raise ValueError("Accepted TCP points must be a finite Nx3 array")
+    if not math.isfinite(voxel_size) or not 0.002 <= voxel_size <= 0.10:
+        raise ValueError("voxel size must be between 0.002 and 0.10 meters")
+    origin = np.floor(points.min(axis=0) / voxel_size) * voxel_size
+    indices = np.floor((points - origin) / voxel_size).astype(np.int32)
+    occupied, counts = np.unique(indices, axis=0, return_counts=True)
+    metadata = {"schema_version": 2, "robot": robot, "base_frame": base, "tcp_link": tcp,
+        "voxel_size_m": float(voxel_size), "sample_method": "strict_moveit_pose_validation",
+        "candidate_count": int(candidate_count), "accepted_pose_count": int(len(accepted)),
+        "occupied_voxel_count": int(len(occupied)), "orientation_samples_per_candidate": 24,
+        "strict_validation": True, "position_only": False, "orientation_checked": True,
+        "collision_checked": True, "path_continuity_checked": True,
+        "acceptance_limits": limits_as_dict(PaintabilityLimits()),
+        "interpretation": "Only strictly accepted TCP poses are stored; validity depends on the exact MoveIt scene, tool axis, sprayer profile, geometry and candidate order."}
+    path = path.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    temp = path.with_name("." + path.stem + "." + stamp + ".tmp.npz")
+    backup = None
+    try:
+        np.savez_compressed(temp, voxel_indices=occupied.astype(np.int32), sample_counts=counts.astype(np.uint32),
+            origin=origin, voxel_size=np.asarray(voxel_size), bounds_min=points.min(axis=0),
+            bounds_max=points.max(axis=0), metadata_json=np.asarray(json.dumps(metadata, sort_keys=True)))
+        with np.load(temp, allow_pickle=False) as check:
+            if check["voxel_indices"].ndim != 2 or json.loads(str(check["metadata_json"].item())).get("strict_validation") is not True:
+                raise RuntimeError("Strict NPZ verification failed")
+        if path.exists():
+            backup_dir = path.parent / "backups"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            backup = backup_dir / (path.name + "." + stamp + ".bak")
+            shutil.copy2(path, backup)
+        os.replace(temp, path)
+    finally:
+        if temp.exists(): temp.unlink()
+    return {"output_npz": str(path), "backup_npz": str(backup) if backup else None, "occupied_voxels": int(len(occupied))}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run isolated MoveIt paintability validation.")
     parser.add_argument("--robot", choices=sorted(ROBOTS), required=True)
     parser.add_argument("--input-json", type=Path, required=True)
     parser.add_argument("--output-json", type=Path, required=True)
+    parser.add_argument("--output-npz", type=Path, default=None)
+    parser.add_argument("--voxel-size", type=float, default=0.005)
     parser.add_argument("--timeout", type=float, default=2.0)
     parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
@@ -506,7 +553,13 @@ def main() -> int:
             "warning": "A passing result is valid only for the loaded MoveIt scene, robot model, tool-axis setting, and input product geometry.",
         }
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
+        if args.output_npz is not None:
+            map_result = write_strict_npz(args.output_npz, accepted_points, args.robot, node.config["base"], node.config["tcp"], args.voxel_size, len(candidates))
+            output["npz_generation"] = map_result
+            args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
+            node.get_logger().info("Strict NPZ generated: " + map_result["output_npz"] + "; backup=" + str(map_result["backup_npz"]))
         node.publish_accepted_points(accepted_points)
         node.get_logger().info(
             f"Paintability validation complete: {len(accepted_points)}/{len(candidates)} points accepted. "
