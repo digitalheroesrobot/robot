@@ -13074,7 +13074,10 @@ class ProductViewer(QWidget):
                         show_edges=False,
                         edge_color="#555555",
                         line_width=1.0,
-                        smooth_shading=False,
+                        # Preserve interpolated CAD normals while displaying
+                        # per-face paint colors; flat shading reveals every
+                        # tessellation triangle as a grey facet.
+                        smooth_shading=True,
                         specular=0.35,
                         specular_power=25,
                         pickable=True,
