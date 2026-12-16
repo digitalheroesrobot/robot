@@ -438,7 +438,6 @@ class ThreeRobotSimulationWidget(QWidget):
                     self._placeholder = None
                 self._run_x11(["xdotool", "windowraise", hex(self._window_id)])
                 self._set_status("ROBOT 1  |  ROBOT 2  |  ROBOT 3  —  RVIZ CONNECTED")
-                self._start_world_stl_bridge()
                 self._reachability_start_timer.stop()
                 self._start_reachability_map_publisher()
                 self._start_robot_base_tf_monitor()
