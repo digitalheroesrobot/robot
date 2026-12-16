@@ -219,11 +219,11 @@ class ThreeRobotSimulationWidget(QWidget):
 
     def _open_log_terminal(self):
         """Open a dedicated terminal that follows all three-robot diagnostics."""
-        terminal = shutil.which("x-terminal-emulator")
-        if terminal is None:
-            terminal = shutil.which("gnome-terminal")
+        terminal = shutil.which("gnome-terminal")
         if terminal is None:
             terminal = shutil.which("xterm")
+        if terminal is None:
+            terminal = shutil.which("x-terminal-emulator")
         if terminal is None:
             self.failed.emit(
                 "No terminal emulator found. Install xterm or gnome-terminal "
@@ -243,6 +243,8 @@ class ThreeRobotSimulationWidget(QWidget):
             elif Path(terminal).name == "xterm":
                 args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
                         "-e", "bash", "-lc", tail_command]
+            elif Path(terminal).name == "x-terminal-emulator":
+                args = [terminal, "-e", f"bash -lc {self._quote(tail_command)}"]
             else:
                 args = [terminal, "-T", "3-ROBOT SIMULATION LOG",
                         "-e", "bash", "-lc", tail_command]
