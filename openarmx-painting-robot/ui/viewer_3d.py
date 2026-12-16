@@ -2265,19 +2265,20 @@ class ProductViewer(QWidget):
                 self._interactive_spray_route_actors.append(arrow_actor)
 
             # Small blue and red endpoint markers identify route direction.
-            endpoint_radius = max(
-                float(self._interactive_spray_sampling_spacing) * 0.55,
-                0.8,
+            marker_spacing = max(
+                float(self._interactive_spray_sampling_spacing), 1e-6
             )
-            for endpoint, color in (
-                (points[0], "#246BFD"),
-                (points[-1], "#F04438"),
+            start_radius = max(marker_spacing * 0.90, 1.2)
+            end_radius = max(marker_spacing * 0.55, 0.8)
+            for endpoint, color, endpoint_radius in (
+                (points[0], "#246BFD", start_radius),
+                (points[-1], "#F04438", end_radius),
             ):
                 marker = pv.Sphere(
                     radius=endpoint_radius,
                     center=endpoint,
-                    theta_resolution=16,
-                    phi_resolution=16,
+                    theta_resolution=20,
+                    phi_resolution=20,
                 )
                 marker_actor = self.plotter.add_mesh(
                     marker,
@@ -2303,7 +2304,9 @@ class ProductViewer(QWidget):
             cmap=route_colors,
             clim=(0.0, 1.0),
             show_scalar_bar=False,
-            point_size=6.0,
+            # Make every recorded sample easy to target in point-edit mode.
+            # The dedicated start marker above remains visually larger.
+            point_size=10.0,
             render_points_as_spheres=True,
             opacity=1.0,
             lighting=False,
@@ -8146,7 +8149,7 @@ class ProductViewer(QWidget):
         pixel_distance = float(np.linalg.norm(
             projected[:2] - np.asarray([float(x), float(y)], dtype=np.float64)
         ))
-        if not np.isfinite(pixel_distance) or pixel_distance > 4.0:
+        if not np.isfinite(pixel_distance) or pixel_distance > 6.0:
             self._interactive_selected_spray_point_index = None
             self._interactive_spray_point_drag_state = None
             self._interactive_remove_selected_point_visuals()
@@ -9059,6 +9062,9 @@ class ProductViewer(QWidget):
             + radius * np.cos(sample_angles)[:, None] * axis_u[None, :]
             + radius * np.sin(sample_angles)[:, None] * axis_v[None, :]
         )
+        # Use one shared endpoint coordinate, not two nearly equal values
+        # from floating-point sin/cos evaluation, for a watertight loop.
+        circle_points[-1] = circle_points[0]
         return {
             "points": circle_points,
             "center": center_world,
