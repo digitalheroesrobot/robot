@@ -445,6 +445,22 @@ def main() -> int:
         current = node.wait_for_state()
         limits = node.read_joint_limits(args.acceleration_limit_fallback)
         seed = node.make_state(current)
+        seed_variants = [seed]
+        for variant_index in range(3):
+            variant = node.make_state(current)
+            variant_positions = list(variant.joint_state.position)
+            name_to_index = {name: index for index, name in enumerate(variant.joint_state.name)}
+            for joint_index, joint_name in enumerate(node.config["joints"]):
+                low, high = limits[joint_name][0], limits[joint_name][1]
+                if variant_index == 0:
+                    fraction = 0.50
+                elif variant_index == 1:
+                    fraction = 0.35 if joint_index % 2 == 0 else 0.65
+                else:
+                    fraction = 0.65 if joint_index % 2 == 0 else 0.35
+                variant_positions[name_to_index[joint_name]] = low + fraction * (high - low)
+            variant.joint_state.position = variant_positions
+            seed_variants.append(variant)
         results = []
         accepted_points = []
         previous_solution = None
@@ -457,12 +473,22 @@ def main() -> int:
             orientation_results = []
             accepted_for_point = []
             for orientation_index, pose in enumerate(candidate["orientations"]):
-                working_seed = previous_solution if previous_solution is not None else seed
                 validation_input = dict(candidate)
                 validation_input.update(pose)
                 validation_input["position_m"] = candidate["position_m"]
-                result, solution = node.validate_pose(validation_input, working_seed, limits)
+                seed_options = ([previous_solution] if previous_solution is not None else []) + seed_variants
+                result = None
+                solution = None
+                attempts = 0
+                for working_seed in seed_options:
+                    attempts += 1
+                    attempt_result, attempt_solution = node.validate_pose(validation_input, working_seed, limits)
+                    result = attempt_result
+                    solution = attempt_solution
+                    if result.get("accepted") and solution is not None:
+                        break
                 result["orientation_index"] = orientation_index
+                result["ik_seed_attempts"] = attempts
                 orientation_results.append(result)
                 if result.get("accepted") and solution is not None:
                     accepted_for_point.append((pose, result, solution))
