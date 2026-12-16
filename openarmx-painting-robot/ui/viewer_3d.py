@@ -7,6 +7,11 @@ import math
 import time
 import numpy as np
 import pyvista as pv
+from reachability.object_surface_map import (
+    ROBOT_COLORS as SURFACE_REACHABILITY_COLORS,
+    filter_maps_at_surface_standoff,
+    load_position_maps,
+)
 
 from core.spray_coverage import (
     build_paintable_face_mask,
@@ -363,6 +368,13 @@ class ProductViewer(QWidget):
         # Product orientation is applied in the fixed Control Station World frame.
         # The STEP CAD origin is the rotation pivot; source CAD geometry is immutable.
         self._pose_actor = None
+        self._surface_reachability_map_cache = None
+        self._surface_reachability_map_dir = None
+        self._surface_reachability_base_transforms = None
+        self._surface_reachability_standoff_mm = None
+        self._surface_reachability_actors = {}
+        self._surface_reachability_cache_key = None
+        self._surface_reachability_statistics = {}
         self._world_orientation_widget = None
         self._world_orientation_axes = None
         self._cad_axes_actor = None
@@ -13187,6 +13199,121 @@ class ProductViewer(QWidget):
         self._world_stl_transform = matrix.copy()
         self._render_world_stl_overlay()
         self.plotter.render()
+
+    def set_surface_reachability_context(
+        self, robot_base_world_transforms, map_dir, standoff_mm
+    ):
+        """Update the object-surface reachability overlay from the active TF tree."""
+        self._surface_reachability_base_transforms = {
+            name: np.asarray(value, dtype=np.float64).copy()
+            for name, value in robot_base_world_transforms.items()
+        }
+        self._surface_reachability_map_dir = str(map_dir)
+        self._surface_reachability_standoff_mm = float(standoff_mm)
+        self._refresh_surface_reachability_overlay()
+
+    def clear_surface_reachability_overlay(self):
+        """Remove only this feature's actors; leave all existing viewer overlays intact."""
+        for actor in self._surface_reachability_actors.values():
+            try:
+                self.plotter.remove_actor(actor, reset_camera=False)
+            except Exception:
+                pass
+        self._surface_reachability_actors.clear()
+        self._surface_reachability_cache_key = None
+        self._surface_reachability_statistics = {}
+        self.plotter.render()
+
+    def _refresh_surface_reachability_overlay(self):
+        mesh = getattr(self, "_world_stl_mesh", None)
+        transform = getattr(self, "_world_stl_transform", None)
+        base_transforms = self._surface_reachability_base_transforms
+        map_dir = self._surface_reachability_map_dir
+        standoff_mm = self._surface_reachability_standoff_mm
+        if (
+            mesh is None or transform is None or base_transforms is None
+            or map_dir is None or standoff_mm is None
+        ):
+            return
+        if set(base_transforms) != set(SURFACE_REACHABILITY_COLORS):
+            return
+
+        transform = np.asarray(transform, dtype=np.float64)
+        key_values = np.concatenate((
+            transform.reshape(-1),
+            np.asarray([
+                float(standoff_mm),
+                *[
+                    float(value)
+                    for name in ("robot1", "robot2", "robot3")
+                    for value in base_transforms[name].reshape(-1)
+                ],
+            ], dtype=np.float64),
+        ))
+        cache_key = (
+            str(map_dir),
+            tuple(np.round(key_values, 6).tolist()),
+        )
+        if cache_key == self._surface_reachability_cache_key:
+            return
+
+        try:
+            if (
+                self._surface_reachability_map_cache is None
+                or self._surface_reachability_map_dir != str(map_dir)
+            ):
+                self._surface_reachability_map_cache = load_position_maps(map_dir)
+            points_by_robot, statistics = filter_maps_at_surface_standoff(
+                maps=self._surface_reachability_map_cache,
+                robot_base_world_transforms=base_transforms,
+                object_world_transform=transform,
+                mesh_vertices_source=np.asarray(mesh.vertices, dtype=np.float64),
+                mesh_faces=np.asarray(mesh.faces, dtype=np.int64),
+                standoff_mm=float(standoff_mm),
+                mesh_source_to_m=0.001,
+                tolerance_mm=5.0,
+            )
+            for actor in self._surface_reachability_actors.values():
+                try:
+                    self.plotter.remove_actor(actor, reset_camera=False)
+                except Exception:
+                    pass
+            self._surface_reachability_actors.clear()
+
+            rotation = transform[:3, :3]
+            translation = transform[:3, 3]
+            for robot_name, points in points_by_robot.items():
+                if len(points) == 0:
+                    continue
+                cloud = pv.PolyData(np.asarray(points, dtype=np.float64))
+                actor = self.plotter.add_points(
+                    cloud,
+                    color=SURFACE_REACHABILITY_COLORS[robot_name],
+                    point_size=5.0,
+                    render_points_as_spheres=False,
+                    opacity=0.95,
+                    pickable=False,
+                    name=f"surface_reachability_{robot_name}",
+                )
+                self._surface_reachability_actors[robot_name] = actor
+
+            self._surface_reachability_statistics = statistics
+            self._surface_reachability_cache_key = cache_key
+            summary = " | ".join(
+                f"{name.upper()}: {statistics[name]['paint_distance_points']:,}"
+                for name in ("robot1", "robot2", "robot3")
+            )
+            print(
+                "[SURFACE REACHABILITY] "
+                f"standoff={float(standoff_mm):.1f} mm | {summary}"
+            )
+            self.plotter.render()
+        except Exception as exc:
+            self._surface_reachability_cache_key = None
+            print(
+                "[SURFACE REACHABILITY] Update failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
 
     def _render_world_stl_overlay(self):
         """Recreate the independent STL actor after a normal viewer redraw."""
