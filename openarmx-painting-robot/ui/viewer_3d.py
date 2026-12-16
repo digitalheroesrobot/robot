@@ -13223,6 +13223,28 @@ class ProductViewer(QWidget):
         if robot_name not in self._surface_reachability_visibility:
             return
         self._surface_reachability_visibility[robot_name] = bool(visible)
+        if not any(self._surface_reachability_visibility.values()):
+            # Remove hidden point clouds as well, so later object-pose
+            # changes cannot leave stale reachability geometry in the scene.
+            for existing_actor in self._surface_reachability_actors.values():
+                try:
+                    self.plotter.remove_actor(existing_actor, reset_camera=False)
+                except Exception:
+                    pass
+            self._surface_reachability_actors.clear()
+            self._surface_reachability_cache_key = None
+            if self._surface_reachability_legend_actor is not None:
+                try:
+                    self.plotter.remove_actor(
+                        self._surface_reachability_legend_actor,
+                        reset_camera=False,
+                    )
+                except Exception:
+                    pass
+                self._surface_reachability_legend_actor = None
+            self.plotter.render()
+            return
+
         actor = self._surface_reachability_actors.get(robot_name)
         if visible and actor is None:
             # Build the optional point cloud only after the operator asks
