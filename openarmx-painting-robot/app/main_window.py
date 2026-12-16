@@ -4326,6 +4326,10 @@ class MainWindow(QMainWindow):
         self.interactive_spray_path = None
         self.viewer.set_recorded_path_page("route")
         self._start_interactive_spray_path(resume_existing=True)
+        # Starting the additive editing session rebuilds the product scene.
+        # Refresh the imported route afterward so its actors remain visible.
+        self.viewer._refresh_interactive_recorded_path_actor()
+        self.viewer.plotter.render()
         self.status_bar.showMessage(
             "CSV ROUTE LOADED · CONTINUE DRAWING TO ADD MORE SPRAY GROUPS"
         )
