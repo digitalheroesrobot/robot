@@ -187,7 +187,7 @@ class ThreeRobotSimulationWidget(QWidget):
         command = (
             f"source {self._quote(ros_setup)} && "
             f"source {self._quote(workspace_setup)} && "
-            f"export ROS_DOMAIN_ID={domain_id} && "
+            f"export ROS_DOMAIN_ID={self._domain_id} && "
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"cd {self._quote(self.simulation_script.parent)} && "
             f"exec bash {self._quote(self.simulation_script)}"
