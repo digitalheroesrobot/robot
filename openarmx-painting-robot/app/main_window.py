@@ -4439,6 +4439,8 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:
             traceback.print_exc()
+            self._reachability_input_snapshot = None
+            self._reachability_transform_snapshot = None
             self._finish_operation_ui(False)
             QMessageBox.critical(
                 self,
