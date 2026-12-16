@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Point
-from moveit_msgs.msg import RobotState, Marker  # Marker imported below from visualization_msgs
+from moveit_msgs.msg import RobotState
 from moveit_msgs.srv import GetPositionFK, GetPositionIK, GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from rclpy.node import Node
@@ -127,19 +127,22 @@ class MoveItPaintabilityValidator(Node):
             names.extend([
                 f"robot_description_planning.joint_limits.{joint}.min_position",
                 f"robot_description_planning.joint_limits.{joint}.max_position",
+                f"robot_description_planning.joint_limits.{joint}.max_velocity",
+                f"robot_description_planning.joint_limits.{joint}.max_acceleration",
             ])
         request = GetParameters.Request()
         request.names = names
         response = self._call(self.parameters_client, request, "joint-limit")
         limits = {}
         for index, joint in enumerate(self.config["joints"]):
-            low, high = response.values[2 * index:2 * index + 2]
-            if low.type == 0 or high.type == 0:
-                raise RuntimeError(f"MoveIt has no finite position limits for {joint}")
+            low, high, velocity, acceleration = response.values[4 * index:4 * index + 4]
+            if any(item.type == 0 for item in (low, high, velocity, acceleration)):
+                raise RuntimeError(f"MoveIt has incomplete position/velocity/acceleration limits for {joint}")
             lo, hi = float(low.double_value), float(high.double_value)
-            if not math.isfinite(lo + hi) or lo >= hi:
-                raise RuntimeError(f"Invalid MoveIt position limits for {joint}")
-            limits[joint] = (lo, hi)
+            vmax, amax = float(velocity.double_value), float(acceleration.double_value)
+            if not all(math.isfinite(v) for v in (lo, hi, vmax, amax)) or lo >= hi or vmax <= 0 or amax <= 0:
+                raise RuntimeError(f"Invalid MoveIt joint limits for {joint}")
+            limits[joint] = (lo, hi, vmax, amax)
         return limits
 
     def make_state(self, seed: JointState, solution: RobotState | None = None) -> RobotState:
@@ -221,7 +224,7 @@ class MoveItPaintabilityValidator(Node):
 
             margins = []
             for name, value in zip(self.config["joints"], q):
-                low, high = limits[name]
+                low, high, _, _ = limits[name]
                 margins.append(min(value - low, high - value) / (high - low))
             metrics["minimum_normalized_joint_margin"] = float(min(margins))
 
@@ -230,20 +233,24 @@ class MoveItPaintabilityValidator(Node):
             jacobian = np.zeros((6, 7), dtype=np.float64)
             epsilon = 1e-4
             for column, name in enumerate(self.config["joints"]):
+                low, high, _, _ = limits[name]
+                direction = 1.0 if q[column] + epsilon <= high else -1.0
+                if q[column] + direction * epsilon < low or q[column] + direction * epsilon > high:
+                    raise RuntimeError(f"Cannot estimate Jacobian inside limits for {name}")
                 perturbed = list(q)
-                perturbed[column] += epsilon
+                perturbed[column] += direction * epsilon
                 probe_solution = RobotState()
                 probe_solution.joint_state.name = list(self.config["joints"])
                 probe_solution.joint_state.position = perturbed
                 probe_state = self.make_state(seed.joint_state, probe_solution)
                 probe = self.compute_fk(probe_state)
                 probe_p = np.asarray([probe.position.x, probe.position.y, probe.position.z])
-                jacobian[:3, column] = (probe_p - actual_p) / epsilon
+                jacobian[:3, column] = (probe_p - actual_p) / (direction * epsilon)
                 probe_q = _unit_quaternion([probe.orientation.x, probe.orientation.y, probe.orientation.z, probe.orientation.w])
                 rel = probe_q * np.array([-actual_q[0], -actual_q[1], -actual_q[2], actual_q[3]])
                 angle = 2.0 * math.atan2(float(np.linalg.norm(rel[:3])), max(1e-12, abs(float(rel[3]))))
                 if angle > 1e-12:
-                    jacobian[3:, column] = (rel[:3] / np.linalg.norm(rel[:3])) * angle / epsilon
+                    jacobian[3:, column] = (rel[:3] / np.linalg.norm(rel[:3])) * angle / (direction * epsilon)
             scaled = jacobian.copy()
             scaled[3:, :] *= self.characteristic_length_m
             singular_values = np.linalg.svd(scaled, compute_uv=False)
@@ -268,7 +275,8 @@ class MoveItPaintabilityValidator(Node):
             # fields only after all intermediate states have been checked.
             metrics["path_checked"] = False
             metrics["path_valid"] = False
-            decision = evaluate_candidate(metrics)
+            preliminary_limits = PaintabilityLimits(require_path_valid=False)
+            decision = evaluate_candidate(metrics, preliminary_limits)
             return {
                 "accepted": decision.accepted,
                 "failures": list(decision.failures),
@@ -342,6 +350,7 @@ def main() -> int:
         accepted_points = []
         previous_solution = None
         previous_q = None
+        previous_previous_q = None
         sample_period = 0.1
 
         for candidate_index, candidate in enumerate(candidates):
@@ -349,7 +358,10 @@ def main() -> int:
             accepted_for_point = []
             for orientation_index, pose in enumerate(candidate["orientations"]):
                 working_seed = previous_solution if previous_solution is not None else seed
-                result, solution = node.validate_pose(pose, working_seed, limits)
+                validation_input = dict(candidate)
+                validation_input.update(pose)
+                validation_input["position_m"] = candidate["position_m"]
+                result, solution = node.validate_pose(validation_input, working_seed, limits)
                 result["orientation_index"] = orientation_index
                 orientation_results.append(result)
                 if result.get("accepted") and solution is not None:
@@ -364,10 +376,21 @@ def main() -> int:
                 q = np.asarray([qmap[name] for name in node.config["joints"]], dtype=np.float64)
                 if previous_q is not None:
                     delta = q - previous_q
-                    if np.any(np.abs(delta) / sample_period > 0.5):
+                    velocity_limits = np.asarray([limits[name][2] for name in node.config["joints"]])
+                    acceleration_limits = np.asarray([limits[name][3] for name in node.config["joints"]])
+                    segment_velocity = np.abs(delta) / sample_period
+                    if np.any(segment_velocity > velocity_limits):
                         result["accepted"] = False
                         result["failures"].append("path_velocity_limit")
                         continue
+                    if previous_previous_q is not None:
+                        prior_velocity = (previous_q - previous_previous_q) / sample_period
+                        current_velocity = delta / sample_period
+                        segment_acceleration = np.abs(current_velocity - prior_velocity) / sample_period
+                        if np.any(segment_acceleration > acceleration_limits):
+                            result["accepted"] = False
+                            result["failures"].append("path_acceleration_limit")
+                            continue
                     # Check interpolated states for collision. No trajectory
                     # is declared valid unless every sampled state is free.
                     path_ok = True
@@ -401,7 +424,9 @@ def main() -> int:
                 chosen = (pose, result, solution, q)
                 break
             if chosen is not None:
-                pose, result, previous_solution, previous_q = chosen
+                pose, result, previous_solution, selected_q = chosen
+                previous_previous_q = previous_q
+                previous_q = selected_q
                 accepted_points.append({
                     "candidate_index": candidate_index,
                     "position_m": pose["position_m"],
