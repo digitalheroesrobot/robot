@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Standalone MoveIt-backed paintability validator.
+
+This tool is intentionally opt-in. It does not import or modify the Control
+Station, CSV runners, conveyor sequence, robot controllers, or existing RViz
+topics. It reads explicit TCP pose candidates and publishes only to the
+separate /reachability/paintability_map topic.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import Point
+from moveit_msgs.msg import RobotState, Marker  # Marker imported below from visualization_msgs
+from moveit_msgs.srv import GetPositionFK, GetPositionIK, GetStateValidity
+from rcl_interfaces.srv import GetParameters
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from visualization_msgs.msg import Marker, MarkerArray
+
+from paintability_gate import PaintabilityLimits, evaluate_candidate, limits_as_dict
+
+
+ROBOTS = {
+    "robot1": {
+        "base": "openarmx_body_link0",
+        "tcp": "openarmx_left_hand_tcp",
+        "group": "left_arm",
+        "joints": [f"openarmx_left_joint{i}" for i in range(1, 8)],
+        "prefix": "",
+        "joint_state_topic": "/joint_states",
+    },
+    "robot2": {
+        "base": "openarmx_robot2_body_link0",
+        "tcp": "openarmx_robot2_left_hand_tcp",
+        "group": "robot2_left_arm",
+        "joints": [f"openarmx_robot2_left_joint{i}" for i in range(1, 8)],
+        "prefix": "/robot2",
+        "joint_state_topic": "/robot2/joint_states",
+    },
+    "robot3": {
+        "base": "openarmx_robot3_body_link0",
+        "tcp": "openarmx_robot3_left_hand_tcp",
+        "group": "robot3_left_arm",
+        "joints": [f"openarmx_robot3_left_joint{i}" for i in range(1, 8)],
+        "prefix": "/robot3",
+        "joint_state_topic": "/robot3/joint_states",
+    },
+}
+
+
+def _unit_quaternion(q: list[float]) -> np.ndarray:
+    value = np.asarray(q, dtype=np.float64)
+    if value.shape != (4,) or not np.isfinite(value).all():
+        raise ValueError("orientation_xyzw must contain four finite values")
+    norm = float(np.linalg.norm(value))
+    if norm < 1e-12:
+        raise ValueError("orientation quaternion has zero norm")
+    return value / norm
+
+
+def _rotate_vector(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    xyz = q[:3]
+    w = q[3]
+    return 2.0 * np.dot(xyz, v) * xyz + (w * w - np.dot(xyz, xyz)) * v + 2.0 * w * np.cross(xyz, v)
+
+
+class MoveItPaintabilityValidator(Node):
+    def __init__(self, robot_name: str, nozzle_axis_local: list[float],
+                 timeout_s: float, characteristic_length_m: float):
+        super().__init__(f"{robot_name}_paintability_validator")
+        self.robot_name = robot_name
+        self.config = ROBOTS[robot_name]
+        prefix = self.config["prefix"]
+        self.timeout_s = timeout_s
+        self.characteristic_length_m = characteristic_length_m
+        axis = np.asarray(nozzle_axis_local, dtype=np.float64)
+        if axis.shape != (3,) or not np.isfinite(axis).all() or np.linalg.norm(axis) < 1e-9:
+            raise ValueError("Nozzle axis must be a finite non-zero 3-vector")
+        self.nozzle_axis_local = axis / np.linalg.norm(axis)
+
+        self.ik_client = self.create_client(GetPositionIK, f"{prefix}/compute_ik")
+        self.fk_client = self.create_client(GetPositionFK, f"{prefix}/compute_fk")
+        self.valid_client = self.create_client(GetStateValidity, f"{prefix}/check_state_validity")
+        self.parameters_client = self.create_client(GetParameters, f"{prefix}/move_group/get_parameters")
+        self.joint_state = None
+        self.create_subscription(JointState, self.config["joint_state_topic"], self._joint_state_cb, 10)
+        self.marker_pub = self.create_publisher(MarkerArray, "/reachability/paintability_map", 10)
+
+    def _joint_state_cb(self, msg: JointState) -> None:
+        self.joint_state = msg
+
+    def _call(self, client, request, label):
+        if not client.wait_for_service(timeout_sec=self.timeout_s):
+            raise RuntimeError(f"MoveIt service unavailable: {client.srv_name}")
+        future = client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=self.timeout_s)
+        if not future.done() or future.exception() is not None:
+            raise RuntimeError(f"{label} service call failed or timed out")
+        result = future.result()
+        if result is None:
+            raise RuntimeError(f"{label} returned no result")
+        return result
+
+    def wait_for_state(self) -> JointState:
+        deadline = self.get_clock().now().nanoseconds + int(self.timeout_s * 1e9)
+        while rclpy.ok() and self.joint_state is None and self.get_clock().now().nanoseconds < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        if self.joint_state is None:
+            raise RuntimeError(f"No joint state received on {self.config['joint_state_topic']}")
+        positions = dict(zip(self.joint_state.name, self.joint_state.position))
+        missing = [name for name in self.config["joints"] if name not in positions]
+        if missing:
+            raise RuntimeError("Joint state is missing: " + ", ".join(missing))
+        return self.joint_state
+
+    def read_joint_limits(self) -> dict[str, tuple[float, float]]:
+        names = []
+        for joint in self.config["joints"]:
+            names.extend([
+                f"robot_description_planning.joint_limits.{joint}.min_position",
+                f"robot_description_planning.joint_limits.{joint}.max_position",
+            ])
+        request = GetParameters.Request()
+        request.names = names
+        response = self._call(self.parameters_client, request, "joint-limit")
+        limits = {}
+        for index, joint in enumerate(self.config["joints"]):
+            low, high = response.values[2 * index:2 * index + 2]
+            if low.type == 0 or high.type == 0:
+                raise RuntimeError(f"MoveIt has no finite position limits for {joint}")
+            lo, hi = float(low.double_value), float(high.double_value)
+            if not math.isfinite(lo + hi) or lo >= hi:
+                raise RuntimeError(f"Invalid MoveIt position limits for {joint}")
+            limits[joint] = (lo, hi)
+        return limits
+
+    def make_state(self, seed: JointState, solution: RobotState | None = None) -> RobotState:
+        state = RobotState()
+        source = solution.joint_state if solution is not None else seed
+        values = dict(zip(source.name, source.position))
+        base_values = dict(zip(seed.name, seed.position))
+        base_values.update({k: values[k] for k in self.config["joints"] if k in values})
+        state.joint_state.name = list(seed.name)
+        state.joint_state.position = [float(base_values[name]) for name in seed.name]
+        state.is_diff = False
+        return state
+
+    def solve_ik(self, pose: dict[str, Any], seed: RobotState) -> RobotState | None:
+        request = GetPositionIK.Request()
+        ik = request.ik_request
+        ik.group_name = self.config["group"]
+        ik.ik_link_name = self.config["tcp"]
+        ik.pose_stamped.header.frame_id = self.config["base"]
+        p = pose["position_m"]
+        q = _unit_quaternion(pose["orientation_xyzw"])
+        ik.pose_stamped.pose.position.x = float(p[0])
+        ik.pose_stamped.pose.position.y = float(p[1])
+        ik.pose_stamped.pose.position.z = float(p[2])
+        ik.pose_stamped.pose.orientation.x = float(q[0])
+        ik.pose_stamped.pose.orientation.y = float(q[1])
+        ik.pose_stamped.pose.orientation.z = float(q[2])
+        ik.pose_stamped.pose.orientation.w = float(q[3])
+        ik.robot_state = seed
+        ik.avoid_collisions = True
+        ik.timeout.sec = int(self.timeout_s)
+        ik.timeout.nanosec = int((self.timeout_s % 1.0) * 1e9)
+        response = self._call(self.ik_client, request, "IK")
+        if response.error_code.val != 1:
+            return None
+        return response.solution
+
+    def compute_fk(self, state: RobotState):
+        request = GetPositionFK.Request()
+        request.header.frame_id = self.config["base"]
+        request.fk_link_names = [self.config["tcp"]]
+        request.robot_state = state
+        response = self._call(self.fk_client, request, "FK")
+        if response.error_code.val != 1 or not response.pose_stamped:
+            raise RuntimeError("MoveIt FK did not return the requested TCP pose")
+        return response.pose_stamped[0].pose
+
+    def state_is_valid(self, state: RobotState) -> bool:
+        request = GetStateValidity.Request()
+        request.robot_state = state
+        request.group_name = self.config["group"]
+        return bool(self._call(self.valid_client, request, "state-validity").valid)
+
+    def validate_pose(self, candidate: dict[str, Any], seed: RobotState,
+                      limits: dict[str, tuple[float, float]]) -> tuple[dict[str, Any], RobotState | None]:
+        metrics: dict[str, Any] = {"ik_success": False}
+        try:
+            solution = self.solve_ik(candidate, seed)
+            if solution is None:
+                metrics["ik_success"] = False
+                decision = evaluate_candidate(metrics)
+                return {"accepted": False, "failures": list(decision.failures)}, None
+
+            metrics["ik_success"] = True
+            joint_values = dict(zip(solution.joint_state.name, solution.joint_state.position))
+            q = [float(joint_values[name]) for name in self.config["joints"]]
+            metrics["joint_solution_rad"] = q
+
+            state = self.make_state(seed.joint_state, solution)
+            actual = self.compute_fk(state)
+            target_p = np.asarray(candidate["position_m"], dtype=np.float64)
+            actual_p = np.asarray([actual.position.x, actual.position.y, actual.position.z])
+            metrics["tcp_position_error_m"] = float(np.linalg.norm(actual_p - target_p))
+
+            target_q = _unit_quaternion(candidate["orientation_xyzw"])
+            actual_q = _unit_quaternion([actual.orientation.x, actual.orientation.y, actual.orientation.z, actual.orientation.w])
+            dot = min(1.0, abs(float(np.dot(target_q, actual_q))))
+            metrics["tcp_orientation_error_rad"] = 2.0 * math.acos(dot)
+
+            margins = []
+            for name, value in zip(self.config["joints"], q):
+                low, high = limits[name]
+                margins.append(min(value - low, high - value) / (high - low))
+            metrics["minimum_normalized_joint_margin"] = float(min(margins))
+
+            # Estimate the geometric Jacobian from MoveIt FK. Rotational rows
+            # are scaled by a fixed characteristic length before conditioning.
+            jacobian = np.zeros((6, 7), dtype=np.float64)
+            epsilon = 1e-4
+            for column, name in enumerate(self.config["joints"]):
+                perturbed = list(q)
+                perturbed[column] += epsilon
+                probe_solution = RobotState()
+                probe_solution.joint_state.name = list(self.config["joints"])
+                probe_solution.joint_state.position = perturbed
+                probe_state = self.make_state(seed.joint_state, probe_solution)
+                probe = self.compute_fk(probe_state)
+                probe_p = np.asarray([probe.position.x, probe.position.y, probe.position.z])
+                jacobian[:3, column] = (probe_p - actual_p) / epsilon
+                probe_q = _unit_quaternion([probe.orientation.x, probe.orientation.y, probe.orientation.z, probe.orientation.w])
+                rel = probe_q * np.array([-actual_q[0], -actual_q[1], -actual_q[2], actual_q[3]])
+                angle = 2.0 * math.atan2(float(np.linalg.norm(rel[:3])), max(1e-12, abs(float(rel[3]))))
+                if angle > 1e-12:
+                    jacobian[3:, column] = (rel[:3] / np.linalg.norm(rel[:3])) * angle / epsilon
+            scaled = jacobian.copy()
+            scaled[3:, :] *= self.characteristic_length_m
+            singular_values = np.linalg.svd(scaled, compute_uv=False)
+            sigma_min = float(singular_values[-1])
+            condition = float(singular_values[0] / max(sigma_min, 1e-12))
+            metrics["jacobian_sigma_min"] = sigma_min
+            metrics["jacobian_condition"] = condition
+
+            # Spray axis and standoff are supplied by the geometry candidate
+            # generator, so this validator never guesses surface-normal sign.
+            surface_normal = np.asarray(candidate["surface_normal"], dtype=np.float64)
+            surface_normal /= np.linalg.norm(surface_normal)
+            nozzle_axis = _rotate_vector(target_q, self.nozzle_axis_local)
+            spray_direction = -surface_normal
+            metrics["spray_axis_error_rad"] = float(math.acos(np.clip(np.dot(nozzle_axis, spray_direction), -1.0, 1.0)))
+            actual_standoff = float(candidate["standoff_m"])
+            metrics["standoff_error_m"] = float(abs(float(candidate["measured_standoff_m"]) - actual_standoff))
+
+            metrics["collision_checked"] = True
+            metrics["collision_free"] = self.state_is_valid(state)
+            # A single state is not a path. The path stage below fills these
+            # fields only after all intermediate states have been checked.
+            metrics["path_checked"] = False
+            metrics["path_valid"] = False
+            decision = evaluate_candidate(metrics)
+            return {
+                "accepted": decision.accepted,
+                "failures": list(decision.failures),
+                "metrics": metrics,
+            }, state
+        except Exception as exc:
+            return {"accepted": False, "failures": [f"validation_error:{type(exc).__name__}:{exc}"]}, None
+
+    def publish_accepted_points(self, accepted: list[dict[str, Any]]) -> None:
+        marker = Marker()
+        marker.header.frame_id = self.config["base"]
+        marker.ns = f"paintability_{self.robot_name}"
+        marker.id = 0
+        marker.type = Marker.POINTS
+        marker.action = Marker.ADD
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = 0.008
+        marker.scale.y = 0.008
+        marker.color.a = 1.0
+        marker.color.r, marker.color.g, marker.color.b = (0.1, 0.9, 0.2)
+        for item in accepted:
+            p = item["position_m"]
+            marker.points.append(Point(x=float(p[0]), y=float(p[1]), z=float(p[2])))
+        self.marker_pub.publish(MarkerArray(markers=[marker]))
+
+
+def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("robot") != robot:
+        raise ValueError(f"Input robot must be '{robot}'")
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("Input JSON must contain a non-empty candidates array")
+    for index, candidate in enumerate(candidates):
+        if len(candidate.get("orientations", [])) != 24:
+            raise ValueError(f"Candidate {index} must contain exactly 24 orientation poses")
+        if not {"position_m", "surface_normal", "standoff_m", "measured_standoff_m"} <= set(candidate):
+            raise ValueError(f"Candidate {index} is missing surface/standoff data")
+        normal = np.asarray(candidate["surface_normal"], dtype=np.float64)
+        if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-9:
+            raise ValueError(f"Candidate {index} has an invalid surface normal")
+        for pose in candidate["orientations"]:
+            _unit_quaternion(pose["orientation_xyzw"])
+            pose["position_m"] = candidate["position_m"]
+    return candidates
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run isolated MoveIt paintability validation.")
+    parser.add_argument("--robot", choices=sorted(ROBOTS), required=True)
+    parser.add_argument("--input-json", type=Path, required=True)
+    parser.add_argument("--output-json", type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
+    parser.add_argument("--characteristic-length", type=float, default=0.10)
+    args, ros_args = parser.parse_known_args()
+    if args.timeout <= 0 or args.characteristic_length <= 0:
+        parser.error("--timeout and --characteristic-length must be positive")
+
+    rclpy.init(args=ros_args)
+    node = None
+    try:
+        candidates = load_input(args.input_json, args.robot)
+        node = MoveItPaintabilityValidator(
+            args.robot, args.nozzle_axis_local, args.timeout, args.characteristic_length
+        )
+        current = node.wait_for_state()
+        limits = node.read_joint_limits()
+        seed = node.make_state(current)
+        results = []
+        accepted_points = []
+        previous_solution = None
+        previous_q = None
+        sample_period = 0.1
+
+        for candidate_index, candidate in enumerate(candidates):
+            orientation_results = []
+            accepted_for_point = []
+            for orientation_index, pose in enumerate(candidate["orientations"]):
+                working_seed = previous_solution if previous_solution is not None else seed
+                result, solution = node.validate_pose(pose, working_seed, limits)
+                result["orientation_index"] = orientation_index
+                orientation_results.append(result)
+                if result.get("accepted") and solution is not None:
+                    accepted_for_point.append((pose, result, solution))
+            # Only one of the 24 orientations can be selected for a continuous
+            # path. Keep all individually accepted alternatives in the report;
+            # the path selector is deliberately conservative and chooses the
+            # lowest-index candidate only when it passes the segment checks.
+            chosen = None
+            for pose, result, solution in accepted_for_point:
+                qmap = dict(zip(solution.joint_state.name, solution.joint_state.position))
+                q = np.asarray([qmap[name] for name in node.config["joints"]], dtype=np.float64)
+                if previous_q is not None:
+                    delta = q - previous_q
+                    if np.any(np.abs(delta) / sample_period > 0.5):
+                        result["accepted"] = False
+                        result["failures"].append("path_velocity_limit")
+                        continue
+                    # Check interpolated states for collision. No trajectory
+                    # is declared valid unless every sampled state is free.
+                    path_ok = True
+                    for alpha in np.linspace(0.0, 1.0, 11):
+                        interp = previous_q + alpha * delta
+                        probe = RobotState()
+                        probe.joint_state.name = list(node.config["joints"])
+                        probe.joint_state.position = interp.tolist()
+                        state = node.make_state(current, probe)
+                        if not node.state_is_valid(state):
+                            path_ok = False
+                            break
+                    if not path_ok:
+                        result["accepted"] = False
+                        result["failures"].append("path_collision_or_invalid")
+                        continue
+                    result["path_checked"] = True
+                    result["path_valid"] = True
+                    result["metrics"]["path_checked"] = True
+                    result["metrics"]["path_valid"] = True
+                    final_decision = evaluate_candidate(result["metrics"])
+                    if not final_decision.accepted:
+                        result["accepted"] = False
+                        result["failures"] = list(final_decision.failures)
+                        continue
+                else:
+                    result["path_checked"] = True
+                    result["path_valid"] = True
+                    result["metrics"]["path_checked"] = True
+                    result["metrics"]["path_valid"] = True
+                chosen = (pose, result, solution, q)
+                break
+            if chosen is not None:
+                pose, result, previous_solution, previous_q = chosen
+                accepted_points.append({
+                    "candidate_index": candidate_index,
+                    "position_m": pose["position_m"],
+                    "orientation_xyzw": pose["orientation_xyzw"],
+                })
+            results.append({
+                "candidate_index": candidate_index,
+                "accepted": chosen is not None,
+                "orientations": orientation_results,
+                "selected_orientation_index": (
+                    chosen[1]["orientation_index"] if chosen else None
+                ),
+            })
+
+        output = {
+            "schema_version": 1,
+            "robot": args.robot,
+            "base_frame": node.config["base"],
+            "tcp_link": node.config["tcp"],
+            "validation_mode": "moveit_ik_fk_collision_jacobian_path",
+            "limits": limits_as_dict(PaintabilityLimits()),
+            "candidate_count": len(candidates),
+            "accepted_count": len(accepted_points),
+            "results": results,
+            "accepted_points": accepted_points,
+            "warning": "A passing result is valid only for the loaded MoveIt scene, robot model, tool-axis setting, and input product geometry.",
+        }
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
+        node.publish_accepted_points(accepted_points)
+        node.get_logger().info(
+            f"Paintability validation complete: {len(accepted_points)}/{len(candidates)} points accepted. "
+            "Published only to /reachability/paintability_map."
+        )
+        return 0
+    except Exception as exc:
+        if node is not None:
+            node.get_logger().error(str(exc))
+        else:
+            print(str(exc))
+        return 2
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
