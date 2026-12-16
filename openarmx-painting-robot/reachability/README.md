@@ -158,8 +158,35 @@ limits. Missing service data or missing joint limits is a hard failure.
 
 Only selected passing TCP positions are published to the new, separate
 `/reachability/paintability_map` MarkerArray topic. Results, including
-rejection reasons, are written to the requested JSON file. No existing map
-file is overwritten.
+rejection reasons, are written to the requested JSON file.
+
+To write the accepted points into the existing position-map NPZ format, pass
+`--output-npz` to the validator. The default voxel size is 5 mm and can be
+changed with `--voxel-size`. The writer preserves the fields consumed by the
+existing RViz publisher and 3D Object View (`voxel_indices`, `sample_counts`,
+`origin`, `voxel_size`, `bounds_min`, `bounds_max`, and `metadata_json`). It
+writes and verifies a temporary NPZ first, copies any existing target into a
+`backups/` subfolder with a UTC timestamp, and only then atomically replaces
+the target. If no points pass, the existing NPZ is left untouched.
+
+Example for Robot 1 (repeat with each robot's own candidate JSON, output JSON,
+NPZ path, and the matching active MoveIt simulation):
+
+    python3 openarmx-painting-robot/reachability/moveit_paintability_validator.py \\
+      --robot robot1 \\
+      --input-json /path/to/robot1_surface_candidates.json \\
+      --output-json /path/to/robot1_paintability_results.json \\
+      --output-npz ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/robot1_position_map.npz \\
+      --voxel-size 0.005 \\
+      --sample-period 0.10
+
+This is the NPZ write stage, not an automatic candidate producer: the candidate
+JSON must already contain the 10 cm surface samples, their verified normals,
+profile-derived standoff, and exactly 24 permitted orientations per sample.
+The nozzle-axis calibration and complete MoveIt collision scene must also be
+verified before generating production maps. Missing or invalid measurements
+fail closed; the writer does not fill in missing data or retain old permissive
+voxels.
 
 Important limitations before production use:
 - This validator currently consumes candidate JSON; it does not yet generate
