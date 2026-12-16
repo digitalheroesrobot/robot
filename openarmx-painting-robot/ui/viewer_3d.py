@@ -379,6 +379,7 @@ class ProductViewer(QWidget):
             "robot2": True,
             "robot3": True,
         }
+        self._surface_reachability_page_visible = False
         self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
         self._surface_reachability_cache_key = None
@@ -705,6 +706,7 @@ class ProductViewer(QWidget):
         layout.addWidget(self.pose_control_panel)
         self.surface_reachability_panel = self._build_surface_reachability_controls()
         layout.addWidget(self.surface_reachability_panel)
+        self.surface_reachability_panel.hide()
         layout.addWidget(self.plotter.interactor, 1)
 
         self.plotter.set_background("#07111D", top="#142B40")
@@ -13255,6 +13257,20 @@ class ProductViewer(QWidget):
         row.addStretch(1)
         return panel
 
+    def set_surface_reachability_page_visible(self, visible):
+        """Show reachability points only while the Route Generation page is active."""
+        self._surface_reachability_page_visible = bool(visible)
+        self.surface_reachability_panel.setVisible(
+            self._surface_reachability_page_visible
+        )
+        for robot_name, actor in self._surface_reachability_actors.items():
+            actor.SetVisibility(
+                self._surface_reachability_page_visible
+                and bool(self._surface_reachability_visibility.get(robot_name, True))
+            )
+        self._update_surface_reachability_legend()
+        self.plotter.render()
+
     def _on_surface_reachability_visibility_changed(self, robot_name, visible):
         """Toggle one robot's point cloud without recalculating any reachability."""
         if robot_name not in self._surface_reachability_visibility:
@@ -13262,7 +13278,9 @@ class ProductViewer(QWidget):
         self._surface_reachability_visibility[robot_name] = bool(visible)
         actor = self._surface_reachability_actors.get(robot_name)
         if actor is not None:
-            actor.SetVisibility(bool(visible))
+            actor.SetVisibility(
+                self._surface_reachability_page_visible and bool(visible)
+            )
         self._update_surface_reachability_legend()
         self.plotter.render()
 
@@ -13277,7 +13295,10 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
             self._surface_reachability_legend_actor = None
-        if self._surface_reachability_standoff_mm is None:
+        if (
+            not self._surface_reachability_page_visible
+            or self._surface_reachability_standoff_mm is None
+        ):
             return
         visible = [
             (name, label)
@@ -13421,7 +13442,8 @@ class ProductViewer(QWidget):
                     name=f"surface_reachability_{robot_name}",
                 )
                 actor.SetVisibility(
-                    bool(self._surface_reachability_visibility.get(robot_name, True))
+                    self._surface_reachability_page_visible
+                    and bool(self._surface_reachability_visibility.get(robot_name, True))
                 )
                 self._surface_reachability_actors[robot_name] = actor
 
