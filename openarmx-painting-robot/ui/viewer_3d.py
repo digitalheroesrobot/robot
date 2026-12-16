@@ -13261,13 +13261,12 @@ class ProductViewer(QWidget):
         return panel
 
     def _restore_surface_reachability_after_scene_clear(self):
-        """Restore cached point actors after a scene rebuild without recomputing."""
-        if not self._surface_reachability_page_visible:
-            return
-        # plotter.clear() removed the VTK actors; the computed arrays remain valid.
+        """Discard stale VTK references and restore cached points when visible."""
+        # plotter.clear() has removed these actors even if the page is hidden.
         self._surface_reachability_actors.clear()
         self._surface_reachability_legend_actor = None
-        self._render_surface_reachability_actors()
+        if self._surface_reachability_page_visible:
+            self._render_surface_reachability_actors()
 
     def set_surface_reachability_page_visible(self, visible):
         """Show reachability points only while the Route Generation page is active."""
@@ -13275,6 +13274,8 @@ class ProductViewer(QWidget):
         self.surface_reachability_panel.setVisible(
             self._surface_reachability_page_visible
         )
+        if self._surface_reachability_page_visible and not self._surface_reachability_actors:
+            self._render_surface_reachability_actors()
         for robot_name, actor in self._surface_reachability_actors.items():
             actor.SetVisibility(
                 self._surface_reachability_page_visible
@@ -13361,7 +13362,10 @@ class ProductViewer(QWidget):
             or self._surface_reachability_standoff_mm != updated_standoff
             or set(self._surface_reachability_base_transforms) != set(updated_transforms)
             or any(
-                not np.array_equal(self._surface_reachability_base_transforms[name], value)
+                not np.array_equal(
+                    np.round(self._surface_reachability_base_transforms[name], 6),
+                    np.round(value, 6),
+                )
                 for name, value in updated_transforms.items()
             )
         )
@@ -13395,6 +13399,8 @@ class ProductViewer(QWidget):
 
     def _render_surface_reachability_actors(self):
         """Render cached point arrays; this method never performs map calculations."""
+        if not self._surface_reachability_page_visible:
+            return
         for actor in self._surface_reachability_actors.values():
             try:
                 self.plotter.remove_actor(actor, reset_camera=False)
