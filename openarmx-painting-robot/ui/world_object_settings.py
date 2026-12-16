@@ -29,6 +29,8 @@ class WorldObjectSettingsDialog(QDialog):
         root.addWidget(note)
         form = QFormLayout()
         form.setVerticalSpacing(10)
+        self.pose_form = form
+        self.world_x_label = None
         for label, value in zip(("World X", "World Y", "World Z"), position):
             field = QDoubleSpinBox()
             field.setRange(-100000000.0, 100000000.0)
@@ -36,7 +38,11 @@ class WorldObjectSettingsDialog(QDialog):
             field.setSingleStep(1.0)
             field.setValue(float(value))
             self.position_fields.append(field)
-            form.addRow(label, field)
+            if label == "World X":
+                self.world_x_label = QLabel(label)
+                form.addRow(self.world_x_label, field)
+            else:
+                form.addRow(label, field)
         for label, value in zip(("Roll", "Pitch", "Yaw"), rpy):
             field = QDoubleSpinBox()
             field.setRange(-36000.0, 36000.0)
