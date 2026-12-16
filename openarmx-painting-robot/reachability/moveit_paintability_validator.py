@@ -425,7 +425,7 @@ def main() -> int:
     parser.add_argument("--output-npz", type=Path, default=None)
     parser.add_argument("--voxel-size", type=float, default=0.005)
     parser.add_argument("--timeout", type=float, default=2.0)
-    parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
+    parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, 1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
     parser.add_argument("--acceleration-limit-fallback", type=float, default=None,
                         help="Optional conservative validation cap in rad/s^2 when MoveIt has acceleration limits disabled; not a hardware specification.")
