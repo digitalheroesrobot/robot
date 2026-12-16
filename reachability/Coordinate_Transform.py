@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transform TCP poses from frame T into frame W.
+"""Transform TCP poses from the product frame into the Robot1 base frame.
 
 The transform math is kept the same as the original standalone program.
 """
@@ -18,7 +18,7 @@ POSE_COLUMNS = ["x", "y", "z", "qx", "qy", "qz", "qw"]
 
 
 def make_transform(position, rpy_deg):
-    # Intrinsic XYZ Euler -> Rotation matrix (original calculation).
+    # Extrinsic XYZ Euler -> Rotation matrix; matches the existing CSV transform convention.
     rotation = Rotation.from_euler(
         "xyz", rpy_deg, degrees=True
     ).as_matrix()
@@ -37,7 +37,7 @@ def transform_pose(T_WT, position_TO, quaternion_TO):
     T_TO[:3, :3] = R_TO
     T_TO[:3, 3] = position_TO
 
-    # T frame -> W frame (original calculation).
+    # Product frame -> Robot1 base frame (MoveIt frame ID: world).
     T_WO = T_WT @ T_TO
 
     position_WO = T_WO[:3, 3]
