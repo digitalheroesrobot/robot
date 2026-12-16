@@ -6,7 +6,7 @@ import traceback
 import numpy as np
 
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer, QSignalBlocker
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -761,6 +761,18 @@ class MainWindow(QMainWindow):
         self.three_robot_simulation = ThreeRobotSimulationWidget(
             self.project_root.parent
         )
+        self.world_object_settings_dialog = WorldObjectSettingsDialog(
+            self.world_stl_transform[:3, 3],
+            self.viewer._rotation_to_rpy(self.world_stl_transform[:3, :3]),
+            self,
+        )
+        self.world_x_field = self.world_object_settings_dialog.position_fields[0]
+        self.world_x_label = self.world_object_settings_dialog.world_x_label
+        self.world_object_settings_dialog.pose_form.takeRow(self.world_x_field)
+        self.three_robot_simulation.add_world_x_control(
+            self.world_x_label, self.world_x_field
+        )
+        self.world_x_field.valueChanged.connect(self._on_world_x_changed)
         self.three_robot_simulation.failed.connect(
             lambda message: QMessageBox.warning(
                 self,
@@ -4014,6 +4026,7 @@ class MainWindow(QMainWindow):
             self.world_stl_mesh = mesh
             self.world_stl_path = selected_path
             self.world_stl_transform = transform
+            self._set_world_x_field(float(transform[0, 3]))
             self.viewer.set_world_stl_object(mesh, transform)
             self._save_world_stl_config()
             self._publish_world_stl_to_rviz()
@@ -4057,6 +4070,7 @@ class MainWindow(QMainWindow):
             self.world_stl_mesh = mesh
             self.world_stl_path = path.resolve()
             self.world_stl_transform = matrix
+            self._set_world_x_field(float(matrix[0, 3]))
             self.viewer.set_world_stl_object(mesh, matrix)
             self.load_world_stl_button.setToolTip(str(self.world_stl_path))
             self._publish_world_stl_to_rviz()
@@ -4065,17 +4079,48 @@ class MainWindow(QMainWindow):
                 f"Saved World STL object could not be restored: {exc}", 10000
             )
 
+    def _set_world_x_field(self, value):
+        blocker = QSignalBlocker(self.world_x_field)
+        self.world_x_field.setValue(float(value))
+        del blocker
+
+    def _on_world_x_changed(self, value):
+        """Apply World-X edits immediately without changing the other pose axes."""
+        self.world_stl_transform[0, 3] = float(value)
+        try:
+            if self.world_stl_mesh is not None:
+                self.viewer.set_world_stl_object(
+                    self.world_stl_mesh, self.world_stl_transform
+                )
+            self._save_world_stl_config()
+            self._publish_world_stl_to_rviz()
+            self.status_bar.showMessage(
+                f"WORLD STL X POSITION: {float(value):.4f}", 4000
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "World X Update Failed", str(exc))
+
     def _open_world_object_settings(self):
         position = self.world_stl_transform[:3, 3]
         rotation = self.world_stl_transform[:3, :3]
         rpy = self.viewer._rotation_to_rpy(rotation)
-        dialog = WorldObjectSettingsDialog(position, rpy, self)
-        if dialog.exec() != QDialog.Accepted:
+        for field, value in zip(
+            self.world_object_settings_dialog.position_fields, position
+        ):
+            blocker = QSignalBlocker(field)
+            field.setValue(float(value))
+            del blocker
+        for field, value in zip(
+            self.world_object_settings_dialog.rpy_fields, rpy
+        ):
+            field.setValue(float(value))
+        if self.world_object_settings_dialog.exec() != QDialog.Accepted:
             return
-        xyz, angles = dialog.get_pose()
+        xyz, angles = self.world_object_settings_dialog.get_pose()
         try:
             transform = build_cad_to_world_transform(angles, xyz)
             self.world_stl_transform = transform
+            self._set_world_x_field(float(transform[0, 3]))
             if self.world_stl_mesh is not None:
                 self.viewer.set_world_stl_object(self.world_stl_mesh, transform)
             self._save_world_stl_config()
