@@ -43,8 +43,8 @@ def quaternion_from_matrix(matrix: np.ndarray) -> list[float]:
 
 
 def orientation_for_nozzle_axis(axis: np.ndarray) -> list[float]:
-    """Return a rotation whose local -Z nozzle axis points along axis."""
-    z_axis = -axis / np.linalg.norm(axis)
+    """Return a rotation whose local +Z nozzle axis points along axis."""
+    z_axis = axis / np.linalg.norm(axis)
     reference = np.array([1.0, 0.0, 0.0])
     if abs(float(np.dot(reference, z_axis))) > 0.90:
         reference = np.array([0.0, 1.0, 0.0])
