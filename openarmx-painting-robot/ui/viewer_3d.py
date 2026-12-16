@@ -4078,6 +4078,7 @@ class ProductViewer(QWidget):
         self._pose_actor = None
         self._cad_axes_actor = None
         self.plotter.set_background("#07111D", top="#142B40")
+        self._render_world_stl_overlay()
 
         self.plotter.render()
 
@@ -13168,6 +13169,7 @@ class ProductViewer(QWidget):
         else:
             self._set_standard_camera()
 
+        self._render_world_stl_overlay()
         self.plotter.render()
 
         # Direct VTK cell picking is installed once on the interactor.
@@ -13175,6 +13177,39 @@ class ProductViewer(QWidget):
 
         if self._pose_actor is not None:
             self._update_pose_readout()
+
+    def set_world_stl_object(self, mesh, transform):
+        """Display an independent STL object in World without changing the STEP product."""
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            raise ValueError("World STL transform must be a finite 4x4 matrix.")
+        self._world_stl_mesh = mesh
+        self._world_stl_transform = matrix.copy()
+        self._render_world_stl_overlay()
+        self.plotter.render()
+
+    def _render_world_stl_overlay(self):
+        """Recreate the independent STL actor after a normal viewer redraw."""
+        mesh = getattr(self, "_world_stl_mesh", None)
+        if mesh is None:
+            return
+        polydata = self._to_polydata(mesh)
+        actor = self.plotter.add_mesh(
+            polydata,
+            color="#B7C7D2",
+            smooth_shading=True,
+            ambient=0.28,
+            diffuse=0.72,
+            specular=0.18,
+            pickable=False,
+            name="independent_world_stl_object",
+        )
+        actor.SetOrigin(0.0, 0.0, 0.0)
+        actor.SetPosition(0.0, 0.0, 0.0)
+        actor.SetOrientation(0.0, 0.0, 0.0)
+        actor.SetScale(1.0, 1.0, 1.0)
+        actor.SetUserMatrix(self._vtk_matrix_from_numpy(self._world_stl_transform))
+        self._world_stl_actor = actor
 
     def _add_spray_coverage_legend(self):
         """Explain target eligibility and sampled spray hits separately."""
