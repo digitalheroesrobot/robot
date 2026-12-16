@@ -1530,11 +1530,11 @@ class ProductViewer(QWidget):
         ], dtype=np.float64)
 
     def _export_interactive_trajectory_csv(self):
-        """Export the recorded spray points exactly as stored.
+        """Export recorded spray poses with a fixed 0.01-second time step.
 
-        The CSV is a direct serialization of the current spray records.
-        Configured waypoint spacing is enforced during route generation;
-        export does not add, remove, or resample recorded points.
+        Every exported row receives an evenly spaced timestamp. The time
+        column is retained for compatibility; simulation playback derives
+        its own timing from spatial distance and configured painting speed.
         """
         records = list(getattr(self, "_interactive_spray_records", []))
         if not records:
@@ -1553,8 +1553,7 @@ class ProductViewer(QWidget):
             return False
 
         output_rows = []
-        first_timestamp = float(records[0].get("timestamp", 0.0))
-        for record in records:
+        for record_index, record in enumerate(records):
             source_group_id = int(
                 record.get("group_id", int(record.get("stroke_id", 0)) + 1)
             )
@@ -1596,12 +1595,10 @@ class ProductViewer(QWidget):
                 raise ValueError("Recorded spray quaternion is invalid.")
             quaternion /= quaternion_length
 
-            timestamp = float(record.get("timestamp", first_timestamp))
-            if not np.isfinite(timestamp):
-                timestamp = first_timestamp
-
+            # Assign exactly 10 ms between every consecutive exported sample,
+            # including samples on opposite sides of a group boundary.
             output_rows.append({
-                "t": f"{max(timestamp - first_timestamp, 0.0):.9f}",
+                "t": f"{record_index * 0.01:.2f}",
                 "x": f"{position_m[0]:.9f}",
                 "y": f"{position_m[1]:.9f}",
                 "z": f"{position_m[2]:.9f}",
@@ -1653,8 +1650,8 @@ class ProductViewer(QWidget):
             f"Exported {len(output_rows):,} recorded spray points in "
             f"{len({row['group_id'] for row in output_rows})} groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
-            "CSV columns: t (ignored), XYZ (product-local meters), XYZW quaternion, group_id.\\n"
-            "No robot control-frequency resampling, interpolation, or extra spray points were generated.",
+            "CSV columns: t (0.01 s per row), XYZ (product-local meters), XYZW quaternion, group_id.\\n"
+            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
         )
         return True
 
