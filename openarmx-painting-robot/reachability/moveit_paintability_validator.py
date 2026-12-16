@@ -275,7 +275,11 @@ class MoveItPaintabilityValidator(Node):
             # fields only after all intermediate states have been checked.
             metrics["path_checked"] = False
             metrics["path_valid"] = False
-            preliminary_limits = PaintabilityLimits(require_path_valid=False)
+            preliminary_limits = PaintabilityLimits(
+                max_spray_axis_error_rad=float(candidate.get("max_spray_axis_error_rad", math.radians(15.0))),
+                max_standoff_error_m=float(candidate.get("max_standoff_error_m", 0.005)),
+                require_path_valid=False,
+            )
             decision = evaluate_candidate(metrics, preliminary_limits)
             return {
                 "accepted": decision.accepted,
@@ -332,9 +336,11 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=2.0)
     parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
+    parser.add_argument("--sample-period", type=float, required=True,
+                        help="Actual time interval in seconds between consecutive target samples")
     args, ros_args = parser.parse_known_args()
-    if args.timeout <= 0 or args.characteristic_length <= 0:
-        parser.error("--timeout and --characteristic-length must be positive")
+    if args.timeout <= 0 or args.characteristic_length <= 0 or args.sample_period <= 0:
+        parser.error("--timeout, --characteristic-length, and --sample-period must be positive")
 
     rclpy.init(args=ros_args)
     node = None
@@ -351,7 +357,8 @@ def main() -> int:
         previous_solution = None
         previous_q = None
         previous_previous_q = None
-        sample_period = 0.1
+        sample_period = args.sample_period
+        previous_target_pose = None
 
         for candidate_index, candidate in enumerate(candidates):
             orientation_results = []
@@ -403,6 +410,26 @@ def main() -> int:
                         if not node.state_is_valid(state):
                             path_ok = False
                             break
+                        # Verify the interpolated joint path follows the
+                        # interpolated Cartesian TCP path within strict tolerances.
+                        fk_pose = node.compute_fk(state)
+                        expected_position = (
+                            np.asarray(previous_target_pose["position_m"], dtype=np.float64) * (1.0 - alpha)
+                            + np.asarray(pose["position_m"], dtype=np.float64) * alpha
+                        )
+                        actual_position = np.asarray([fk_pose.position.x, fk_pose.position.y, fk_pose.position.z])
+                        if np.linalg.norm(actual_position - expected_position) > 0.001:
+                            path_ok = False
+                            break
+                        qa = _unit_quaternion(previous_target_pose["orientation_xyzw"])
+                        qb = _unit_quaternion(pose["orientation_xyzw"])
+                        if np.dot(qa, qb) < 0.0:
+                            qb = -qb
+                        expected_q = _unit_quaternion((1.0 - alpha) * qa + alpha * qb)
+                        actual_q = _unit_quaternion([fk_pose.orientation.x, fk_pose.orientation.y, fk_pose.orientation.z, fk_pose.orientation.w])
+                        if 2.0 * math.acos(min(1.0, abs(float(np.dot(expected_q, actual_q))))) > math.radians(0.5):
+                            path_ok = False
+                            break
                     if not path_ok:
                         result["accepted"] = False
                         result["failures"].append("path_collision_or_invalid")
@@ -427,6 +454,7 @@ def main() -> int:
                 pose, result, previous_solution, selected_q = chosen
                 previous_previous_q = previous_q
                 previous_q = selected_q
+                previous_target_pose = pose
                 accepted_points.append({
                     "candidate_index": candidate_index,
                     "position_m": pose["position_m"],
