@@ -32,12 +32,12 @@ def parse_args():
     parser.add_argument("--transformed-csv", default=str(DEFAULT_TRANSFORMED_CSV))
     parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
                         metavar=("X", "Y", "Z"),
-                        help="T origin position expressed in W frame, meters.")
+                        help="Product-frame origin expressed in the Robot1 base frame, meters.")
     parser.add_argument("--rpy-deg", nargs=3, type=float, default=DEFAULT_RPY_DEG,
                         metavar=("ROLL", "PITCH", "YAW"),
-                        help="Intrinsic XYZ orientation of T in W, degrees.")
+                        help="Product-frame orientation in the Robot1 base frame, degrees.")
     parser.add_argument("--frame", default=DEFAULT_FRAME,
-                        help="MoveIt planning frame; must correspond to W.")
+                        help="MoveIt planning frame corresponding to Robot1 base (currently named 'world').")
     parser.add_argument("--search-script", default=str(DEFAULT_SEARCH_SCRIPT))
     parser.add_argument("--report-csv", default=str(DEFAULT_REPORT_CSV))
     parser.add_argument("--trajectory-csv", default=str(DEFAULT_TRAJECTORY_CSV))
