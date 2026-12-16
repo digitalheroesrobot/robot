@@ -3939,7 +3939,7 @@ class MainWindow(QMainWindow):
         config_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = config_path.with_suffix(config_path.suffix + ".tmp")
         temporary_path.write_text(
-            json.dumps(payload, indent=2) + "\\n", encoding="utf-8"
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
         )
         temporary_path.replace(config_path)
 
