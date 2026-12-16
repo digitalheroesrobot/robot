@@ -41,6 +41,7 @@ class RobotBaseTransformMonitor(Node):
         self.listener = TransformListener(self.buffer, self)
         self.timer = self.create_timer(0.1, self._write_transforms)
         self.last_warning = 0.0
+        self.last_transform_key = None
         self.get_logger().info(
             f"Monitoring world transforms for {', '.join(ROBOT_FRAMES.values())}."
         )
@@ -63,6 +64,19 @@ class RobotBaseTransformMonitor(Node):
                 self.last_warning = now
             return
 
+        transform_key = json.dumps(
+            {
+                name: [
+                    [round(float(value), 6) for value in row]
+                    for row in matrix
+                ]
+                for name, matrix in transforms.items()
+            },
+            sort_keys=True,
+        )
+        if transform_key == self.last_transform_key:
+            return
+
         payload = {
             "timestamp": time.time(),
             "world_frame": "world",
@@ -72,6 +86,7 @@ class RobotBaseTransformMonitor(Node):
         temporary = self.output_path.with_suffix(self.output_path.suffix + ".tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(temporary, self.output_path)
+        self.last_transform_key = transform_key
 
 
 def main():
