@@ -43,7 +43,7 @@ class WorldStlMarkerBridge(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.publisher = self.create_publisher(
-            MarkerArray, "/painting_world_stl_object", qos
+            MarkerArray, "/paint_visualization", qos
         )
         self.get_logger().info("Ready for World STL visualization updates.")
 
