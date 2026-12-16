@@ -1558,6 +1558,17 @@ class MainWindow(QMainWindow):
         self.route_generation_progress.hide()
         action_layout.addWidget(self.route_generation_progress)
 
+        self.save_spray_group_button = QPushButton("SAVE GROUP 1")
+        self.save_spray_group_button.setObjectName("SecondaryButton")
+        self.save_spray_group_button.setToolTip(
+            "Commit the clicked surface points as one independent spray group."
+        )
+        self.save_spray_group_button.clicked.connect(
+            self._save_interactive_spray_group
+        )
+        self.save_spray_group_button.hide()
+        action_layout.addWidget(self.save_spray_group_button)
+
         self.finish_spray_path_button = QPushButton("FINISH SPRAY PATH")
         self.finish_spray_path_button.setObjectName("PrimaryButton")
         self.finish_spray_path_button.setToolTip(
@@ -3119,6 +3130,13 @@ class MainWindow(QMainWindow):
             and self.stage_completed.get(STAGE_SPRAY_TRAJECTORY, False)
         )
         recording = bool(self.viewer._interactive_spray_active)
+        current_control_points = [
+            item for item in (
+                getattr(self.viewer, "_interactive_spray_stroke_input_poses", []) or []
+            )
+            if isinstance(item, dict) and not item.get("_stroke_break", False)
+        ]
+        has_uncommitted_group = bool(current_control_points)
         route_has_unfinished_samples = any(
             values is not None and len(values) > 0
             for values in (
@@ -3127,7 +3145,26 @@ class MainWindow(QMainWindow):
             )
         )
         can_generate_route = (
-            route_page and recording and route_has_unfinished_samples
+            route_page
+            and recording
+            and route_has_unfinished_samples
+            and not has_uncommitted_group
+        )
+        self.save_spray_group_button.setVisible(route_page and recording)
+        pending_groups = len(
+            getattr(self.viewer, "_interactive_pending_spray_strokes", []) or []
+        )
+        existing_group_ids = [
+            int(item.get("group_id", int(item.get("stroke_id", -1)) + 1))
+            for item in (getattr(self.viewer, "_interactive_spray_records", []) or [])
+            if isinstance(item, dict)
+        ]
+        self.save_spray_group_button.setText(
+            f"SAVE GROUP {max(existing_group_ids, default=0) + pending_groups + 1}"
+        )
+        self.save_spray_group_button.setEnabled(
+            route_page and recording and len(current_control_points) >= 2
+            and not self._operation_running
         )
         self.import_route_csv_button.setVisible(
             route_page and not route_exists and not route_has_unfinished_samples
@@ -4839,9 +4876,46 @@ class MainWindow(QMainWindow):
         )
         self._refresh_workflow_ui()
 
-    def _finish_interactive_spray_path(self):
-        """Stop interactive input, optimize the recorded stroke route and report it."""
+    def _save_interactive_spray_group(self):
+        """Commit the clicked surface points as one independent spray group."""
         if self._operation_running or not self.viewer._interactive_spray_active:
+            return
+        committed = self.viewer.commit_interactive_spray_group()
+        if committed < 2:
+            self.status_bar.showMessage(
+                "GROUP SAVE REQUIRES AT LEAST TWO DISTINCT SURFACE POINTS."
+            )
+            return
+        pending = len(
+            getattr(self.viewer, "_interactive_pending_spray_strokes", []) or []
+        )
+        existing_ids = [
+            int(item.get("group_id", int(item.get("stroke_id", -1)) + 1))
+            for item in (getattr(self.viewer, "_interactive_spray_records", []) or [])
+            if isinstance(item, dict)
+        ]
+        saved_group = max(existing_ids, default=0) + pending
+        self.status_bar.showMessage(
+            f"GROUP {saved_group} SAVED | {committed} CONTROL POINTS"
+        )
+        self._refresh_workflow_ui()
+
+    def _finish_interactive_spray_path(self):
+        """Finalize only the groups explicitly committed with GROUP SAVE."""
+        if self._operation_running or not self.viewer._interactive_spray_active:
+            return
+        uncommitted = [
+            item for item in (
+                getattr(self.viewer, "_interactive_spray_stroke_input_poses", []) or []
+            )
+            if isinstance(item, dict) and not item.get("_stroke_break", False)
+        ]
+        if uncommitted:
+            QMessageBox.warning(
+                self,
+                "Unsaved Spray Group",
+                "Save the current control points with GROUP SAVE before finishing the route.",
+            )
             return
 
         # Give Qt a chance to paint the loading state before route optimization.
