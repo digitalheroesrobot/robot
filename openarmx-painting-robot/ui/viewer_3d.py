@@ -8149,6 +8149,10 @@ class ProductViewer(QWidget):
                 (float("inf"), "#FF5252"),  # far extension
             )
             band_segments = [[] for _ in distance_bands]
+            band_triangles = [[] for _ in distance_bands]
+            surface_center = np.asarray(
+                record["surface_point_world"], dtype=np.float64
+            )
             for ray_index in range(edge_ray_count):
                 next_index = (ray_index + 1) % edge_ray_count
                 first_point = contact_points[ray_index]
@@ -8169,6 +8173,40 @@ class ProductViewer(QWidget):
                     if mean_ratio <= limit
                 )
                 band_segments[band_index].append((first_point, second_point))
+                band_triangles[band_index].append(
+                    (surface_center, first_point, second_point)
+                )
+
+            # Fill the cone footprint with lightly tinted surface sectors.
+            # The matching saturated outline remains visible above each zone.
+            for triangles, (_limit, color) in zip(
+                band_triangles, distance_bands
+            ):
+                if not triangles:
+                    continue
+                fill_points = []
+                fill_faces = []
+                for center_point, first_point, second_point in triangles:
+                    first_id = len(fill_points)
+                    fill_points.extend((
+                        center_point, first_point, second_point
+                    ))
+                    fill_faces.extend((3, first_id, first_id + 1, first_id + 2))
+                fill_mesh = pv.PolyData(
+                    np.asarray(fill_points, dtype=np.float64),
+                    np.asarray(fill_faces, dtype=np.int64),
+                )
+                fill_actor = self.plotter.add_mesh(
+                    fill_mesh,
+                    color=color,
+                    opacity=0.20,
+                    lighting=False,
+                    show_edges=False,
+                    pickable=False,
+                )
+                self._interactive_spray_edit_footprint_actors.append(
+                    fill_actor
+                )
 
             for segments, (_limit, color) in zip(
                 band_segments, distance_bands
