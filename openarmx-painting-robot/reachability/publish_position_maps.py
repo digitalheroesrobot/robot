@@ -34,7 +34,7 @@ class ReachabilityMapPublisher(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.publisher = self.create_publisher(
-            MarkerArray, "/reachability/position_map", qos
+            MarkerArray, "/paint_visualization", qos
         )
         self.chunk_size = chunk_size
         self.point_size = point_size
@@ -51,7 +51,7 @@ class ReachabilityMapPublisher(Node):
         self.timer = self.create_timer(self.publish_period, self._publish_next)
         self.get_logger().info(
             f"Streaming {sum(len(v['indices']) for v in self.maps.values()):,} "
-            f"reachability voxels as POINTS on /reachability/position_map "
+            f"reachability voxels as POINTS on /paint_visualization "
             f"({len(self.jobs)} chunks, {self.chunk_size:,} points/chunk)."
         )
         self._publish_next()
