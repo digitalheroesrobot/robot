@@ -3048,6 +3048,7 @@ class MainWindow(QMainWindow):
     def _refresh_workflow_ui(self):
         route_generation_page = self.active_stage == STAGE_SPRAY_TRAJECTORY
         simulation_page = self.active_stage == STAGE_SPRAY_SIMULATION
+        self.viewer.set_surface_reachability_page_visible(route_generation_page)
         self.spray_settings_section.setVisible(route_generation_page)
         self.viewer.interaction_mode_panel.setVisible(route_generation_page)
         # The same Recorded Spray Path accordion is used on both route
