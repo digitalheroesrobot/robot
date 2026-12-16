@@ -120,6 +120,7 @@ def analyze_interactive_trajectory(
 
         command = [
             sys.executable,
+            "-u",
             str(main_script),
             "--input-csv", str(input_csv),
             "--transformed-csv", str(transformed_csv),
