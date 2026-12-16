@@ -173,6 +173,7 @@ class MegaPoseCameraWidget(QWidget):
                 )
                 return
             megapose_env["MEGAPOSE_DATA_DIR"] = str(data_dir)
+            megapose_env["CONDA_PREFIX"] = str(python_path.parent.parent)
 
             self._process = subprocess.Popen(
                 [

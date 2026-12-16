@@ -61,7 +61,7 @@ echo "MoveIt acceleration limits: R1=${JOINT_ACCELERATION_LIMIT}, R2=${ROBOT2_JO
 echo "Setting up CAN interfaces for OpenArmX Bimanual MoveIt Demo..."
 
 # Verify all three dedicated SocketCAN interfaces before starting any robot.
-for can_if in can0 can1 can2; do
+for can_if in can1; do # can0 can2
     can_info="$(ip -details link show "${can_if}" 2>/dev/null)" || {
         echo "ERROR: ${can_if} is unavailable." >&2; exit 1;
     }
@@ -84,14 +84,14 @@ if ! ros2 pkg list 2>/dev/null | grep -q "openarmx_bimanual_moveit_config"; then
 fi
 
 # Preserve Robot 1's established MoveIt launch and add independent Robot 2/3 stacks.
-echo "Starting Robot 2 on can1..."
-ros2 launch openarmx_bimanual_moveit_config robot2_sim.launch.py \
-    use_fake_hardware:=false can_interface:=can1 can_fd:=false \
+echo "Starting Robot 2 on can0..."
+ros2 launch openarmx_bimanual_moveit_config robot2.launch.py \
+    use_fake_hardware:=false can_interface:=can0 can_fd:=false \
     start_rviz:=false joint_acceleration_limit:="${ROBOT2_JOINT_ACCELERATION_LIMIT}" &
 ROBOT2_LAUNCH_PID=$!
 
 echo "Starting Robot 3 on can2..."
-ros2 launch openarmx_bimanual_moveit_config robot3_sim.launch.py \
+ros2 launch openarmx_bimanual_moveit_config robot3.launch.py \
     use_fake_hardware:=false can_interface:=can2 can_fd:=false \
     start_rviz:=false joint_acceleration_limit:="${ROBOT3_JOINT_ACCELERATION_LIMIT}" &
 ROBOT3_LAUNCH_PID=$!
@@ -121,13 +121,13 @@ wait_for_launch_process() {
 wait_for_launch_process "${ROBOT2_LAUNCH_PID}" "Robot 2"
 wait_for_launch_process "${ROBOT3_LAUNCH_PID}" "Robot 3"
 
-echo "Starting Robot 1 on can0..."
+echo "Starting Robot 1 on can1..."
 if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
     ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
-        left_can_interface:=can0 can_fd:=false start_rviz:=false \
+        left_can_interface:=can1 can_fd:=false start_rviz:=false \
         joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
 else
     ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
-        left_can_interface:=can0 can_fd:=false \
+        left_can_interface:=can1 can_fd:=false \
         joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
 fi

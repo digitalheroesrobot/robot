@@ -49,6 +49,8 @@ from openarmx_arm_driver.robot import Arm
 from math import pi
 import tempfile
 
+SIMULATION_ROBOT_WORLD_XYZ = "0.940 0.655 0.800"
+SIMULATION_ROBOT_WORLD_RPY = "0.0 0.0 3.141592653589793"
 
 
 def generate_robot_description(
@@ -95,6 +97,8 @@ def generate_robot_description(
             "can_fd": can_fd_str,
             "control_mode": control_mode_str,
             "left_can_interface": left_can_interface_str,
+            "xyz": SIMULATION_ROBOT_WORLD_XYZ,
+            "rpy": SIMULATION_ROBOT_WORLD_RPY,
         },
     ).toprettyxml(indent="  ")
 
@@ -109,6 +113,7 @@ def robot_nodes_spawner(
     control_mode,
     left_can_interface,
     arm_prefix,
+    moveit_params,
 ):
     robot_description = generate_robot_description(
         context,
@@ -121,6 +126,8 @@ def robot_nodes_spawner(
         left_can_interface,
         arm_prefix,
     )
+
+    moveit_params["robot_description"] = robot_description
 
     controllers_file_str = context.perform_substitution(controllers_file)
     robot_description_param = {"robot_description": robot_description}
@@ -648,6 +655,12 @@ def generate_launch_description():
     ],
     )
 
+    moveit_config = MoveItConfigsBuilder(
+        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
+    ).to_moveit_configs()
+
+    moveit_params = moveit_config.to_dict()
+
     robot_nodes_spawner_func = OpaqueFunction(
         function=robot_nodes_spawner,
         args=[
@@ -660,6 +673,7 @@ def generate_launch_description():
             control_mode,
             left_can_interface,
             arm_prefix,
+            moveit_params,
         ],
     )
 
@@ -745,12 +759,6 @@ def generate_launch_description():
             delayed_gravity_comp,
         ],
     )
-
-    moveit_config = MoveItConfigsBuilder(
-        "openarmx_bimanual", package_name="openarmx_bimanual_moveit_config"
-    ).to_moveit_configs()
-
-    moveit_params = moveit_config.to_dict()
 
     rviz_cfg = os.path.join(
         get_package_share_directory(
