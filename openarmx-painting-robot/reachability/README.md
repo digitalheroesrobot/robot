@@ -27,17 +27,17 @@ Default output directory:
 
 Generate one robot with --robot robot2. Use --voxel-size 0.01 for a finer 10 mm map after validating the initial 20 mm maps. Increase sample count only after benchmarking the operator PC.
 
-## Display maps in existing three-robot RViz
+## Automatic display in the existing three-robot RViz
 
-Start the existing three-robot simulation first. Read its ROS domain number from the simulation toolbar/log, then run this in another terminal, replacing DOMAIN_ID with that number:
+The three-robot simulation tab automatically starts the reachability-map publisher after the existing RViz RenderPanel is connected, and stops it when the simulation stops. No second RViz window, manual display setup, or separate terminal command is required.
 
-    cd ~/openarmx_ws
-    source /opt/ros/humble/setup.bash
-    source install/setup.bash
-    export ROS_DOMAIN_ID=DOMAIN_ID
-    python3 openarmx-painting-robot/reachability/publish_position_maps.py
+The publisher reads the existing 20 mm maps from:
 
-The publisher streams the maps as small POINTS marker chunks on the dedicated /reachability/position_map topic. This keeps the existing /paint_visualization stream untouched and avoids sending one enormous MarkerArray. In RViz, add a separate MarkerArray display subscribed to /reachability/position_map. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points; the default point size is 6 mm.
+    ~/.local/share/OpenArmXControlStation/reachability_maps/
+
+It sends chunked POINTS markers through the already registered /paint_visualization MarkerArray display. Each robot uses its own `position_reachability_robotN` namespace and independent marker IDs. Cleanup deletes only markers in those three dedicated namespaces; it never sends DELETEALL and does not replace the World STL or CSV marker namespaces. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points and the default point size is 6 mm.
+
+The publisher runs in the simulation's private ROS domain. Its diagnostics are appended to the existing three-robot simulation log. If one or more 20 mm map files are missing, the publisher is skipped and the original simulation continues unchanged.
 
 ## Interpretation and limitations
 
