@@ -101,33 +101,19 @@ producer must derive these poses from the product mesh and the active sprayer
 profile; the validator deliberately does not guess the surface-normal sign,
 tool-axis convention, or standoff.
 
-Required input structure:
+The production candidate producer is `prepare_strict_candidates.py`. It reads
+the existing NPZ only to bound the candidate workspace, creates a 10 cm
+Cartesian grid, and generates 24 uniformly distributed spray-axis samples
+for each grid point. Each orientation carries its own hypothetical surface
+normal and surface point at the active profile standoff. The validator then
+measures the actual FK TCP-to-surface distance; it does not trust a
+pre-filled measured-standoff value.
 
-    {
-      "robot": "robot1",
-      "candidates": [
-        {
-          "position_m": [0.30, 0.10, 0.40],
-          "surface_normal": [0.0, 0.0, 1.0],
-          "standoff_m": 0.15,
-          "measured_standoff_m": 0.15,
-          "max_spray_axis_error_rad": 0.1745329252,
-          "max_standoff_error_m": 0.005,
-          "orientations": [
-            {"orientation_xyzw": [0.0, 0.0, 0.0, 1.0]}
-          ]
-        }
-      ]
-    }
-
-The `orientations` array above is abbreviated for illustration only; the
-validator rejects a point unless it contains exactly 24 quaternion entries.
-All positions and standoffs are metres, quaternions use XYZW order, and the
-normal is expressed in that robot's base frame. The 24 orientations must
-represent the permitted tool-orientation samples around the intended spray
-direction. Set `--nozzle-axis-local` to the actual calibrated spray-axis
-vector expressed in the TCP frame; its default is -Z and must not be assumed
-correct without checking the physical tool.
+Input JSON is generated automatically and contains `robot`, `base_frame`,
+`source_map`, and `candidates`. Each candidate contains `position_m`,
+`standoff_m`, and exactly 24 `orientations`; each orientation contains
+`orientation_xyzw`, `surface_normal`, and `surface_point_m`. Positions,
+normals, and surface points are expressed in the robot base frame.
 
 Example invocation (run only while the matching MoveIt simulation is active):
 
