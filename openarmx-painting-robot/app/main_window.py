@@ -791,7 +791,7 @@ class MainWindow(QMainWindow):
             self._sync_surface_reachability_from_simulation
         )
         self.three_robot_simulation.simulation_started.connect(
-            self._surface_reachability_sync_timer.start
+            self._on_three_robot_simulation_started
         )
         self.view_tabs.addTab(
             self.three_robot_simulation,
@@ -3048,7 +3048,7 @@ class MainWindow(QMainWindow):
     def _refresh_workflow_ui(self):
         route_generation_page = self.active_stage == STAGE_SPRAY_TRAJECTORY
         simulation_page = self.active_stage == STAGE_SPRAY_SIMULATION
-        self.viewer.set_surface_reachability_page_visible(route_generation_page)
+        self._set_route_reachability_page_active(route_generation_page)
         self.spray_settings_section.setVisible(route_generation_page)
         self.viewer.interaction_mode_panel.setVisible(route_generation_page)
         # The same Recorded Spray Path accordion is used on both route
@@ -3947,13 +3947,32 @@ class MainWindow(QMainWindow):
             f"DISPLAY UNIT: {self.unit_selector.currentText()}"
         )
 
+    def _on_three_robot_simulation_started(self):
+        """Start the reachability data feed only when Route Generation needs it."""
+        if self.active_stage == STAGE_SPRAY_TRAJECTORY:
+            self._surface_reachability_sync_timer.start()
+            self._sync_surface_reachability_from_simulation()
+
+    def _set_route_reachability_page_active(self, active):
+        """Limit reachability overlay updates and visibility to Route Generation."""
+        self.viewer.set_surface_reachability_page_visible(active)
+        if active:
+            simulation = self.three_robot_simulation
+            process = getattr(simulation, "_simulation_process", None)
+            if process is not None and process.poll() is None:
+                self._surface_reachability_sync_timer.start()
+                self._sync_surface_reachability_from_simulation()
+        else:
+            self._surface_reachability_sync_timer.stop()
+
     def _sync_surface_reachability_from_simulation(self):
         """Feed the live three-robot TF transforms into the 3D Object View."""
+        if self.active_stage != STAGE_SPRAY_TRAJECTORY:
+            return
         simulation = self.three_robot_simulation
         process = getattr(simulation, "_simulation_process", None)
         if process is None or process.poll() is not None:
             self._surface_reachability_sync_timer.stop()
-            self.viewer.clear_surface_reachability_overlay()
             return
         monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
         if monitor is None or monitor.poll() is not None:
