@@ -8726,6 +8726,7 @@ class ProductViewer(QWidget):
             return
 
         curve_segments = []
+        curve_segment_raw_poses = []
         control_points = []
         interpolated_preview_progress = []
         for raw_segment in raw_segments:
@@ -8759,6 +8760,7 @@ class ProductViewer(QWidget):
                     ))
             curve.append(control[-1])
             curve_segments.append(np.asarray(curve, dtype=np.float64))
+            curve_segment_raw_poses.append(raw_segment)
 
         # Show every operator-clicked control point immediately, including
         # the first click and isolated points on either side of a stroke break.
@@ -8776,8 +8778,8 @@ class ProductViewer(QWidget):
                 pickable=False,
             )
 
-        # Draw spray-direction arrows at the actual nozzle positions of the
-        # clicked control points, using the stored world-space spray vectors.
+        # Keep arrows for manually clicked control poses; interpolated arrows
+        # are appended after the preview samples have been generated.
         arrow_points = []
         arrow_directions = []
         for raw_segment in raw_segments:
@@ -8799,6 +8801,116 @@ class ProductViewer(QWidget):
                     arrow_directions.append(
                         direction / np.linalg.norm(direction)
                     )
+
+        # A single clicked point has a marker but correctly has no connecting line.
+        if not curve_segments:
+            return
+
+        route_colors = ["#246BFD", "#F04438"]
+        line_actors = []
+        interpolated_preview_points = []
+        sample_spacing = max(
+            float(self._interactive_spray_sampling_spacing), 1e-4
+        )
+        for segment_index, segment in enumerate(curve_segments):
+            raw_segment = curve_segment_raw_poses[segment_index]
+            segment_lengths = np.linalg.norm(np.diff(segment, axis=0), axis=1)
+            cumulative_distance = np.concatenate((
+                np.asarray([0.0], dtype=np.float64),
+                np.cumsum(segment_lengths),
+            ))
+            total_distance = float(cumulative_distance[-1])
+            progress = (
+                cumulative_distance / total_distance
+                if total_distance > 1e-12
+                else np.linspace(0.0, 1.0, len(segment))
+            )
+            if total_distance > 1e-12:
+                sample_distances = np.arange(
+                    0.0, total_distance, sample_spacing, dtype=np.float64
+                )
+                if (
+                    not len(sample_distances)
+                    or total_distance - sample_distances[-1] > 1e-8
+                ):
+                    sample_distances = np.append(
+                        sample_distances, total_distance
+                    )
+                else:
+                    sample_distances[-1] = total_distance
+                sample_progress = sample_distances / total_distance
+                interpolated_preview_points.extend(
+                    np.column_stack([
+                        np.interp(
+                            sample_distances, cumulative_distance, segment[:, axis]
+                        )
+                        for axis in range(3)
+                    ])
+                )
+                interpolated_preview_progress.extend(sample_progress.tolist())
+
+                # Interpolate nozzle positions and spray directions at every
+                # generated route sample so each preview point has its own
+                # independently editable spray orientation.
+                control_surface = np.asarray(
+                    [item["surface_point_world"] for item in raw_segment],
+                    dtype=np.float64,
+                )
+                control_nozzles = np.asarray(
+                    [item["nozzle_point_world"] for item in raw_segment],
+                    dtype=np.float64,
+                )
+                control_directions = np.asarray(
+                    [item["spray_direction_world"] for item in raw_segment],
+                    dtype=np.float64,
+                )
+                control_lengths = np.linalg.norm(
+                    np.diff(control_surface, axis=0), axis=1
+                )
+                control_distance = np.concatenate((
+                    np.asarray([0.0], dtype=np.float64),
+                    np.cumsum(control_lengths),
+                ))
+                if control_distance[-1] > 1e-12:
+                    control_progress = control_distance / control_distance[-1]
+                    interpolated_nozzles = np.column_stack([
+                        np.interp(
+                            sample_progress, control_progress,
+                            control_nozzles[:, axis],
+                        )
+                        for axis in range(3)
+                    ])
+                    interpolated_directions = np.column_stack([
+                        np.interp(
+                            sample_progress, control_progress,
+                            control_directions[:, axis],
+                        )
+                        for axis in range(3)
+                    ])
+                    direction_lengths = np.linalg.norm(
+                        interpolated_directions, axis=1
+                    )
+                    valid = direction_lengths > 1e-12
+                    interpolated_directions[valid] /= direction_lengths[valid, None]
+                    arrow_points.extend(interpolated_nozzles[valid].tolist())
+                    arrow_directions.extend(interpolated_directions[valid].tolist())
+            path = pv.PolyData(segment)
+            path.lines = np.asarray(
+                [len(segment), *range(len(segment))], dtype=np.int64
+            )
+            path["route_progress"] = progress
+            actor = self.plotter.add_mesh(
+                path,
+                scalars="route_progress",
+                cmap=route_colors,
+                clim=(0.0, 1.0),
+                show_scalar_bar=False,
+                line_width=4.5,
+                lighting=False,
+                pickable=False,
+            )
+            line_actors.append(actor)
+
         if arrow_points:
             arrow_data = pv.PolyData(np.asarray(arrow_points, dtype=np.float64))
             arrow_data["spray_direction"] = np.asarray(
@@ -8827,69 +8939,6 @@ class ProductViewer(QWidget):
             self._interactive_spray_stroke_preview_extra_actors.append(
                 arrow_actor
             )
-
-        # A single clicked point has a marker but correctly has no connecting line.
-        if not curve_segments:
-            return
-
-        route_colors = ["#246BFD", "#F04438"]
-        line_actors = []
-        interpolated_preview_points = []
-        sample_spacing = max(
-            float(self._interactive_spray_sampling_spacing), 1e-4
-        )
-        for segment in curve_segments:
-            segment_lengths = np.linalg.norm(np.diff(segment, axis=0), axis=1)
-            cumulative_distance = np.concatenate((
-                np.asarray([0.0], dtype=np.float64),
-                np.cumsum(segment_lengths),
-            ))
-            total_distance = float(cumulative_distance[-1])
-            progress = (
-                cumulative_distance / total_distance
-                if total_distance > 1e-12
-                else np.linspace(0.0, 1.0, len(segment))
-            )
-            if total_distance > 1e-12:
-                sample_distances = np.arange(
-                    0.0, total_distance, sample_spacing, dtype=np.float64
-                )
-                if (
-                    not len(sample_distances)
-                    or total_distance - sample_distances[-1] > 1e-8
-                ):
-                    sample_distances = np.append(
-                        sample_distances, total_distance
-                    )
-                else:
-                    sample_distances[-1] = total_distance
-                interpolated_preview_points.extend(
-                    np.column_stack([
-                        np.interp(
-                            sample_distances, cumulative_distance, segment[:, axis]
-                        )
-                        for axis in range(3)
-                    ])
-                )
-                interpolated_preview_progress.extend(
-                    (sample_distances / total_distance).tolist()
-                )
-            path = pv.PolyData(segment)
-            path.lines = np.asarray(
-                [len(segment), *range(len(segment))], dtype=np.int64
-            )
-            path["route_progress"] = progress
-            actor = self.plotter.add_mesh(
-                path,
-                scalars="route_progress",
-                cmap=route_colors,
-                clim=(0.0, 1.0),
-                show_scalar_bar=False,
-                line_width=4.5,
-                lighting=False,
-                pickable=False,
-            )
-            line_actors.append(actor)
 
         if interpolated_preview_points:
             preview_sample_data = pv.PolyData(
