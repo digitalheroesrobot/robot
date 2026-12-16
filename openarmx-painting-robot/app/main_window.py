@@ -786,7 +786,7 @@ class MainWindow(QMainWindow):
             self._publish_world_stl_to_rviz
         )
         self._surface_reachability_sync_timer = QTimer(self)
-        self._surface_reachability_sync_timer.setInterval(250)
+        self._surface_reachability_sync_timer.setInterval(1000)
         self._surface_reachability_sync_timer.timeout.connect(
             self._sync_surface_reachability_from_simulation
         )
@@ -4028,9 +4028,11 @@ class MainWindow(QMainWindow):
                 standoff_mm,
             )
 
-            statistics = getattr(
-                self.viewer, "_surface_reachability_statistics", {}
+            calculator = getattr(
+                self.viewer, "_surface_reachability_calculator", None
             )
+            statistics = getattr(calculator, "statistics", {})
+            cached_points = getattr(calculator, "points_by_robot", {})
             actors = getattr(self.viewer, "_surface_reachability_actors", {})
             summary = " | ".join(
                 f"{name}: "
@@ -4045,7 +4047,8 @@ class MainWindow(QMainWindow):
             self._log_surface_reachability_status(
                 f"Computed with standoff={standoff_mm:.1f} mm; "
                 f"visible page={self.active_stage == STAGE_SPRAY_TRAJECTORY}; "
-                f"actors={len(actors)}; total paint points={total_points:,}; {summary}"
+                f"cached robots={sum(bool(len(cached_points.get(name, ()))) for name in ('robot1', 'robot2', 'robot3'))}; "
+                f"rendered actors={len(actors)}; total paint points={total_points:,}; {summary}"
             )
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             self._log_surface_reachability_status(
