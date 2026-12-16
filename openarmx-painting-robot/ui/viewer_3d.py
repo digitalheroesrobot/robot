@@ -5937,7 +5937,15 @@ class ProductViewer(QWidget):
                 actor = self.plotter.add_mesh(
                     part,
                     color="#FF3030" if collision else "#B9C4CC",
-                    opacity=0.88,
+                    # Keep the sprayer envelope visible but translucent while
+                    # selecting route control points so it cannot hide the picked
+                    # product surface. This changes rendering only; the full
+                    # gun geometry is still used by the existing collision checks.
+                    opacity=(
+                        0.12
+                        if getattr(self, "_interactive_route_generation_only", False)
+                        else 0.88
+                    ),
                     smooth_shading=True,
                     lighting=True,
                     pickable=False,
