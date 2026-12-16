@@ -7922,6 +7922,12 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._interactive_spray_edit_gun_actors = []
+        for actor in getattr(self, "_interactive_spray_edit_footprint_actors", []):
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._interactive_spray_edit_footprint_actors = []
         marker = getattr(self, "_interactive_spray_edit_marker_actor", None)
         if marker is not None:
             try:
@@ -8053,6 +8059,66 @@ class ProductViewer(QWidget):
             render_lines_as_tubes=False,
             pickable=False,
         )
+
+        # Reuse the same cone-to-CAD intersection used by the initial spray
+        # preview. This displays the real surface footprint, including missed
+        # areas, while the operator changes this point's spray direction.
+        try:
+            nozzle_product = np.asarray(
+                record["nozzle_point_product"], dtype=np.float64
+            ).reshape(1, 3)
+            direction_product = np.asarray(
+                record["spray_direction_product"], dtype=np.float64
+            ).reshape(1, 3)
+            footprints = _build_spray_footprint_overlay(
+                self.current_mesh,
+                nozzle_product,
+                direction_product,
+                float(self._interactive_spray_paint_footprint_angle_deg),
+                rays_per_ring=36,
+                radial_rings=(0.25, 0.50, 0.75, 1.0),
+                surface=self._interactive_spray_surface,
+                locator=self._interactive_spray_locator,
+            )
+            self._interactive_spray_edit_footprint_actors = []
+            if footprints and footprints[0][0].n_cells:
+                patch, boundary = footprints[0]
+                transform = self._interactive_spray_transform
+                patch.points = (
+                    np.asarray(patch.points, dtype=np.float64)
+                    @ transform[:3, :3].T + transform[:3, 3]
+                )
+                footprint_actor = self.plotter.add_mesh(
+                    patch,
+                    color="#36D6C4",
+                    opacity=0.30,
+                    lighting=False,
+                    show_edges=False,
+                    pickable=False,
+                )
+                self._interactive_spray_edit_footprint_actors.append(
+                    footprint_actor
+                )
+                if boundary.n_cells:
+                    boundary.points = (
+                        np.asarray(boundary.points, dtype=np.float64)
+                        @ transform[:3, :3].T + transform[:3, 3]
+                    )
+                    boundary_actor = self.plotter.add_mesh(
+                        boundary,
+                        color="#FF9F1C",
+                        line_width=2.5,
+                        lighting=False,
+                        pickable=False,
+                    )
+                    self._interactive_spray_edit_footprint_actors.append(
+                        boundary_actor
+                    )
+        except Exception as exc:
+            print(
+                "[POINT EDIT FOOTPRINT WARNING] "
+                f"{type(exc).__name__}: {exc}"
+            )
         self.plotter.render()
 
     def _interactive_update_selected_record(self, pose):
@@ -8132,46 +8198,41 @@ class ProductViewer(QWidget):
         if actor is None:
             return
         x, y = interactor.GetEventPosition()
-        picker = self._interactive_spray_point_picker
-        picker.InitializePickList()
-        picker.AddPickList(actor)
-        picker.PickFromListOn()
-        if not picker.Pick(int(x), int(y), 0, self.plotter.renderer):
-            self._interactive_selected_spray_point_index = None
-            self._interactive_spray_point_drag_state = None
-            self._interactive_remove_selected_point_visuals()
-            self._interactive_end_point_edit_mode()
-            return
-        if picker.GetActor() != actor:
-            self._interactive_selected_spray_point_index = None
-            self._interactive_spray_point_drag_state = None
-            self._interactive_remove_selected_point_visuals()
-            self._interactive_end_point_edit_mode()
-            return
-        point_index = int(picker.GetPointId())
-        if point_index < 0 or point_index >= len(self._interactive_spray_records):
-            return
 
-        # Accept a selection only when the cursor is directly on the actual
-        # recorded nozzle point. The gun body, spray axis, and route extension
-        # are not valid selection targets.
-        record_point = np.asarray(
-            self._interactive_spray_records[point_index]["nozzle_point_world"],
-            dtype=np.float64,
-        )
+        # Select by the nearest projected recorded nozzle point, not by an
+        # exact VTK point hit. The generous screen-space radius makes the
+        # visible marker area easy to click without selecting nearby geometry.
         renderer = self.plotter.renderer
-        renderer.SetWorldPoint(
-            float(record_point[0]),
-            float(record_point[1]),
-            float(record_point[2]),
-            1.0,
+        pointer = np.asarray([float(x), float(y)], dtype=np.float64)
+        projected_points = []
+        for candidate_index, candidate in enumerate(self._interactive_spray_records):
+            point = np.asarray(
+                candidate["nozzle_point_world"], dtype=np.float64
+            )
+            renderer.SetWorldPoint(
+                float(point[0]), float(point[1]), float(point[2]), 1.0
+            )
+            renderer.WorldToDisplay()
+            display_point = np.asarray(
+                renderer.GetDisplayPoint(), dtype=np.float64
+            )
+            projected_points.append((
+                float(np.linalg.norm(display_point[:2] - pointer)),
+                candidate_index,
+                display_point[2],
+            ))
+        if not projected_points:
+            return
+        pixel_distance, point_index, display_depth = min(
+            projected_points, key=lambda item: item[0]
         )
-        renderer.WorldToDisplay()
-        projected = np.asarray(renderer.GetDisplayPoint(), dtype=np.float64)
-        pixel_distance = float(np.linalg.norm(
-            projected[:2] - np.asarray([float(x), float(y)], dtype=np.float64)
-        ))
-        if not np.isfinite(pixel_distance) or pixel_distance > 6.0:
+        if (
+            not np.isfinite(pixel_distance)
+            or pixel_distance > 18.0
+            or not np.isfinite(display_depth)
+            or display_depth < 0.0
+            or display_depth > 1.0
+        ):
             self._interactive_selected_spray_point_index = None
             self._interactive_spray_point_drag_state = None
             self._interactive_remove_selected_point_visuals()
