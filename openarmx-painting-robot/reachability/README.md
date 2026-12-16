@@ -87,94 +87,46 @@ This first overlay is position-only. It does not test TCP orientation, spray dir
 
 
 
-## Strict MoveIt paintability validation (isolated opt-in tool)
+## Geometric position-candidate map regeneration (no MoveIt)
 
-The strict validator is a separate ROS 2 process. It does not change or hook
-into the Control Station, the existing position-map generator/publisher,
-3-robot simulation startup/shutdown, CSV execution, conveyor sequence, robot
-controllers, or the existing `/paint_visualization` and
-`/reachability/position_map` topics.
+The active 5 mm NPZ maps can be regenerated using geometric candidate filtering
+only. This workflow does not start ROS nodes and does not call MoveIt services.
 
-It reads an explicit JSON list of surface/TCP candidates. Each surface point
-must include exactly 24 candidate TCP orientations. The upstream candidate
-producer must derive these poses from the product mesh and the active sprayer
-profile; the validator deliberately does not guess the surface-normal sign,
-tool-axis convention, or standoff.
+The existing three NPZ files are used only as conservative spatial prefilters.
+For each robot, the generator:
+- Samples candidate TCP positions on a 0.10 m Cartesian grid.
+- Retains a grid position only when it is within 0.10 m of an occupied position
+  in that robot's existing map.
+- Reads the active sprayer profile and its positive standoff distance.
+- Generates 24 uniformly distributed candidate nozzle-axis orientations per
+  retained position. The nozzle axis convention is TCP local +Z.
+- Writes only the candidate positions into the existing 5 mm voxel-map schema,
+  preserving the robot-specific base frames and active filenames.
 
-The production candidate producer is `prepare_strict_candidates.py`. It reads
-the existing NPZ only to bound the candidate workspace, creates a 10 cm
-Cartesian grid, and generates 24 uniformly distributed spray-axis samples
-for each grid point. Each orientation carries its own hypothetical surface
-normal and surface point at the active profile standoff. The validator then
-measures the actual FK TCP-to-surface distance; it does not trust a
-pre-filled measured-standoff value.
+The 24 orientations are generated as candidate directions only. They are not
+tested for IK reachability or any other robot kinematic feasibility. The
+standoff is used to construct a virtual geometric surface point; the product
+STL surface itself is not tested by this generator.
 
-Input JSON is generated automatically and contains `robot`, `base_frame`,
-`source_map`, and `candidates`. Each candidate contains `position_m`,
-`standoff_m`, and exactly 24 `orientations`; each orientation contains
-`orientation_xyzw`, `surface_normal`, and `surface_point_m`. Positions,
-normals, and surface points are expressed in the robot base frame.
+The following checks are deliberately not performed:
+- MoveIt IK or FK, exact TCP pose residuals, or joint-limit margin.
+- Jacobian singularity or dexterity checks.
+- Collision checking.
+- Continuous path feasibility, joint velocity, or acceleration limits.
+- Physical nozzle mounting verification.
 
-Example invocation (run only while the matching MoveIt simulation is active):
+Run from the workspace root. No ROS sourcing or active MoveIt simulation is
+required:
 
     cd ~/openarmx_ws
-    source /opt/ros/humble/setup.bash
-    source install/setup.bash
-    python3 openarmx-painting-robot/reachability/moveit_paintability_validator.py \\
-      --robot robot1 \\
-      --input-json /path/to/robot1_surface_candidates.json \\
-      --output-json /path/to/robot1_paintability_results.json \\
-      --sample-period 0.10
+    python3 openarmx-painting-robot/reachability/regenerate_strict_position_maps.py
 
-Robot service/group mappings follow the existing MoveIt configuration:
-Robot 1 uses `/compute_ik`, `/compute_fk`, `/check_state_validity` and
-`left_arm`; Robot 2 and Robot 3 use the corresponding `/robot2` and
-`/robot3` service namespaces and prefixed arm groups.
+The generator stages all three NPZ files, verifies their schema and metadata,
+backs up all three existing files under `backups/`, and only then replaces the
+active files. If candidate generation or staging fails, the active files are
+not replaced. The report is saved as
+`geometric_regeneration_report_<timestamp>.json`.
 
-The validator requires MoveIt IK, FK, state-validity and joint-limit parameter
-services, plus the corresponding robot's joint-state topic. It checks exact
-TCP pose residuals, joint-limit margin, a finite-difference 6D Jacobian with
-rotational rows scaled by the configured characteristic length, the supplied
-spray axis and standoff, MoveIt collision validity, and interpolated joint
-segments. Segment checks include collision validity, TCP deviation from the
-interpolated Cartesian pose, and configured joint velocity/acceleration
-limits. Missing service data or missing joint limits is a hard failure.
-
-Only selected passing TCP positions are published to the new, separate
-`/reachability/paintability_map` MarkerArray topic. Results, including
-rejection reasons, are written to the requested JSON file.
-
-The production workflow is now the all-robot regeneration entry point below.
-It uses the current three NPZ files only as a conservative workspace prefilter,
-builds a 10 cm Cartesian grid with exactly 24 spray-axis orientations per
-position, then rechecks every candidate through each robot's live MoveIt IK,
-FK, joint limits, Jacobian, state-validity, standoff, and interpolated-path
-checks. The old voxels are never copied into the output as passing points.
-
-Run with all three MoveIt simulation stacks active and their robot joint-state
-topics publishing:
-
-    python3 openarmx-painting-robot/reachability/regenerate_strict_position_maps.py \
-      --map-dir ~/.local/share/OpenArmXControlStation/reachability_maps_5mm \
-      --profile-json openarmx-painting-robot/config/sprayer_profiles.json \
-      --sample-period <actual_seconds_for_each_10cm_sample> \
-      --acceleration-limit-fallback 1.0
-
-The sample-period is the actual time for a 10 cm painting-path sample at the
-active process speed; do not use an arbitrary value. The nozzle axis defaults
-to the URDF TCP local -Z axis and must be checked against the installed sprayer
-mounting before production use. The active profile supplies standoff.
-
-All three results are staged and checked before the active NPZ files are
-replaced. Existing files are copied into backups/ first; if any robot fails
-validation, the active three-map set remains unchanged. Reports and candidate
-JSON files are stored in strict_candidates/ and the map directory.
-
-Robot 1 currently has acceleration limits disabled in the shared MoveIt
-`joint_limits.yaml`. The all-robot regeneration command supplies a conservative
-validation-only fallback cap of 1.0 rad/s^2 when MoveIt reports no positive
-acceleration limit. This matches the default cap used by the Robot 2/3
-simulation launch files, but is not a verified hardware specification and
-does not modify Robot 1's planner or controller. The fallback use is recorded
-in each generated NPZ. Confirm the physical robot's acceleration capability
-before using any generated path on hardware.
+**Interpretation:** the output is a geometrically filtered, position-only
+candidate map. It is not a certified robot reachability map and must not be
+treated as proof that a robot can execute a painting pose or trajectory.
