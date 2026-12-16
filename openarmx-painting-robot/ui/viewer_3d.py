@@ -384,6 +384,7 @@ class ProductViewer(QWidget):
         self._surface_reachability_legend_actor = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
+        self._surface_reachability_points_by_robot = {}
         self._world_orientation_widget = None
         self._world_orientation_axes = None
         self._cad_axes_actor = None
@@ -13260,14 +13261,13 @@ class ProductViewer(QWidget):
         return panel
 
     def _restore_surface_reachability_after_scene_clear(self):
-        """Recreate reachability actors after a full renderer scene rebuild."""
-        # plotter.clear() removes VTK actors but leaves Python references alive.
-        # Drop those stale references and invalidate the cache so the point
-        # clouds and legend are recreated in the new scene.
+        """Restore cached point actors after a scene rebuild without recomputing."""
+        if not self._surface_reachability_page_visible:
+            return
+        # plotter.clear() removed the VTK actors; the computed arrays remain valid.
         self._surface_reachability_actors.clear()
         self._surface_reachability_legend_actor = None
-        self._surface_reachability_cache_key = None
-        self._refresh_surface_reachability_overlay()
+        self._render_surface_reachability_actors()
 
     def set_surface_reachability_page_visible(self, visible):
         """Show reachability points only while the Route Generation page is active."""
@@ -13349,13 +13349,27 @@ class ProductViewer(QWidget):
         self, robot_base_world_transforms, map_dir, standoff_mm
     ):
         """Update the object-surface reachability overlay from the active TF tree."""
-        self._surface_reachability_base_transforms = {
+        updated_transforms = {
             name: np.asarray(value, dtype=np.float64).copy()
             for name, value in robot_base_world_transforms.items()
         }
-        self._surface_reachability_map_dir = str(map_dir)
-        self._surface_reachability_standoff_mm = float(standoff_mm)
-        self._refresh_surface_reachability_overlay()
+        updated_map_dir = str(map_dir)
+        updated_standoff = float(standoff_mm)
+        changed = (
+            self._surface_reachability_base_transforms is None
+            or self._surface_reachability_map_dir != updated_map_dir
+            or self._surface_reachability_standoff_mm != updated_standoff
+            or set(self._surface_reachability_base_transforms) != set(updated_transforms)
+            or any(
+                not np.array_equal(self._surface_reachability_base_transforms[name], value)
+                for name, value in updated_transforms.items()
+            )
+        )
+        self._surface_reachability_base_transforms = updated_transforms
+        self._surface_reachability_map_dir = updated_map_dir
+        self._surface_reachability_standoff_mm = updated_standoff
+        if changed:
+            self._refresh_surface_reachability_overlay()
 
     def clear_surface_reachability_overlay(self):
         """Remove only this feature's actors; leave all existing viewer overlays intact."""
@@ -13376,7 +13390,38 @@ class ProductViewer(QWidget):
         self._surface_reachability_base_transforms = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
+        self._surface_reachability_points_by_robot = {}
         self.plotter.render()
+
+    def _render_surface_reachability_actors(self):
+        """Render cached point arrays; this method never performs map calculations."""
+        for actor in self._surface_reachability_actors.values():
+            try:
+                self.plotter.remove_actor(actor, reset_camera=False)
+            except Exception:
+                pass
+        self._surface_reachability_actors.clear()
+
+        for robot_name, points in self._surface_reachability_points_by_robot.items():
+            if len(points) == 0:
+                continue
+            cloud = pv.PolyData(np.asarray(points, dtype=np.float64))
+            actor = self.plotter.add_points(
+                cloud,
+                color=SURFACE_REACHABILITY_COLORS[robot_name],
+                point_size=5.0,
+                render_points_as_spheres=False,
+                opacity=0.95,
+                pickable=False,
+                name=f"surface_reachability_{robot_name}",
+            )
+            actor.SetVisibility(
+                self._surface_reachability_page_visible
+                and bool(self._surface_reachability_visibility.get(robot_name, True))
+            )
+            self._surface_reachability_actors[robot_name] = actor
+
+        self._update_surface_reachability_legend()
 
     def _refresh_surface_reachability_overlay(self):
         mesh = getattr(self, "_world_stl_mesh", None)
@@ -13431,37 +13476,14 @@ class ProductViewer(QWidget):
                 mesh_source_to_m=0.001,
                 tolerance_mm=5.0,
             )
-            for actor in self._surface_reachability_actors.values():
-                try:
-                    self.plotter.remove_actor(actor, reset_camera=False)
-                except Exception:
-                    pass
-            self._surface_reachability_actors.clear()
-
-            rotation = transform[:3, :3]
-            translation = transform[:3, 3]
-            for robot_name, points in points_by_robot.items():
-                if len(points) == 0:
-                    continue
-                cloud = pv.PolyData(np.asarray(points, dtype=np.float64))
-                actor = self.plotter.add_points(
-                    cloud,
-                    color=SURFACE_REACHABILITY_COLORS[robot_name],
-                    point_size=5.0,
-                    render_points_as_spheres=False,
-                    opacity=0.95,
-                    pickable=False,
-                    name=f"surface_reachability_{robot_name}",
-                )
-                actor.SetVisibility(
-                    self._surface_reachability_page_visible
-                    and bool(self._surface_reachability_visibility.get(robot_name, True))
-                )
-                self._surface_reachability_actors[robot_name] = actor
-
-            self._update_surface_reachability_legend()
+            self._surface_reachability_points_by_robot = {
+                name: np.asarray(points, dtype=np.float64).copy()
+                for name, points in points_by_robot.items()
+            }
             self._surface_reachability_statistics = statistics
             self._surface_reachability_cache_key = cache_key
+            if self._surface_reachability_page_visible:
+                self._render_surface_reachability_actors()
             summary = " | ".join(
                 f"{name.upper()}: {statistics[name]['paint_distance_points']:,}"
                 for name in ("robot1", "robot2", "robot3")
