@@ -381,6 +381,12 @@ class ProductViewer(QWidget):
         self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
         self._surface_reachability_statistics = {}
+        self._surface_reachability_recompute_timer = QTimer(self)
+        self._surface_reachability_recompute_timer.setSingleShot(True)
+        self._surface_reachability_recompute_timer.setInterval(400)
+        self._surface_reachability_recompute_timer.timeout.connect(
+            self._refresh_surface_reachability_overlay
+        )
         self._world_orientation_widget = None
         self._world_orientation_axes = None
         self._cad_axes_actor = None
@@ -13332,14 +13338,14 @@ class ProductViewer(QWidget):
         )
 
     def set_world_stl_object(self, mesh, transform):
-        """Display an independent STL object in World without changing the STEP product."""
+        """Update the World STL and queue reachability for the settled product pose."""
         matrix = np.asarray(transform, dtype=np.float64)
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
             raise ValueError("World STL transform must be a finite 4x4 matrix.")
         self._world_stl_mesh = mesh
         self._world_stl_transform = matrix.copy()
         self._render_world_stl_overlay()
-        self._refresh_surface_reachability_overlay()
+        self._schedule_surface_reachability_update()
         self.plotter.render()
 
     def set_surface_reachability_context(
@@ -13369,7 +13375,7 @@ class ProductViewer(QWidget):
         self._surface_reachability_map_dir = updated_map_dir
         self._surface_reachability_standoff_mm = updated_standoff
         if changed:
-            self._refresh_surface_reachability_overlay()
+            self._schedule_surface_reachability_update()
 
     def clear_surface_reachability_overlay(self):
         """Remove only this feature's actors; leave all existing viewer overlays intact."""
@@ -13387,6 +13393,7 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
             self._surface_reachability_legend_actor = None
+        self._surface_reachability_recompute_timer.stop()
         self._surface_reachability_base_transforms = None
         self._surface_reachability_calculator.clear_result()
         self._surface_reachability_statistics = {}
@@ -13423,6 +13430,10 @@ class ProductViewer(QWidget):
             self._surface_reachability_actors[robot_name] = actor
 
         self._update_surface_reachability_legend()
+
+    def _schedule_surface_reachability_update(self):
+        """Debounce moving-pose updates and calculate only after the pose settles."""
+        self._surface_reachability_recompute_timer.start()
 
     def _refresh_surface_reachability_overlay(self):
         """Update cached geometry results only when reachability inputs change."""
