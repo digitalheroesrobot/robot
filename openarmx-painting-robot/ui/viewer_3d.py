@@ -13222,6 +13222,7 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._surface_reachability_actors.clear()
+        self._surface_reachability_base_transforms = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
         self.plotter.render()
