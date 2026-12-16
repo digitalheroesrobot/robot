@@ -13193,6 +13193,13 @@ class ProductViewer(QWidget):
         mesh = getattr(self, "_world_stl_mesh", None)
         if mesh is None:
             return
+        previous_actor = getattr(self, "_world_stl_actor", None)
+        if previous_actor is not None:
+            try:
+                self.plotter.remove_actor(previous_actor, reset_camera=False)
+            except Exception:
+                pass
+        self._world_stl_actor = None
         polydata = self._to_polydata(mesh)
         actor = self.plotter.add_mesh(
             polydata,
