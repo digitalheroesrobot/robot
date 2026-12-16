@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build 10 cm Cartesian candidates and 24 spray-axis orientations from a legacy map.
+"""Build geometric 10 cm Cartesian candidates and 24 spray-axis samples.
 
-The legacy map is used only as a conservative workspace prefilter. Every retained
-candidate is subsequently re-tested by MoveIt; no legacy voxel is copied through.
+The legacy map is used only as a conservative spatial prefilter. Generated
+orientations are candidate directions only and are not tested by MoveIt.
 """
 from __future__ import annotations
 
