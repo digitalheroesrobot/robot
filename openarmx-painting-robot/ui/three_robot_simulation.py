@@ -630,6 +630,12 @@ class ThreeRobotSimulationWidget(QWidget):
             self._stop_process_group(process)
         except RuntimeError as exc:
             self.log_event(f"Robot base TF monitor shutdown warning: {exc}")
+        output_path = self._robot_base_tf_path
+        if output_path is not None:
+            try:
+                Path(output_path).unlink(missing_ok=True)
+            except OSError:
+                pass
         self.log_event("Robot base TF monitor stopped.")
 
     def _stop_reachability_map_publisher(self):
