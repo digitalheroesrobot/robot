@@ -374,6 +374,7 @@ class ProductViewer(QWidget):
         self._surface_reachability_base_transforms = None
         self._surface_reachability_standoff_mm = None
         self._surface_reachability_actors = {}
+        self._surface_reachability_legend_actor = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
         self._world_orientation_widget = None
@@ -13222,6 +13223,14 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._surface_reachability_actors.clear()
+        if self._surface_reachability_legend_actor is not None:
+            try:
+                self.plotter.remove_actor(
+                    self._surface_reachability_legend_actor, reset_camera=False
+                )
+            except Exception:
+                pass
+            self._surface_reachability_legend_actor = None
         self._surface_reachability_base_transforms = None
         self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
@@ -13304,6 +13313,21 @@ class ProductViewer(QWidget):
                 )
                 self._surface_reachability_actors[robot_name] = actor
 
+            if self._surface_reachability_legend_actor is not None:
+                try:
+                    self.plotter.remove_actor(
+                        self._surface_reachability_legend_actor,
+                        reset_camera=False,
+                    )
+                except Exception:
+                    pass
+            self._surface_reachability_legend_actor = self.plotter.add_text(
+                "ROBOT 1  BLUE   |   ROBOT 2  GREEN   |   ROBOT 3  ORANGE",
+                position="lower_left",
+                font_size=10,
+                color="#E1EAF0",
+                shadow=True,
+            )
             self._surface_reachability_statistics = statistics
             self._surface_reachability_cache_key = cache_key
             summary = " | ".join(
