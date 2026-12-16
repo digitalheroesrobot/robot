@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.step_loader import load_step, convert_step_report_units
+from core.stl_loader import load_stl
+from core.world_pose import build_cad_to_world_transform
 from core.result_manager import ResultManager
 from core.geometry_analyzer import detect_hole_candidates
 from core.coating_process import load_coating_process
@@ -51,6 +53,7 @@ from ui.viewer_3d import ProductViewer
 from ui.three_robot_simulation import ThreeRobotSimulationWidget
 from ui.coating_process_settings import CoatingProcessSettingsDialog
 from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
+from ui.world_object_settings import WorldObjectSettingsDialog
 from ui.sprayer_settings import (
     SprayerSettingsDialog,
     load_active_sprayer_profile_name,
@@ -424,6 +427,10 @@ class MainWindow(QMainWindow):
 
         self.current_mesh = None
         self.current_stl_path = None
+        # Auxiliary World-frame STL is isolated from the STEP analysis pipeline.
+        self.world_stl_mesh = None
+        self.world_stl_path = None
+        self.world_stl_transform = np.eye(4, dtype=np.float64)
         self.current_step_report = None
         self.current_step_report_path = None
 
@@ -483,6 +490,7 @@ class MainWindow(QMainWindow):
         # Restore only the STEP product explicitly selected in the previous
         # session, together with its last saved World-frame CAD transform.
         QTimer.singleShot(0, self._restore_last_product_session)
+        QTimer.singleShot(0, self._restore_world_stl_object_session)
 
     def _save_product_transform(self, transform):
         """Persist the current STEP-origin World position and rotation."""
@@ -1050,6 +1058,22 @@ class MainWindow(QMainWindow):
         self.load_button = QPushButton("LOAD STEP PRODUCT")
         self.load_button.clicked.connect(self.load_stl_dialog)
         layout.addWidget(self.load_button)
+
+        self.load_world_stl_button = QPushButton("LOAD STL OBJECT")
+        self.load_world_stl_button.setObjectName("PrimaryButton")
+        self.load_world_stl_button.setToolTip(
+            "Load an independent STL mesh into the 3D World view without changing the active STEP product."
+        )
+        self.load_world_stl_button.clicked.connect(self._load_world_stl_dialog)
+        layout.addWidget(self.load_world_stl_button)
+
+        self.world_object_settings_button = QPushButton("ROBOT SETTING")
+        self.world_object_settings_button.setObjectName("PrimaryButton")
+        self.world_object_settings_button.setToolTip(
+            "Set the loaded STL object's World-frame XYZ position and Roll/Pitch/Yaw."
+        )
+        self.world_object_settings_button.clicked.connect(self._open_world_object_settings)
+        layout.addWidget(self.world_object_settings_button)
 
         layout.addSpacing(5)
         layout.addWidget(self._section("MODEL COORDINATE UNIT"))
@@ -3893,6 +3917,75 @@ class MainWindow(QMainWindow):
             f"COORDINATE UNIT: {self.coordinate_unit.upper()}  |  "
             f"DISPLAY UNIT: {self.unit_selector.currentText()}"
         )
+
+    def _load_world_stl_dialog(self):
+        """Load a separate STL overlay; never replace the STEP analysis product."""
+        start_path = str(self.world_stl_path.parent) if self.world_stl_path else str(self.project_root / "models")
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "Select World STL Object", start_path, "STL Files (*.stl *.STL)"
+        )
+        if not file_path:
+            return
+        try:
+            mesh = load_stl(file_path)
+            raw_pose = self.product_file_settings.value("world_stl/pose_matrix", "")
+            transform = np.eye(4, dtype=np.float64)
+            if raw_pose:
+                candidate = np.asarray(json.loads(str(raw_pose)), dtype=np.float64)
+                if candidate.shape == (4, 4) and np.all(np.isfinite(candidate)):
+                    transform = candidate
+            self.world_stl_mesh = mesh
+            self.world_stl_path = Path(file_path).expanduser().resolve()
+            self.world_stl_transform = transform
+            self.viewer.set_world_stl_object(mesh, transform)
+            self.product_file_settings.setValue("world_stl/path", str(self.world_stl_path))
+            self.product_file_settings.setValue("world_stl/pose_matrix", json.dumps(transform.tolist()))
+            self.product_file_settings.sync()
+            self.load_world_stl_button.setToolTip(str(self.world_stl_path))
+            self.status_bar.showMessage(f"WORLD STL OBJECT LOADED | {self.world_stl_path.name}", 10000)
+        except Exception as exc:
+            QMessageBox.critical(self, "STL Object Loading Error", str(exc))
+
+    def _restore_world_stl_object_session(self):
+        """Restore only the separately saved World STL overlay."""
+        saved_path = str(self.product_file_settings.value("world_stl/path", "")).strip()
+        if not saved_path:
+            return
+        path = Path(saved_path).expanduser()
+        if not path.is_file():
+            return
+        try:
+            mesh = load_stl(path)
+            raw_pose = self.product_file_settings.value("world_stl/pose_matrix", "")
+            transform = np.asarray(json.loads(str(raw_pose)), dtype=np.float64) if raw_pose else np.eye(4)
+            if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+                raise ValueError("Saved STL World pose is invalid.")
+            self.world_stl_mesh = mesh
+            self.world_stl_path = path.resolve()
+            self.world_stl_transform = transform
+            self.viewer.set_world_stl_object(mesh, transform)
+            self.load_world_stl_button.setToolTip(str(self.world_stl_path))
+        except Exception as exc:
+            self.status_bar.showMessage(f"Saved World STL object could not be restored: {exc}", 10000)
+
+    def _open_world_object_settings(self):
+        position = self.world_stl_transform[:3, 3]
+        rotation = self.world_stl_transform[:3, :3]
+        rpy = self.viewer._rotation_to_rpy(rotation)
+        dialog = WorldObjectSettingsDialog(position, rpy, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        xyz, angles = dialog.get_pose()
+        try:
+            transform = build_cad_to_world_transform(angles, xyz)
+            self.world_stl_transform = transform
+            if self.world_stl_mesh is not None:
+                self.viewer.set_world_stl_object(self.world_stl_mesh, transform)
+            self.product_file_settings.setValue("world_stl/pose_matrix", json.dumps(transform.tolist()))
+            self.product_file_settings.sync()
+            self.status_bar.showMessage("WORLD STL OBJECT POSE UPDATED", 8000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid World Pose", str(exc))
 
     # ========================================================
     # GEOMETRY DISPLAY
