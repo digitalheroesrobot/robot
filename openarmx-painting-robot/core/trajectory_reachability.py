@@ -1,0 +1,244 @@
+"""Robot1 left-arm reachability bridge for the interactive spray-route editor.
+
+The editor stores route poses in product-local CAD units. This module converts
+those poses to meters, runs the existing reachability workflow in the Robot1
+base coordinate system (MoveIt's configured planning frame is still named
+"world" in the current single-robot launch), and converts selected poses back.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+def _unit_scale_to_meters(source_unit: str) -> float:
+    factors = {
+        "mm": 0.001,
+        "cm": 0.01,
+        "m": 1.0,
+        "in": 0.0254,
+        "ft": 0.3048,
+    }
+    key = str(source_unit).strip().lower()
+    if key not in factors:
+        raise ValueError("A known product coordinate unit is required.")
+    return factors[key]
+
+
+def _normalized_quaternion(value) -> np.ndarray:
+    quaternion = np.asarray(value, dtype=np.float64)
+    if quaternion.shape != (4,) or not np.all(np.isfinite(quaternion)):
+        raise ValueError("A trajectory point has an invalid XYZW quaternion.")
+    norm = float(np.linalg.norm(quaternion))
+    if norm <= 1e-12:
+        raise ValueError("A trajectory point has a zero-length quaternion.")
+    return quaternion / norm
+
+
+def analyze_interactive_trajectory(
+    records,
+    product_transform,
+    source_unit,
+    reachability_dir,
+):
+    """Run Robot1 left-arm reachability and return per-record product-frame results."""
+    records = [dict(record) for record in records]
+    if len(records) < 2:
+        raise ValueError("At least two recorded trajectory points are required.")
+
+    scale_to_m = _unit_scale_to_meters(source_unit)
+    transform = np.asarray(product_transform, dtype=np.float64)
+    if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+        raise ValueError("The current product transform must be a finite 4x4 matrix.")
+    if not np.allclose(transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8):
+        raise ValueError("The current product transform is not affine.")
+    rotation_matrix = transform[:3, :3]
+    u, singular_values, vt = np.linalg.svd(rotation_matrix)
+    rotation = u @ vt
+    if np.linalg.det(rotation) < 0.0:
+        u[:, -1] *= -1.0
+        rotation = u @ vt
+    if not np.allclose(singular_values, 1.0, atol=1e-4):
+        raise ValueError(
+            "The product-to-Robot1 transform contains scale or shear; "
+            "reachability requires a rigid transform."
+        )
+
+    # The editor's product transform is expressed in source CAD units.
+    # Reachability CSV and the Main.py transform interface both use meters.
+    position_robot1_m = transform[:3, 3] * scale_to_m
+    rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
+
+    with tempfile.TemporaryDirectory(prefix="openarmx_reachability_") as temp_dir:
+        work = Path(temp_dir)
+        input_csv = work / "robot1_left_input.csv"
+        transformed_csv = work / "robot1_left_robot_frame.csv"
+        report_csv = work / "robot1_left_report.csv"
+        trajectory_csv = work / "robot1_left_joint_trajectory.csv"
+        reachability_dir = Path(reachability_dir).expanduser().resolve()
+        main_script = reachability_dir / "Main.py"
+        if not main_script.is_file():
+            raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
+
+        input_rows = []
+        for index, record in enumerate(records):
+            point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
+            if point.shape != (3,) or not np.all(np.isfinite(point)):
+                raise ValueError(f"Trajectory point {index + 1} has an invalid product-frame position.")
+            quaternion = _normalized_quaternion(
+                record.get("quaternion_product_xyzw")
+            )
+            group_id = int(record.get("group_id", int(record.get("stroke_id", 0)) + 1))
+            if group_id < 1:
+                raise ValueError(f"Trajectory point {index + 1} has an invalid group ID.")
+            input_rows.append({
+                "t": f"{float(record.get('t_product_s', index * 0.01)):.9f}",
+                "x": f"{point[0] * scale_to_m:.12f}",
+                "y": f"{point[1] * scale_to_m:.12f}",
+                "z": f"{point[2] * scale_to_m:.12f}",
+                "qx": f"{quaternion[0]:.12f}",
+                "qy": f"{quaternion[1]:.12f}",
+                "qz": f"{quaternion[2]:.12f}",
+                "qw": f"{quaternion[3]:.12f}",
+                "group_id": str(group_id),
+            })
+
+        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"]
+        with input_csv.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(input_rows)
+
+        command = [
+            sys.executable,
+            str(main_script),
+            "--input-csv", str(input_csv),
+            "--transformed-csv", str(transformed_csv),
+            "--position", *(f"{value:.12f}" for value in position_robot1_m),
+            "--rpy-deg", *(f"{value:.12f}" for value in rpy_deg),
+            # The current MoveIt launch exposes its Robot1 base as "world".
+            # This is a ROS planning-frame name, not a different coordinate system.
+            "--frame", "world",
+            "--report-csv", str(report_csv),
+            "--trajectory-csv", str(trajectory_csv),
+            "--resume", "false",
+            "--max-candidates", "80",
+        ]
+        completed = subprocess.run(
+            command,
+            cwd=str(reachability_dir),
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        if completed.returncode not in (0, 2):
+            raise RuntimeError(
+                "Robot1 reachability process failed "
+                f"(exit code {completed.returncode}).\n{completed.stdout[-12000:]}"
+            )
+        if not report_csv.is_file():
+            raise RuntimeError(
+                "Reachability finished without producing a report.\n"
+                + completed.stdout[-12000:]
+            )
+
+        with report_csv.open("r", newline="", encoding="utf-8-sig") as stream:
+            report_rows = list(csv.DictReader(stream))
+
+        if len(report_rows) != len(records):
+            raise RuntimeError(
+                f"Reachability report contains {len(report_rows)} rows for "
+                f"{len(records)} input points."
+            )
+
+        inverse_transform = np.eye(4, dtype=np.float64)
+        inverse_transform[:3, :3] = rotation.T
+        inverse_transform[:3, 3] = -rotation.T @ position_robot1_m
+
+        results = []
+        for index, (record, row) in enumerate(zip(records, report_rows)):
+            if int(row.get("row_index", index + 1)) != index + 1:
+                raise RuntimeError("Reachability report row order does not match the input route.")
+            status = str(row.get("result", "")).strip().upper()
+            if status not in ("PASS", "FAIL"):
+                raise RuntimeError(f"Unexpected reachability result at point {index + 1}: {status!r}")
+
+            result = {
+                "index": index,
+                "group_id": int(row.get("group_id", record.get("group_id", 1))),
+                "status": status,
+                "candidate": row.get("candidate", ""),
+                "path_status": row.get("path_status", ""),
+                "corrected": False,
+            }
+            if status == "PASS":
+                selected_robot1_position = np.asarray([
+                    float(row["selected_x"]),
+                    float(row["selected_y"]),
+                    float(row["selected_z"]),
+                ], dtype=np.float64)
+                selected_robot1_quaternion = _normalized_quaternion([
+                    float(row["selected_qx"]),
+                    float(row["selected_qy"]),
+                    float(row["selected_qz"]),
+                    float(row["selected_qw"]),
+                ])
+                selected_robot1_rotation = Rotation.from_quat(
+                    selected_robot1_quaternion
+                ).as_matrix()
+                product_position_m = (
+                    inverse_transform[:3, :3] @ selected_robot1_position
+                    + inverse_transform[:3, 3]
+                )
+                product_rotation = rotation.T @ selected_robot1_rotation
+                product_quaternion = Rotation.from_matrix(
+                    product_rotation
+                ).as_quat()
+                original_position_m = np.asarray([
+                    float(input_rows[index]["x"]),
+                    float(input_rows[index]["y"]),
+                    float(input_rows[index]["z"]),
+                ], dtype=np.float64)
+                original_quaternion = _normalized_quaternion([
+                    float(input_rows[index]["qx"]),
+                    float(input_rows[index]["qy"]),
+                    float(input_rows[index]["qz"]),
+                    float(input_rows[index]["qw"]),
+                ])
+                position_changed = float(np.linalg.norm(
+                    selected_robot1_position - (
+                        rotation @ original_position_m + position_robot1_m
+                    )
+                )) > 1e-6
+                orientation_changed = abs(float(np.dot(
+                    selected_robot1_quaternion,
+                    Rotation.from_matrix(
+                        rotation @ Rotation.from_quat(original_quaternion).as_matrix()
+                    ).as_quat()
+                ))) < 1.0 - 1e-7
+                result.update({
+                    "product_position_source_units": (product_position_m / scale_to_m).tolist(),
+                    "product_quaternion_xyzw": product_quaternion.tolist(),
+                    "corrected": bool(position_changed or orientation_changed),
+                })
+            results.append(result)
+
+        return {
+            "results": results,
+            "stdout": completed.stdout[-12000:],
+            "input_count": len(records),
+            "pass_count": sum(item["status"] == "PASS" for item in results),
+            "fail_count": sum(item["status"] == "FAIL" for item in results),
+            "corrected_count": sum(item["corrected"] for item in results),
+            "product_transform": transform.tolist(),
+            "source_unit": str(source_unit),
+        }
