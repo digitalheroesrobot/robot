@@ -768,7 +768,9 @@ class MainWindow(QMainWindow):
         )
         self.world_x_field = self.world_object_settings_dialog.position_fields[0]
         self.world_x_label = self.world_object_settings_dialog.world_x_label
-        self.world_object_settings_dialog.pose_form.takeRow(self.world_x_field)
+        self._world_x_row = self.world_object_settings_dialog.pose_form.takeRow(
+            self.world_x_field
+        )
         self.three_robot_simulation.add_world_x_control(
             self.world_x_label, self.world_x_field
         )
