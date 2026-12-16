@@ -5,10 +5,10 @@ The transform math is kept the same as the original standalone program.
 """
 
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from scipy.spatial.transform import Rotation
 
 from Config import DEFAULT_INPUT_CSV, DEFAULT_POSITION, DEFAULT_RPY_DEG, DEFAULT_TRANSFORMED_CSV
@@ -54,31 +54,53 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
     if input_file == output_file:
         raise ValueError("Input and output CSV must be different files.")
 
-    df = pd.read_csv(input_file)
-
-    missing = [col for col in POSE_COLUMNS if col not in df.columns]
-    if missing:
-        raise ValueError(f"Missing CSV columns: {missing}")
+    with input_file.open("r", newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        fieldnames = list(reader.fieldnames or [])
+        missing = [column for column in POSE_COLUMNS if column not in fieldnames]
+        if missing:
+            raise ValueError(f"Missing CSV columns: {missing}")
+        rows = list(reader)
 
     T_WT = make_transform(
         np.asarray(position, dtype=float),
         np.asarray(rpy_deg, dtype=float),
     )
 
-    # Preserve all other columns (including t and group_id) unchanged.
-    for idx in df.index:
-        position_TO = df.loc[idx, ["x", "y", "z"]].to_numpy(dtype=float)
-        quaternion_TO = df.loc[idx, ["qx", "qy", "qz", "qw"]].to_numpy(dtype=float)
+    # Preserve every non-pose field exactly as read (including t and group_id).
+    transformed_preview = []
+    for row_number, row in enumerate(rows, start=1):
+        try:
+            position_TO = np.asarray(
+                [float(row[column]) for column in ("x", "y", "z")],
+                dtype=float,
+            )
+            quaternion_TO = np.asarray(
+                [float(row[column]) for column in ("qx", "qy", "qz", "qw")],
+                dtype=float,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid numeric pose in CSV row {row_number}: {exc}"
+            ) from exc
 
         position_WO, quaternion_WO = transform_pose(
             T_WT, position_TO, quaternion_TO
         )
-
-        df.loc[idx, ["x", "y", "z"]] = position_WO
-        df.loc[idx, ["qx", "qy", "qz", "qw"]] = quaternion_WO
+        for column, value in zip(("x", "y", "z"), position_WO):
+            row[column] = f"{value:.12g}"
+        for column, value in zip(("qx", "qy", "qz", "qw"), quaternion_WO):
+            row[column] = f"{value:.12g}"
+        if len(transformed_preview) < 5:
+            transformed_preview.append({
+                column: row[column] for column in POSE_COLUMNS
+            })
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(output_file, index=False)
+    with output_file.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
 
     print("=" * 60)
     print("Coordinate transformation completed!")
@@ -88,13 +110,14 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
     print("\nTransformation matrix T_WT:")
     print(T_WT)
     print("\nFirst 5 transformed poses:")
-    print(df[POSE_COLUMNS].head())
+    for row in transformed_preview:
+        print(row)
 
     return str(output_file)
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Transform TCP poses from T to W frame.")
+    parser = argparse.ArgumentParser(description="Transform TCP poses from product frame to Robot1 base frame.")
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--output-csv", default=str(DEFAULT_TRANSFORMED_CSV))
     parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
