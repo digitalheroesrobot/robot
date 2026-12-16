@@ -175,3 +175,99 @@ def filter_maps_at_surface_standoff(
             "paint_distance_points": int(len(view_points)),
         }
     return output, statistics
+
+
+class SurfaceReachabilityCalculator:
+    """Cache robot-to-product reachability results independently of the UI."""
+
+    def __init__(self):
+        self._map_dir = None
+        self._maps = None
+        self._cache_key = None
+        self.points_by_robot = {}
+        self.statistics = {}
+
+    @staticmethod
+    def _make_cache_key(
+        mesh, object_world_transform, robot_base_world_transforms,
+        map_dir, standoff_mm,
+    ):
+        transform_values = np.concatenate((
+            np.asarray(object_world_transform, dtype=np.float64).reshape(-1),
+            np.asarray([float(standoff_mm)], dtype=np.float64),
+            *[
+                np.asarray(robot_base_world_transforms[name], dtype=np.float64).reshape(-1)
+                for name in ROBOT_COLORS
+            ],
+        ))
+        return (
+            str(Path(map_dir).expanduser().resolve()),
+            id(mesh),
+            int(len(mesh.vertices)),
+            int(len(mesh.faces)),
+            tuple(np.round(transform_values, 6).tolist()),
+        )
+
+    def update(
+        self,
+        mesh,
+        object_world_transform,
+        robot_base_world_transforms,
+        map_dir,
+        standoff_mm,
+    ):
+        """Recalculate only when the product, robot frames, or settings change."""
+        if mesh is None:
+            raise ValueError("A product mesh is required for reachability calculation.")
+        if set(robot_base_world_transforms) != set(ROBOT_COLORS):
+            raise ValueError("Transforms for robot1, robot2, and robot3 are required.")
+
+        object_transform = np.asarray(object_world_transform, dtype=np.float64)
+        if object_transform.shape != (4, 4) or not np.isfinite(object_transform).all():
+            raise ValueError("Object World transform must be a finite 4x4 matrix.")
+        base_transforms = {
+            name: np.asarray(robot_base_world_transforms[name], dtype=np.float64)
+            for name in ROBOT_COLORS
+        }
+        for name, matrix in base_transforms.items():
+            if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+                raise ValueError(f"Invalid World transform for {name}.")
+
+        cache_key = self._make_cache_key(
+            mesh, object_transform, base_transforms, map_dir, standoff_mm
+        )
+        if cache_key == self._cache_key:
+            return False
+
+        resolved_map_dir = cache_key[0]
+        if self._maps is None or self._map_dir != resolved_map_dir:
+            maps = load_position_maps(resolved_map_dir)
+        else:
+            maps = self._maps
+
+        points, statistics = filter_maps_at_surface_standoff(
+            maps=maps,
+            robot_base_world_transforms=base_transforms,
+            object_world_transform=object_transform,
+            mesh_vertices_source=np.asarray(mesh.vertices, dtype=np.float64),
+            mesh_faces=np.asarray(mesh.faces, dtype=np.int64),
+            standoff_mm=float(standoff_mm),
+            mesh_source_to_m=0.001,
+            tolerance_mm=5.0,
+        )
+
+        self._maps = maps
+        self._map_dir = resolved_map_dir
+        self._cache_key = cache_key
+        self.points_by_robot = {
+            name: np.asarray(values, dtype=np.float64).copy()
+            for name, values in points.items()
+        }
+        self.statistics = statistics
+        return True
+
+    def clear_result(self):
+        """Invalidate computed points while retaining loaded voxel maps."""
+        self._cache_key = None
+        self.points_by_robot = {}
+        self.statistics = {}
