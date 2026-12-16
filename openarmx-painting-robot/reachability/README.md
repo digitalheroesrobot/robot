@@ -37,7 +37,7 @@ Start the existing three-robot simulation first. Read its ROS domain number from
     export ROS_DOMAIN_ID=DOMAIN_ID
     python3 openarmx-painting-robot/reachability/publish_position_maps.py
 
-The publisher uses the existing /paint_visualization MarkerArray display. It adds three separately named voxel markers and does not issue DELETEALL, so it does not erase the existing product marker or CSV trajectory markers. Robot 1 is blue, Robot 2 green, and Robot 3 orange.
+The publisher streams the maps as small POINTS marker chunks on the dedicated /reachability/position_map topic. This keeps the existing /paint_visualization stream untouched and avoids sending one enormous MarkerArray. In RViz, add a separate MarkerArray display subscribed to /reachability/position_map. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points; the default point size is 6 mm.
 
 ## Interpretation and limitations
 
