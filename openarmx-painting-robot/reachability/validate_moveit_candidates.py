@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless MoveIt 2 validator for OpenArmX strict reachability candidates."""
 from __future__ import annotations
-import argparse, json, math
+import argparse, json, math, sys, time
 from pathlib import Path
 import numpy as np
 
@@ -47,6 +47,7 @@ def main():
     fk=node.create_client(GetPositionFK,ns+"/compute_fk")
     sv=node.create_client(GetStateValidity,ns+"/check_state_validity")
     for c,n in ((ik,"compute_ik"),(fk,"compute_fk"),(sv,"check_state_validity")):
+        print(f"{a.robot}: waiting for {ns}/{n} ...",flush=True)
         if not c.wait_for_service(timeout_sec=120):
             raise RuntimeError(f"{a.robot}: MoveIt service {ns}/{n} unavailable")
     names=cfg["joints"]
@@ -99,45 +100,74 @@ def main():
         return (q,sigma),"ok"
     stats={"candidate_positions":len(payload["candidates"]),"orientation_attempts":0,"accepted_positions":0,"rejections":{},"path_failures":0,"dynamics_failures":0}
     accepted=[]; pending_anchor=None; seed=np.zeros(7); prev_pos=prev_quat=prev_q=prev_vel=None
+    total=len(payload["candidates"]); started=time.monotonic()
+    bar_width=28
+    def progress(done, stage="", orientation_fraction=0.0):
+        fraction=min(1.0,max(0.0,(done+orientation_fraction)/max(total,1)))
+        filled=int(bar_width*fraction)
+        elapsed=time.monotonic()-started
+        rate=(done+orientation_fraction)/elapsed if elapsed>0 else 0.0
+        remaining=(total-done-orientation_fraction)/rate if rate>0 else 0.0
+        bar="#"*filled+"-"*(bar_width-filled)
+        msg=(f"\\r[{bar}] {fraction*100:6.2f}%  positions {done}/{total}  "
+             f"IK/FK attempts {stats['orientation_attempts']}  accepted {len(accepted)}  "
+             f"elapsed {elapsed/60:.1f}m  ETA {remaining/60:.1f}m")
+        if stage: msg += f"  | {stage}"
+        sys.stdout.write(msg[:240].ljust(240)); sys.stdout.flush()
+    print(f"{a.robot}: validating {total} candidate positions; six checks enabled...",flush=True)
     try:
-        for item in payload["candidates"]:
+        for candidate_index,item in enumerate(payload["candidates"]):
             pos=np.asarray(item["position_m"],float); selected=None
-            for o in item["orientations"]:
+            orientations=item["orientations"]
+            for orientation_index,o in enumerate(orientations):
                 stats["orientation_attempts"]+=1; quat=np.asarray(o["orientation_xyzw"],float)
                 norm=float(np.linalg.norm(quat))
                 if not np.isfinite(norm) or norm<1e-9:
                     stats["rejections"]["invalid_quaternion"]=stats["rejections"].get("invalid_quaternion",0)+1
                     continue
                 quat/=norm
+                progress(candidate_index, f"candidate {candidate_index+1}/{total}, orientation {orientation_index+1}/{len(orientations)}", (orientation_index+1)/max(len(orientations),1))
                 outcome,reason=check(pos,quat,seed if prev_q is None else prev_q)
                 if outcome is None:
                     stats["rejections"][reason]=stats["rejections"].get(reason,0)+1; continue
                 q,sigma=outcome; selected=(q,quat,sigma); break
             if selected is None:
-                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None
+                progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: no valid orientation")
+                continue
             q,quat,sigma=selected
             current={"position_m":pos.tolist(),"orientation_xyzw":quat.tolist(),"joint_positions_rad":q.tolist(),"minimum_jacobian_sigma":sigma}
             if prev_pos is None:
                 pending_anchor=current
                 prev_pos,prev_quat,prev_q=pos,quat,q
+                progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: anchor pending")
                 continue
             dist=float(np.linalg.norm(pos-prev_pos))
             if dist<=1e-6:
-                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+                pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None
+                progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: duplicate position")
+                continue
             mid=(pos+prev_pos)/2
             midquat=Slerp([0,1],Rotation.from_quat([prev_quat,quat]))([0.5])[0].as_quat()
             midresult,reason=check(mid,midquat,prev_q)
             if midresult is None:
-                stats["path_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+                stats["path_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None
+                progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: midpoint path rejected")
+                continue
             dt=dist/a.tcp_speed; vel=(q-prev_q)/dt
             if np.any(np.abs(vel)>velocity) or (prev_vel is not None and np.any(np.abs((vel-prev_vel)/dt)>a.acceleration_limit)):
-                stats["dynamics_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None; continue
+                stats["dynamics_failures"]+=1; pending_anchor=None; prev_pos=prev_quat=prev_q=prev_vel=None
+                progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: velocity/acceleration rejected")
+                continue
             if pending_anchor is not None:
                 accepted.append(pending_anchor); pending_anchor=None
             accepted.append(current)
             prev_vel=vel
             prev_pos,prev_quat,prev_q=pos,quat,q
+            progress(candidate_index+1, f"candidate {candidate_index+1}/{total}: accepted")
         stats["accepted_positions"]=len(accepted)
+        progress(total, "validation complete")
+        print()
         out={"schema_version":1,"robot":a.robot,"base_frame":payload["base_frame"],"tcp_link":tcp,
              "all_six_checks_enabled":True,"criteria":["IK","FK residual","joint limits and margin","numerical Jacobian singularity","MoveIt state validity collision","neighbor midpoint IK plus velocity/acceleration"],
              "thresholds":{"joint_margin_rad":a.joint_margin_rad,"minimum_jacobian_sigma":a.min_jacobian_sigma,"tcp_speed_m_s":a.tcp_speed,"acceleration_limit_rad_s2":a.acceleration_limit,"position_tolerance_m":a.position_tolerance,"orientation_tolerance_deg":a.orientation_tolerance_deg},
