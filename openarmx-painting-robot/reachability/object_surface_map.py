@@ -55,32 +55,8 @@ def _transform_points(points, matrix):
     return points @ matrix[:3, :3].T + matrix[:3, 3]
 
 
-def filter_maps_at_surface_standoff(
-    maps,
-    robot_base_world_transforms,
-    object_world_transform,
-    mesh_vertices_source,
-    mesh_faces,
-    standoff_mm,
-    mesh_source_to_m=0.001,
-    tolerance_mm=5.0,
-    chunk_size=20000,
-):
-    """Return robot-specific map points at the requested outside surface offset.
-
-    Position-map coordinates and all ROS transforms are metres. The source STL
-    is converted using the same 0.001 scale used by the World STL RViz bridge.
-    Returned points are in the 3D Object View's existing actor coordinates:
-    source STL units plus the existing World translation.
-    """
-    object_transform = np.asarray(object_world_transform, dtype=np.float64)
-    if object_transform.shape != (4, 4) or not np.isfinite(object_transform).all():
-        raise ValueError("Object World transform must be a finite 4x4 matrix.")
-    if not np.isfinite(standoff_mm) or standoff_mm <= 0.0:
-        raise ValueError("Sprayer standoff must be positive.")
-    if not np.isfinite(mesh_source_to_m) or mesh_source_to_m <= 0.0:
-        raise ValueError("Mesh source-unit scale must be positive.")
-
+def _build_surface(mesh_vertices_source, mesh_faces, mesh_source_to_m):
+    """Build the product-local surface once for repeated pose updates."""
     vertices_source = np.asarray(mesh_vertices_source, dtype=np.float64)
     faces = np.asarray(mesh_faces, dtype=np.int64)
     if (
@@ -103,6 +79,44 @@ def filter_maps_at_surface_standoff(
         inplace=False,
     )
     if surface.n_cells == 0:
+        raise ValueError("Could not construct the product surface.")
+    return surface
+
+
+def filter_maps_at_surface_standoff(
+    maps,
+    robot_base_world_transforms,
+    object_world_transform,
+    mesh_vertices_source,
+    mesh_faces,
+    standoff_mm,
+    mesh_source_to_m=0.001,
+    tolerance_mm=5.0,
+    chunk_size=20000,
+    surface=None,
+):
+    """Return robot-specific map points at the requested outside surface offset.
+
+    Position-map coordinates and all ROS transforms are metres. The source STL
+    is converted using the same 0.001 scale used by the World STL RViz bridge.
+    Returned points are in the 3D Object View's existing actor coordinates:
+    source STL units plus the existing World translation.
+    """
+    object_transform = np.asarray(object_world_transform, dtype=np.float64)
+    if object_transform.shape != (4, 4) or not np.isfinite(object_transform).all():
+        raise ValueError("Object World transform must be a finite 4x4 matrix.")
+    if not np.isfinite(standoff_mm) or standoff_mm <= 0.0:
+        raise ValueError("Sprayer standoff must be positive.")
+    if not np.isfinite(mesh_source_to_m) or mesh_source_to_m <= 0.0:
+        raise ValueError("Mesh source-unit scale must be positive.")
+
+    if int(chunk_size) <= 0:
+        raise ValueError("chunk_size must be positive.")
+    if surface is None:
+        surface = _build_surface(
+            mesh_vertices_source, mesh_faces, mesh_source_to_m
+        )
+    elif surface.n_cells == 0:
         raise ValueError("Could not construct the product surface.")
 
     object_rotation = object_transform[:3, :3]
@@ -184,6 +198,8 @@ class SurfaceReachabilityCalculator:
         self._map_dir = None
         self._maps = None
         self._cache_key = None
+        self._surface_key = None
+        self._surface = None
         self.points_by_robot = {}
         self.statistics = {}
 
@@ -245,6 +261,13 @@ class SurfaceReachabilityCalculator:
         else:
             maps = self._maps
 
+        mesh_key = (id(mesh), int(len(mesh.vertices)), int(len(mesh.faces)))
+        surface = self._surface
+        if surface is None or self._surface_key != mesh_key:
+            surface = _build_surface(
+                mesh.vertices, mesh.faces, mesh_source_to_m=0.001
+            )
+
         points, statistics = filter_maps_at_surface_standoff(
             maps=maps,
             robot_base_world_transforms=base_transforms,
@@ -254,9 +277,12 @@ class SurfaceReachabilityCalculator:
             standoff_mm=float(standoff_mm),
             mesh_source_to_m=0.001,
             tolerance_mm=5.0,
+            surface=surface,
         )
 
         self._maps = maps
+        self._surface = surface
+        self._surface_key = mesh_key
         self._map_dir = resolved_map_dir
         self._cache_key = cache_key
         self.points_by_robot = {
