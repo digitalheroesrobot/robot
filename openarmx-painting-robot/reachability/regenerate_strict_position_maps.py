@@ -28,7 +28,7 @@ def main() -> int:
     parser.add_argument("--sample-period", type=float, required=True,
         help="Seconds per 10 cm Cartesian sample, derived from the active painting speed.")
     parser.add_argument("--timeout", type=float, default=3.0)
-    parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
+    parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, 1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
     parser.add_argument("--voxel-size", type=float, default=0.005)
     parser.add_argument("--acceleration-limit-fallback", type=float, default=1.0,
