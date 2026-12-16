@@ -47,6 +47,7 @@ def analyze_interactive_trajectory(
     product_transform,
     source_unit,
     reachability_dir,
+    progress_callback=None,
 ):
     """Run Robot1 left-arm reachability and return per-record product-frame results."""
     records = [dict(record) for record in records]
@@ -133,23 +134,31 @@ def analyze_interactive_trajectory(
             "--resume", "false",
             "--max-candidates", "80",
         ]
-        completed = subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
-            check=False,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            bufsize=1,
         )
-        if completed.returncode not in (0, 2):
+        output_lines = []
+        if process.stdout is not None:
+            for line in process.stdout:
+                output_lines.append(line)
+                if progress_callback is not None:
+                    progress_callback(line.rstrip("\r\n"))
+        return_code = process.wait()
+        output_text = "".join(output_lines)
+        if return_code not in (0, 2):
             raise RuntimeError(
                 "Robot1 reachability process failed "
-                f"(exit code {completed.returncode}).\n{completed.stdout[-12000:]}"
+                f"(exit code {return_code}).\n{output_text[-12000:]}"
             )
         if not report_csv.is_file():
             raise RuntimeError(
                 "Reachability finished without producing a report.\n"
-                + completed.stdout[-12000:]
+                + output_text[-12000:]
             )
 
         with report_csv.open("r", newline="", encoding="utf-8-sig") as stream:
@@ -235,7 +244,7 @@ def analyze_interactive_trajectory(
 
         return {
             "results": results,
-            "stdout": completed.stdout[-12000:],
+            "stdout": output_text[-12000:],
             "input_count": len(records),
             "pass_count": sum(item["status"] == "PASS" for item in results),
             "fail_count": sum(item["status"] == "FAIL" for item in results),
