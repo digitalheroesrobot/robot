@@ -108,8 +108,16 @@ class ProductSurfaceReachability(Node):
         self.spacing = spacing
         self.max_points = max_points
         self.mesh_cache = {}
+        if set(self.maps) != set(ROBOT_NAMES):
+            missing = sorted(set(ROBOT_NAMES) - set(self.maps))
+            raise FileNotFoundError(
+                "All three position maps are required for surface classification. "
+                f"Missing: {', '.join(missing)}"
+            )
         self.last_pose_key = None
         self.last_warning = None
+        self.latest_product_marker = None
+        self.retry_timer = self.create_timer(0.5, self._retry_latest)
 
     def _sample_mesh(self, resource, scale):
         cache_key = (resource, tuple(float(v) for v in scale))
@@ -153,8 +161,16 @@ class ProductSurfaceReachability(Node):
             and marker.type == Marker.MESH_RESOURCE
             and marker.action == Marker.ADD
         ), None)
-        if product is None or not self.maps:
+        if product is None:
             return
+        self.latest_product_marker = product
+        self._process_product(product)
+
+    def _retry_latest(self):
+        if self.latest_product_marker is not None:
+            self._process_product(self.latest_product_marker)
+
+    def _process_product(self, product):
         try:
             scale = (product.scale.x, product.scale.y, product.scale.z)
             local_points = self._sample_mesh(product.mesh_resource, scale)
@@ -212,7 +228,7 @@ class ProductSurfaceReachability(Node):
                 ]
                 if len(strong_robots) >= 2:
                     category = "multiple"
-                elif len(strong_robots) == 1:
+                elif len(strong_robots) == 1 and not weak_robots:
                     category = f"{strong_robots[0]}_only"
                 elif weak_robots:
                     category = "uncertain"
