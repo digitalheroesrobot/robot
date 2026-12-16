@@ -31,6 +31,8 @@ def main() -> int:
     parser.add_argument("--nozzle-axis-local", type=float, nargs=3, default=[0.0, 0.0, -1.0])
     parser.add_argument("--characteristic-length", type=float, default=0.10)
     parser.add_argument("--voxel-size", type=float, default=0.005)
+    parser.add_argument("--acceleration-limit-fallback", type=float, default=1.0,
+        help="Conservative validation-only cap in rad/s^2 when MoveIt acceleration limits are disabled; not a hardware specification.")
     args = parser.parse_args()
     if args.sample_period <= 0 or args.timeout <= 0 or args.voxel_size <= 0:
         parser.error("sample-period, timeout, and voxel-size must be positive")
@@ -71,6 +73,7 @@ def main() -> int:
             "--timeout", str(args.timeout),
             "--characteristic-length", str(args.characteristic_length),
             "--sample-period", str(args.sample_period),
+            "--acceleration-limit-fallback", str(args.acceleration_limit_fallback),
             "--nozzle-axis-local", *[str(value) for value in args.nozzle_axis_local],
         ]
         subprocess.run(command, check=True)
@@ -121,6 +124,7 @@ def main() -> int:
         "grid_spacing_m": 0.10,
         "orientation_samples_per_position": 24,
         "voxel_size_m": args.voxel_size,
+        "acceleration_limit_fallback_rad_s2": args.acceleration_limit_fallback,
         "backups": {robot: str(backups[robot]) for robot in ROBOTS},
         "robots": reports,
     }
