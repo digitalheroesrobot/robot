@@ -662,8 +662,7 @@ class ThreeRobotSimulationWidget(QWidget):
                 f"World STL bridge unavailable before publish: "
                 f"process_missing={process is None}, exit_code={exit_code}; retrying startup."
             )
-            self._start_world_stl_bridge()
-            process = self._world_stl_bridge_process
+            return False
         if process is None or process.poll() is not None:
             exit_code = process.poll() if process is not None else None
             self.log_event(
