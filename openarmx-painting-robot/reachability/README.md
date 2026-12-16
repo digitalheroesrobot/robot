@@ -35,7 +35,7 @@ The publisher reads the existing 20 mm maps from:
 
     ~/.local/share/OpenArmXControlStation/reachability_maps/
 
-It sends chunked POINTS markers through the already registered /paint_visualization MarkerArray display. Each robot uses its own `position_reachability_robotN` namespace and independent marker IDs. Cleanup deletes only markers in those three dedicated namespaces; it never sends DELETEALL and does not replace the World STL or CSV marker namespaces. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points and the default point size is 6 mm.
+It sends chunked POINTS markers through the already registered /paint_visualization MarkerArray display. Each robot uses its own `position_reachability_robotN` namespace and independent marker IDs. Cleanup deletes only markers in those three dedicated namespaces; it never sends DELETEALL. The map publisher does not publish to or subscribe to the existing /paint_visualization topic. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points and the default point size is 6 mm.
 
 The publisher runs in the simulation's private ROS domain. Its diagnostics are appended to the existing three-robot simulation log. If one or more 20 mm map files are missing, the publisher is skipped and the original simulation continues unchanged.
 
