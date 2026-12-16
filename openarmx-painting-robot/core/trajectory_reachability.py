@@ -9,7 +9,6 @@ base coordinate system (MoveIt's configured planning frame is still named
 from __future__ import annotations
 
 import csv
-import math
 import subprocess
 import sys
 import tempfile
