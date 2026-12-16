@@ -374,10 +374,13 @@ class ProductViewer(QWidget):
         self._surface_reachability_base_transforms = None
         self._surface_reachability_standoff_mm = None
         self._surface_reachability_actors = {}
+        # Keep the CAD surface clean by default. Reachability point clouds
+        # are an optional diagnostic overlay and must never appear
+        # automatically on top of the product mesh.
         self._surface_reachability_visibility = {
-            "robot1": True,
-            "robot2": True,
-            "robot3": True,
+            "robot1": False,
+            "robot2": False,
+            "robot3": False,
         }
         self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
@@ -13221,6 +13224,13 @@ class ProductViewer(QWidget):
             return
         self._surface_reachability_visibility[robot_name] = bool(visible)
         actor = self._surface_reachability_actors.get(robot_name)
+        if visible and actor is None:
+            # Build the optional point cloud only after the operator asks
+            # to see it. This also avoids reachability work during normal
+            # product loading and rendering.
+            self._surface_reachability_cache_key = None
+            self._refresh_surface_reachability_overlay()
+            return
         if actor is not None:
             actor.SetVisibility(bool(visible))
         self._update_surface_reachability_legend()
@@ -13318,6 +13328,10 @@ class ProductViewer(QWidget):
             return
         if set(base_transforms) != set(SURFACE_REACHABILITY_COLORS):
             return
+        if not any(self._surface_reachability_visibility.values()):
+            # No overlay is requested: do not load maps, transform points,
+            # build actors, or add anything to the clean CAD surface.
+            return
 
         transform = np.asarray(transform, dtype=np.float64)
         key_values = np.concatenate((
@@ -13368,6 +13382,8 @@ class ProductViewer(QWidget):
             rotation = transform[:3, :3]
             translation = transform[:3, 3]
             for robot_name, points in points_by_robot.items():
+                if not self._surface_reachability_visibility.get(robot_name, False):
+                    continue
                 if len(points) == 0:
                     continue
                 cloud = pv.PolyData(np.asarray(points, dtype=np.float64))
