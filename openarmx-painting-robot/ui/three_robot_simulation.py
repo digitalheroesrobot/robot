@@ -229,6 +229,12 @@ class ThreeRobotSimulationWidget(QWidget):
             self._set_status("SIMULATION START FAILED")
             return
 
+        # Start TF monitoring as soon as the simulation process exists.
+        # Do not couple the 3D Object View data feed to successful RViz/X11
+        # embedding: the World STL bridge can be used independently of that UI.
+        # The monitor waits for the three TF frames while the robot stack starts.
+        self._start_robot_base_tf_monitor()
+
         self._viewport_window_id = int(self.viewport.winId())
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
