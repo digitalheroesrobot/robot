@@ -4103,6 +4103,7 @@ class ProductViewer(QWidget):
         self._cad_axes_actor = None
         self.plotter.set_background("#07111D", top="#142B40")
         self._render_world_stl_overlay()
+        self._restore_surface_reachability_after_scene_clear()
 
         self.plotter.render()
 
@@ -13194,6 +13195,7 @@ class ProductViewer(QWidget):
             self._set_standard_camera()
 
         self._render_world_stl_overlay()
+        self._restore_surface_reachability_after_scene_clear()
         self.plotter.render()
 
         # Direct VTK cell picking is installed once on the interactor.
@@ -13256,6 +13258,16 @@ class ProductViewer(QWidget):
             row.addWidget(checkbox)
         row.addStretch(1)
         return panel
+
+    def _restore_surface_reachability_after_scene_clear(self):
+        """Recreate reachability actors after a full renderer scene rebuild."""
+        # plotter.clear() removes VTK actors but leaves Python references alive.
+        # Drop those stale references and invalidate the cache so the point
+        # clouds and legend are recreated in the new scene.
+        self._surface_reachability_actors.clear()
+        self._surface_reachability_legend_actor = None
+        self._surface_reachability_cache_key = None
+        self._refresh_surface_reachability_overlay()
 
     def set_surface_reachability_page_visible(self, visible):
         """Show reachability points only while the Route Generation page is active."""
