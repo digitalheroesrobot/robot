@@ -12,20 +12,18 @@ The generator expands the robot Xacro descriptions used by the three-robot simul
 
 Maps remain in each robot's own base frame. The existing TF tree places those frames in shared World coordinates for RViz display.
 
-## Generate maps
+## Legacy position-only map generation
 
-Run after sourcing ROS 2 and the workspace:
+The old Sobol/FK generator is retained only for explicit diagnostics. It does not apply the strict paintability criteria and now refuses to run unless `--allow-position-only` is supplied. Do not use it to regenerate the production 5 mm maps.
+
+Run after sourcing ROS 2 and the workspace only when you deliberately need the old approximate position-only map:
 
     cd ~/openarmx_ws
     source /opt/ros/humble/setup.bash
     source install/setup.bash
-    python3 openarmx-painting-robot/reachability/generate_position_maps.py --robot all --samples 524288 --voxel-size 0.005 --output-dir ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/
+    python3 openarmx-painting-robot/reachability/generate_position_maps.py --allow-position-only --robot all --samples 524288 --voxel-size 0.005 --output-dir /tmp/openarmx_position_only_maps/
 
-The 5 mm maps are stored separately from the original 20 mm maps:
-
-    ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/
-
-Generate one robot with --robot robot2. Increase sample count only after benchmarking the operator PC. The Control Station display does not regenerate maps; it reads the saved files in the 5 mm directory.
+The legacy diagnostic output above is intentionally written to `/tmp` so it cannot overwrite the active strict-map directory. The Control Station display does not regenerate maps; it reads the saved files in `~/.local/share/OpenArmXControlStation/reachability_maps_5mm/`.
 
 ## Automatic display in the existing three-robot RViz
 
