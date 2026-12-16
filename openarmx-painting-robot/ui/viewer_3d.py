@@ -8725,30 +8725,13 @@ class ProductViewer(QWidget):
             # unit, zoom level, or product dimensions.
             self._interactive_spray_stroke_control_actor = self.plotter.add_points(
                 control_array,
-                color="#FFB000",
+                color="#F04438",
                 point_size=8.0,
                 render_points_as_spheres=True,
                 opacity=1.0,
                 lighting=False,
                 pickable=False,
             )
-            # Highlight the first and last clicked positions with compact
-            # blue/red markers so stroke direction is clear while editing.
-            if len(control_array) >= 2:
-                endpoint_actor = self.plotter.add_points(
-                    np.asarray([control_array[0], control_array[-1]]),
-                    scalars=np.asarray([0.0, 1.0]),
-                    cmap=["#246BFD", "#F04438"],
-                    clim=(0.0, 1.0),
-                    point_size=10.0,
-                    render_points_as_spheres=True,
-                    opacity=1.0,
-                    lighting=False,
-                    pickable=False,
-                )
-                self._interactive_spray_stroke_preview_extra_actors.append(
-                    endpoint_actor
-                )
 
         # Draw spray-direction arrows at the actual nozzle positions of the
         # clicked control points, using the stored world-space spray vectors.
