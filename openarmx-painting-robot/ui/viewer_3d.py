@@ -2214,33 +2214,27 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(actor)
 
-            # Sparse arrows show the actual nozzle spray direction without
-            # overwhelming the 5 mm trajectory samples.
+            # Every generated trajectory sample carries its own spray
+            # direction arrow. The same sample points are independently
+            # selectable in post-finish point-edit mode.
             directions = np.asarray([
                 records[index]["spray_direction_world"]
                 for index in range(int(start_index), int(end_index))
             ], dtype=np.float64)
             direction_lengths = np.linalg.norm(directions, axis=1)
             valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
-            arrow_stride = max(
-                1,
-                int(round(
-                    25.0 / max(
-                        float(self._interactive_spray_sampling_spacing), 1e-6
-                    )
-                )),
-            )
-            arrow_indices = np.arange(0, len(points), arrow_stride, dtype=np.int64)
-            arrow_indices = arrow_indices[valid[arrow_indices]]
+            arrow_indices = np.flatnonzero(valid).astype(np.int64)
             if len(arrow_indices):
                 arrow_directions = directions[arrow_indices] / direction_lengths[
                     arrow_indices, None
                 ]
                 arrow_data = pv.PolyData(points[arrow_indices])
                 arrow_data["spray_direction"] = arrow_directions
+                # Keep adjacent arrows compact while retaining a visible
+                # direction cue at every closely spaced trajectory sample.
                 arrow_length = max(
-                    float(self._interactive_spray_sampling_spacing) * 3.0,
-                    2.0,
+                    float(self._interactive_spray_sampling_spacing) * 1.25,
+                    1.5,
                 )
                 arrow_source = pv.Arrow(
                     scale=arrow_length,
