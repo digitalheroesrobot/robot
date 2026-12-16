@@ -87,3 +87,93 @@ The World STL bridge currently applies a 0.001 mesh scale for millimetre STL geo
 
 This first overlay is position-only. It does not test TCP orientation, spray direction, IK at the exact filtered points, collision, or continuous motion. Its points indicate approximate sampled position reachability at the configured standoff, not certified paintability.
 
+
+
+## Strict MoveIt paintability validation (isolated opt-in tool)
+
+The strict validator is a separate ROS 2 process. It does not change or hook
+into the Control Station, the existing position-map generator/publisher,
+3-robot simulation startup/shutdown, CSV execution, conveyor sequence, robot
+controllers, or the existing `/paint_visualization` and
+`/reachability/position_map` topics.
+
+It reads an explicit JSON list of surface/TCP candidates. Each surface point
+must include exactly 24 candidate TCP orientations. The upstream candidate
+producer must derive these poses from the product mesh and the active sprayer
+profile; the validator deliberately does not guess the surface-normal sign,
+tool-axis convention, or standoff.
+
+Required input structure:
+
+    {
+      "robot": "robot1",
+      "candidates": [
+        {
+          "position_m": [0.30, 0.10, 0.40],
+          "surface_normal": [0.0, 0.0, 1.0],
+          "standoff_m": 0.15,
+          "measured_standoff_m": 0.15,
+          "max_spray_axis_error_rad": 0.1745329252,
+          "max_standoff_error_m": 0.005,
+          "orientations": [
+            {"orientation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+          ]
+        }
+      ]
+    }
+
+The `orientations` array above is abbreviated for illustration only; the
+validator rejects a point unless it contains exactly 24 quaternion entries.
+All positions and standoffs are metres, quaternions use XYZW order, and the
+normal is expressed in that robot's base frame. The 24 orientations must
+represent the permitted tool-orientation samples around the intended spray
+direction. Set `--nozzle-axis-local` to the actual calibrated spray-axis
+vector expressed in the TCP frame; its default is -Z and must not be assumed
+correct without checking the physical tool.
+
+Example invocation (run only while the matching MoveIt simulation is active):
+
+    cd ~/openarmx_ws
+    source /opt/ros/humble/setup.bash
+    source install/setup.bash
+    python3 openarmx-painting-robot/reachability/moveit_paintability_validator.py \\
+      --robot robot1 \\
+      --input-json /path/to/robot1_surface_candidates.json \\
+      --output-json /path/to/robot1_paintability_results.json \\
+      --sample-period 0.10
+
+Robot service/group mappings follow the existing MoveIt configuration:
+Robot 1 uses `/compute_ik`, `/compute_fk`, `/check_state_validity` and
+`left_arm`; Robot 2 and Robot 3 use the corresponding `/robot2` and
+`/robot3` service namespaces and prefixed arm groups.
+
+The validator requires MoveIt IK, FK, state-validity and joint-limit parameter
+services, plus the corresponding robot's joint-state topic. It checks exact
+TCP pose residuals, joint-limit margin, a finite-difference 6D Jacobian with
+rotational rows scaled by the configured characteristic length, the supplied
+spray axis and standoff, MoveIt collision validity, and interpolated joint
+segments. Segment checks include collision validity, TCP deviation from the
+interpolated Cartesian pose, and configured joint velocity/acceleration
+limits. Missing service data or missing joint limits is a hard failure.
+
+Only selected passing TCP positions are published to the new, separate
+`/reachability/paintability_map` MarkerArray topic. Results, including
+rejection reasons, are written to the requested JSON file. No existing map
+file is overwritten.
+
+Important limitations before production use:
+- This validator currently consumes candidate JSON; it does not yet generate
+  that file directly from `object_surface_map.py` or automatically start
+  itself from the UI.
+- The 24 orientation quaternions, surface-normal direction, measured standoff,
+  calibrated TCP spray axis, and active profile tolerances must come from a
+  verified geometry/profile adapter.
+- The sample period must match the actual trajectory sampling interval.
+- The current segment checker samples 11 points per segment; it is a
+  conservative discrete check, not a mathematical proof of continuous
+  collision freedom.
+- Verify the MoveIt parameter names and service namespaces against the active
+  installed launch before running. If required acceleration limits are absent,
+  validation stops rather than assuming a value.
+- Validate the results against the actual OpenArmX tool and collision scene
+  before using them for painting. This tool does not command robot motion.
