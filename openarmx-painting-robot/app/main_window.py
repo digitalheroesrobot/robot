@@ -790,6 +790,9 @@ class MainWindow(QMainWindow):
         self._surface_reachability_sync_timer.timeout.connect(
             self._sync_surface_reachability_from_simulation
         )
+        self.three_robot_simulation.simulation_started.connect(
+            self._surface_reachability_sync_timer.start
+        )
         self.view_tabs.addTab(
             self.three_robot_simulation,
             "3-ROBOT SIMULATION",
@@ -3953,9 +3956,12 @@ class MainWindow(QMainWindow):
             return
         monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
         if monitor is None or monitor.poll() is not None:
-            self._surface_reachability_sync_timer.stop()
-            self.viewer.clear_surface_reachability_overlay()
-            return
+            # Keep polling while simulation is alive. RViz can fail independently
+            # of the TF stream; restart the monitor instead of disabling the overlay.
+            simulation._start_robot_base_tf_monitor()
+            monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
+            if monitor is None or monitor.poll() is not None:
+                return
         transform_path = getattr(simulation, "_robot_base_tf_path", None)
         if transform_path is None or not Path(transform_path).is_file():
             return
