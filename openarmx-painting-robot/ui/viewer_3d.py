@@ -12560,11 +12560,6 @@ class ProductViewer(QWidget):
         # Fixed World XYZ box and moving Product CAD frame.
         self._add_pose_coordinate_frames()
 
-        # Overall dimensions are a permanent, subdued reference in the
-        # product viewer. Keep this call in the common render path so the
-        # dimensions appear in product, patch, and trajectory views.
-        self._add_dimension_box()
-
         self._add_hole_candidate_overlay()
 
         # -------------------------------------------------
@@ -12933,104 +12928,6 @@ class ProductViewer(QWidget):
             xmin,
             ymin,
             zmin,
-        )
-
-    # =========================================================
-    # PRODUCT DIMENSION BOX
-    # =========================================================
-
-    def _add_dimension_box(self):
-        bounds = np.asarray(
-            self.current_mesh.bounds,
-            dtype=float,
-        )
-
-        minimum = bounds[0]
-        maximum = bounds[1]
-
-        xmin, ymin, zmin = minimum
-        xmax, ymax, zmax = maximum
-
-        width_source = xmax - xmin
-        depth_source = ymax - ymin
-        height_source = zmax - zmin
-
-        width = self._convert_source_length_to_display(width_source)
-        depth = self._convert_source_length_to_display(depth_source)
-        height = self._convert_source_length_to_display(height_source)
-
-        unit_label = self._display_unit_label()
-
-        box = pv.Box(
-            bounds=(xmin, xmax, ymin, ymax, zmin, zmax)
-        )
-
-        # Keep overall product dimensions visible as a subtle reference,
-        # so the hook-compatible hole annotations remain visually dominant.
-        self.plotter.add_mesh(
-            box,
-            style="wireframe",
-            color="#71818C",
-            line_width=1,
-            opacity=0.28,
-            lighting=False,
-        )
-
-        width_points = np.array([
-            [xmin, ymin, zmin],
-            [xmax, ymin, zmin],
-        ])
-
-        depth_points = np.array([
-            [xmin, ymin, zmin],
-            [xmin, ymax, zmin],
-        ])
-
-        height_points = np.array([
-            [xmin, ymin, zmin],
-            [xmin, ymin, zmax],
-        ])
-
-        self.plotter.add_lines(width_points, color="#71818C", width=1)
-        self.plotter.add_lines(depth_points, color="#71818C", width=1)
-        self.plotter.add_lines(height_points, color="#71818C", width=1)
-
-        label_points = np.array([
-            [(xmin + xmax) / 2, ymin, zmin],
-            [xmin, (ymin + ymax) / 2, zmin],
-            [xmin, ymin, (zmin + zmax) / 2],
-        ])
-
-        labels = [
-            f"LENGTH (X): {width:.2f} {unit_label}",
-            f"WIDTH (Y): {depth:.2f} {unit_label}",
-            f"HEIGHT (Z): {height:.2f} {unit_label}",
-        ]
-
-        self.plotter.add_point_labels(
-            label_points,
-            labels,
-            font_size=12,
-            text_color="#B8C4CC",
-            shape="rounded_rect",
-            shape_color="#101B24",
-            shape_opacity=0.58,
-            always_visible=True,
-            show_points=False,
-            margin=4,
-        )
-
-        self.plotter.add_text(
-            (
-                f"PRODUCT DIMENSIONS  |  "
-                f"LENGTH {width:.2f}  "
-                f"WIDTH {depth:.2f}  "
-                f"HEIGHT {height:.2f} "
-                f"{unit_label}"
-            ),
-            position="upper_left",
-            font_size=11,
-            color="#AAB5BD",
         )
 
     # =========================================================
