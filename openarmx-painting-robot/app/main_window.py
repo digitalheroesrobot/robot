@@ -3965,35 +3965,61 @@ class MainWindow(QMainWindow):
         else:
             self._surface_reachability_sync_timer.stop()
 
+    def _log_surface_reachability_status(self, message):
+        """Write each changed overlay diagnostic once to the simulation log."""
+        if getattr(self, "_surface_reachability_last_status", None) == message:
+            return
+        self._surface_reachability_last_status = message
+        self.three_robot_simulation.log_event(
+            f"[SURFACE REACHABILITY] {message}"
+        )
+
     def _sync_surface_reachability_from_simulation(self):
-        """Feed the live three-robot TF transforms into the 3D Object View."""
+        """Feed live robot TF transforms into the Route Generation 3D Object View."""
         if self.active_stage != STAGE_SPRAY_TRAJECTORY:
             return
         simulation = self.three_robot_simulation
         process = getattr(simulation, "_simulation_process", None)
         if process is None or process.poll() is not None:
             self._surface_reachability_sync_timer.stop()
+            self._log_surface_reachability_status(
+                "Waiting: three-robot simulation process is not running."
+            )
             return
+
         monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
         if monitor is None or monitor.poll() is not None:
-            # Keep polling while simulation is alive. RViz can fail independently
-            # of the TF stream; restart the monitor instead of disabling the overlay.
             simulation._start_robot_base_tf_monitor()
             monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
             if monitor is None or monitor.poll() is not None:
+                self._log_surface_reachability_status(
+                    "Waiting: robot-base TF monitor is not running."
+                )
                 return
+
         transform_path = getattr(simulation, "_robot_base_tf_path", None)
         if transform_path is None or not Path(transform_path).is_file():
+            self._log_surface_reachability_status(
+                f"Waiting: robot-base TF file is missing ({transform_path})."
+            )
             return
         if self.world_stl_mesh is None:
+            self._log_surface_reachability_status(
+                "Waiting: no World STL object is loaded in the 3D Object View."
+            )
             return
+
         try:
             payload = json.loads(
                 Path(transform_path).read_text(encoding="utf-8")
             )
             transforms = payload.get("transforms", {})
             if set(transforms) != {"robot1", "robot2", "robot3"}:
+                self._log_surface_reachability_status(
+                    "Waiting: TF file does not contain all three robot transforms."
+                )
                 return
+
             map_dir = (
                 Path.home()
                 / ".local"
@@ -4007,10 +4033,29 @@ class MainWindow(QMainWindow):
                 map_dir,
                 standoff_mm,
             )
+
+            statistics = getattr(
+                self.viewer, "_surface_reachability_statistics", {}
+            )
+            actors = getattr(self.viewer, "_surface_reachability_actors", {})
+            summary = " | ".join(
+                f"{name}: "
+                f"{int(statistics.get(name, {}).get('near_surface_candidates', 0)):,} candidates / "
+                f"{int(statistics.get(name, {}).get('paint_distance_points', 0)):,} paint points"
+                for name in ("robot1", "robot2", "robot3")
+            )
+            total_points = sum(
+                int(statistics.get(name, {}).get("paint_distance_points", 0))
+                for name in ("robot1", "robot2", "robot3")
+            )
+            self._log_surface_reachability_status(
+                f"Computed with standoff={standoff_mm:.1f} mm; "
+                f"visible page={self.active_stage == STAGE_SPRAY_TRAJECTORY}; "
+                f"actors={len(actors)}; total paint points={total_points:,}; {summary}"
+            )
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-            simulation.log_event(
-                "Object surface reachability sync skipped: "
-                f"{type(exc).__name__}: {exc}"
+            self._log_surface_reachability_status(
+                f"Update failed: {type(exc).__name__}: {exc}"
             )
 
     def _publish_world_stl_to_rviz(self):
