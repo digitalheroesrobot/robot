@@ -2347,6 +2347,13 @@ class ProductViewer(QWidget):
         )
         if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
             raise ValueError("Reachability result contains an invalid product transform.")
+        if not np.allclose(
+            self._actor_matrix_array(), transform, atol=1e-9
+        ):
+            raise ValueError(
+                "The product pose changed during reachability analysis. "
+                "Run the analysis again with the current product pose."
+            )
         rotation = self._interactive_product_rotation_matrix(transform[:3, :3])
 
         for index, (record, result) in enumerate(zip(records, results)):
