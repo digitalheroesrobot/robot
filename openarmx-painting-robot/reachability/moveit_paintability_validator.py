@@ -281,8 +281,12 @@ class MoveItPaintabilityValidator(Node):
             nozzle_axis = _rotate_vector(target_q, self.nozzle_axis_local)
             spray_direction = -surface_normal
             metrics["spray_axis_error_rad"] = float(math.acos(np.clip(np.dot(nozzle_axis, spray_direction), -1.0, 1.0)))
-            actual_standoff = float(candidate["standoff_m"])
-            metrics["standoff_error_m"] = float(abs(float(candidate["measured_standoff_m"]) - actual_standoff))
+            surface_point = np.asarray(candidate["surface_point_m"], dtype=np.float64)
+            if surface_point.shape != (3,) or not np.isfinite(surface_point).all():
+                raise ValueError("surface_point_m must be a finite 3-vector in the robot base frame")
+            actual_standoff = float(np.linalg.norm(actual_p - surface_point))
+            metrics["measured_standoff_m"] = actual_standoff
+            metrics["standoff_error_m"] = float(abs(actual_standoff - float(candidate["standoff_m"])))
 
             metrics["collision_checked"] = True
             metrics["collision_free"] = self.state_is_valid(state)
@@ -332,25 +336,30 @@ def load_input(path: Path, robot: str) -> list[dict[str, Any]]:
     for index, candidate in enumerate(candidates):
         if len(candidate.get("orientations", [])) != 24:
             raise ValueError(f"Candidate {index} must contain exactly 24 orientation poses")
-        if not {"position_m", "surface_normal", "standoff_m", "measured_standoff_m"} <= set(candidate):
-            raise ValueError(f"Candidate {index} is missing surface/standoff data")
+        if not {"position_m", "standoff_m"} <= set(candidate):
+            raise ValueError(f"Candidate {index} is missing position/standoff data")
         position = np.asarray(candidate["position_m"], dtype=np.float64)
-        normal = np.asarray(candidate["surface_normal"], dtype=np.float64)
         standoff = float(candidate["standoff_m"])
-        measured_standoff = float(candidate["measured_standoff_m"])
         max_axis_error = float(candidate.get("max_spray_axis_error_rad", math.radians(15.0)))
         max_standoff_error = float(candidate.get("max_standoff_error_m", 0.005))
         if position.shape != (3,) or not np.isfinite(position).all():
             raise ValueError(f"Candidate {index} has an invalid TCP position")
-        if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-9:
-            raise ValueError(f"Candidate {index} has an invalid surface normal")
-        if not all(math.isfinite(v) for v in (standoff, measured_standoff, max_axis_error, max_standoff_error)):
+        if not all(math.isfinite(v) for v in (standoff, max_axis_error, max_standoff_error)):
             raise ValueError(f"Candidate {index} has non-finite standoff/profile data")
-        if standoff <= 0.0 or measured_standoff <= 0.0 or not 0.0 < max_axis_error <= math.pi or max_standoff_error <= 0.0:
+        if standoff <= 0.0 or not 0.0 < max_axis_error <= math.pi or max_standoff_error <= 0.0:
             raise ValueError(f"Candidate {index} has invalid standoff/profile limits")
         for pose in candidate["orientations"]:
             _unit_quaternion(pose["orientation_xyzw"])
+            normal = np.asarray(pose.get("surface_normal"), dtype=np.float64)
+            surface_point = np.asarray(pose.get("surface_point_m"), dtype=np.float64)
+            if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-9:
+                raise ValueError(f"Candidate {index} has an invalid orientation surface normal")
+            if surface_point.shape != (3,) or not np.isfinite(surface_point).all():
+                raise ValueError(f"Candidate {index} has an invalid surface point")
             pose["position_m"] = candidate["position_m"]
+            pose["standoff_m"] = standoff
+            pose["max_spray_axis_error_rad"] = max_axis_error
+            pose["max_standoff_error_m"] = max_standoff_error
     return candidates
 
 
@@ -552,7 +561,6 @@ def main() -> int:
             "accepted_points": accepted_points,
             "warning": "A passing result is valid only for the loaded MoveIt scene, robot model, tool-axis setting, and input product geometry.",
         }
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(json.dumps(output, indent=2), encoding="utf-8")
         if args.output_npz is not None:
