@@ -9,8 +9,7 @@ import numpy as np
 import pyvista as pv
 from reachability.object_surface_map import (
     ROBOT_COLORS as SURFACE_REACHABILITY_COLORS,
-    filter_maps_at_surface_standoff,
-    load_position_maps,
+    SurfaceReachabilityCalculator,
 )
 
 from core.spray_coverage import (
@@ -368,9 +367,8 @@ class ProductViewer(QWidget):
         # Product orientation is applied in the fixed Control Station World frame.
         # The STEP CAD origin is the rotation pivot; source CAD geometry is immutable.
         self._pose_actor = None
-        self._surface_reachability_map_cache = None
+        self._surface_reachability_calculator = SurfaceReachabilityCalculator()
         self._surface_reachability_map_dir = None
-        self._surface_reachability_loaded_map_dir = None
         self._surface_reachability_base_transforms = None
         self._surface_reachability_standoff_mm = None
         self._surface_reachability_actors = {}
@@ -382,9 +380,7 @@ class ProductViewer(QWidget):
         self._surface_reachability_page_visible = False
         self._surface_reachability_checkboxes = {}
         self._surface_reachability_legend_actor = None
-        self._surface_reachability_cache_key = None
         self._surface_reachability_statistics = {}
-        self._surface_reachability_points_by_robot = {}
         self._world_orientation_widget = None
         self._world_orientation_axes = None
         self._cad_axes_actor = None
@@ -13392,9 +13388,8 @@ class ProductViewer(QWidget):
                 pass
             self._surface_reachability_legend_actor = None
         self._surface_reachability_base_transforms = None
-        self._surface_reachability_cache_key = None
+        self._surface_reachability_calculator.clear_result()
         self._surface_reachability_statistics = {}
-        self._surface_reachability_points_by_robot = {}
         self.plotter.render()
 
     def _render_surface_reachability_actors(self):
@@ -13408,7 +13403,7 @@ class ProductViewer(QWidget):
                 pass
         self._surface_reachability_actors.clear()
 
-        for robot_name, points in self._surface_reachability_points_by_robot.items():
+        for robot_name, points in self._surface_reachability_calculator.points_by_robot.items():
             if len(points) == 0:
                 continue
             cloud = pv.PolyData(np.asarray(points, dtype=np.float64))
@@ -13430,6 +13425,7 @@ class ProductViewer(QWidget):
         self._update_surface_reachability_legend()
 
     def _refresh_surface_reachability_overlay(self):
+        """Update cached geometry results only when reachability inputs change."""
         mesh = getattr(self, "_world_stl_mesh", None)
         transform = getattr(self, "_world_stl_transform", None)
         base_transforms = self._surface_reachability_base_transforms
@@ -13440,58 +13436,27 @@ class ProductViewer(QWidget):
             or map_dir is None or standoff_mm is None
         ):
             return
-        if set(base_transforms) != set(SURFACE_REACHABILITY_COLORS):
-            return
-
-        transform = np.asarray(transform, dtype=np.float64)
-        key_values = np.concatenate((
-            transform.reshape(-1),
-            np.asarray([
-                float(standoff_mm),
-                *[
-                    float(value)
-                    for name in ("robot1", "robot2", "robot3")
-                    for value in base_transforms[name].reshape(-1)
-                ],
-            ], dtype=np.float64),
-        ))
-        cache_key = (
-            str(map_dir),
-            id(mesh),
-            int(len(mesh.vertices)),
-            int(len(mesh.faces)),
-            tuple(np.round(key_values, 6).tolist()),
-        )
-        if cache_key == self._surface_reachability_cache_key:
-            return
 
         try:
-            if (
-                self._surface_reachability_map_cache is None
-                or self._surface_reachability_loaded_map_dir != str(map_dir)
-            ):
-                self._surface_reachability_map_cache = load_position_maps(map_dir)
-                self._surface_reachability_loaded_map_dir = str(map_dir)
-            points_by_robot, statistics = filter_maps_at_surface_standoff(
-                maps=self._surface_reachability_map_cache,
-                robot_base_world_transforms=base_transforms,
+            updated = self._surface_reachability_calculator.update(
+                mesh=mesh,
                 object_world_transform=transform,
-                mesh_vertices_source=np.asarray(mesh.vertices, dtype=np.float64),
-                mesh_faces=np.asarray(mesh.faces, dtype=np.int64),
-                standoff_mm=float(standoff_mm),
-                mesh_source_to_m=0.001,
-                tolerance_mm=5.0,
+                robot_base_world_transforms=base_transforms,
+                map_dir=map_dir,
+                standoff_mm=standoff_mm,
             )
-            self._surface_reachability_points_by_robot = {
-                name: np.asarray(points, dtype=np.float64).copy()
-                for name, points in points_by_robot.items()
-            }
-            self._surface_reachability_statistics = statistics
-            self._surface_reachability_cache_key = cache_key
+            if not updated:
+                return
+
+            self._surface_reachability_statistics = (
+                self._surface_reachability_calculator.statistics
+            )
             if self._surface_reachability_page_visible:
                 self._render_surface_reachability_actors()
+
             summary = " | ".join(
-                f"{name.upper()}: {statistics[name]['paint_distance_points']:,}"
+                f"{name.upper()}: "
+                f"{self._surface_reachability_statistics[name]['paint_distance_points']:,}"
                 for name in ("robot1", "robot2", "robot3")
             )
             print(
@@ -13500,7 +13465,6 @@ class ProductViewer(QWidget):
             )
             self.plotter.render()
         except Exception as exc:
-            self._surface_reachability_cache_key = None
             print(
                 "[SURFACE REACHABILITY] Update failed: "
                 f"{type(exc).__name__}: {exc}"
