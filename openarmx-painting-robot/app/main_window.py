@@ -3951,6 +3951,11 @@ class MainWindow(QMainWindow):
             self._surface_reachability_sync_timer.stop()
             self.viewer.clear_surface_reachability_overlay()
             return
+        monitor = getattr(simulation, "_robot_base_tf_monitor_process", None)
+        if monitor is None or monitor.poll() is not None:
+            self._surface_reachability_sync_timer.stop()
+            self.viewer.clear_surface_reachability_overlay()
+            return
         transform_path = getattr(simulation, "_robot_base_tf_path", None)
         if transform_path is None or not Path(transform_path).is_file():
             return
