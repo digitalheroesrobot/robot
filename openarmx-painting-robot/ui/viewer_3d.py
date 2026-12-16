@@ -13138,9 +13138,12 @@ class ProductViewer(QWidget):
                 # boundary and sharp-feature edges.
                 product_polydata = self._to_polydata(self.current_mesh)
                 edge_mesh = product_polydata.extract_feature_edges(
-                    feature_angle=38.0,
-                    boundary_edges=True,
-                    non_manifold_edges=True,
+                    # Keep only genuine sharp CAD features. Boundary and
+                    # non-manifold edges often include every triangle seam in
+                    # imported tessellated meshes, producing a dirty wireframe.
+                    feature_angle=45.0,
+                    boundary_edges=False,
+                    non_manifold_edges=False,
                     feature_edges=True,
                     manifold_edges=False,
                 )
