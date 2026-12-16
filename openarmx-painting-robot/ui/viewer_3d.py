@@ -2173,6 +2173,7 @@ class ProductViewer(QWidget):
         starts = np.r_[0, np.flatnonzero(np.diff(segment_ids) != 0) + 1]
         ends = np.r_[starts[1:], len(records)]
         route_colors = ["#246BFD", "#00CFE8", "#FFE45C", "#F04438"]
+        sample_progress = np.zeros(len(records), dtype=np.float64)
 
         for start_index, end_index in zip(starts, ends):
             points = np.asarray([
@@ -2195,6 +2196,7 @@ class ProductViewer(QWidget):
                 route_progress = cumulative_distance / total_distance
             else:
                 route_progress = np.linspace(0.0, 1.0, len(points))
+            sample_progress[int(start_index):int(end_index)] = route_progress
 
             path = pv.PolyData(points)
             path.lines = np.asarray(
@@ -2246,12 +2248,16 @@ class ProductViewer(QWidget):
             np.ones(len(records), dtype=np.int64),
             np.arange(len(records), dtype=np.int64),
         )).ravel()
+        spray_point_data["route_progress"] = sample_progress
         spray_point_actor = self.plotter.add_mesh(
             spray_point_data,
-            color="#FFD166",
-            point_size=1.0,
-            render_points_as_spheres=False,
-            opacity=0.0,
+            scalars="route_progress",
+            cmap=route_colors,
+            clim=(0.0, 1.0),
+            show_scalar_bar=False,
+            point_size=6.0,
+            render_points_as_spheres=True,
+            opacity=1.0,
             lighting=False,
             pickable=True,
         )
@@ -9236,13 +9242,10 @@ class ProductViewer(QWidget):
 
     def _interactive_refresh_stroke_previews_from_history(self):
         """Rebuild lightweight previews for the current route-edit history."""
-        for actor in getattr(
+        for preview_group in getattr(
             self, "_interactive_completed_stroke_preview_actors", []
         ):
-            try:
-                self.plotter.remove_actor(actor, render=False)
-            except Exception:
-                pass
+            self._interactive_remove_preview_actor_group(preview_group)
         self._interactive_completed_stroke_preview_actors = []
 
         for raw_stroke in getattr(self, "_interactive_route_undo_stack", []):
