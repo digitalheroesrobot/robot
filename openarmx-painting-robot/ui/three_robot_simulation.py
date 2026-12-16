@@ -704,6 +704,7 @@ class ThreeRobotSimulationWidget(QWidget):
     def _simulation_failed(self, message):
         self._host_start_timer.stop()
         self._embed_timer.stop()
+        self._stop_robot_base_tf_monitor()
         self._reachability_start_timer.stop()
         self._set_status("SIMULATION ERROR")
         self._show_placeholder(message)
