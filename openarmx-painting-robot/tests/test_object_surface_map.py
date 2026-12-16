@@ -23,7 +23,7 @@ def test_position_maps_are_projected_to_the_configured_outside_standoff():
         maps=maps,
         robot_base_world_transforms=base_transforms,
         object_world_transform=np.eye(4, dtype=np.float64),
-        mesh_vertices_source=np.asarray(cube.points, dtype=np.float64) * 1000.0,
+        mesh_vertices_source=np.asarray(cube.points, dtype=np.float64) * 100.0,
         mesh_faces=faces,
         standoff_mm=50.0,
         mesh_source_to_m=0.001,
