@@ -157,7 +157,7 @@ topics publishing:
     python3 openarmx-painting-robot/reachability/regenerate_strict_position_maps.py \
       --map-dir ~/.local/share/OpenArmXControlStation/reachability_maps_5mm \
       --profile-json openarmx-painting-robot/config/sprayer_profiles.json \
-      --sample-period <actual_seconds_for_each_10cm_sample> \\
+      --sample-period <actual_seconds_for_each_10cm_sample> \
       --acceleration-limit-fallback 1.0
 
 The sample-period is the actual time for a 10 cm painting-path sample at the
