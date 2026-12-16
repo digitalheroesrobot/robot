@@ -8060,53 +8060,97 @@ class ProductViewer(QWidget):
             pickable=False,
         )
 
-        # Reuse the same cone-to-CAD intersection used by the initial spray
-        # preview. This displays the real surface footprint, including missed
-        # areas, while the operator changes this point's spray direction.
+        # Match the initial spray preview: trace the outer cone generators
+        # against the product and draw their first-hit contact boundary.
+        # Do not render extracted triangle patches here; their tessellation
+        # edges can look jagged or star-shaped on curved CAD surfaces.
         try:
-            nozzle_product = np.asarray(
-                record["nozzle_point_product"], dtype=np.float64
-            ).reshape(1, 3)
-            direction_product = np.asarray(
-                record["spray_direction_product"], dtype=np.float64
-            ).reshape(1, 3)
-            footprints = _build_spray_footprint_overlay(
-                self.current_mesh,
-                nozzle_product,
-                direction_product,
-                float(self._interactive_spray_paint_footprint_angle_deg),
-                rays_per_ring=36,
-                radial_rings=(0.25, 0.50, 0.75, 1.0),
-                surface=self._interactive_spray_surface,
-                locator=self._interactive_spray_locator,
+            direction_world = np.asarray(
+                record["spray_direction_world"], dtype=np.float64
             )
-            self._interactive_spray_edit_footprint_actors = []
-            if footprints and footprints[0][0].n_cells:
-                patch, boundary = footprints[0]
-                transform = self._interactive_spray_transform
-                patch.points = (
-                    np.asarray(patch.points, dtype=np.float64)
-                    @ transform[:3, :3].T + transform[:3, 3]
+            direction_world /= max(float(np.linalg.norm(direction_world)), 1e-12)
+            transform = self._interactive_spray_transform
+            inverse = np.linalg.inv(transform)
+            nozzle_local = (
+                inverse @ np.append(nozzle, 1.0)
+            )[:3]
+            axis_local = inverse[:3, :3] @ direction_world
+            axis_local /= max(float(np.linalg.norm(axis_local)), 1e-12)
+
+            half_angle = math.radians(
+                float(self._interactive_spray_cone_angle_deg)
+            ) * 0.5
+            standoff = float(np.linalg.norm(
+                np.asarray(record["surface_point_world"], dtype=np.float64)
+                - nozzle
+            ))
+            reference_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            if abs(float(np.dot(reference_axis, axis_local))) > 0.92:
+                reference_axis = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            edge_u = np.cross(axis_local, reference_axis)
+            edge_u /= max(float(np.linalg.norm(edge_u)), 1e-12)
+            edge_v = np.cross(axis_local, edge_u)
+            edge_v /= max(float(np.linalg.norm(edge_v)), 1e-12)
+
+            contact_points = []
+            contact_hit = []
+            edge_ray_count = 48
+            edge_ray_length = (
+                standoff / max(math.cos(half_angle), 1e-6)
+            ) * 1.02
+            for ray_index in range(edge_ray_count):
+                phi = 2.0 * math.pi * ray_index / edge_ray_count
+                radial = math.cos(phi) * edge_u + math.sin(phi) * edge_v
+                edge_direction = (
+                    math.cos(half_angle) * axis_local
+                    + math.sin(half_angle) * radial
                 )
-                footprint_actor = self.plotter.add_mesh(
-                    patch,
-                    color="#36D6C4",
-                    opacity=0.30,
-                    lighting=False,
-                    show_edges=False,
-                    pickable=False,
+                edge_direction /= max(
+                    float(np.linalg.norm(edge_direction)), 1e-12
                 )
-                self._interactive_spray_edit_footprint_actors.append(
-                    footprint_actor
+                endpoint = nozzle_local + edge_direction * edge_ray_length
+                intersections = vtkPoints()
+                intersected_cells = vtkIdList()
+                hit = self._interactive_spray_locator.IntersectWithLine(
+                    nozzle_local.tolist(),
+                    endpoint.tolist(),
+                    intersections,
+                    intersected_cells,
                 )
-                if boundary.n_cells:
-                    boundary.points = (
-                        np.asarray(boundary.points, dtype=np.float64)
-                        @ transform[:3, :3].T + transform[:3, 3]
+                nearest_point = None
+                if hit and intersections.GetNumberOfPoints() > 0:
+                    nearest_distance = float("inf")
+                    for hit_index in range(intersections.GetNumberOfPoints()):
+                        candidate = np.asarray(
+                            intersections.GetPoint(hit_index), dtype=np.float64
+                        )
+                        distance = float(np.linalg.norm(candidate - nozzle_local))
+                        if distance < nearest_distance:
+                            nearest_distance = distance
+                            nearest_point = candidate
+                contact_hit.append(nearest_point is not None)
+                if nearest_point is None:
+                    contact_points.append(None)
+                else:
+                    contact_points.append(
+                        (transform @ np.append(nearest_point, 1.0))[:3]
                     )
+
+            boundary_segments = []
+            for ray_index in range(edge_ray_count):
+                next_index = (ray_index + 1) % edge_ray_count
+                if contact_hit[ray_index] and contact_hit[next_index]:
+                    boundary_segments.append((
+                        contact_points[ray_index],
+                        contact_points[next_index],
+                    ))
+            if boundary_segments:
+                contact_boundary = self._build_line_polydata(boundary_segments)
+                if contact_boundary is not None:
                     boundary_actor = self.plotter.add_mesh(
-                        boundary,
-                        color="#FF9F1C",
+                        contact_boundary,
+                        color="#FFF4CC",
+                        opacity=0.80,
                         line_width=2.5,
                         lighting=False,
                         pickable=False,
