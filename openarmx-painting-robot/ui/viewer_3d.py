@@ -13322,6 +13322,7 @@ class ProductViewer(QWidget):
                 except Exception:
                     pass
             self._surface_reachability_legend_actor = self.plotter.add_text(
+                f"ROBOT REACHABILITY  |  STANDOFF {float(standoff_mm):.1f} mm\\n"
                 "ROBOT 1  BLUE   |   ROBOT 2  GREEN   |   ROBOT 3  ORANGE",
                 position="lower_left",
                 font_size=10,
