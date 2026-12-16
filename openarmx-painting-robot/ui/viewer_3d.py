@@ -13255,6 +13255,9 @@ class ProductViewer(QWidget):
         ))
         cache_key = (
             str(map_dir),
+            id(mesh),
+            int(len(mesh.vertices)),
+            int(len(mesh.faces)),
             tuple(np.round(key_values, 6).tolist()),
         )
         if cache_key == self._surface_reachability_cache_key:
