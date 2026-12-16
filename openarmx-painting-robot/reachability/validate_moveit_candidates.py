@@ -125,7 +125,7 @@ def main():
              f"orientation {stage.split('orientation ')[-1].split(' ')[0] if 'orientation ' in stage else '-'}  "
              f"attempts {stats['orientation_attempts']}  accepted {len(accepted)}  "
              f"elapsed {elapsed/60:.1f} min  ETA {eta}")
-        sys.stdout.write("\\r\\x1b[2K"+msg)
+        sys.stdout.write("\r\x1b[2K"+msg)
         sys.stdout.flush()
     print(f"{a.robot}: validating {total} candidate positions; six checks enabled...",flush=True)
     try:
