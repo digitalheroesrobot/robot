@@ -9,6 +9,7 @@ base coordinate system (MoveIt's configured planning frame is still named
 from __future__ import annotations
 
 import csv
+import os
 import subprocess
 import sys
 import tempfile
@@ -142,6 +143,7 @@ def analyze_interactive_trajectory(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         output_lines = []
         if process.stdout is not None:
