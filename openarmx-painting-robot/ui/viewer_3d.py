@@ -2308,7 +2308,104 @@ class ProductViewer(QWidget):
         self._interactive_spray_points_actor = spray_point_actor
         self._interactive_spray_route_actors.append(spray_point_actor)
 
+        # Failed reachability samples remain at their original poses and are
+        # overlaid as black spheres without rebuilding the product mesh.
+        failed_points = np.asarray([
+            item["nozzle_point_world"]
+            for item in records
+            if item.get("_reachability_status") == "UNREACHABLE"
+        ], dtype=np.float64).reshape(-1, 3)
+        if len(failed_points):
+            failed_data = pv.PolyData(failed_points)
+            failed_data.verts = np.column_stack((
+                np.ones(len(failed_points), dtype=np.int64),
+                np.arange(len(failed_points), dtype=np.int64),
+            )).ravel()
+            failed_actor = self.plotter.add_mesh(
+                failed_data,
+                color="#000000",
+                point_size=15.0,
+                render_points_as_spheres=True,
+                lighting=False,
+                pickable=False,
+            )
+            self._interactive_spray_route_actors.append(failed_actor)
+
         self.plotter.render()
+
+    def apply_reachability_analysis(self, analysis):
+        """Apply corrected Robot1 poses and retain failed samples as black markers."""
+        results = list(analysis.get("results", []))
+        records = self._interactive_spray_records
+        if len(results) != len(records):
+            raise ValueError(
+                "Reachability result count does not match the current recorded route."
+            )
+
+        transform = np.asarray(
+            analysis.get("product_transform"), dtype=np.float64
+        )
+        if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+            raise ValueError("Reachability result contains an invalid product transform.")
+        rotation = self._interactive_product_rotation_matrix(transform[:3, :3])
+
+        for index, (record, result) in enumerate(zip(records, results)):
+            if int(result.get("index", index)) != index:
+                raise ValueError("Reachability result order does not match the recorded route.")
+            status = str(result.get("status", "")).upper()
+            if status == "FAIL":
+                record["_reachability_status"] = "UNREACHABLE"
+                continue
+            if status != "PASS":
+                raise ValueError(f"Unknown reachability status at point {index + 1}.")
+
+            corrected = bool(result.get("corrected", False))
+            record["_reachability_status"] = (
+                "CORRECTED_REACHABLE" if corrected else "ORIGINAL_REACHABLE"
+            )
+            if not corrected:
+                continue
+
+            product_position = np.asarray(
+                result["product_position_source_units"], dtype=np.float64
+            )
+            product_quaternion = np.asarray(
+                result["product_quaternion_xyzw"], dtype=np.float64
+            )
+            if (
+                product_position.shape != (3,)
+                or product_quaternion.shape != (4,)
+                or not np.all(np.isfinite(product_position))
+                or not np.all(np.isfinite(product_quaternion))
+            ):
+                raise ValueError(f"Corrected pose for point {index + 1} is invalid.")
+            product_quaternion /= max(float(np.linalg.norm(product_quaternion)), 1e-12)
+            product_direction = self._csv_quaternion_rotation_xyzw(
+                product_quaternion
+            )[:, 2]
+            product_direction /= max(float(np.linalg.norm(product_direction)), 1e-12)
+
+            nozzle_world = (
+                transform[:3, :3] @ product_position + transform[:3, 3]
+            )
+            direction_world = rotation @ product_direction
+            direction_world /= max(float(np.linalg.norm(direction_world)), 1e-12)
+
+            record["nozzle_point_product"] = product_position.copy()
+            record["quaternion_product_xyzw"] = product_quaternion.copy()
+            record["nozzle_quaternion_product_xyzw"] = product_quaternion.copy()
+            record["spray_direction_product"] = product_direction.copy()
+            record["nozzle_point_world"] = nozzle_world.copy()
+            record["spray_direction_world"] = direction_world.copy()
+
+        self._reachability_analysis_summary = {
+            "input_count": int(analysis.get("input_count", len(records))),
+            "pass_count": int(analysis.get("pass_count", 0)),
+            "fail_count": int(analysis.get("fail_count", 0)),
+            "corrected_count": int(analysis.get("corrected_count", 0)),
+        }
+        self._refresh_interactive_recorded_path_actor()
+        return dict(self._reachability_analysis_summary)
 
     @staticmethod
     def _interpolate_replay_record(first, second, fraction):
