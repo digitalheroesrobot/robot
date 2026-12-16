@@ -46,3 +46,27 @@ This first stage answers POSITION REACHABLE BY SAMPLED FK only. A voxel indicate
 Orientation, spray direction, collision checking, singularity quality, joint-space dexterity, and continuous path feasibility are not evaluated. Do not label or use this map as a guarantee of paintability. Surface classification and conservative boundary refinement are separate follow-up stages.
 
 Each NPZ stores the expanded-URDF SHA-256, robot/base/TCP identity, joint limits, voxel size, sample method/count, and sampling seed. Regenerate a robot map whenever its URDF, TCP definition, or joint limits change.
+
+
+## Color product surface points by robot reachability
+
+After generating all three maps, start the three-robot simulation and keep its World STL bridge running. In another terminal in the same ROS domain, run:
+
+    cd ~/openarmx_ws
+    source /opt/ros/humble/setup.bash
+    source install/setup.bash
+    export ROS_DOMAIN_ID=DOMAIN_ID
+    python3 openarmx-painting-robot/reachability/publish_surface_reachability.py
+
+This node listens for the existing World STL marker on /paint_visualization, samples the STL surface, transforms the samples from World into each robot base frame using TF, and queries the saved maps. It publishes colored surface sample points back to the existing MarkerArray display:
+
+- Blue: sampled position reachable by Robot 1 only.
+- Green: sampled position reachable by Robot 2 only.
+- Orange: sampled position reachable by Robot 3 only.
+- Purple: sampled position reachable by multiple robots.
+- Red: no sampled map contains the position.
+- Grey: only a single-sample voxel supports the result, so the point is marked uncertain.
+
+All three map files are required for this overlay. The product surface is reclassified whenever its World STL marker changes. The overlay uses the existing mesh marker's scale and pose and does not modify the source STL or robot motion.
+
+The surface points are a visualization aid, not an execution interlock. Position-only classification still ignores nozzle orientation, collision, singularity quality, and continuous trajectory feasibility.
