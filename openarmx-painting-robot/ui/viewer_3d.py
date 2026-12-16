@@ -8387,11 +8387,6 @@ class ProductViewer(QWidget):
         if anchor is None:
             return
 
-        # Keep the selected nozzle/trajectory point fixed while rotating
-        # the spray axis. Only the surface aim point moves along that axis.
-        fixed_nozzle = np.asarray(
-            anchor["angle_pivot_world"], dtype=np.float64
-        ).copy()
         rotated_direction = self._interactive_rotate_spray_direction(
             anchor["spray_direction_world"],
             self._interactive_spray_angle_y_deg,
@@ -8403,11 +8398,27 @@ class ProductViewer(QWidget):
             for key, value in anchor.items()
             if key != "angle_pivot_world"
         }
-        pose["nozzle_point_world"] = fixed_nozzle
+        if self._interactive_is_postfinish_point_editing():
+            # Keep the selected nozzle/trajectory point fixed. Only the
+            # surface aim point moves along the newly rotated spray axis.
+            fixed_nozzle = np.asarray(
+                anchor["angle_pivot_world"], dtype=np.float64
+            ).copy()
+            pose["nozzle_point_world"] = fixed_nozzle
+            pose["surface_point_world"] = (
+                fixed_nozzle + rotated_direction * distance_source
+            )
+        else:
+            # During initial route creation, retain the original surface
+            # intersection pivot behavior.
+            pivot = np.asarray(
+                anchor["angle_pivot_world"], dtype=np.float64
+            )
+            pose["surface_point_world"] = pivot.copy()
+            pose["nozzle_point_world"] = (
+                pivot - rotated_direction * distance_source
+            )
         pose["spray_direction_world"] = rotated_direction
-        pose["surface_point_world"] = (
-            fixed_nozzle + rotated_direction * distance_source
-        )
         pose["timestamp"] = time.monotonic()
         if self._interactive_is_postfinish_point_editing():
             self._interactive_update_selected_record(pose)
