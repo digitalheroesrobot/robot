@@ -2244,8 +2244,6 @@ class ProductViewer(QWidget):
                     2.0,
                 )
                 arrow_source = pv.Arrow(
-                    start=(0.0, 0.0, 0.0),
-                    direction=(0.0, 0.0, 1.0),
                     scale=arrow_length,
                     tip_length=0.35,
                     tip_radius=0.14,
@@ -8686,6 +8684,7 @@ class ProductViewer(QWidget):
 
         curve_segments = []
         control_points = []
+        interpolated_preview_progress = []
         for raw_segment in raw_segments:
             control = [
                 np.asarray(item["surface_point_world"], dtype=np.float64)
@@ -8733,6 +8732,23 @@ class ProductViewer(QWidget):
                 lighting=False,
                 pickable=False,
             )
+            # Highlight the first and last clicked positions with compact
+            # blue/red markers so stroke direction is clear while editing.
+            if len(control_array) >= 2:
+                endpoint_actor = self.plotter.add_points(
+                    np.asarray([control_array[0], control_array[-1]]),
+                    scalars=np.asarray([0.0, 1.0]),
+                    cmap=["#246BFD", "#F04438"],
+                    clim=(0.0, 1.0),
+                    point_size=10.0,
+                    render_points_as_spheres=True,
+                    opacity=1.0,
+                    lighting=False,
+                    pickable=False,
+                )
+                self._interactive_spray_stroke_preview_extra_actors.append(
+                    endpoint_actor
+                )
 
         # Draw spray-direction arrows at the actual nozzle positions of the
         # clicked control points, using the stored world-space spray vectors.
@@ -8770,8 +8786,6 @@ class ProductViewer(QWidget):
                 orient="spray_direction",
                 scale=False,
                 geom=pv.Arrow(
-                    start=(0.0, 0.0, 0.0),
-                    direction=(0.0, 0.0, 1.0),
                     scale=arrow_length,
                     tip_length=0.35,
                     tip_radius=0.14,
@@ -8831,6 +8845,9 @@ class ProductViewer(QWidget):
                         for axis in range(3)
                     ])
                 )
+                interpolated_preview_progress.extend(
+                    (sample_distances / total_distance).tolist()
+                )
             path = pv.PolyData(segment)
             path.lines = np.asarray(
                 [len(segment), *range(len(segment))], dtype=np.int64
@@ -8852,8 +8869,8 @@ class ProductViewer(QWidget):
             preview_sample_data = pv.PolyData(
                 np.asarray(interpolated_preview_points, dtype=np.float64)
             )
-            preview_sample_data["route_progress"] = np.linspace(
-                0.0, 1.0, preview_sample_data.n_points
+            preview_sample_data["route_progress"] = np.asarray(
+                interpolated_preview_progress, dtype=np.float64
             )
             sample_actor = self.plotter.add_mesh(
                 preview_sample_data,
