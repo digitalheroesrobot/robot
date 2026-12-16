@@ -490,7 +490,9 @@ class ProductViewer(QWidget):
         self._interactive_spray_route_actors = []
         self._interactive_spray_points_actor = None
         self._interactive_spray_point_picker = vtkPointPicker()
-        self._interactive_spray_point_picker.SetTolerance(0.02)
+        # VTK tolerance is a fraction of the viewport diagonal; keep the
+        # broad-phase search small and apply a strict pixel-distance check below.
+        self._interactive_spray_point_picker.SetTolerance(0.005)
         self._interactive_selected_spray_point_index = None
         self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_edit_gun_actors = []
@@ -8124,6 +8126,33 @@ class ProductViewer(QWidget):
         point_index = int(picker.GetPointId())
         if point_index < 0 or point_index >= len(self._interactive_spray_records):
             return
+
+        # Accept a selection only when the cursor is directly on the actual
+        # recorded nozzle point. The gun body, spray axis, and route extension
+        # are not valid selection targets.
+        record_point = np.asarray(
+            self._interactive_spray_records[point_index]["nozzle_point_world"],
+            dtype=np.float64,
+        )
+        renderer = self.plotter.renderer
+        renderer.SetWorldPoint(
+            float(record_point[0]),
+            float(record_point[1]),
+            float(record_point[2]),
+            1.0,
+        )
+        renderer.WorldToDisplay()
+        projected = np.asarray(renderer.GetDisplayPoint(), dtype=np.float64)
+        pixel_distance = float(np.linalg.norm(
+            projected[:2] - np.asarray([float(x), float(y)], dtype=np.float64)
+        ))
+        if not np.isfinite(pixel_distance) or pixel_distance > 4.0:
+            self._interactive_selected_spray_point_index = None
+            self._interactive_spray_point_drag_state = None
+            self._interactive_remove_selected_point_visuals()
+            self._interactive_end_point_edit_mode()
+            return
+
         self._interactive_selected_spray_point_index = point_index
         self._interactive_begin_point_edit_mode()
         record = self._interactive_spray_records[point_index]
