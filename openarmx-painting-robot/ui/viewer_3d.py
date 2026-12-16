@@ -465,8 +465,8 @@ class ProductViewer(QWidget):
         self._interactive_step_planar_normal_cache = {}
         self._interactive_spray_latest_pose = None
         self._interactive_spray_records = []
-        # Raw surface-following control poses are collected during a mouse drag.
-        # Final route poses are generated only after the mouse button is released.
+        # Route control poses are collected one surface click at a time.
+        # Final route poses are generated only after an explicit GROUP SAVE.
         self._interactive_spray_stroke_input_poses = []
         self._interactive_spray_stroke_preview_actor = None
         self._interactive_completed_stroke_preview_actors = []
@@ -8580,7 +8580,12 @@ class ProductViewer(QWidget):
             self._interactive_spray_previous_nozzle_world = None
             return
 
-        if left_button_held and not self._interactive_spray_recording:
+        route_only = bool(getattr(self, "_interactive_route_generation_only", False))
+        if (
+            left_button_held
+            and not self._interactive_spray_recording
+            and not route_only
+        ):
             self._interactive_begin_spray_stroke()
 
         if self._interactive_spray_recording:
@@ -9187,7 +9192,7 @@ class ProductViewer(QWidget):
         self._interactive_spray_stroke_input_poses = []
 
     def _interactive_route_undo(self):
-        """Undo a deleted point first, then the latest drawn spray stroke."""
+        """Undo the latest uncommitted control point, then a saved route group."""
         if (
             not self._interactive_spray_active
             and getattr(self, "_interactive_deleted_point_undo_stack", [])
@@ -9199,20 +9204,17 @@ class ProductViewer(QWidget):
             and getattr(self, "_interactive_route_generation_only", False)
         ):
             return False
-        if self._interactive_spray_recording:
-            raw = list(getattr(self, "_interactive_spray_stroke_input_poses", []))
-            if raw:
-                self._interactive_spray_stroke_input_poses = []
-                self._interactive_spray_recording = False
-                self._interactive_remove_stroke_preview()
-                self._interactive_spray_last_deposition_timestamp = None
-                self._interactive_spray_previous_nozzle_world = None
-                self._interactive_spray_sampling_previous_pose = None
-                self._interactive_spray_sampling_distance_accumulator = 0.0
+
+        raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+        if raw:
+            raw.pop()
+            self._interactive_refresh_stroke_preview()
+            if not raw:
                 self._interactive_spray_locked_direction_world = None
-                self._interactive_spray_latest_pose = None
-                self.plotter.render()
-                return True
+                self._interactive_remove_stroke_preview()
+            self.plotter.render()
+            return True
+
         history = getattr(self, "_interactive_route_undo_stack", [])
         if not history:
             return False
@@ -9223,7 +9225,7 @@ class ProductViewer(QWidget):
         return True
 
     def _interactive_begin_spray_stroke(self):
-        """Start a fresh stroke exactly once when the left button goes down."""
+        """Start a fresh route group when its first surface point is clicked."""
         if self._interactive_spray_recording:
             return
         self._interactive_spray_stroke_id += 1
@@ -9306,6 +9308,26 @@ class ProductViewer(QWidget):
         if not bool(pose.get("paintable", True)):
             self._interactive_update_cursor(pose)
             return
+        if getattr(self, "_interactive_route_generation_only", False):
+            raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+            if not raw:
+                self._interactive_begin_spray_stroke()
+                self._interactive_spray_recording = False
+                self._interactive_lock_spray_direction_from_pose(pose)
+                raw = self._interactive_spray_stroke_input_poses
+            pose = self._interactive_apply_locked_spray_direction(pose)
+            point = np.asarray(pose["surface_point_world"], dtype=np.float64)
+            if not raw or raw[-1].get("_stroke_break", False) or (
+                np.linalg.norm(
+                    np.asarray(raw[-1]["surface_point_world"], dtype=np.float64)
+                    - point
+                ) > 1e-8
+            ):
+                raw.append(self._interactive_copy_input_pose(pose))
+                self._interactive_refresh_stroke_preview()
+            self._interactive_update_cursor(pose)
+            return
+
         self._interactive_lock_spray_direction_from_pose(pose)
         pose = self._interactive_apply_locked_spray_direction(pose)
         self._interactive_begin_spray_stroke()
@@ -9336,7 +9358,16 @@ class ProductViewer(QWidget):
         self._interactive_spray_angle_x_deg = 0.0
         self._interactive_spray_angle_y_deg = 0.0
         self._interactive_spray_angle_anchor_pose = None
-        self._interactive_spray_locked_direction_world = None
+        pending_raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+        if (
+            getattr(self, "_interactive_route_generation_only", False)
+            and pending_raw
+        ):
+            self._interactive_spray_locked_direction_world = np.asarray(
+                pending_raw[0]["spray_direction_world"], dtype=np.float64
+            ).copy()
+        else:
+            self._interactive_spray_locked_direction_world = None
 
         self._update_interaction_mode_indicators("paint")
         if self._interactive_hud_actor is not None:
@@ -9370,8 +9401,6 @@ class ProductViewer(QWidget):
 
         # End any in-progress paint gesture before handing input back to the
         # normal camera interactor style. Do not discard its route control poses.
-        if getattr(self, "_interactive_route_generation_only", False):
-            self._interactive_queue_route_stroke_input()
         self._interactive_spray_recording = False
         self._interactive_spray_last_deposition_timestamp = None
         self._interactive_spray_previous_nozzle_world = None
@@ -9380,7 +9409,16 @@ class ProductViewer(QWidget):
         self._interactive_spray_angle_dragging = False
         self._interactive_spray_angle_last_position = None
         self._interactive_spray_angle_anchor_pose = None
-        self._interactive_spray_locked_direction_world = None
+        pending_raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+        if (
+            getattr(self, "_interactive_route_generation_only", False)
+            and pending_raw
+        ):
+            self._interactive_spray_locked_direction_world = np.asarray(
+                pending_raw[0]["spray_direction_world"], dtype=np.float64
+            ).copy()
+        else:
+            self._interactive_spray_locked_direction_world = None
 
         if self._interactive_saved_style is not None:
             interactor.SetInteractorStyle(self._interactive_saved_style)
@@ -9397,6 +9435,12 @@ class ProductViewer(QWidget):
         raw_stroke = list(
             getattr(self, "_interactive_spray_stroke_input_poses", [])
         )
+        valid_points = [
+            item for item in raw_stroke
+            if isinstance(item, dict) and not item.get("_stroke_break", False)
+        ]
+        if len(valid_points) < 2:
+            return 0
         if raw_stroke:
             pending = getattr(self, "_interactive_pending_spray_strokes", None)
             if pending is None:
@@ -9425,6 +9469,27 @@ class ProductViewer(QWidget):
 
         return len(raw_stroke)
 
+    def commit_interactive_spray_group(self):
+        """Commit the currently clicked control points as one explicit route group."""
+        if not (
+            self._interactive_spray_active
+            and getattr(self, "_interactive_route_generation_only", False)
+        ):
+            return 0
+        self._interactive_spray_recording = False
+        committed_count = self._interactive_queue_route_stroke_input()
+        if committed_count:
+            self._interactive_spray_locked_direction_world = None
+            self._interactive_spray_last_deposition_timestamp = None
+            self._interactive_spray_previous_nozzle_world = None
+            self._interactive_spray_sampling_previous_pose = None
+            self._interactive_spray_sampling_distance_accumulator = 0.0
+            self._interactive_spray_latest_pose = None
+            self._interactive_remove_live_actors()
+            self._interactive_update_surface_angle_indicator(None)
+            self.plotter.render()
+        return committed_count
+
     def _on_interactive_spray_left_release(self, interactor, event):
         if (
             self._interactive_hole_circle_mode
@@ -9442,6 +9507,9 @@ class ProductViewer(QWidget):
             return
         x, y = interactor.GetEventPosition()
         route_only = bool(getattr(self, "_interactive_route_generation_only", False))
+        if route_only:
+            self._interactive_spray_recording = False
+            return
 
         if self._interactive_spray_recording:
             final_pose = self._interactive_pick_surface_pose(x, y)
@@ -9503,12 +9571,9 @@ class ProductViewer(QWidget):
         if not self._interactive_spray_active:
             return
         if getattr(self, "_interactive_route_generation_only", False):
-            # VTK may deliver Leave before the matching mouse-release event
-            # when the operator finishes a drag at the viewport boundary.
-            # Queue the captured stroke instead of silently throwing it away.
-            if self._interactive_spray_recording:
-                self._interactive_queue_route_stroke_input()
-            self._interactive_remove_stroke_preview()
+            # Keep the uncommitted click group and its preview when the cursor
+            # leaves the viewport. Only GROUP SAVE may commit this group.
+            self._interactive_spray_recording = False
         self._interactive_spray_recording = False
 
         self._interactive_spray_angle_dragging = False
@@ -9516,7 +9581,12 @@ class ProductViewer(QWidget):
         self._interactive_spray_angle_x_deg = 0.0
         self._interactive_spray_angle_y_deg = 0.0
         self._interactive_spray_angle_anchor_pose = None
-        self._interactive_spray_locked_direction_world = None
+        pending_raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+        if (
+            not getattr(self, "_interactive_route_generation_only", False)
+            or not pending_raw
+        ):
+            self._interactive_spray_locked_direction_world = None
         self._interactive_spray_last_deposition_timestamp = None
         self._interactive_spray_previous_nozzle_world = None
         self._interactive_spray_latest_pose = None
@@ -9528,23 +9598,23 @@ class ProductViewer(QWidget):
             return None
         self._interactive_spray_recording = False
 
-        # A finish click can arrive before the final mouse-up callback has
-        # queued its raw stroke. Include any still-open input buffer first.
+        # Uncommitted control points must never be silently assigned to a group.
         current_raw = list(
             getattr(self, "_interactive_spray_stroke_input_poses", [])
         )
+        if current_raw:
+            raise ValueError(
+                "Save the current control points with GROUP SAVE before finishing the route."
+            )
         pending_strokes = list(
             getattr(self, "_interactive_pending_spray_strokes", [])
         )
-        if current_raw:
-            pending_strokes.append(current_raw)
-        self._interactive_spray_stroke_input_poses = []
         self._interactive_pending_spray_strokes = []
 
         finalized_sample_count = 0
-        # A user group is exactly one left-button press-to-release gesture.
+        # Each explicitly saved control-point set is one recorder group.
         # Internal excluded-face/collision splits retain distinct stroke IDs
-        # for safe playback, but share this single recorder group ID.
+        # for safe playback, but share the saved group's recorder group ID.
         existing_group_ids = [
             int(item.get("group_id", int(item.get("stroke_id", -1)) + 1))
             for item in self._interactive_spray_records
