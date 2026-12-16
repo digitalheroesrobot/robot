@@ -8229,7 +8229,9 @@ class ProductViewer(QWidget):
             self.working_distance_spin.blockSignals(False)
             self._interactive_spray_angle_x_deg = 0.0
             self._interactive_spray_angle_y_deg = 0.0
-            pose["angle_pivot_world"] = pose["surface_point_world"].copy()
+            # The selected trajectory/nozzle point is the fixed pivot.
+            # Middle-drag changes only its spray direction.
+            pose["angle_pivot_world"] = pose["nozzle_point_world"].copy()
             self._interactive_spray_angle_anchor_pose = pose
             self._interactive_begin_point_edit_mode()
             self._interactive_spray_angle_dragging = True
@@ -8385,12 +8387,11 @@ class ProductViewer(QWidget):
         if anchor is None:
             return
 
-        # Rotate about the intersection of the original cone centerline and
-        # the picked surface plane. The intersection stays fixed; the nozzle
-        # moves on an arc at the configured working distance.
-        pivot = np.asarray(
+        # Keep the selected nozzle/trajectory point fixed while rotating
+        # the spray axis. Only the surface aim point moves along that axis.
+        fixed_nozzle = np.asarray(
             anchor["angle_pivot_world"], dtype=np.float64
-        )
+        ).copy()
         rotated_direction = self._interactive_rotate_spray_direction(
             anchor["spray_direction_world"],
             self._interactive_spray_angle_y_deg,
@@ -8402,9 +8403,11 @@ class ProductViewer(QWidget):
             for key, value in anchor.items()
             if key != "angle_pivot_world"
         }
-        pose["surface_point_world"] = pivot.copy()
+        pose["nozzle_point_world"] = fixed_nozzle
         pose["spray_direction_world"] = rotated_direction
-        pose["nozzle_point_world"] = pivot - rotated_direction * distance_source
+        pose["surface_point_world"] = (
+            fixed_nozzle + rotated_direction * distance_source
+        )
         pose["timestamp"] = time.monotonic()
         if self._interactive_is_postfinish_point_editing():
             self._interactive_update_selected_record(pose)
@@ -8442,42 +8445,12 @@ class ProductViewer(QWidget):
             index = self._interactive_selected_spray_point_index
             if index is None or index < 0 or index >= len(self._interactive_spray_records):
                 return
-
-            # In route-edit mode the wheel changes orientation only. Keep the
-            # recorded nozzle position fixed and move the surface aim point
-            # along the new spray axis at the existing working distance.
             selected_pose = self._interactive_record_pose_for_edit(
                 self._interactive_spray_records[index]
             )
-            nozzle = np.asarray(
-                selected_pose["nozzle_point_world"], dtype=np.float64
-            ).copy()
-            direction = np.asarray(
-                selected_pose["spray_direction_world"], dtype=np.float64
-            ).copy()
-            direction_length = float(np.linalg.norm(direction))
-            if not np.isfinite(direction_length) or direction_length <= 1e-12:
-                return
-            direction /= direction_length
-            angle_step_deg = 1.0
-            angle_delta_deg = (
-                angle_step_deg if "Forward" in event_name else -angle_step_deg
-            )
-            updated_direction = self._interactive_rotate_spray_direction(
-                direction, angle_delta_deg, 0.0
-            )
-            distance_source = float(np.linalg.norm(
-                np.asarray(selected_pose["surface_point_world"], dtype=np.float64)
-                - nozzle
-            ))
-            selected_pose["nozzle_point_world"] = nozzle
-            selected_pose["spray_direction_world"] = updated_direction
-            selected_pose["surface_point_world"] = (
-                nozzle + updated_direction * distance_source
-            )
-            selected_pose["timestamp"] = time.monotonic()
-            self._interactive_update_selected_record(selected_pose)
-            return 1
+            current_mm = float(np.linalg.norm(
+                selected_pose["surface_point_world"] - selected_pose["nozzle_point_world"]
+            ) * float(self._get_source_mm_factor() or 1.0))
         elif self._interactive_hole_circle_mode:
             # In H mode the wheel inserts/retracts the single spray point
             # along the detected bore axis. Translate the nozzle and target
