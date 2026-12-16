@@ -19,25 +19,25 @@ Run after sourcing ROS 2 and the workspace:
     cd ~/openarmx_ws
     source /opt/ros/humble/setup.bash
     source install/setup.bash
-    python3 openarmx-painting-robot/reachability/generate_position_maps.py --robot all --samples 524288 --voxel-size 0.02
+    python3 openarmx-painting-robot/reachability/generate_position_maps.py --robot all --samples 524288 --voxel-size 0.005 --output-dir ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/
 
-Default output directory:
+The 5 mm maps are stored separately from the original 20 mm maps:
 
-    ~/.local/share/OpenArmXControlStation/reachability_maps/
+    ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/
 
-Generate one robot with --robot robot2. Use --voxel-size 0.01 for a finer 10 mm map after validating the initial 20 mm maps. Increase sample count only after benchmarking the operator PC.
+Generate one robot with --robot robot2. Increase sample count only after benchmarking the operator PC. The Control Station display does not regenerate maps; it reads the saved files in the 5 mm directory.
 
 ## Automatic display in the existing three-robot RViz
 
 The three-robot simulation tab automatically starts the reachability-map publisher after the RViz host starts (with a short startup delay), or immediately after the RViz RenderPanel is connected. It stops the publisher when the simulation stops. No second RViz window, manual display setup, or separate terminal command is required.
 
-The publisher reads the existing 20 mm maps from:
+The publisher reads the existing 5 mm maps from:
 
-    ~/.local/share/OpenArmXControlStation/reachability_maps/
+    ~/.local/share/OpenArmXControlStation/reachability_maps_5mm/
 
-It sends chunked POINTS markers on the dedicated `/reachability/position_map` topic, which is registered as the `Position Reachability - Robots 1/2/3` MarkerArray display. It never publishes to `/paint_visualization`, which remains reserved for the existing World STL and painting visualizations. Each robot uses its own `position_reachability_robotN` namespace and independent marker IDs. Cleanup deletes only markers in those three dedicated namespaces; it never sends DELETEALL. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The default chunk size is 50,000 points and the default point size is 6 mm.
+It sends chunked POINTS markers on the dedicated `/reachability/position_map` topic, which is registered as the `Position Reachability - Robots 1/2/3` MarkerArray display. The point size is set to 5 mm to match the voxel resolution. It never publishes to `/paint_visualization`, which remains reserved for the existing World STL and painting visualizations. Each robot uses its own `position_reachability_robotN` namespace and independent marker IDs. Cleanup deletes only markers in those three dedicated namespaces; it never sends DELETEALL. Robot 1 is blue, Robot 2 green, and Robot 3 orange. The chunk size remains 50,000 points.
 
-The three-robot simulation, RViz host, World STL bridge, and reachability publisher use the same fixed `ROS_DOMAIN_ID=136`. The publisher diagnostics are appended to the existing three-robot simulation log. If one or more 20 mm map files are missing, the publisher is skipped and the original simulation continues unchanged.
+The three-robot simulation, RViz host, World STL bridge, and reachability publisher use the same fixed `ROS_DOMAIN_ID=136`. The publisher diagnostics are appended to the existing three-robot simulation log. If one or more 5 mm map files are missing, the publisher is skipped and the original simulation continues unchanged.
 
 ## Interpretation and limitations
 
