@@ -6995,9 +6995,10 @@ class ProductViewer(QWidget):
             nozzle, direction
         )
         self._interactive_spray_gun_actors = gun_actors
-        collision = False
+        gun_collision = False
         if (self._interactive_spray_recording or getattr(self, "_interactive_hole_circle_mode", False)) and not surface_excluded:
-            collision = self._interactive_check_gun_collision(gun_polydata)
+            gun_collision = self._interactive_check_gun_collision(gun_polydata)
+        collision = bool(gun_collision or hole_plume_collision)
         self._interactive_spray_gun_collision = collision
         if collision:
             for actor in gun_actors:
@@ -7069,7 +7070,7 @@ class ProductViewer(QWidget):
             self._interactive_spray_recording or force_record
         ):
             raw_poses = self._interactive_spray_stroke_input_poses
-            if surface_excluded:
+            if surface_excluded or (hole_route and collision):
                 if not raw_poses or not raw_poses[-1].get("_stroke_break", False):
                     raw_poses.append({"_stroke_break": True})
             else:
@@ -10554,6 +10555,7 @@ class ProductViewer(QWidget):
                 # Double-click exits H mode after the control points are entered.
                 self._interactive_cancel_hole_circle_gesture()
                 self._interactive_hole_circle_mode = False
+                self.hole_insertion_depth_changed.emit(-1.0, 0.0)
                 self._interactive_hole_entry_point_world = None
                 self._interactive_hole_entry_axis_world = None
                 self._update_interaction_mode_indicators("paint")
