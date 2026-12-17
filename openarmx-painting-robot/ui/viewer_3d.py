@@ -8447,7 +8447,25 @@ class ProductViewer(QWidget):
         ) + 1
         self._interactive_spray_stroke_id = stroke_id
         self._interactive_spray_start_timestamp = None
-        for sample_pose in poses:
+        if not hasattr(self, "_interactive_route_control_groups"):
+            self._interactive_route_control_groups = {}
+        control_group = []
+        for control_index, sample_index in enumerate((0, len(poses) - 1)):
+            control_pose = self._interactive_copy_input_pose(poses[sample_index])
+            control_pose["_control_point_index"] = control_index
+            control_pose["_control_group_id"] = int(group_id)
+            control_pose["_hole_route"] = True
+            control_group.append(control_pose)
+        self._interactive_route_control_groups[int(group_id)] = control_group
+        for sample_index, sample_pose in enumerate(poses):
+            is_control = sample_index in (0, len(poses) - 1)
+            sample_pose["_is_control_point"] = is_control
+            if is_control:
+                sample_pose["_control_group_id"] = int(group_id)
+                sample_pose["_control_point_index"] = (
+                    0 if sample_index == 0 else 1
+                )
+            sample_pose["_hole_route"] = True
             local_pose = self._interactive_pose_to_product_frame(sample_pose)
             self._interactive_store_record_sample(
                 {**sample_pose, "group_id": group_id}, local_pose
@@ -9212,19 +9230,6 @@ class ProductViewer(QWidget):
             record["surface_normal_product"] = local["surface_normal"].copy()
             record["spray_direction_product"] = local["spray_direction"].copy()
             record["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
-            if (
-                bool(record.get("_is_control_point", False))
-                and record.get("_control_group_id") is not None
-                and int(record["_control_group_id"]) in getattr(
-                    self, "_interactive_route_control_groups", {}
-                )
-            ):
-                pending = getattr(
-                    self, "_interactive_pending_control_group_ids", set()
-                )
-                pending.add(int(record["_control_group_id"]))
-                self._interactive_pending_control_group_ids = pending
-
         primary_index = self._interactive_selected_spray_point_index
         if primary_index not in valid_updates:
             primary_index = min(valid_updates)
