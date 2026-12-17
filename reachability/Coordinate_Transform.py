@@ -50,7 +50,7 @@ def inverse_transform_pose(T_BT, position_BO, quaternion_BO):
 
     position_robot = np.asarray(position_BO, dtype=np.float64)
     if position_robot.shape != (3,) or not np.all(np.isfinite(position_robot)):
-        raise ValueError("Robot1-base position must contain three finite values.")
+        raise ValueError("Selected-robot-base position must contain three finite values.")
 
     rotation_robot = Rotation.from_quat(
         np.asarray(quaternion_BO, dtype=np.float64)
