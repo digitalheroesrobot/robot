@@ -1200,7 +1200,7 @@ class OpenArmXCSVCircle(Node):
                 poses, start_state, label
             )
             trajectory = self._build_joint_spline_trajectory(
-                joint_path, full_state, label, global_start_wp=global_start_wp
+                joint_path, full_state, label, global_start_wp=global_start_wp + removed
             )
             self.get_logger().info(
                 f'{label}: solved {len(poses)} original TCP targets; '
