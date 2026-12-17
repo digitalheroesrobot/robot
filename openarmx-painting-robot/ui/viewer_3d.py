@@ -1545,6 +1545,27 @@ class ProductViewer(QWidget):
             )
             return False
 
+        # Reachability corrections are written back into these same records.
+        # Never export a route that still contains failed waypoints: doing so
+        # would silently mix corrected poses with unreachable original poses.
+        failed_indices = [
+            index + 1
+            for index, record in enumerate(records)
+            if str(record.get("_reachability_status", "")).upper() == "UNREACHABLE"
+        ]
+        if failed_indices:
+            preview = ", ".join(str(index) for index in failed_indices[:12])
+            suffix = " ..." if len(failed_indices) > 12 else ""
+            QMessageBox.warning(
+                self,
+                "Export trajectory",
+                "CSV export blocked: reachability analysis contains "
+                f"{len(failed_indices)} failed waypoint(s) "
+                f"(#{preview}{suffix}). Correct or remove every failed "
+                "waypoint, then run the analysis again before exporting.",
+            )
+            return False
+
         mm_factor = self._get_source_mm_factor()
         if mm_factor is None or not np.isfinite(mm_factor) or mm_factor <= 0.0:
             QMessageBox.warning(
