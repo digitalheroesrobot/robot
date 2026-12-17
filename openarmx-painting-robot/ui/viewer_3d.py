@@ -9086,6 +9086,20 @@ class ProductViewer(QWidget):
         }
         local = self._interactive_pose_to_product_frame(updated_pose)
         record = self._interactive_spray_records[index]
+        previous_control_pose = {
+            "nozzle_point_world": np.asarray(
+                record["nozzle_point_world"], dtype=np.float64
+            ).copy(),
+            "surface_point_world": np.asarray(
+                record["surface_point_world"], dtype=np.float64
+            ).copy(),
+            "surface_normal_world": np.asarray(
+                record["surface_normal_world"], dtype=np.float64
+            ).copy(),
+            "spray_direction_world": np.asarray(
+                record["spray_direction_world"], dtype=np.float64
+            ).copy(),
+        }
         record["nozzle_point_world"] = nozzle.copy()
         record["surface_point_world"] = surface.copy()
         record["surface_normal_world"] = normal.copy()
@@ -9095,6 +9109,19 @@ class ProductViewer(QWidget):
         record["surface_normal_product"] = local["surface_normal"].copy()
         record["spray_direction_product"] = local["spray_direction"].copy()
         record["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
+        if (
+            bool(record.get("_is_control_point", False))
+            and record.get("_control_group_id") is not None
+            and int(record["_control_group_id"]) in getattr(
+                self, "_interactive_route_control_groups", {}
+            )
+        ):
+            self._interactive_preview_control_point_deformation(
+                index, previous_control_pose, record
+            )
+            pending = getattr(self, "_interactive_pending_control_group_ids", set())
+            pending.add(int(record["_control_group_id"]))
+            self._interactive_pending_control_group_ids = pending
         self._interactive_spray_latest_pose = self._interactive_record_pose_for_edit(record)
         self._interactive_spray_standoff = float(np.linalg.norm(surface - nozzle))
         mm_factor = float(self._get_source_mm_factor() or 1.0)
@@ -9176,6 +9203,18 @@ class ProductViewer(QWidget):
             record["surface_normal_product"] = local["surface_normal"].copy()
             record["spray_direction_product"] = local["spray_direction"].copy()
             record["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
+            if (
+                bool(record.get("_is_control_point", False))
+                and record.get("_control_group_id") is not None
+                and int(record["_control_group_id"]) in getattr(
+                    self, "_interactive_route_control_groups", {}
+                )
+            ):
+                pending = getattr(
+                    self, "_interactive_pending_control_group_ids", set()
+                )
+                pending.add(int(record["_control_group_id"]))
+                self._interactive_pending_control_group_ids = pending
 
         primary_index = self._interactive_selected_spray_point_index
         if primary_index not in valid_updates:
@@ -9195,6 +9234,252 @@ class ProductViewer(QWidget):
         self._refresh_interactive_recorded_path_actor()
         self._interactive_show_selected_point()
         return True
+
+    def _interactive_preview_control_point_deformation(
+        self, control_index, old_pose, updated_record
+    ):
+        """Move nearby interpolated samples smoothly while a control point is dragged."""
+        group_id = updated_record.get("_control_group_id")
+        if group_id is None:
+            return
+        records = self._interactive_spray_records
+        group_indices = [
+            index for index, item in enumerate(records)
+            if int(item.get("group_id", -1)) == int(group_id)
+        ]
+        control_indices = [
+            index for index in group_indices
+            if bool(records[index].get("_is_control_point", False))
+        ]
+        if control_index not in control_indices:
+            return
+        control_position = control_indices.index(control_index)
+        previous_index = (
+            control_indices[control_position - 1]
+            if control_position > 0 else None
+        )
+        next_index = (
+            control_indices[control_position + 1]
+            if control_position + 1 < len(control_indices) else None
+        )
+
+        old_nozzle = old_pose["nozzle_point_world"]
+        old_surface = old_pose["surface_point_world"]
+        old_direction = old_pose["spray_direction_world"]
+        new_nozzle = np.asarray(
+            updated_record["nozzle_point_world"], dtype=np.float64
+        )
+        new_surface = np.asarray(
+            updated_record["surface_point_world"], dtype=np.float64
+        )
+        new_direction = np.asarray(
+            updated_record["spray_direction_world"], dtype=np.float64
+        )
+        delta_nozzle = new_nozzle - old_nozzle
+        delta_surface = new_surface - old_surface
+
+        old_normal = old_pose["surface_normal_world"]
+        new_normal = np.asarray(
+            updated_record["surface_normal_world"], dtype=np.float64
+        )
+        for sample_index in group_indices:
+            sample = records[sample_index]
+            if bool(sample.get("_is_control_point", False)):
+                continue
+            weight = 0.0
+            if previous_index is not None and previous_index < sample_index < control_index:
+                weight = float(
+                    (sample_index - previous_index)
+                    / max(control_index - previous_index, 1)
+                )
+            elif next_index is not None and control_index < sample_index < next_index:
+                weight = float(
+                    (next_index - sample_index)
+                    / max(next_index - control_index, 1)
+                )
+            if weight <= 0.0:
+                continue
+
+            sample_nozzle = (
+                np.asarray(sample["nozzle_point_world"], dtype=np.float64)
+                + delta_nozzle * weight
+            )
+            sample_surface = (
+                np.asarray(sample["surface_point_world"], dtype=np.float64)
+                + delta_surface * weight
+            )
+            sample_direction = (
+                np.asarray(sample["spray_direction_world"], dtype=np.float64)
+                * (1.0 - weight)
+                + new_direction * weight
+            )
+            sample_direction /= max(float(np.linalg.norm(sample_direction)), 1e-12)
+            sample_normal = (
+                np.asarray(sample["surface_normal_world"], dtype=np.float64)
+                * (1.0 - weight)
+                + new_normal * weight
+            )
+            sample_normal /= max(float(np.linalg.norm(sample_normal)), 1e-12)
+            local = self._interactive_pose_to_product_frame({
+                "nozzle_point_world": sample_nozzle,
+                "surface_point_world": sample_surface,
+                "surface_normal_world": sample_normal,
+                "spray_direction_world": sample_direction,
+            })
+            sample["nozzle_point_world"] = sample_nozzle
+            sample["surface_point_world"] = sample_surface
+            sample["surface_normal_world"] = sample_normal
+            sample["spray_direction_world"] = sample_direction
+            sample["nozzle_point_product"] = local["nozzle_point"].copy()
+            sample["surface_point_product"] = local["surface_point"].copy()
+            sample["surface_normal_product"] = local["surface_normal"].copy()
+            sample["spray_direction_product"] = local["spray_direction"].copy()
+            sample["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
+
+    def _interactive_rebuild_pending_control_groups(self):
+        """Recompute interpolation after original control points have been edited."""
+        pending = sorted(getattr(
+            self, "_interactive_pending_control_group_ids", set()
+        ))
+        self._interactive_pending_control_group_ids = set()
+        if not pending:
+            return False
+
+        changed = False
+        for group_id in pending:
+            raw_controls = getattr(
+                self, "_interactive_route_control_groups", {}
+            ).get(int(group_id))
+            if not raw_controls:
+                continue
+            records = self._interactive_spray_records
+            group_indices = [
+                index for index, item in enumerate(records)
+                if int(item.get("group_id", -1)) == int(group_id)
+            ]
+            if not group_indices:
+                continue
+
+            raw_by_index = {
+                int(item["_control_point_index"]): item
+                for item in raw_controls
+                if item.get("_control_point_index") is not None
+                and not item.get("_stroke_break", False)
+            }
+            for record_index in group_indices:
+                record = records[record_index]
+                control_index = record.get("_control_point_index")
+                if (
+                    not bool(record.get("_is_control_point", False))
+                    or control_index is None
+                    or int(control_index) not in raw_by_index
+                ):
+                    continue
+                raw_pose = raw_by_index[int(control_index)]
+                for key in (
+                    "nozzle_point_world", "surface_point_world",
+                    "surface_normal_world", "spray_direction_world",
+                ):
+                    raw_pose[key] = np.asarray(record[key], dtype=np.float64).copy()
+                raw_pose["timestamp"] = float(record.get("timestamp", time.monotonic()))
+                raw_pose["cell_id"] = int(record.get("face_index", -1))
+                raw_pose["group_id"] = int(group_id)
+
+            first_index = min(group_indices)
+            last_index = max(group_indices)
+            old_group_records = records[first_index:last_index + 1]
+            if any(
+                int(item.get("group_id", -1)) != int(group_id)
+                for item in old_group_records
+            ):
+                continue
+            old_stroke_ids = sorted({
+                int(item["stroke_id"]) for item in old_group_records
+            })
+            if not old_stroke_ids:
+                continue
+            old_min_stroke = old_stroke_ids[0]
+            old_max_stroke = old_stroke_ids[-1]
+            old_stroke_count = len(old_stroke_ids)
+            repeat_count = int(old_group_records[0].get("_repeat_count", 1))
+
+            before = records[:first_index]
+            after = records[last_index + 1:]
+            original_records = self._interactive_spray_records
+            original_timestamp = self._interactive_spray_start_timestamp
+            original_stroke_id = self._interactive_spray_stroke_id
+            self._interactive_spray_records = []
+            self._interactive_spray_start_timestamp = None
+            self._interactive_spray_stroke_id = old_min_stroke
+            try:
+                self._interactive_finalize_smoothed_spray_stroke(
+                    raw_poses=raw_controls,
+                    refresh_actor=False,
+                    group_id=int(group_id),
+                )
+                rebuilt_records = list(self._interactive_spray_records)
+            finally:
+                self._interactive_spray_records = original_records
+                self._interactive_spray_start_timestamp = original_timestamp
+                self._interactive_spray_stroke_id = original_stroke_id
+
+            if not rebuilt_records:
+                continue
+            for item in rebuilt_records:
+                item["_repeat_count"] = repeat_count
+
+            new_stroke_ids = sorted({
+                int(item["stroke_id"]) for item in rebuilt_records
+            })
+            stroke_delta = len(new_stroke_ids) - old_stroke_count
+            if stroke_delta:
+                for item in after:
+                    if int(item["stroke_id"]) > old_max_stroke:
+                        item["stroke_id"] = int(item["stroke_id"]) + stroke_delta
+
+            self._interactive_spray_records = (
+                before + rebuilt_records + after
+            )
+            self._interactive_spray_stroke_id = max(
+                [int(item["stroke_id"]) for item in self._interactive_spray_records],
+                default=-1,
+            )
+            self._interactive_recorded_replay_timing = None
+
+            selected_control_index = None
+            selected_record = self._interactive_spray_records
+            for index, item in enumerate(selected_record):
+                if (
+                    int(item.get("group_id", -1)) == int(group_id)
+                    and bool(item.get("_is_control_point", False))
+                    and item.get("_control_point_index") is not None
+                    and int(item["_control_point_index"]) in raw_by_index
+                ):
+                    if (
+                        int(item["_control_point_index"])
+                        == int(getattr(self, "_interactive_selected_control_point_index", -1))
+                    ):
+                        selected_control_index = index
+                        break
+            if selected_control_index is None:
+                selected_control_index = next((
+                    index for index, item in enumerate(selected_record)
+                    if int(item.get("group_id", -1)) == int(group_id)
+                    and bool(item.get("_is_control_point", False))
+                ), None)
+            if selected_control_index is not None:
+                self._interactive_selected_spray_point_index = selected_control_index
+                self._interactive_selected_spray_point_indices = {
+                    selected_control_index
+                }
+                self._interactive_spray_selection_anchor_index = selected_control_index
+            changed = True
+
+        if changed:
+            self._sync_interactive_waypoint_index_input()
+            self._refresh_interactive_recorded_path_actor()
+            self._interactive_show_selected_point()
+        return changed
 
     def _interactive_display_ray_plane_hit(self, x, y, plane_point, plane_normal):
         renderer = self.plotter.renderer
@@ -9297,8 +9582,14 @@ class ProductViewer(QWidget):
             )
             if 0 <= int(value) < len(self._interactive_spray_records)
         }
+        clicked_record = self._interactive_spray_records[point_index]
+        clicked_is_control = bool(
+            clicked_record.get("_is_control_point", True)
+        )
         preserve_multi_selection = (
-            len(existing_selection) > 1 and point_index in existing_selection
+            clicked_is_control
+            and len(existing_selection) > 1
+            and point_index in existing_selection
         )
         if not preserve_multi_selection:
             self._interactive_spray_selection_anchor_index = point_index
@@ -9351,6 +9642,7 @@ class ProductViewer(QWidget):
         if self._interactive_spray_point_drag_state is None:
             return
         self._interactive_spray_point_drag_state = None
+        self._interactive_rebuild_pending_control_groups()
         self._optimize_interactive_recorded_path()
         self._interactive_show_selected_point()
         return 1
@@ -9497,6 +9789,7 @@ class ProductViewer(QWidget):
             self._interactive_spray_angle_dragging = False
             self._interactive_spray_angle_last_position = None
             self._interactive_spray_angle_anchor_pose = None
+            self._interactive_rebuild_pending_control_groups()
             self._optimize_interactive_recorded_path()
             self._interactive_show_selected_point()
             return 1
@@ -9786,6 +10079,8 @@ class ProductViewer(QWidget):
                 - selected_pose["spray_direction_world"] * distance_source
             )
             self._interactive_update_selected_record(selected_pose)
+            self._interactive_rebuild_pending_control_groups()
+            self._optimize_interactive_recorded_path()
             return 1
 
         # A distance change is a deliberate discontinuity in nozzle position.
@@ -9837,6 +10132,7 @@ class ProductViewer(QWidget):
                     self._interactive_spray_angle_dragging = False
                     self._interactive_spray_angle_last_position = None
                     self._interactive_spray_angle_anchor_pose = None
+                    self._interactive_rebuild_pending_control_groups()
                     self._optimize_interactive_recorded_path()
                 return
             if self._interactive_spray_point_drag_state is not None:
@@ -9844,6 +10140,7 @@ class ProductViewer(QWidget):
                     self._interactive_update_selected_point_drag(interactor)
                 else:
                     self._interactive_spray_point_drag_state = None
+                    self._interactive_rebuild_pending_control_groups()
                     self._optimize_interactive_recorded_path()
                 return
         if (
