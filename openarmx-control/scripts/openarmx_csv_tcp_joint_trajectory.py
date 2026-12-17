@@ -1706,6 +1706,35 @@ class OpenArmXCSVCircle(Node):
             raise RuntimeError("Joint path must contain at least a start and target.")
         times, rows, tangents = self._spline_parameters(joint_path)
         names = self.expected_joint_names
+        tangents = self._check_spline_collision(
+            times, rows, tangents, full_state, label, global_start_wp
+        )
+
+        # Tangent repair can change peak velocity on neighboring segments.
+        # Stretch the repaired spline uniformly if needed; this changes timing,
+        # not its collision-checked joint-space geometry.
+        velocity_ratio = 1.0
+        for seg in range(len(rows) - 1):
+            dt = times[seg + 1] - times[seg]
+            for k in range(101):
+                _, velocity, _ = self._hermite_sample(
+                    rows[seg], rows[seg + 1],
+                    tangents[seg], tangents[seg + 1], dt, k / 100.0
+                )
+                for j, name in enumerate(names):
+                    allowed = self._joint_velocity_limits[name] * self.velocity_scale
+                    velocity_ratio = max(velocity_ratio, abs(velocity[j]) / allowed)
+        if velocity_ratio > 1.0:
+            stretch = velocity_ratio * 1.02
+            times = [value * stretch for value in times]
+            tangents = [
+                [value / stretch for value in row] for row in tangents
+            ]
+            self.get_logger().info(
+                f"{label}: repaired spline time-stretched by {stretch:.4f} "
+                "to preserve joint velocity limits."
+            )
+
         for seg in range(len(rows)-1):
             dt = times[seg+1]-times[seg]
             for k in range(101):
@@ -1728,7 +1757,6 @@ class OpenArmXCSVCircle(Node):
                         )
                     if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
                         raise RuntimeError(f"Spline exceeds {n} velocity limit.")
-        tangents = self._check_spline_collision(times, rows, tangents, full_state, label, global_start_wp)
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
         jt.joint_names = list(names)
