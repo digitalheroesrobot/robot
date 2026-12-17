@@ -1420,6 +1420,14 @@ class MainWindow(QMainWindow):
         hole_depth_layout = QVBoxLayout(self.hole_insertion_depth_panel)
         hole_depth_layout.setContentsMargins(9, 7, 9, 8)
         hole_depth_layout.setSpacing(5)
+        self.hole_insertion_depth_instruction = QLabel(
+            "SCROLL: ADJUST DEPTH  |  CLICK: ADD WAYPOINT"
+        )
+        self.hole_insertion_depth_instruction.setWordWrap(True)
+        self.hole_insertion_depth_instruction.setStyleSheet(
+            "color: #B5C9D4; font-size: 8pt; border: none;"
+        )
+        hole_depth_layout.addWidget(self.hole_insertion_depth_instruction)
         hole_depth_title = QLabel("HOLE INSERTION DEPTH")
         hole_depth_title.setStyleSheet(
             "color: #8FA8B8; font-size: 8pt; font-weight: 800; border: none;"
@@ -5439,6 +5447,9 @@ class MainWindow(QMainWindow):
         depth = float(depth_mm)
         maximum = max(float(max_depth_mm), 0.0)
         self.hole_insertion_depth_value.setText(f"{depth:.1f} mm")
+        active_button = self._right_section_buttons.get("active_workflow")
+        if active_button is not None and not active_button.isChecked():
+            active_button.setChecked(True)
         if maximum > 0.0:
             ratio = max(0.0, min(depth / maximum, 1.0))
             self.hole_insertion_depth_bar.setValue(int(round(ratio * 1000.0)))
