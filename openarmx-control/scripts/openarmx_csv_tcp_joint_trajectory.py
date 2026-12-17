@@ -45,6 +45,14 @@ from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 
+class WaypointPlanningFailure(RuntimeError):
+    """A waypoint whose IK or incoming joint connection could not be planned."""
+
+    def __init__(self, waypoint_index, message):
+        super().__init__(message)
+        self.waypoint_index = int(waypoint_index)
+
+
 class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
@@ -1662,7 +1670,8 @@ class OpenArmXCSVCircle(Node):
                     f'{label}: IK failure diagnostics at TCP waypoint '
                     f'{wi+1}/{len(waypoints)}: {summary}'
                 )
-                raise RuntimeError(
+                raise WaypointPlanningFailure(
+                    wi,
                     f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} "
                     f"after {len(seeds)} seed attempts; diagnostics: {summary}"
                 )
@@ -1755,7 +1764,8 @@ class OpenArmXCSVCircle(Node):
                     f"{wi+1}/{len(waypoints)}; checked {edge_checks} edge(s), "
                     f"rejected {edge_rejections}. {detail}"
                 )
-                raise RuntimeError(
+                raise WaypointPlanningFailure(
+                    wi,
                     f"No collision-free joint-space connection to TCP waypoint "
                     f"{wi+1}/{len(waypoints)} after checking {edge_checks} "
                     f"candidate edge(s); {edge_rejections} edge(s) collided. "
@@ -2080,7 +2090,10 @@ class OpenArmXCSVCircle(Node):
         return trajectory
 
 
-    def compute_cartesian_path(self, waypoints, label, start_state=None, global_start_wp=0):
+    def compute_cartesian_path(
+        self, waypoints, label, start_state=None, global_start_wp=0,
+        raise_on_failure=False,
+    ):
         """Generate a joint-space spline through the supplied TCP target poses."""
         if not waypoints:
             self._emit_status('PLAN_FAIL', f'{label}: no TCP waypoints.')
@@ -2130,7 +2143,18 @@ class OpenArmXCSVCircle(Node):
                 f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
                 f"validation. Last failure: {last_error}"
             )
+        except WaypointPlanningFailure as error:
+            error.waypoint_index += removed
+            if raise_on_failure:
+                raise
+            self._emit_status('PLAN_FAIL', f'{label}: {error}')
+            self.get_logger().error(
+                f'{label}: IK joint-spline planning failed: {error}'
+            )
+            return None
         except Exception as error:
+            if raise_on_failure:
+                raise
             self._emit_status('PLAN_FAIL', f'{label}: {error}')
             self.get_logger().error(
                 f'{label}: IK joint-spline planning failed: {error}'
@@ -2676,25 +2700,136 @@ class OpenArmXCSVCircle(Node):
         return trajectory
 
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
-        """Plan one complete CSV group; never skip or locally replan waypoints."""
-        label = f'Joint-spline TCP group {group_id}'
-        trajectory = self.compute_cartesian_path(
-            waypoints, label, start_state=start_state, global_start_wp=global_start_wp
-        )
-        if trajectory is None:
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: the complete group could not be planned. No waypoint will be skipped.'
+        """Plan a CSV group, splitting at a failed waypoint without changing CSV data."""
+        remaining = list(waypoints)
+        offset = 0
+        current_state = copy.deepcopy(start_state) if start_state is not None else RobotState()
+        plan_items = []
+        subgroup_number = 0
+
+        while remaining:
+            subgroup_number += 1
+            subgroup_id = (
+                str(group_id) if subgroup_number == 1
+                else f'{group_id}.split{subgroup_number}'
             )
-            return None
-        endpoint_state = self.trajectory_end_state(trajectory, label)
-        if endpoint_state is None:
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: planned trajectory has no valid joint endpoint.'
-            )
-            return None
-        return trajectory, endpoint_state
+            label = f'Joint-spline TCP group {subgroup_id}'
+            try:
+                trajectory = self.compute_cartesian_path(
+                    remaining, label, start_state=current_state,
+                    global_start_wp=global_start_wp + offset,
+                    raise_on_failure=True,
+                )
+                if trajectory is None:
+                    # All remaining targets already match the current state.
+                    break
+                endpoint_state = self.trajectory_end_state(trajectory, label)
+                if endpoint_state is None:
+                    raise RuntimeError(
+                        f'{label}: planned trajectory has no valid joint endpoint.'
+                    )
+                plan_items.extend([
+                    {
+                        'kind': 'group_start', 'group_id': subgroup_id,
+                        'global_start_wp': global_start_wp + offset,
+                        'global_end_wp': global_start_wp + offset + len(remaining) - 1,
+                    },
+                    {
+                        'kind': 'group', 'trajectory': trajectory,
+                        'label': label, 'waypoints': remaining,
+                        'timeline_start_wp': global_start_wp + offset,
+                        'target_pose': remaining[-1],
+                    },
+                    {'kind': 'group_end', 'group_id': subgroup_id},
+                ])
+                current_state = endpoint_state
+                offset += len(remaining)
+                remaining = []
+            except WaypointPlanningFailure as failure:
+                split_index = max(0, min(failure.waypoint_index, len(remaining) - 1))
+                failed_pose = remaining[split_index]
+                prefix = remaining[:split_index]
+
+                self.get_logger().warning(
+                    f'{label}: splitting original group {group_id} at CSV TCP '
+                    f'waypoint {global_start_wp + offset + split_index + 1}; '
+                    f'the failed waypoint becomes the next subgroup start. '
+                    f'Reason: {failure}'
+                )
+
+                if prefix:
+                    prefix_label = f'Joint-spline TCP group {subgroup_id}'
+                    prefix_trajectory = self.compute_cartesian_path(
+                        prefix, prefix_label, start_state=current_state,
+                        global_start_wp=global_start_wp + offset,
+                        raise_on_failure=True,
+                    )
+                    if prefix_trajectory is not None:
+                        prefix_end_state = self.trajectory_end_state(
+                            prefix_trajectory, prefix_label
+                        )
+                        if prefix_end_state is None:
+                            raise RuntimeError(
+                                f'{prefix_label}: prefix trajectory has no valid endpoint.'
+                            )
+                        plan_items.extend([
+                            {
+                                'kind': 'group_start', 'group_id': subgroup_id,
+                                'global_start_wp': global_start_wp + offset,
+                                'global_end_wp': global_start_wp + offset + len(prefix) - 1,
+                            },
+                            {
+                                'kind': 'group', 'trajectory': prefix_trajectory,
+                                'label': prefix_label, 'waypoints': prefix,
+                                'timeline_start_wp': global_start_wp + offset,
+                                'target_pose': prefix[-1],
+                            },
+                            {'kind': 'group_end', 'group_id': subgroup_id},
+                        ])
+                        current_state = prefix_end_state
+
+                transition_label = (
+                    f'New-group approach to failed TCP waypoint '
+                    f'{global_start_wp + offset + split_index + 1}'
+                )
+                current_pose = self._get_tcp_fk(
+                    current_state, f'{transition_label} start FK'
+                )
+                if current_pose is None:
+                    raise RuntimeError(
+                        f'{transition_label}: cannot read current TCP pose.'
+                    )
+                if not self.tcp_poses_match(current_pose, failed_pose):
+                    transition_trajectory = self.compute_pose_goal_plan(
+                        failed_pose, transition_label, start_state=current_state
+                    )
+                    if transition_trajectory is None:
+                        raise RuntimeError(
+                            f'{transition_label}: MoveGroup could not reach the new subgroup start.'
+                        )
+                    transition_end_state = self.trajectory_end_state(
+                        transition_trajectory, transition_label
+                    )
+                    if transition_end_state is None:
+                        raise RuntimeError(
+                            f'{transition_label}: MoveGroup transition has no valid endpoint.'
+                        )
+                    plan_items.append({
+                        'kind': 'transition',
+                        'trajectory': transition_trajectory,
+                        'label': transition_label,
+                        'target_pose': failed_pose,
+                        'timeline_start_wp': global_start_wp + offset + split_index,
+                    })
+                    current_state = transition_end_state
+
+                # The failed original CSV waypoint is reached by MoveGroup and
+                # is therefore the exact start of the next subgroup. Do not
+                # interpolate it, duplicate it, or drop any later CSV target.
+                offset += split_index + 1
+                remaining = remaining[split_index + 1:]
+
+        return plan_items, current_state
     def run(self):
         self.get_logger().info('==========================================')
         self.get_logger().info('Starting OpenArmX CSV TCP Joint-Spline Path')
@@ -2762,8 +2897,7 @@ class OpenArmXCSVCircle(Node):
 
         global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
-            group_end_wp = global_start_wp + len(waypoints) - 1
-            group_result = self.plan_group_locally(
+            group_result, group_end_state = self.plan_group_locally(
                 group_id, waypoints, predicted_state, global_start_wp
             )
             if group_result is None:
@@ -2773,19 +2907,11 @@ class OpenArmXCSVCircle(Node):
                 )
                 self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                 return False
-            group_trajectory, group_end_state = group_result
-            plan_queue.append({
-                'kind': 'group_start', 'group_id': group_id,
-                'group_index': group_index, 'group_count': len(group_items),
-                'global_start_wp': global_start_wp, 'global_end_wp': group_end_wp,
-            })
-            plan_queue.append({
-                'kind': 'group', 'trajectory': group_trajectory,
-                'label': f'Joint-spline TCP group {group_id}',
-                'waypoints': waypoints, 'timeline_start_wp': global_start_wp,
-                'target_pose': waypoints[-1],
-            })
-            plan_queue.append({'kind': 'group_end', 'group_id': group_id})
+            for group_item in group_result:
+                if group_item['kind'] == 'group_start':
+                    group_item['group_index'] = group_index
+                    group_item['group_count'] = len(group_items)
+                plan_queue.append(group_item)
             predicted_state = group_end_state
             global_start_wp += len(waypoints)
 
