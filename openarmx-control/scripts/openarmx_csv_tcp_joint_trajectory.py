@@ -1287,7 +1287,7 @@ class OpenArmXCSVCircle(Node):
 
     def _check_joint_transition_collision(
         self, first, second, full_state, label, waypoint_index,
-        max_joint_step=0.04,
+        max_joint_step=0.01,
     ):
         """Collision-check the complete linear joint-space connection of two IK states.
 
@@ -1570,35 +1570,66 @@ class OpenArmXCSVCircle(Node):
         return times, rows, tangents
 
     def _check_spline_collision(self, times, rows, tangents, full_state, label, global_start_wp=0):
+        """Repair colliding PCHIP segments by zeroing endpoint tangents.
+
+        When both Hermite endpoint tangents are zero, the cubic follows the
+        straight joint-space edge geometrically (smoothstep time scaling).
+        Every such edge was already collision-screened during IK graph
+        construction. Recheck the complete spline after each local repair,
+        because changing a knot tangent also changes its neighboring segment.
+        """
         if not self.collision_checking_enabled:
-            return
+            return tangents
         if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/check_state_validity unavailable; collision checking cannot be preserved.")
-        for seg in range(len(rows)-1):
-            dt = times[seg+1]-times[seg]
-            # Validate the fitted spline more densely than the IK-edge
-            # precheck; include both segment endpoints.
-            for k in range(21):
-                q, _, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/20)
-                req = GetStateValidity.Request()
-                req.group_name = self.group_name
-                state = RobotState()
-                merged = dict(full_state)
-                merged.update(dict(zip(self.expected_joint_names,q)))
-                state.joint_state.name = list(merged.keys())
-                state.joint_state.position = [float(merged[n]) for n in state.joint_state.name]
-                state.is_diff = True
-                req.robot_state = state
-                future = self.state_validity_client.call_async(req)
-                rclpy.spin_until_future_complete(self,future,timeout_sec=3.0)
-                if not future.done() or future.result() is None:
-                    raise RuntimeError(f"Collision validation timed out at spline segment {seg+1}.")
-                response = future.result()
-                if not response.valid:
+
+        joint_count = len(self.expected_joint_names)
+        repaired_segments = set()
+        zero_tangent_knots = set()
+
+        # Each repair permanently zeros at least one previously nonzero knot
+        # tangent. Therefore no more than len(tangents) repairs are possible.
+        for _repair_pass in range(len(tangents) + 1):
+            collision_found = False
+            for seg in range(len(rows) - 1):
+                dt = times[seg + 1] - times[seg]
+                for k in range(21):
+                    u = k / 20.0
+                    q, _, _ = self._hermite_sample(
+                        rows[seg], rows[seg + 1],
+                        tangents[seg], tangents[seg + 1], dt, u
+                    )
+                    req = GetStateValidity.Request()
+                    req.group_name = self.group_name
+                    state = RobotState()
+                    merged = dict(full_state)
+                    merged.update(dict(zip(self.expected_joint_names, q)))
+                    state.joint_state.name = list(merged.keys())
+                    state.joint_state.position = [
+                        float(merged[name]) for name in state.joint_state.name
+                    ]
+                    state.is_diff = True
+                    req.robot_state = state
+                    future = self.state_validity_client.call_async(req)
+                    rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+                    if not future.done() or future.result() is None:
+                        raise RuntimeError(
+                            f"Collision validation timed out at spline segment {seg + 1}."
+                        )
+
+                    response = future.result()
+                    if response.valid:
+                        continue
+
                     if seg == 0:
-                        waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
+                        waypoint_range = (
+                            f"current start -> CSV TCP waypoint {global_start_wp + 1}"
+                        )
                     else:
-                        waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
+                        waypoint_range = (
+                            f"CSV TCP waypoint {global_start_wp + seg} -> "
+                            f"CSV TCP waypoint {global_start_wp + seg + 1}"
+                        )
                     joint_angles = ", ".join(
                         f"{name}={value:.4f} rad ({math.degrees(value):.2f} deg)"
                         for name, value in zip(self.expected_joint_names, q)
@@ -1613,13 +1644,62 @@ class OpenArmXCSVCircle(Node):
                                 contacts.append(pair)
                     contact_text = (
                         "; contact pair(s): " + ", ".join(contacts[:5])
-                        if contacts else "; contact pair details unavailable from /check_state_validity"
+                        if contacts else
+                        "; contact pair details unavailable from /check_state_validity"
                     )
-                    raise RuntimeError(
-                        f"Joint spline collision: {waypoint_range}; "
-                        f"segment {seg+1}, sample {k+1}/21 (u={k/20:.2f})"
-                        f"{contact_text}; joints: {joint_angles}."
+
+                    start_nonzero = any(abs(value) > 1e-10 for value in tangents[seg])
+                    end_nonzero = any(abs(value) > 1e-10 for value in tangents[seg + 1])
+                    if not start_nonzero and not end_nonzero:
+                        raise RuntimeError(
+                            f"Collision remains on the straight joint-space fallback: "
+                            f"{waypoint_range}; segment {seg + 1}, sample {k + 1}/21 "
+                            f"(u={u:.2f}){contact_text}; joints: {joint_angles}. "
+                            "The collision-free IK edge check and spline validation "
+                            "disagree, so this path is rejected rather than accepted."
+                        )
+
+                    # A zero/zero Hermite segment is exactly the already-tested
+                    # linear joint-space connection, with smoothstep timing.
+                    # Zero both endpoint tangents, then restart validation from
+                    # the beginning because adjacent segment shapes also change.
+                    tangents[seg] = [0.0] * joint_count
+                    tangents[seg + 1] = [0.0] * joint_count
+                    repaired_segments.add(seg)
+                    if start_nonzero:
+                        zero_tangent_knots.add(seg)
+                    if end_nonzero:
+                        zero_tangent_knots.add(seg + 1)
+                    self.get_logger().warning(
+                        f"{label}: spline collision repair at {waypoint_range}; "
+                        f"segment {seg + 1}, sample {k + 1}/21 (u={u:.2f})"
+                        f"{contact_text}. Zeroed endpoint tangents at knots "
+                        f"{seg} and {seg + 1}; this segment now follows its "
+                        "collision-screened straight joint-space edge. "
+                        "Revalidating the complete spline."
                     )
+                    collision_found = True
+                    break
+                if collision_found:
+                    break
+
+            if not collision_found:
+                if repaired_segments:
+                    self.get_logger().info(
+                        f"{label}: collision-free spline generated after "
+                        f"{len(repaired_segments)} local segment repair(s); "
+                        f"{len(zero_tangent_knots)} knot tangent(s) set to zero."
+                    )
+                else:
+                    self.get_logger().info(
+                        f"{label}: original PCHIP spline passed collision validation."
+                    )
+                return tangents
+
+        raise RuntimeError(
+            f"{label}: spline collision repair did not converge after "
+            f"{len(tangents)} repair passes."
+        )
 
     def _build_joint_spline_trajectory(self, joint_path, full_state, label, global_start_wp=0):
         if len(joint_path) < 2:
@@ -1634,9 +1714,9 @@ class OpenArmXCSVCircle(Node):
                     lo, hi = self._joint_position_limits[n]
                     if q[j] < lo-1e-9 or q[j] > hi+1e-9:
                         if seg == 0:
-                            waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
+                            waypoint_range = f"current start -> CSV TCP waypoint {global_start_wp+1}"
                         else:
-                            waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
+                            waypoint_range = f"CSV TCP waypoint {global_start_wp+seg} -> CSV TCP waypoint {global_start_wp+seg+1}"
                         excess = lo-q[j] if q[j] < lo else q[j]-hi
                         bound = lo if q[j] < lo else hi
                         raise RuntimeError(
@@ -1648,7 +1728,7 @@ class OpenArmXCSVCircle(Node):
                         )
                     if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
                         raise RuntimeError(f"Spline exceeds {n} velocity limit.")
-        self._check_spline_collision(times,rows,tangents,full_state,label,global_start_wp)
+        tangents = self._check_spline_collision(times, rows, tangents, full_state, label, global_start_wp)
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
         jt.joint_names = list(names)
