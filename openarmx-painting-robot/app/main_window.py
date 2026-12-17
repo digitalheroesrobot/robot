@@ -1073,7 +1073,10 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.reset_camera_button)
 
-        self.world_robot_settings_button = QPushButton("⌖  ROBOT SETTINGS")
+        self.world_robot_settings_button = QPushButton("ROBOT SETTINGS")
+        self.world_robot_settings_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        )
         self.world_robot_settings_button.setObjectName("PrimaryButton")
         self.world_robot_settings_button.setToolTip(
             "Configure Robot1, Robot2, Robot3 installation poses and the product pose in the World frame."
