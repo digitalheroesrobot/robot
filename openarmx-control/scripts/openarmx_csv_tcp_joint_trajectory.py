@@ -996,7 +996,8 @@ class OpenArmXCSVCircle(Node):
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
         parents = [{"q": start_q, "cost": 0.0, "parent": -1}]
-        layers = []        rng = random.Random(20261216 + len(waypoints))
+        layers = []
+        rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
             seeds, _ = self._ik_seed_candidates(parents, 8, rng)
             candidates = []
