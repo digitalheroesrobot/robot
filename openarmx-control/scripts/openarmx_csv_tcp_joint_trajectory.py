@@ -2897,9 +2897,20 @@ class OpenArmXCSVCircle(Node):
 
         global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
-            group_result, group_end_state = self.plan_group_locally(
-                group_id, waypoints, predicted_state, global_start_wp
-            )
+            try:
+                group_result, group_end_state = self.plan_group_locally(
+                    group_id, waypoints, predicted_state, global_start_wp
+                )
+            except Exception as error:
+                self._emit_status(
+                    'JOB_PREFLIGHT_FAILED',
+                    f'Group {group_id} planning failed: {error}. No waypoint will be skipped.'
+                )
+                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                self.get_logger().error(
+                    f'Group {group_id} planning failed: {error}'
+                )
+                return False
             if group_result is None:
                 self._emit_status(
                     'JOB_PREFLIGHT_FAILED',
@@ -3004,8 +3015,15 @@ class OpenArmXCSVCircle(Node):
                 self._emit_status('EXEC_FAIL', f'{item["label"]}: execution failed; remaining motion stopped.')
                 return False
             is_final_group = (
-                kind == 'group' and
-                item['timeline_start_wp'] + len(item['waypoints']) == total_waypoints
+                (
+                    kind == 'group'
+                    and item['timeline_start_wp'] + len(item['waypoints']) == total_waypoints
+                )
+                or (
+                    kind == 'transition'
+                    and item.get('timeline_start_wp') is not None
+                    and item['timeline_start_wp'] + 1 == total_waypoints
+                )
             )
             if not self.verify_pose(
                 item['target_pose'], f'{item["label"]} endpoint',
