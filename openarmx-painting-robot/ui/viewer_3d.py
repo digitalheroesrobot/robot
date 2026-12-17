@@ -65,7 +65,7 @@ from vtkmodules.vtkInteractionStyle import vtkInteractorStyleUser
 
 
 def _load_coordinate_transform_module(reachability_dir, module_name):
-    """Load the shared Robot1 coordinate-transform implementation safely."""
+    """Load the shared coordinate-transform implementation safely."""
     reachability_dir = Path(reachability_dir).expanduser().resolve()
     transform_script = reachability_dir / "Coordinate_Transform.py"
     if not transform_script.is_file():
@@ -2629,7 +2629,7 @@ class ProductViewer(QWidget):
         self.plotter.render()
 
     def apply_reachability_analysis(self, analysis):
-        """Apply corrected Robot1 poses and retain original/corrected/failed markers."""
+        """Apply corrected selected-robot poses and retain original/corrected/failed markers."""
         results = list(analysis.get("results", []))
         records = self._interactive_spray_records
         if len(results) != len(records):
@@ -3782,9 +3782,9 @@ class ProductViewer(QWidget):
         """)
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(8, 5, 8, 5)
-        layout.setSpacing(6)
+        layout.setSpacing(3)
 
-        frame_label = QLabel("ROBOT FRAME:")
+        frame_label = QLabel("FRAME:")
         frame_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
         layout.addWidget(frame_label)
 
@@ -3801,7 +3801,7 @@ class ProductViewer(QWidget):
         )
         layout.addWidget(self.robot_selector)
 
-        position_label = QLabel("POSITION (m):")
+        position_label = QLabel("XYZ (m):")
         position_label.setStyleSheet("QLabel { color: #70C8A7; font-weight: 800; }")
         layout.addWidget(position_label)
         self.position_readouts = []
@@ -3810,7 +3810,7 @@ class ProductViewer(QWidget):
             field.setRange(-100000.0, 100000.0)
             field.setDecimals(4)
             field.setSuffix(f" {axis}")
-            field.setFixedWidth(102)
+            field.setFixedWidth(78)
             field.setReadOnly(True)
             field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             field.setFocusPolicy(Qt.NoFocus)
@@ -3818,7 +3818,7 @@ class ProductViewer(QWidget):
             layout.addWidget(field)
             self.position_readouts.append(field)
 
-        attitude_label = QLabel("ATTITUDE RPY (°):")
+        attitude_label = QLabel("RPY (°):")
         attitude_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
         layout.addWidget(attitude_label)
         self.rpy_inputs = []
@@ -3826,8 +3826,8 @@ class ProductViewer(QWidget):
             field = QDoubleSpinBox()
             field.setRange(-3600.0, 3600.0)
             field.setDecimals(2)
-            field.setSuffix(f"° {label}")
-            field.setFixedWidth(112)
+            field.setSuffix(f"° {label[0]}")
+            field.setFixedWidth(88)
             field.setReadOnly(True)
             field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             field.setFocusPolicy(Qt.NoFocus)
