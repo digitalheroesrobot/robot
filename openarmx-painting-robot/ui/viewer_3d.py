@@ -9540,14 +9540,22 @@ class ProductViewer(QWidget):
             display_point = np.asarray(
                 renderer.GetDisplayPoint(), dtype=np.float64
             )
+            pixel_distance = float(np.linalg.norm(display_point[:2] - pointer))
+            # Larger original control markers receive a proportionally larger
+            # hit target, while the smaller interpolated markers remain easy
+            # to select when the cursor is centered on them.
+            hit_priority = pixel_distance / (
+                1.45 if bool(candidate.get("_is_control_point", True)) else 1.0
+            )
             projected_points.append((
-                float(np.linalg.norm(display_point[:2] - pointer)),
+                hit_priority,
+                pixel_distance,
                 candidate_index,
                 display_point[2],
             ))
         if not projected_points:
             return
-        pixel_distance, point_index, display_depth = min(
+        _hit_priority, pixel_distance, point_index, display_depth = min(
             projected_points, key=lambda item: item[0]
         )
         if (
@@ -9611,6 +9619,12 @@ class ProductViewer(QWidget):
         self._sync_interactive_waypoint_index_input()
         self._interactive_begin_point_edit_mode()
         record = self._interactive_spray_records[point_index]
+        if clicked_is_control and record.get("_control_point_index") is not None:
+            self._interactive_selected_control_point_index = int(
+                record["_control_point_index"]
+            )
+        else:
+            self._interactive_selected_control_point_index = None
         pose = self._interactive_record_pose_for_edit(record)
         direction = pose["spray_direction_world"]
         direction /= max(float(np.linalg.norm(direction)), 1e-12)
