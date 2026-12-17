@@ -56,7 +56,7 @@ class OpenArmXCSVCircle(Node):
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
-        tcp_speed=None,
+        tcp_speed=0.05,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -107,11 +107,8 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
-        # The existing GUI only supplies velocity_scale. Interpret that setting
-        # as a percentage of a 0.05 m/s nominal TCP setpoint (1.00 = 50 mm/s).
-        self.tcp_speed = (
-            0.05 * self.velocity_scale if tcp_speed is None else float(tcp_speed)
-        )
+        # TCP translational speed setpoint is independent of joint velocity scaling.
+        self.tcp_speed = float(tcp_speed)
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
         if not 0.0 < self.acceleration_scale <= 1.0:
@@ -2077,40 +2074,36 @@ class OpenArmXCSVCircle(Node):
             qrows.append(q)
             poses.append(pose)
 
-        ds_list, total = [], 0.0
+        ds_list = []
         for i in range(1, len(poses)):
             a, b = poses[i-1], poses[i]
             pa, pb = a.position, b.position
             ds = math.sqrt((pb.x-pa.x)**2+(pb.y-pa.y)**2+(pb.z-pa.z)**2)
-            da = self.quaternion_difference(a.orientation, b.orientation)
-            if ds <= 1e-7 and da > math.radians(0.1):
-                raise RuntimeError(
-                    f"{label}: near-pure rotation at FK samples {i}/{i+1}; "
-                    "constant translational TCP speed is undefined for this segment."
-                )
             ds_list.append(ds)
-            total += ds
-        if total <= 1e-7:
-            raise RuntimeError(f"{label}: TCP translation length is effectively zero.")
 
+        # For each segment, independently calculate the TCP-requested duration
+        # and the duration required by every joint's velocity limit. The slower
+        # (larger duration) requirement wins; TCP speed is allowed to fall below
+        # its setpoint when a joint limit requires it.
         times = [0.0]
-        for ds in ds_list:
-            times.append(times[-1] + max(ds/self.tcp_speed, 1e-5))
-
-        # Reject rather than time-stretch if the requested TCP speed exceeds a joint limit.
-        max_ratio = 0.0
-        for i, dt in enumerate(times[1:]):
+        max_joint_ratio = 0.0
+        for i, ds in enumerate(ds_list):
+            dt_tcp = ds / self.tcp_speed
+            dt_joint = 0.0
             for j, name in enumerate(self.expected_joint_names):
-                v = abs(qrows[i+1][j]-qrows[i][j])/dt
-                allowed = self._joint_velocity_limits[name]*self.velocity_scale
-                ratio = v/allowed
-                max_ratio = max(max_ratio, ratio)
-                if ratio > 1.001:
-                    raise RuntimeError(
-                        f"{label}: TCP speed {self.tcp_speed:.6f} m/s requires "
-                        f"{name}={v:.6f} rad/s > {allowed:.6f} rad/s "
-                        f"between samples {i+1} and {i+2}; requested speed not reduced."
-                    )
+                allowed = self._joint_velocity_limits[name] * self.velocity_scale
+                dt_joint = max(
+                    dt_joint,
+                    1.55 * abs(qrows[i+1][j] - qrows[i][j]) / allowed
+                )
+            # Retain the existing acceleration-scale timing margin.
+            dt_joint /= math.sqrt(self.acceleration_scale)
+            dt = max(dt_tcp, dt_joint, 1e-5)
+            for j, name in enumerate(self.expected_joint_names):
+                v = abs(qrows[i+1][j] - qrows[i][j]) / dt
+                allowed = self._joint_velocity_limits[name] * self.velocity_scale
+                max_joint_ratio = max(max_joint_ratio, v / allowed)
+            times.append(times[-1] + dt)
 
         def stamp(point, t):
             sec = int(t)
@@ -2140,10 +2133,11 @@ class OpenArmXCSVCircle(Node):
 
         if not self.validate_trajectory(trajectory, label):
             raise RuntimeError(f"{label}: retimed trajectory validation failed.")
+        total_distance = sum(ds_list)
         self.get_logger().info(
-            f"{label}: TCP arc-length timing requested={self.tcp_speed:.6f} m/s; "
-            f"path={total:.4f} m; duration={times[-1]:.3f} s; "
-            f"max joint velocity ratio={max_ratio:.3f}."
+            f"{label}: TCP/joint timing requested_tcp={self.tcp_speed:.6f} m/s; "
+            f"FK path={total_distance:.4f} m; duration={times[-1]:.3f} s; "
+            f"max joint velocity ratio={max_joint_ratio:.3f}."
         )
         return trajectory
 
@@ -2394,8 +2388,8 @@ def main(args=None):
         help='Joint velocity scaling value (valid range: (0, 1], default: 1.00).',
     )
     parser.add_argument(
-        '--tcp-speed', type=float, default=None,
-        help='Optional TCP translational speed override in m/s; otherwise velocity-scale sets 0.05 m/s at 1.00.',
+        '--tcp-speed', type=float, default=0.05,
+        help='Requested TCP translational speed in m/s (default: 0.05).',
     )
     parser.add_argument(
         '--acceleration-scale', type=float, default=0.80,
