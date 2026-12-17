@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Transform TCP poses from the product frame into the Robot1 base frame.
+"""Transform TCP poses from the product frame into the selected robot base frame.
 
-The Robot1 base frame is openarmx_body_link0. It is not the ROS world frame.
-The transform math is kept the same as the original standalone program.
+The caller must provide the active Product-CAD-to-robot-base transform.
+The planning model's local base frame is distinct from the ROS world frame.
 """
 
 import argparse
@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from Config import DEFAULT_INPUT_CSV, DEFAULT_POSITION, DEFAULT_RPY_DEG, DEFAULT_TRANSFORMED_CSV
+from Config import DEFAULT_INPUT_CSV, DEFAULT_TRANSFORMED_CSV
 
 
 POSE_COLUMNS = ["x", "y", "z", "qx", "qy", "qz", "qw"]
@@ -31,7 +31,7 @@ def make_transform(position, rpy_deg):
 
 
 def transform_pose(T_BT, position_TO, quaternion_TO):
-    """Transform one product-frame XYZW pose into the Robot1 base frame."""
+    """Transform one product-frame XYZW pose into the selected robot base frame."""
     rotation_BT = T_BT[:3, :3]
     rotation_TO = Rotation.from_quat(quaternion_TO).as_matrix()
 
@@ -43,7 +43,7 @@ def transform_pose(T_BT, position_TO, quaternion_TO):
 
 
 def inverse_transform_pose(T_BT, position_BO, quaternion_BO):
-    """Transform a Robot1-base XYZW pose back into the product frame."""
+    """Transform a selected-robot-base XYZW pose back into the product frame."""
     transform = np.asarray(T_BT, dtype=np.float64)
     if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
         raise ValueError("T_BT must be a finite 4x4 transform.")
@@ -123,11 +123,11 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
         writer.writerows(rows)
 
     print("=" * 60)
-    print("Robot1 base-frame coordinate transformation completed!")
+    print("Selected robot base-frame coordinate transformation completed!")
     print("=" * 60)
     print(f"Input : {input_file}")
     print(f"Output: {output_file}")
-    print("\nProduct-to-Robot1-base transform T_BT:")
+    print("\nProduct-to-selected-robot-base transform T_RP:")
     print(T_BT)
     print("\nFirst 5 transformed poses:")
     for row in transformed_preview:
@@ -137,12 +137,12 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Transform product-frame TCP poses into Robot1 base coordinates.")
+    parser = argparse.ArgumentParser(description="Transform product-frame TCP poses into selected robot base coordinates.")
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--output-csv", default=str(DEFAULT_TRANSFORMED_CSV))
-    parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
+    parser.add_argument("--position", nargs=3, type=float, required=True,
                         metavar=("X", "Y", "Z"))
-    parser.add_argument("--rpy-deg", nargs=3, type=float, default=DEFAULT_RPY_DEG,
+    parser.add_argument("--rpy-deg", nargs=3, type=float, required=True,
                         metavar=("ROLL", "PITCH", "YAW"))
     return parser.parse_args()
 
