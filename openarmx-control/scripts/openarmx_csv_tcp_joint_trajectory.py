@@ -45,14 +45,6 @@ from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 
-class WaypointPlanningFailure(RuntimeError):
-    """A waypoint whose IK or incoming joint connection could not be planned."""
-
-    def __init__(self, waypoint_index, message):
-        super().__init__(message)
-        self.waypoint_index = int(waypoint_index)
-
-
 class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
@@ -1176,9 +1168,15 @@ class OpenArmXCSVCircle(Node):
         return state
 
     def _ik_seed_candidates(self, parents, count, rng):
-        # Keep distinct predecessor configurations as exact seeds first.
-        # Then diversify every one of the seven joints, rather than repeatedly
-        # perturbing only joints 4-7. Perturbations are bounded by joint limits.
+        offsets = (
+            (0,0,0,0),(.20,0,0,0),(-.20,0,0,0),(.40,0,0,0),(-.40,0,0,0),
+            (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
+            (0,0,0,.20),(0,0,0,-.20)
+        )
+        # The path beam can contain several histories ending at the same
+        # joint configuration. Do not spend all IK attempts perturbing only
+        # the first history: deduplicate endpoint states and distribute seeds
+        # across up to four distinct predecessor configurations.
         unique_parents, seen = [], set()
         for parent in parents:
             signature = tuple(round(parent["q"][n], 5) for n in self.expected_joint_names)
@@ -1186,38 +1184,36 @@ class OpenArmXCSVCircle(Node):
                 continue
             seen.add(signature)
             unique_parents.append(parent)
-            if len(unique_parents) >= min(count, 12):
+            if len(unique_parents) >= 4:
                 break
         if not unique_parents:
             raise RuntimeError("Cannot generate IK seeds: no predecessor joint states.")
-
         seeds, parent_ids = [], []
-        for pi, parent in enumerate(unique_parents):
-            if len(seeds) >= count:
-                break
-            seeds.append(dict(parent["q"]))
-            parent_ids.append(pi)
-
-        # Use deterministic, full-dimensional perturbations around each
-        # predecessor. Alternate small and broad neighborhoods to explore
-        # nearby solver basins without changing the requested TCP pose.
-        perturbation_round = 0
+        round_index = 0
+        while len(seeds) < count and round_index < len(offsets):
+            for pi, parent in enumerate(unique_parents):
+                if len(seeds) >= count:
+                    break
+                seed = dict(parent["q"])
+                off = offsets[round_index]
+                for ji, delta in zip((6,5,4,3), off):
+                    name = self.expected_joint_names[ji]
+                    lo, hi = self._joint_position_limits[name]
+                    seed[name] = min(hi, max(lo, seed[name] + delta))
+                seeds.append(seed)
+                parent_ids.append(pi)
+            round_index += 1
         while len(seeds) < count:
-            pi = perturbation_round % len(unique_parents)
+            pi = len(seeds) % len(unique_parents)
             seed = dict(unique_parents[pi]["q"])
-            radius = 0.15 if (perturbation_round // len(unique_parents)) % 2 == 0 else 0.35
             for name in self.expected_joint_names:
                 lo, hi = self._joint_position_limits[name]
-                seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-radius, radius)))
+                seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-.35,.35)))
             seeds.append(seed)
             parent_ids.append(pi)
-            perturbation_round += 1
         return seeds, parent_ids
 
-    def _request_waypoint_ik(
-        self, pose, seed, full_state, label, diagnostics,
-        avoid_collisions=None,
-    ):
+    def _request_waypoint_ik(self, pose, seed, full_state, label, diagnostics):
         if not self.ik_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/compute_ik service unavailable.")
         req = GetPositionIK.Request()
@@ -1228,13 +1224,10 @@ class OpenArmXCSVCircle(Node):
         ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
         ik.pose_stamped.pose = self.copy_pose(pose)
         ik.robot_state = self._make_ik_seed_state(full_state, seed)
-        ik.avoid_collisions = (
-            self.collision_checking_enabled
-            if avoid_collisions is None else bool(avoid_collisions)
-        )
-        ik.timeout = Duration(seconds=.75).to_msg()
+        ik.avoid_collisions = self.collision_checking_enabled
+        ik.timeout = Duration(seconds=.35).to_msg()
         future = self.ik_client.call_async(req)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
         if not future.done():
             diagnostics['service_timeout'] += 1
             return None
@@ -1283,43 +1276,6 @@ class OpenArmXCSVCircle(Node):
         diagnostics['ik_success'] += 1
         return result
 
-    def _check_single_joint_state_collision(self, joint_values, full_state, label):
-        """Classify one diagnostic IK solution using the planning scene."""
-        if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
-            return None, "state-validity service unavailable"
-
-        merged = dict(full_state)
-        merged.update(joint_values)
-        state = RobotState()
-        state.joint_state.name = list(merged.keys())
-        state.joint_state.position = [
-            float(merged[name]) for name in state.joint_state.name
-        ]
-        state.is_diff = True
-
-        request = GetStateValidity.Request()
-        request.group_name = self.group_name
-        request.robot_state = state
-        future = self.state_validity_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
-        if not future.done() or future.result() is None:
-            return None, "state-validity query timed out"
-
-        response = future.result()
-        if response.valid:
-            return True, "collision-free"
-
-        contacts = []
-        for contact in getattr(response, "contacts", []) or []:
-            body1 = getattr(contact, "contact_body_1", "")
-            body2 = getattr(contact, "contact_body_2", "")
-            if body1 or body2:
-                pair = f"{body1} <-> {body2}"
-                if pair not in contacts:
-                    contacts.append(pair)
-        detail = ", ".join(contacts[:5]) if contacts else "contact pair unavailable"
-        return False, detail
-
     def _joint_transition_cost(self, first, second):
         cost = 0.0
         for name in self.expected_joint_names:
@@ -1329,218 +1285,6 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
-    def _check_joint_transition_collision(
-        self, first, second, full_state, label, waypoint_index,
-        max_joint_step=0.01,
-    ):
-        """Collision-check the complete linear joint-space connection of two IK states.
-
-        This is an edge test in the IK candidate graph, not a waypoint-only
-        validity test. The final fitted spline is checked separately.
-        """
-        if not self.collision_checking_enabled:
-            return True, "collision checking disabled"
-
-        if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
-            raise RuntimeError(
-                "/check_state_validity unavailable; collision-aware IK connection "
-                "search cannot continue."
-            )
-
-        max_delta = max(
-            abs(float(second[name]) - float(first[name]))
-            for name in self.expected_joint_names
-        )
-        sample_count = max(1, int(math.ceil(max_delta / max_joint_step)))
-
-        for sample_index in range(1, sample_count + 1):
-            u = sample_index / float(sample_count)
-            q = {
-                name: float(first[name]) +
-                      u * (float(second[name]) - float(first[name]))
-                for name in self.expected_joint_names
-            }
-            merged = dict(full_state)
-            merged.update(q)
-            state = RobotState()
-            state.joint_state.name = list(merged.keys())
-            state.joint_state.position = [
-                float(merged[name]) for name in state.joint_state.name
-            ]
-            state.is_diff = True
-
-            request = GetStateValidity.Request()
-            request.group_name = self.group_name
-            request.robot_state = state
-            future = self.state_validity_client.call_async(request)
-            rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
-            if not future.done() or future.result() is None:
-                raise RuntimeError(
-                    f"{label}: collision-state query timed out while checking "
-                    f"connection to CSV TCP waypoint {waypoint_index}; "
-                    f"sample {sample_index}/{sample_count}."
-                )
-
-            response = future.result()
-            if not response.valid:
-                contacts = []
-                for contact in getattr(response, "contacts", []) or []:
-                    body1 = getattr(contact, "contact_body_1", "")
-                    body2 = getattr(contact, "contact_body_2", "")
-                    if body1 or body2:
-                        pair = f"{body1} <-> {body2}"
-                        if pair not in contacts:
-                            contacts.append(pair)
-                contact_text = (
-                    ", ".join(contacts[:5]) if contacts
-                    else "contact pair details unavailable"
-                )
-                joint_text = ", ".join(
-                    f"{name}={q[name]:.4f} rad ({math.degrees(q[name]):.2f} deg)"
-                    for name in self.expected_joint_names
-                )
-                return False, (
-                    f"sample {sample_index}/{sample_count} (u={u:.3f}); "
-                    f"contact(s): {contact_text}; joints: {joint_text}"
-                )
-
-        return True, None
-
-    def _find_collision_free_tcp_bridge(
-        self, first_pose, last_pose, first_q, last_q, full_state,
-        label, waypoint_index, rng,
-    ):
-        """Find a collision-free IK bridge along one original TCP segment.
-
-        Intermediate poses are internal spline knots only; the source CSV
-        waypoint list and its exact endpoint poses are never changed.
-        """
-        intermediate_count = 5
-        beam = [{
-            "q": dict(first_q),
-            "bridge": [],
-            "cost": 0.0,
-        }]
-
-        q0 = (
-            first_pose.orientation.x, first_pose.orientation.y,
-            first_pose.orientation.z, first_pose.orientation.w,
-        )
-        q1 = (
-            last_pose.orientation.x, last_pose.orientation.y,
-            last_pose.orientation.z, last_pose.orientation.w,
-        )
-
-        for step in range(1, intermediate_count + 1):
-            fraction = step / float(intermediate_count + 1)
-            target = Pose()
-            target.position.x = first_pose.position.x + fraction * (
-                last_pose.position.x - first_pose.position.x
-            )
-            target.position.y = first_pose.position.y + fraction * (
-                last_pose.position.y - first_pose.position.y
-            )
-            target.position.z = first_pose.position.z + fraction * (
-                last_pose.position.z - first_pose.position.z
-            )
-            q_interp = self._slerp_quaternion(q0, q1, fraction)
-            target.orientation.x, target.orientation.y = q_interp[0], q_interp[1]
-            target.orientation.z, target.orientation.w = q_interp[2], q_interp[3]
-
-            expanded = []
-            for node in beam:
-                current_q = node["q"]
-                blended_seed = {
-                    name: current_q[name] + fraction * (
-                        last_q[name] - current_q[name]
-                    )
-                    for name in self.expected_joint_names
-                }
-                seed_parents = [
-                    {"q": current_q, "cost": 0.0, "parent": -1},
-                    {"q": last_q, "cost": 0.0, "parent": -1},
-                    {"q": blended_seed, "cost": 0.0, "parent": -1},
-                ]
-                seeds, _ = self._ik_seed_candidates(seed_parents, 8, rng)
-                seeds.insert(0, blended_seed)
-                seeds.insert(0, dict(current_q))
-                seeds.insert(0, dict(last_q))
-
-                diagnostics = {
-                    "service_timeout": 0, "empty_response": 0,
-                    "incomplete_joint_state": 0, "non_finite_joint_state": 0,
-                    "joint_limit_rejection": 0, "ik_success": 0,
-                    "joint_limit_rejection_details": [],
-                }
-                seen_solutions = set()
-                viable = []
-                for seed in seeds:
-                    solution = self._request_waypoint_ik(
-                        target, seed, full_state, label, diagnostics
-                    )
-                    if solution is None:
-                        continue
-                    signature = tuple(
-                        round(solution[name], 5)
-                        for name in self.expected_joint_names
-                    )
-                    if signature in seen_solutions:
-                        continue
-                    seen_solutions.add(signature)
-                    valid, _detail = self._check_joint_transition_collision(
-                        current_q, solution, full_state, label, waypoint_index
-                    )
-                    if valid:
-                        viable.append(solution)
-
-                viable.sort(
-                    key=lambda q: self._joint_transition_cost(current_q, q)
-                )
-                for solution in viable[:2]:
-                    step_cost = self._joint_transition_cost(current_q, solution)
-                    expanded.append({
-                        "q": solution,
-                        "bridge": node["bridge"] + [solution],
-                        "cost": node["cost"] + step_cost,
-                    })
-
-            if not expanded:
-                return None, (
-                    f"TCP bridge sample {step}/{intermediate_count} "
-                    f"(fraction={fraction:.2f}) has no collision-free IK connection"
-                )
-
-            expanded.sort(key=lambda item: item["cost"])
-            beam, seen = [], set()
-            for item in expanded:
-                signature = tuple(
-                    round(item["q"][name], 5)
-                    for name in self.expected_joint_names
-                )
-                if signature in seen:
-                    continue
-                seen.add(signature)
-                beam.append(item)
-                if len(beam) >= 2:
-                    break
-
-        completed = []
-        for node in beam:
-            valid, detail = self._check_joint_transition_collision(
-                node["q"], last_q, full_state, label, waypoint_index
-            )
-            if valid:
-                completed.append(node)
-            elif len(completed) == 0:
-                last_failure = detail
-        if not completed:
-            return None, (
-                "TCP bridge final connection collided: "
-                + locals().get("last_failure", "no collision-free endpoint edge")
-            )
-        completed.sort(key=lambda item: item["cost"])
-        return completed[0]["bridge"], None
-
     def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
@@ -1549,7 +1293,7 @@ class OpenArmXCSVCircle(Node):
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
-            seeds, _ = self._ik_seed_candidates(parents, 64, rng)
+            seeds, _ = self._ik_seed_candidates(parents, 16, rng)
             solutions = []
             ik_diagnostics = {
                 'service_timeout': 0, 'empty_response': 0,
@@ -1578,208 +1322,33 @@ class OpenArmXCSVCircle(Node):
                 if detail_rows:
                     detail_text = json.dumps(detail_rows, sort_keys=True)
                     summary += f"; joint_limit_rejection_details={detail_text}"
-
-                # Diagnostic only: retry the exact same seeds with collision
-                # filtering disabled. These solutions are NEVER added to the
-                # planning graph or accepted for execution.
-                if self.collision_checking_enabled:
-                    diagnostic_counts = {
-                        'service_timeout': 0, 'empty_response': 0,
-                        'incomplete_joint_state': 0, 'non_finite_joint_state': 0,
-                        'joint_limit_rejection': 0, 'ik_success': 0,
-                        'joint_limit_rejection_details': [],
-                    }
-                    diagnostic_solutions = []
-                    diagnostic_seen = set()
-                    for seed in seeds:
-                        diagnostic_solution = self._request_waypoint_ik(
-                            pose, seed, full_state, label, diagnostic_counts,
-                            avoid_collisions=False,
-                        )
-                        if diagnostic_solution is None:
-                            continue
-                        signature = tuple(
-                            round(diagnostic_solution[name], 5)
-                            for name in self.expected_joint_names
-                        )
-                        if signature in diagnostic_seen:
-                            continue
-                        diagnostic_seen.add(signature)
-                        diagnostic_solutions.append(diagnostic_solution)
-
-                    state_valid_count = 0
-                    state_collision_count = 0
-                    state_diagnostic_details = []
-                    for diagnostic_solution in diagnostic_solutions:
-                        state_valid, state_detail = (
-                            self._check_single_joint_state_collision(
-                                diagnostic_solution, full_state, label
-                            )
-                        )
-                        if state_valid is True:
-                            state_valid_count += 1
-                        elif state_valid is False:
-                            state_collision_count += 1
-                            if state_detail not in state_diagnostic_details:
-                                state_diagnostic_details.append(state_detail)
-                        elif state_detail not in state_diagnostic_details:
-                            state_diagnostic_details.append(state_detail)
-
-                    diagnostic_details = diagnostic_counts.get(
-                        'joint_limit_rejection_details', []
-                    )
-                    predecessor_signatures = {
-                        tuple(round(parent["q"][name], 5) for name in self.expected_joint_names)
-                        for parent in parents
-                    }
-                    diagnostic_summary = ', '.join(
-                        f'{key}={value}'
-                        for key, value in sorted(diagnostic_counts.items())
-                        if key != 'joint_limit_rejection_details'
-                    )
-                    diagnostic_summary += (
-                        f"; predecessor_branches={len(predecessor_signatures)}"
-                        f"; seeds_tried={len(seeds)}"
-                        f"; distinct_solutions={len(diagnostic_solutions)}"
-                        f"; state_valid={state_valid_count}"
-                        f"; state_colliding={state_collision_count}"
-                    )
-                    if diagnostic_details:
-                        diagnostic_summary += (
-                            "; joint_limit_rejection_details="
-                            + json.dumps(diagnostic_details, sort_keys=True)
-                        )
-                    if state_diagnostic_details:
-                        diagnostic_summary += (
-                            "; state_details=" +
-                            " | ".join(state_diagnostic_details[:3])
-                        )
-                    summary += (
-                        "; collision_disabled_diagnostic={" +
-                        diagnostic_summary + "}"
-                    )
-                    self.get_logger().warning(
-                        f'{label}: diagnostic-only IK retry at TCP waypoint '
-                        f'{wi+1}/{len(waypoints)} with avoid_collisions=False, '
-                        f'trying predecessor IK states as seeds: '
-                        f'{diagnostic_summary}. These solutions are not eligible '
-                        "for planning or execution."
-                    )
-
                 self.get_logger().error(
                     f'{label}: IK failure diagnostics at TCP waypoint '
                     f'{wi+1}/{len(waypoints)}: {summary}'
                 )
-                raise WaypointPlanningFailure(
-                    wi,
+                raise RuntimeError(
                     f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} "
                     f"after {len(seeds)} seed attempts; diagnostics: {summary}"
                 )
 
-            # Build the IK graph only from predecessor edges whose entire
-            # interpolated joint-space connection is collision-free.
+            # Keep each IK solution connected to several predecessor branches.
+            # A later spline/collision failure can then fall back to another
+            # complete joint-space path instead of committing to one parent.
             candidates = []
-            edge_cache = {}
-            edge_checks = 0
-            edge_rejections = 0
-            failure_examples = []
             for solution in solutions:
-                parent_order = sorted(
-                    enumerate(parents),
-                    key=lambda item: (
-                        item[1]["cost"] +
-                        self._joint_transition_cost(item[1]["q"], solution)
-                    ),
-                )
-                accepted_from_solution = 0
-                for parent_index, parent in parent_order:
-                    parent_signature = tuple(
-                        round(parent["q"][name], 5)
-                        for name in self.expected_joint_names
-                    )
-                    solution_signature = tuple(
-                        round(solution[name], 5)
-                        for name in self.expected_joint_names
-                    )
-                    edge_key = (parent_signature, solution_signature)
-                    if edge_key not in edge_cache:
-                        edge_checks += 1
-                        edge_cache[edge_key] = self._check_joint_transition_collision(
-                            parent["q"], solution, full_state, label, wi + 1
-                        )
-                    edge_valid, edge_detail = edge_cache[edge_key]
-                    connection = []
-                    if not edge_valid:
-                        # A blocked straight joint interpolation does not mean
-                        # the Cartesian TCP segment is impossible. Search a
-                        # collision-free IK bridge along that same TCP segment.
-                        previous_pose = (
-                            waypoints[wi - 1] if wi > 0
-                            else self._get_tcp_fk(
-                                start_state or RobotState(),
-                                f"{label} bridge start FK"
-                            )
-                        )
-                        if previous_pose is None:
-                            bridge, bridge_error = None, "cannot obtain preceding TCP pose"
-                        else:
-                            bridge, bridge_error = self._find_collision_free_tcp_bridge(
-                                previous_pose, pose, parent["q"], solution,
-                                full_state, label, wi + 1, rng,
-                            )
-                        if bridge is None:
-                            edge_rejections += 1
-                            if len(failure_examples) < 3:
-                                failure_examples.append(
-                                    f"waypoint {wi+1}: {edge_detail}; {bridge_error}"
-                                )
-                            continue
-                        connection = bridge
-                        self.get_logger().info(
-                            f"{label}: found collision-free Cartesian/IK bridge "
-                            f"for TCP waypoint {wi+1} using {len(connection)} internal knots."
-                        )
-
-                    complete_connection = [parent["q"]] + connection + [solution]
-                    connection_cost = sum(
-                        self._joint_transition_cost(a, b)
-                        for a, b in zip(complete_connection[:-1], complete_connection[1:])
-                    )
+                for parent_index, parent in enumerate(parents):
+                    transition = self._joint_transition_cost(parent["q"], solution)
                     candidates.append({
                         "q": solution,
-                        "cost": parent["cost"] + connection_cost,
+                        "cost": parent["cost"] + transition,
                         "parent": parent_index,
-                        "connection": connection,
                     })
-                    accepted_from_solution += 1
-                    # Keep several viable histories for each endpoint, while
-                    # avoiding an unbounded number of near-identical branches.
-                    if accepted_from_solution >= 4:
-                        break
-
-            if not candidates:
-                detail = " | ".join(failure_examples) or "no predecessor edge survived"
-                self.get_logger().error(
-                    f"{label}: no collision-free IK connection reaches TCP waypoint "
-                    f"{wi+1}/{len(waypoints)}; checked {edge_checks} edge(s), "
-                    f"rejected {edge_rejections}. {detail}"
-                )
-                raise WaypointPlanningFailure(
-                    wi,
-                    f"No collision-free joint-space connection to TCP waypoint "
-                    f"{wi+1}/{len(waypoints)} after checking {edge_checks} "
-                    f"candidate edge(s); {edge_rejections} edge(s) collided. "
-                    f"{detail}"
-                )
-
             candidates.sort(key=lambda c: c["cost"])
             parents = candidates[:max_paths]
             layers.append(parents)
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
-                f"{len(solutions)} distinct IK solutions; "
-                f"{edge_checks} connection(s) collision-checked, "
-                f"{edge_rejections} rejected, {len(parents)} viable path branches retained."
+                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained."
             )
 
         paths, seen = [], set()
@@ -1791,10 +1360,7 @@ class OpenArmXCSVCircle(Node):
                 selected.append(item)
                 selected_index = item["parent"]
             selected.reverse()
-            path = [start_q]
-            for item in selected:
-                path.extend(item.get("connection", []))
-                path.append(item["q"])
+            path = [start_q] + [item["q"] for item in selected]
             signature = tuple(
                 round(q[n], 5) for q in path for n in self.expected_joint_names
             )
@@ -1871,66 +1437,33 @@ class OpenArmXCSVCircle(Node):
         return times, rows, tangents
 
     def _check_spline_collision(self, times, rows, tangents, full_state, label, global_start_wp=0):
-        """Repair colliding PCHIP segments by zeroing endpoint tangents.
-
-        When both Hermite endpoint tangents are zero, the cubic follows the
-        straight joint-space edge geometrically (smoothstep time scaling).
-        Every such edge was already collision-screened during IK graph
-        construction. Recheck the complete spline after each local repair,
-        because changing a knot tangent also changes its neighboring segment.
-        """
         if not self.collision_checking_enabled:
-            return tangents
+            return
         if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/check_state_validity unavailable; collision checking cannot be preserved.")
-
-        joint_count = len(self.expected_joint_names)
-        repaired_segments = set()
-        zero_tangent_knots = set()
-
-        # Each repair permanently zeros at least one previously nonzero knot
-        # tangent. Therefore no more than len(tangents) repairs are possible.
-        for _repair_pass in range(len(tangents) + 1):
-            collision_found = False
-            for seg in range(len(rows) - 1):
-                dt = times[seg + 1] - times[seg]
-                for k in range(21):
-                    u = k / 20.0
-                    q, _, _ = self._hermite_sample(
-                        rows[seg], rows[seg + 1],
-                        tangents[seg], tangents[seg + 1], dt, u
-                    )
-                    req = GetStateValidity.Request()
-                    req.group_name = self.group_name
-                    state = RobotState()
-                    merged = dict(full_state)
-                    merged.update(dict(zip(self.expected_joint_names, q)))
-                    state.joint_state.name = list(merged.keys())
-                    state.joint_state.position = [
-                        float(merged[name]) for name in state.joint_state.name
-                    ]
-                    state.is_diff = True
-                    req.robot_state = state
-                    future = self.state_validity_client.call_async(req)
-                    rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
-                    if not future.done() or future.result() is None:
-                        raise RuntimeError(
-                            f"Collision validation timed out at spline segment {seg + 1}."
-                        )
-
-                    response = future.result()
-                    if response.valid:
-                        continue
-
+        for seg in range(len(rows)-1):
+            dt = times[seg+1]-times[seg]
+            for k in range(11):
+                q, _, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/10)
+                req = GetStateValidity.Request()
+                req.group_name = self.group_name
+                state = RobotState()
+                merged = dict(full_state)
+                merged.update(dict(zip(self.expected_joint_names,q)))
+                state.joint_state.name = list(merged.keys())
+                state.joint_state.position = [float(merged[n]) for n in state.joint_state.name]
+                state.is_diff = True
+                req.robot_state = state
+                future = self.state_validity_client.call_async(req)
+                rclpy.spin_until_future_complete(self,future,timeout_sec=3.0)
+                if not future.done() or future.result() is None:
+                    raise RuntimeError(f"Collision validation timed out at spline segment {seg+1}.")
+                response = future.result()
+                if not response.valid:
                     if seg == 0:
-                        waypoint_range = (
-                            f"current start -> CSV TCP waypoint {global_start_wp + 1}"
-                        )
+                        waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
                     else:
-                        waypoint_range = (
-                            f"CSV TCP waypoint {global_start_wp + seg} -> "
-                            f"CSV TCP waypoint {global_start_wp + seg + 1}"
-                        )
+                        waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
                     joint_angles = ", ".join(
                         f"{name}={value:.4f} rad ({math.degrees(value):.2f} deg)"
                         for name, value in zip(self.expected_joint_names, q)
@@ -1945,97 +1478,19 @@ class OpenArmXCSVCircle(Node):
                                 contacts.append(pair)
                     contact_text = (
                         "; contact pair(s): " + ", ".join(contacts[:5])
-                        if contacts else
-                        "; contact pair details unavailable from /check_state_validity"
+                        if contacts else "; contact pair details unavailable from /check_state_validity"
                     )
-
-                    start_nonzero = any(abs(value) > 1e-10 for value in tangents[seg])
-                    end_nonzero = any(abs(value) > 1e-10 for value in tangents[seg + 1])
-                    if not start_nonzero and not end_nonzero:
-                        raise RuntimeError(
-                            f"Collision remains on the straight joint-space fallback: "
-                            f"{waypoint_range}; segment {seg + 1}, sample {k + 1}/21 "
-                            f"(u={u:.2f}){contact_text}; joints: {joint_angles}. "
-                            "The collision-free IK edge check and spline validation "
-                            "disagree, so this path is rejected rather than accepted."
-                        )
-
-                    # A zero/zero Hermite segment is exactly the already-tested
-                    # linear joint-space connection, with smoothstep timing.
-                    # Zero both endpoint tangents, then restart validation from
-                    # the beginning because adjacent segment shapes also change.
-                    tangents[seg] = [0.0] * joint_count
-                    tangents[seg + 1] = [0.0] * joint_count
-                    repaired_segments.add(seg)
-                    if start_nonzero:
-                        zero_tangent_knots.add(seg)
-                    if end_nonzero:
-                        zero_tangent_knots.add(seg + 1)
-                    self.get_logger().warning(
-                        f"{label}: spline collision repair at {waypoint_range}; "
-                        f"segment {seg + 1}, sample {k + 1}/21 (u={u:.2f})"
-                        f"{contact_text}. Zeroed endpoint tangents at knots "
-                        f"{seg} and {seg + 1}; this segment now follows its "
-                        "collision-screened straight joint-space edge. "
-                        "Revalidating the complete spline."
+                    raise RuntimeError(
+                        f"Joint spline collision: {waypoint_range}; "
+                        f"segment {seg+1}, sample {k+1}/11 (u={k/10:.2f})"
+                        f"{contact_text}; joints: {joint_angles}."
                     )
-                    collision_found = True
-                    break
-                if collision_found:
-                    break
-
-            if not collision_found:
-                if repaired_segments:
-                    self.get_logger().info(
-                        f"{label}: collision-free spline generated after "
-                        f"{len(repaired_segments)} local segment repair(s); "
-                        f"{len(zero_tangent_knots)} knot tangent(s) set to zero."
-                    )
-                else:
-                    self.get_logger().info(
-                        f"{label}: original PCHIP spline passed collision validation."
-                    )
-                return tangents
-
-        raise RuntimeError(
-            f"{label}: spline collision repair did not converge after "
-            f"{len(tangents)} repair passes."
-        )
 
     def _build_joint_spline_trajectory(self, joint_path, full_state, label, global_start_wp=0):
         if len(joint_path) < 2:
             raise RuntimeError("Joint path must contain at least a start and target.")
         times, rows, tangents = self._spline_parameters(joint_path)
         names = self.expected_joint_names
-        tangents = self._check_spline_collision(
-            times, rows, tangents, full_state, label, global_start_wp
-        )
-
-        # Tangent repair can change peak velocity on neighboring segments.
-        # Stretch the repaired spline uniformly if needed; this changes timing,
-        # not its collision-checked joint-space geometry.
-        velocity_ratio = 1.0
-        for seg in range(len(rows) - 1):
-            dt = times[seg + 1] - times[seg]
-            for k in range(101):
-                _, velocity, _ = self._hermite_sample(
-                    rows[seg], rows[seg + 1],
-                    tangents[seg], tangents[seg + 1], dt, k / 100.0
-                )
-                for j, name in enumerate(names):
-                    allowed = self._joint_velocity_limits[name] * self.velocity_scale
-                    velocity_ratio = max(velocity_ratio, abs(velocity[j]) / allowed)
-        if velocity_ratio > 1.0:
-            stretch = velocity_ratio * 1.02
-            times = [value * stretch for value in times]
-            tangents = [
-                [value / stretch for value in row] for row in tangents
-            ]
-            self.get_logger().info(
-                f"{label}: repaired spline time-stretched by {stretch:.4f} "
-                "to preserve joint velocity limits."
-            )
-
         for seg in range(len(rows)-1):
             dt = times[seg+1]-times[seg]
             for k in range(101):
@@ -2044,9 +1499,9 @@ class OpenArmXCSVCircle(Node):
                     lo, hi = self._joint_position_limits[n]
                     if q[j] < lo-1e-9 or q[j] > hi+1e-9:
                         if seg == 0:
-                            waypoint_range = f"current start -> CSV TCP waypoint {global_start_wp+1}"
+                            waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
                         else:
-                            waypoint_range = f"CSV TCP waypoint {global_start_wp+seg} -> CSV TCP waypoint {global_start_wp+seg+1}"
+                            waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
                         excess = lo-q[j] if q[j] < lo else q[j]-hi
                         bound = lo if q[j] < lo else hi
                         raise RuntimeError(
@@ -2058,6 +1513,7 @@ class OpenArmXCSVCircle(Node):
                         )
                     if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
                         raise RuntimeError(f"Spline exceeds {n} velocity limit.")
+        self._check_spline_collision(times,rows,tangents,full_state,label,global_start_wp)
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
         jt.joint_names = list(names)
@@ -2090,10 +1546,7 @@ class OpenArmXCSVCircle(Node):
         return trajectory
 
 
-    def compute_cartesian_path(
-        self, waypoints, label, start_state=None, global_start_wp=0,
-        raise_on_failure=False,
-    ):
+    def compute_cartesian_path(self, waypoints, label, start_state=None, global_start_wp=0):
         """Generate a joint-space spline through the supplied TCP target poses."""
         if not waypoints:
             self._emit_status('PLAN_FAIL', f'{label}: no TCP waypoints.')
@@ -2143,18 +1596,7 @@ class OpenArmXCSVCircle(Node):
                 f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
                 f"validation. Last failure: {last_error}"
             )
-        except WaypointPlanningFailure as error:
-            error.waypoint_index += removed
-            if raise_on_failure:
-                raise
-            self._emit_status('PLAN_FAIL', f'{label}: {error}')
-            self.get_logger().error(
-                f'{label}: IK joint-spline planning failed: {error}'
-            )
-            return None
         except Exception as error:
-            if raise_on_failure:
-                raise
             self._emit_status('PLAN_FAIL', f'{label}: {error}')
             self.get_logger().error(
                 f'{label}: IK joint-spline planning failed: {error}'
@@ -2700,136 +2142,25 @@ class OpenArmXCSVCircle(Node):
         return trajectory
 
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
-        """Plan a CSV group, splitting at a failed waypoint without changing CSV data."""
-        remaining = list(waypoints)
-        offset = 0
-        current_state = copy.deepcopy(start_state) if start_state is not None else RobotState()
-        plan_items = []
-        subgroup_number = 0
-
-        while remaining:
-            subgroup_number += 1
-            subgroup_id = (
-                str(group_id) if subgroup_number == 1
-                else f'{group_id}.split{subgroup_number}'
+        """Plan one complete CSV group; never skip or locally replan waypoints."""
+        label = f'Joint-spline TCP group {group_id}'
+        trajectory = self.compute_cartesian_path(
+            waypoints, label, start_state=start_state, global_start_wp=global_start_wp
+        )
+        if trajectory is None:
+            self._emit_status(
+                'PLAN_FAIL',
+                f'{label}: the complete group could not be planned. No waypoint will be skipped.'
             )
-            label = f'Joint-spline TCP group {subgroup_id}'
-            try:
-                trajectory = self.compute_cartesian_path(
-                    remaining, label, start_state=current_state,
-                    global_start_wp=global_start_wp + offset,
-                    raise_on_failure=True,
-                )
-                if trajectory is None:
-                    # All remaining targets already match the current state.
-                    break
-                endpoint_state = self.trajectory_end_state(trajectory, label)
-                if endpoint_state is None:
-                    raise RuntimeError(
-                        f'{label}: planned trajectory has no valid joint endpoint.'
-                    )
-                plan_items.extend([
-                    {
-                        'kind': 'group_start', 'group_id': subgroup_id,
-                        'global_start_wp': global_start_wp + offset,
-                        'global_end_wp': global_start_wp + offset + len(remaining) - 1,
-                    },
-                    {
-                        'kind': 'group', 'trajectory': trajectory,
-                        'label': label, 'waypoints': remaining,
-                        'timeline_start_wp': global_start_wp + offset,
-                        'target_pose': remaining[-1],
-                    },
-                    {'kind': 'group_end', 'group_id': subgroup_id},
-                ])
-                current_state = endpoint_state
-                offset += len(remaining)
-                remaining = []
-            except WaypointPlanningFailure as failure:
-                split_index = max(0, min(failure.waypoint_index, len(remaining) - 1))
-                failed_pose = remaining[split_index]
-                prefix = remaining[:split_index]
-
-                self.get_logger().warning(
-                    f'{label}: splitting original group {group_id} at CSV TCP '
-                    f'waypoint {global_start_wp + offset + split_index + 1}; '
-                    f'the failed waypoint becomes the next subgroup start. '
-                    f'Reason: {failure}'
-                )
-
-                if prefix:
-                    prefix_label = f'Joint-spline TCP group {subgroup_id}'
-                    prefix_trajectory = self.compute_cartesian_path(
-                        prefix, prefix_label, start_state=current_state,
-                        global_start_wp=global_start_wp + offset,
-                        raise_on_failure=True,
-                    )
-                    if prefix_trajectory is not None:
-                        prefix_end_state = self.trajectory_end_state(
-                            prefix_trajectory, prefix_label
-                        )
-                        if prefix_end_state is None:
-                            raise RuntimeError(
-                                f'{prefix_label}: prefix trajectory has no valid endpoint.'
-                            )
-                        plan_items.extend([
-                            {
-                                'kind': 'group_start', 'group_id': subgroup_id,
-                                'global_start_wp': global_start_wp + offset,
-                                'global_end_wp': global_start_wp + offset + len(prefix) - 1,
-                            },
-                            {
-                                'kind': 'group', 'trajectory': prefix_trajectory,
-                                'label': prefix_label, 'waypoints': prefix,
-                                'timeline_start_wp': global_start_wp + offset,
-                                'target_pose': prefix[-1],
-                            },
-                            {'kind': 'group_end', 'group_id': subgroup_id},
-                        ])
-                        current_state = prefix_end_state
-
-                transition_label = (
-                    f'New-group approach to failed TCP waypoint '
-                    f'{global_start_wp + offset + split_index + 1}'
-                )
-                current_pose = self._get_tcp_fk(
-                    current_state, f'{transition_label} start FK'
-                )
-                if current_pose is None:
-                    raise RuntimeError(
-                        f'{transition_label}: cannot read current TCP pose.'
-                    )
-                if not self.tcp_poses_match(current_pose, failed_pose):
-                    transition_trajectory = self.compute_pose_goal_plan(
-                        failed_pose, transition_label, start_state=current_state
-                    )
-                    if transition_trajectory is None:
-                        raise RuntimeError(
-                            f'{transition_label}: MoveGroup could not reach the new subgroup start.'
-                        )
-                    transition_end_state = self.trajectory_end_state(
-                        transition_trajectory, transition_label
-                    )
-                    if transition_end_state is None:
-                        raise RuntimeError(
-                            f'{transition_label}: MoveGroup transition has no valid endpoint.'
-                        )
-                    plan_items.append({
-                        'kind': 'transition',
-                        'trajectory': transition_trajectory,
-                        'label': transition_label,
-                        'target_pose': failed_pose,
-                        'timeline_start_wp': global_start_wp + offset + split_index,
-                    })
-                    current_state = transition_end_state
-
-                # The failed original CSV waypoint is reached by MoveGroup and
-                # is therefore the exact start of the next subgroup. Do not
-                # interpolate it, duplicate it, or drop any later CSV target.
-                offset += split_index + 1
-                remaining = remaining[split_index + 1:]
-
-        return plan_items, current_state
+            return None
+        endpoint_state = self.trajectory_end_state(trajectory, label)
+        if endpoint_state is None:
+            self._emit_status(
+                'PLAN_FAIL',
+                f'{label}: planned trajectory has no valid joint endpoint.'
+            )
+            return None
+        return trajectory, endpoint_state
     def run(self):
         self.get_logger().info('==========================================')
         self.get_logger().info('Starting OpenArmX CSV TCP Joint-Spline Path')
@@ -2897,20 +2228,10 @@ class OpenArmXCSVCircle(Node):
 
         global_start_wp = 0
         for group_index, (group_id, waypoints) in enumerate(group_items):
-            try:
-                group_result, group_end_state = self.plan_group_locally(
-                    group_id, waypoints, predicted_state, global_start_wp
-                )
-            except Exception as error:
-                self._emit_status(
-                    'JOB_PREFLIGHT_FAILED',
-                    f'Group {group_id} planning failed: {error}. No waypoint will be skipped.'
-                )
-                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
-                self.get_logger().error(
-                    f'Group {group_id} planning failed: {error}'
-                )
-                return False
+            group_end_wp = global_start_wp + len(waypoints) - 1
+            group_result = self.plan_group_locally(
+                group_id, waypoints, predicted_state, global_start_wp
+            )
             if group_result is None:
                 self._emit_status(
                     'JOB_PREFLIGHT_FAILED',
@@ -2918,11 +2239,19 @@ class OpenArmXCSVCircle(Node):
                 )
                 self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                 return False
-            for group_item in group_result:
-                if group_item['kind'] == 'group_start':
-                    group_item['group_index'] = group_index
-                    group_item['group_count'] = len(group_items)
-                plan_queue.append(group_item)
+            group_trajectory, group_end_state = group_result
+            plan_queue.append({
+                'kind': 'group_start', 'group_id': group_id,
+                'group_index': group_index, 'group_count': len(group_items),
+                'global_start_wp': global_start_wp, 'global_end_wp': group_end_wp,
+            })
+            plan_queue.append({
+                'kind': 'group', 'trajectory': group_trajectory,
+                'label': f'Joint-spline TCP group {group_id}',
+                'waypoints': waypoints, 'timeline_start_wp': global_start_wp,
+                'target_pose': waypoints[-1],
+            })
+            plan_queue.append({'kind': 'group_end', 'group_id': group_id})
             predicted_state = group_end_state
             global_start_wp += len(waypoints)
 
@@ -3015,15 +2344,8 @@ class OpenArmXCSVCircle(Node):
                 self._emit_status('EXEC_FAIL', f'{item["label"]}: execution failed; remaining motion stopped.')
                 return False
             is_final_group = (
-                (
-                    kind == 'group'
-                    and item['timeline_start_wp'] + len(item['waypoints']) == total_waypoints
-                )
-                or (
-                    kind == 'transition'
-                    and item.get('timeline_start_wp') is not None
-                    and item['timeline_start_wp'] + 1 == total_waypoints
-                )
+                kind == 'group' and
+                item['timeline_start_wp'] + len(item['waypoints']) == total_waypoints
             )
             if not self.verify_pose(
                 item['target_pose'], f'{item["label"]} endpoint',
