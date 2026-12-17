@@ -6970,7 +6970,9 @@ class ProductViewer(QWidget):
         # Route-generation mode stores raw mouse control poses for FINISH.
         # Insert a stroke break instead of a point whenever the cone footprint
         # overlaps an excluded face, so the smoothed route cannot bridge it.
-        if route_only and self._interactive_spray_recording:
+        if route_only and (
+            self._interactive_spray_recording or force_record
+        ):
             raw_poses = self._interactive_spray_stroke_input_poses
             if surface_excluded:
                 if not raw_poses or not raw_poses[-1].get("_stroke_break", False):
@@ -9264,6 +9266,24 @@ class ProductViewer(QWidget):
                 + translation
             )
             updated_pose["timestamp"] = time.monotonic()
+            # Wheel movement deliberately changes the insertion depth. Move
+            # the fixed click plane with the nozzle along the bore axis.
+            entry_value = getattr(
+                self, "_interactive_hole_entry_point_world", None
+            )
+            axis_value = getattr(
+                self, "_interactive_hole_entry_axis_world", None
+            )
+            if entry_value is not None and axis_value is not None:
+                entry = np.asarray(entry_value, dtype=np.float64)
+                axis = np.asarray(axis_value, dtype=np.float64)
+                axis /= max(float(np.linalg.norm(axis)), 1e-12)
+                depth = float(np.dot(
+                    updated_pose["nozzle_point_world"] - entry, axis
+                ))
+                self._interactive_hole_route_plane_point_world = (
+                    entry + depth * axis
+                ).copy()
             self._interactive_update_cursor(updated_pose)
             # Circle generation is explicit (G key), not timer-driven.
             return
@@ -10411,7 +10431,10 @@ class ProductViewer(QWidget):
                     self._interactive_begin_spray_stroke()
                     raw = self._interactive_spray_stroke_input_poses
                 previous_count = len(raw)
-                self._interactive_update_cursor(pose)
+                # H-mode waypoints are discrete clicks, not a held-mouse
+                # stroke. Force each click to register even after the mouse
+                # release has ended the temporary recording state.
+                self._interactive_update_cursor(pose, force_record=True)
                 if len(raw) > previous_count:
                     self._interactive_refresh_stroke_preview()
             else:
