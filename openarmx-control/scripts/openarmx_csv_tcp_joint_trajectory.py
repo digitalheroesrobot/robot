@@ -1031,7 +1031,11 @@ class OpenArmXCSVCircle(Node):
                     continue
                 solutions.append(solution)
             if not solutions:
-                raise RuntimeError(\n                    f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} " \n                    f"after {len(seeds)} diversified seed attempts; all IK requests failed, " \n                    "returned incomplete joint states, or violated configured position limits."\n                )
+                raise RuntimeError(
+                    f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} "
+                    f"after {len(seeds)} diversified seed attempts; all IK requests failed, "
+                    "returned incomplete joint states, or violated configured position limits."
+                )
 
             # Keep each IK solution connected to several predecessor branches.
             # A later spline/collision failure can then fall back to another
