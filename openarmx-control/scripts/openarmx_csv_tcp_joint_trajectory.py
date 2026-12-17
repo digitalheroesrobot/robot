@@ -1636,9 +1636,14 @@ class OpenArmXCSVCircle(Node):
                     f'{label}: all requested poses already match the start state.'
                 )
                 return None
-            joint_paths, full_state = self._solve_continuous_ik_paths(
-                poses, start_state, label
-            )
+            try:
+                joint_paths, full_state = self._solve_continuous_ik_paths(
+                    poses, start_state, label
+                )
+            except WaypointPlanningFailure as failure:
+                raise WaypointPlanningFailure(
+                    failure.waypoint_index + removed, str(failure)
+                ) from failure
             last_error = None
             waypoint_failures = []
             for path_index, joint_path in enumerate(joint_paths, start=1):
@@ -2330,22 +2335,13 @@ class OpenArmXCSVCircle(Node):
                     f'MoveGroup recovery group {group_id} waypoint '
                     f'{global_start + selected_index + 1}'
                 )
-                planned_items.extend([
-                    {
-                        'kind': 'group_start', 'group_id': group_id,
-                        'group_index': group_index, 'group_count': group_count,
-                        'global_start_wp': global_start + selected_index,
-                        'global_end_wp': global_start + selected_index,
-                    },
-                    {
-                        'kind': 'group', 'trajectory': selected_trajectory,
-                        'label': recovered_label,
-                        'waypoints': [points[selected_index]],
-                        'timeline_start_wp': global_start + selected_index,
-                        'target_pose': points[selected_index],
-                    },
-                    {'kind': 'group_end', 'group_id': group_id},
-                ])
+                planned_items.append({
+                    'kind': 'group', 'trajectory': selected_trajectory,
+                    'label': recovered_label,
+                    'waypoints': [points[selected_index]],
+                    'timeline_start_wp': global_start + selected_index,
+                    'target_pose': points[selected_index],
+                })
 
                 tail_start = selected_index + 1
                 if tail_start >= len(points):
@@ -2384,24 +2380,30 @@ class OpenArmXCSVCircle(Node):
                 return None
             return [
                 {
-                    'kind': 'group_start', 'group_id': group_id,
-                    'group_index': group_index, 'group_count': group_count,
-                    'global_start_wp': global_start,
-                    'global_end_wp': global_start + len(points) - 1,
-                },
-                {
                     'kind': 'group', 'trajectory': trajectory,
                     'label': label, 'waypoints': points,
                     'timeline_start_wp': global_start,
                     'target_pose': points[-1],
                 },
-                {'kind': 'group_end', 'group_id': group_id},
             ], endpoint_state
 
-        return plan_remaining(
+        result = plan_remaining(
             [self.copy_pose(pose) for pose in waypoints],
             copy.deepcopy(start_state), int(global_start_wp), 0,
         )
+        if result is None:
+            return None
+        group_plan_items, final_state = result
+        return [
+            {
+                'kind': 'group_start', 'group_id': group_id,
+                'group_index': group_index, 'group_count': group_count,
+                'global_start_wp': int(global_start_wp),
+                'global_end_wp': int(global_start_wp) + len(waypoints) - 1,
+            },
+            *group_plan_items,
+            {'kind': 'group_end', 'group_id': group_id},
+        ], final_state
     def run(self):
         self.get_logger().info('==========================================')
         self.get_logger().info('Starting OpenArmX CSV TCP Joint-Spline Path')
