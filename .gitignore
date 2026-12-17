@@ -10,3 +10,9 @@ openarmx-painting-robot/results/*
 trajectories/*
 megapose6d_cpu/live_data/*
 megapose6d_cpu/roi_tracking/*
+# Generated ValveModel geometry analysis results
+/openarmx-painting-robot/results/valvemodel/stage1/geometry_analysis.json
+/openarmx-painting-robot/results/valvemodel/stage1/step_geometry_report.json
+/openarmx-painting-robot/results/valvemodel/stage1/surface_patches.png
+/openarmx-painting-robot/results/valvemodel/stage2/surface_identification.json
+/openarmx-painting-robot/results/valvemodel/stage2/surface_patch_inspection.json
