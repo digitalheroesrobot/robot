@@ -9270,9 +9270,13 @@ class ProductViewer(QWidget):
         if group_id is None:
             return
         records = self._interactive_spray_records
+        stroke_id = int(updated_record.get("stroke_id", -1))
         group_indices = [
             index for index, item in enumerate(records)
-            if int(item.get("group_id", -1)) == int(group_id)
+            if (
+                int(item.get("group_id", -1)) == int(group_id)
+                and int(item.get("stroke_id", -1)) == stroke_id
+            )
         ]
         control_indices = [
             index for index in group_indices
@@ -9305,7 +9309,6 @@ class ProductViewer(QWidget):
         delta_nozzle = new_nozzle - old_nozzle
         delta_surface = new_surface - old_surface
 
-        old_normal = old_pose["surface_normal_world"]
         new_normal = np.asarray(
             updated_record["surface_normal_world"], dtype=np.float64
         )
