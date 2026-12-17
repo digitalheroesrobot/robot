@@ -197,6 +197,28 @@ class OpenArmXCSVCircle(Node):
     # Quaternion / pose utilities
     # ------------------------------------------------------------------
     @staticmethod
+    def _moveit_error_name(code):
+        names = {
+            1: 'SUCCESS', -1: 'PLANNING_FAILED',
+            -2: 'INVALID_MOTION_PLAN',
+            -3: 'MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE',
+            -4: 'CONTROL_FAILED', -5: 'UNABLE_TO_ACQUIRE_SENSOR_DATA',
+            -6: 'TIMED_OUT', -7: 'PREEMPTED',
+            -10: 'START_STATE_IN_COLLISION',
+            -11: 'START_STATE_VIOLATES_PATH_CONSTRAINTS',
+            -12: 'GOAL_IN_COLLISION',
+            -13: 'GOAL_VIOLATES_PATH_CONSTRAINTS',
+            -14: 'GOAL_CONSTRAINTS_VIOLATED',
+            -15: 'INVALID_GROUP_NAME', -16: 'INVALID_GOAL_CONSTRAINTS',
+            -17: 'INVALID_ROBOT_STATE', -18: 'INVALID_LINK_NAME',
+            -19: 'INVALID_OBJECT_NAME', -21: 'FRAME_TRANSFORM_FAILURE',
+            -22: 'COLLISION_CHECKING_UNAVAILABLE',
+            -23: 'ROBOT_STATE_STALE', -24: 'SENSOR_INFO_STALE',
+            -31: 'NO_IK_SOLUTION', 99999: 'FAILURE_GENERIC',
+        }
+        return names.get(int(code), 'UNKNOWN_MOVEIT_ERROR')
+
+    @staticmethod
     def normalize_quaternion(q):
         norm = math.sqrt(sum(v * v for v in q))
         if norm < 1e-12:
