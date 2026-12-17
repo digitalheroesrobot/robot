@@ -2855,6 +2855,9 @@ class MainWindow(QMainWindow):
             "sprayer_profile": profile,
             "coating_process": coating_process,
             "product_transform_4x4": product_transform_robot.tolist(),
+            # The viewport uses the World orientation but deliberately ignores
+            # the physical World translation. Keep this separate from Stage 3.
+            "display_transform_4x4": self.viewer.get_product_transform().tolist(),
             "trajectory_coordinate_frame": f"{self.selected_robot.upper()}_BASE",
         }
 
