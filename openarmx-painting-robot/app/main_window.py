@@ -420,6 +420,16 @@ class MainWindow(QMainWindow):
         self.robot_settings_path = self.project_root / "config" / "robot_settings.json"
         self.robot_settings = load_robot_settings(self.robot_settings_path)
 
+        self.world_robot_settings_path = (
+            self.project_root / "config" / "world_robot_settings.json"
+        )
+        self.world_robot_settings = load_world_robot_settings(
+            self.world_robot_settings_path
+        )
+        self.selected_robot = self.world_robot_settings.get(
+            "selected_robot", "robot1"
+        )
+
         self.coating_process_config_path = (
             self.project_root / "config" / "coating_process.json"
         )
@@ -481,6 +491,12 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
 
+        self.viewer.robot_selection_changed.connect(
+            self._on_selected_robot_changed
+        )
+        self.viewer.set_selected_robot(self.selected_robot)
+        self._refresh_selected_robot_pose_display()
+
         # The workflow intentionally ends at spray trajectory generation.
         # Robot configuration and execution stages are removed from this build.
         self.viewer.display_control_panel.hide()
@@ -504,6 +520,71 @@ class MainWindow(QMainWindow):
                 "product/last_pose_path", str(self.current_stl_path.resolve())
             )
         self.product_file_settings.sync()
+        self._refresh_selected_robot_pose_display(matrix)
+
+    def _product_world_transform_m(self, actor_transform=None):
+        """Return the current product CAD-to-World transform with meters as translation units."""
+        from ui.world_robot_settings import _pose_matrix
+
+        actor = getattr(self.viewer, "_pose_actor", None)
+        if actor is not None and self._source_unit_ready():
+            matrix = np.asarray(
+                self.viewer.get_product_transform() if actor_transform is None
+                else actor_transform,
+                dtype=np.float64,
+            ).copy()
+            matrix[:3, 3] *= MM_PER_UNIT[self.coordinate_unit] * 0.001
+            return matrix
+        return _pose_matrix(self.world_robot_settings["product_world"])
+
+    def _get_selected_robot_product_transform(self):
+        """Build Product-CAD -> selected robot-base transform in meters."""
+        from ui.world_robot_settings import _pose_matrix
+
+        robot_pose = self.world_robot_settings["robots"][self.selected_robot]
+        transform_world_robot = _pose_matrix(robot_pose)
+        transform_world_product = self._product_world_transform_m()
+        transform_robot_product = (
+            np.linalg.inv(transform_world_robot) @ transform_world_product
+        )
+        if (
+            transform_robot_product.shape != (4, 4)
+            or not np.all(np.isfinite(transform_robot_product))
+        ):
+            raise ValueError("Selected robot product transform is invalid.")
+        return transform_robot_product
+
+    def _refresh_selected_robot_pose_display(self, actor_transform=None):
+        """Refresh the 3D pose readout from the active Robot Settings frame."""
+        viewer = getattr(self, "viewer", None)
+        if viewer is None:
+            return
+        try:
+            transform = self._get_selected_robot_product_transform()
+            viewer.set_robot_coordinate_context(self.selected_robot, transform)
+        except (KeyError, TypeError, ValueError, np.linalg.LinAlgError, RuntimeError):
+            viewer._robot_product_transform = None
+            viewer._selected_robot_name = self.selected_robot
+            viewer._update_robot_pose_display()
+
+    def _on_selected_robot_changed(self, robot_name):
+        """Persist the active robot selection and refresh every frame conversion."""
+        name = str(robot_name).strip().lower()
+        if name not in ("robot1", "robot2", "robot3"):
+            return
+        self.selected_robot = name
+        self.world_robot_settings["selected_robot"] = name
+        try:
+            save_world_robot_settings(
+                self.world_robot_settings_path, self.world_robot_settings
+            )
+            self._refresh_selected_robot_pose_display()
+            self.status_bar.showMessage(
+                f"ACTIVE ROBOT FRAME: {name.upper()} | PRODUCT POSE UPDATED",
+                7000,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Robot Selection Error", str(exc))
 
     def _restore_product_pose_for_path(self, selected_path):
         """Restore a pose only for the exact STEP file it was saved with."""
@@ -2651,6 +2732,7 @@ class MainWindow(QMainWindow):
         self._set_coordinate_unit_controls()
         self._update_geometry_metrics()
         self._update_viewer_display_unit()
+        self._refresh_selected_robot_pose_display()
         self._refresh_workflow_ui()
 
         self.analysis_summary.setText(
@@ -2686,6 +2768,7 @@ class MainWindow(QMainWindow):
         self.viewer.set_display_unit(
             self._get_display_unit()
         )
+        self._refresh_selected_robot_pose_display()
 
     def _display_length_factor(self):
         if not self._source_unit_ready():
@@ -2723,24 +2806,44 @@ class MainWindow(QMainWindow):
     def _open_world_robot_settings(self):
         if self._operation_running:
             return
-        settings_path = self.project_root / "config" / "world_robot_settings.json"
-        current_product_transform = self.viewer.get_product_transform()
+        settings_path = self.world_robot_settings_path
         try:
+            current_product_transform_m = None
+            if (
+                getattr(self.viewer, "_pose_actor", None) is not None
+                and self._source_unit_ready()
+            ):
+                current_product_transform_m = self._product_world_transform_m()
             settings = load_world_robot_settings(
-                settings_path, product_transform=current_product_transform
+                settings_path, product_transform=current_product_transform_m
             )
+            settings["selected_robot"] = self.selected_robot
             dialog = WorldRobotSettingsDialog(settings, parent=self)
             if dialog.exec() != QDialog.Accepted:
                 return
             save_world_robot_settings(settings_path, dialog.settings)
-            product_pose = dialog.settings["product_world"]
+            self.world_robot_settings = dict(dialog.settings)
+            self.selected_robot = self.world_robot_settings.get(
+                "selected_robot", self.selected_robot
+            )
+            self.viewer.set_selected_robot(self.selected_robot)
+            product_pose = self.world_robot_settings["product_world"]
             from ui.world_robot_settings import _pose_matrix
-            product_transform = _pose_matrix(product_pose)
+            product_transform_m = _pose_matrix(product_pose)
             if getattr(self.viewer, "_pose_actor", None) is not None:
+                if not self._source_unit_ready():
+                    raise RuntimeError(
+                        "Select the product coordinate unit before applying a World-frame pose in meters."
+                    )
+                product_transform = product_transform_m.copy()
+                product_transform[:3, 3] /= (
+                    MM_PER_UNIT[self.coordinate_unit] * 0.001
+                )
                 self.viewer.restore_product_transform(product_transform)
                 self._save_product_transform(product_transform)
+            self._refresh_selected_robot_pose_display()
             self.status_bar.showMessage(
-                "WORLD ROBOT SETTINGS SAVED | ROBOT 1 / 2 / 3 AND PRODUCT POSES UPDATED",
+                f"WORLD ROBOT SETTINGS SAVED | ACTIVE FRAME: {self.selected_robot.upper()}",
                 10000,
             )
         except Exception as exc:
@@ -4349,7 +4452,7 @@ class MainWindow(QMainWindow):
         self.viewer._interactive_refresh_recorded_paint_color()
 
     def _analyse_interactive_trajectory(self):
-        """Run Robot1 left-arm reachability on a detached snapshot of the route."""
+        """Run left-arm reachability using the active Robot Settings coordinate frame."""
         if (
             self._operation_running
             or self.active_stage != STAGE_SPRAY_SIMULATION
@@ -4377,6 +4480,8 @@ class MainWindow(QMainWindow):
 
         try:
             product_transform = self.viewer.get_product_transform().copy()
+            robot_product_transform = self._get_selected_robot_product_transform()
+            robot_name = self.selected_robot
             reachability_dir = self.project_root.parent / "reachability"
             if not (reachability_dir / "Main.py").is_file():
                 raise FileNotFoundError(
@@ -4399,15 +4504,23 @@ class MainWindow(QMainWindow):
             for record in records
         ]
         self._reachability_transform_snapshot = product_transform.copy()
+        self._reachability_robot_transform_snapshot = robot_product_transform.copy()
+        self._reachability_robot_name_snapshot = robot_name
 
-        self._start_operation_ui("ROBOT1 LEFT ARM REACHABILITY ANALYSIS")
+        self._start_operation_ui(
+            f"{robot_name.upper()} LEFT ARM REACHABILITY ANALYSIS"
+        )
 
         # Display subprocess output in a dedicated live console window.
         self._reachability_log_dialog = QDialog(self)
-        self._reachability_log_dialog.setWindowTitle("ROBOT1 REACHABILITY - LIVE LOG")
+        self._reachability_log_dialog.setWindowTitle(
+            f"{robot_name.upper()} REACHABILITY - LIVE LOG"
+        )
         self._reachability_log_dialog.resize(900, 560)
         log_layout = QVBoxLayout(self._reachability_log_dialog)
-        log_heading = QLabel("ROBOT1 LEFT ARM REACHABILITY PROCESS")
+        log_heading = QLabel(
+            f"{robot_name.upper()} LEFT ARM REACHABILITY PROCESS"
+        )
         log_heading.setStyleSheet("color: #00E5FF; font-weight: 800;")
         log_layout.addWidget(log_heading)
         self._reachability_log_view = QPlainTextEdit()
@@ -4419,7 +4532,7 @@ class MainWindow(QMainWindow):
         )
         log_layout.addWidget(self._reachability_log_view)
         self._reachability_log_view.appendPlainText(
-            "[CONTROL STATION] Starting Robot1 left-arm reachability analysis..."
+            f"[CONTROL STATION] Starting {robot_name.upper()} left-arm reachability analysis..."
         )
         self._reachability_log_dialog.show()
         self._reachability_log_dialog.raise_()
@@ -4431,6 +4544,8 @@ class MainWindow(QMainWindow):
             product_transform,
             self.coordinate_unit,
             str(reachability_dir),
+            robot_product_transform=robot_product_transform,
+            robot_name=robot_name,
             progress_callback=lambda message: self._worker.progress.emit(message),
         )
         self._worker.progress.connect(self._append_reachability_log)
@@ -4486,6 +4601,18 @@ class MainWindow(QMainWindow):
                     "The product pose changed while reachability analysis was running. "
                     "Run the analysis again with the current product pose."
                 )
+            if (
+                self.selected_robot != self._reachability_robot_name_snapshot
+                or not np.allclose(
+                    self._get_selected_robot_product_transform(),
+                    self._reachability_robot_transform_snapshot,
+                    atol=1e-9,
+                )
+            ):
+                raise RuntimeError(
+                    "The selected robot or its installation pose changed while "
+                    "reachability analysis was running. Run the analysis again."
+                )
 
             self._append_reachability_log(
                 "[PROCESS COMPLETE] Applying reachability results to the 3D route."
@@ -4494,9 +4621,12 @@ class MainWindow(QMainWindow):
             self._refresh_recorded_spray_path_panel()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_robot_transform_snapshot = None
+            self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(True)
+            robot_name = str(result.get("robot_name", self.selected_robot)).upper()
             self.status_bar.showMessage(
-                "ROBOT1 LEFT ARM ANALYSIS COMPLETE  |  "
+                f"{robot_name} LEFT ARM ANALYSIS COMPLETE  |  "
                 f"REACHABLE: {summary['pass_count']}  |  "
                 f"CORRECTED: {summary['corrected_count']}  |  "
                 f"UNREACHABLE: {summary['fail_count']}"
@@ -4504,7 +4634,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Analyse trajectory",
-                "Robot1 left-arm reachability analysis completed.\n\n"
+                f"{robot_name} left-arm reachability analysis completed.\n\n"
                 f"Total points: {summary['input_count']}\n"
                 f"Reachable: {summary['pass_count']}\n"
                 f"Corrected: {summary['corrected_count']}\n"
@@ -4516,6 +4646,8 @@ class MainWindow(QMainWindow):
             traceback.print_exc()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_robot_transform_snapshot = None
+            self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(False)
             QMessageBox.critical(
                 self,
