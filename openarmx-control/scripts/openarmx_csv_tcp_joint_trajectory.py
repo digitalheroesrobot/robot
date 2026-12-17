@@ -1213,7 +1213,10 @@ class OpenArmXCSVCircle(Node):
             parent_ids.append(pi)
         return seeds, parent_ids
 
-    def _request_waypoint_ik(self, pose, seed, full_state, label, diagnostics):
+    def _request_waypoint_ik(
+        self, pose, seed, full_state, label, diagnostics,
+        avoid_collisions=None,
+    ):
         if not self.ik_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/compute_ik service unavailable.")
         req = GetPositionIK.Request()
@@ -1224,7 +1227,10 @@ class OpenArmXCSVCircle(Node):
         ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
         ik.pose_stamped.pose = self.copy_pose(pose)
         ik.robot_state = self._make_ik_seed_state(full_state, seed)
-        ik.avoid_collisions = self.collision_checking_enabled
+        ik.avoid_collisions = (
+            self.collision_checking_enabled
+            if avoid_collisions is None else bool(avoid_collisions)
+        )
         ik.timeout = Duration(seconds=.35).to_msg()
         future = self.ik_client.call_async(req)
         rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
@@ -1275,6 +1281,43 @@ class OpenArmXCSVCircle(Node):
             return None
         diagnostics['ik_success'] += 1
         return result
+
+    def _check_single_joint_state_collision(self, joint_values, full_state, label):
+        """Classify one diagnostic IK solution using the planning scene."""
+        if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
+            return None, "state-validity service unavailable"
+
+        merged = dict(full_state)
+        merged.update(joint_values)
+        state = RobotState()
+        state.joint_state.name = list(merged.keys())
+        state.joint_state.position = [
+            float(merged[name]) for name in state.joint_state.name
+        ]
+        state.is_diff = True
+
+        request = GetStateValidity.Request()
+        request.group_name = self.group_name
+        request.robot_state = state
+        future = self.state_validity_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+        if not future.done() or future.result() is None:
+            return None, "state-validity query timed out"
+
+        response = future.result()
+        if response.valid:
+            return True, "collision-free"
+
+        contacts = []
+        for contact in getattr(response, "contacts", []) or []:
+            body1 = getattr(contact, "contact_body_1", "")
+            body2 = getattr(contact, "contact_body_2", "")
+            if body1 or body2:
+                pair = f"{body1} <-> {body2}"
+                if pair not in contacts:
+                    contacts.append(pair)
+        detail = ", ".join(contacts[:5]) if contacts else "contact pair unavailable"
+        return False, detail
 
     def _joint_transition_cost(self, first, second):
         cost = 0.0
@@ -1534,6 +1577,77 @@ class OpenArmXCSVCircle(Node):
                 if detail_rows:
                     detail_text = json.dumps(detail_rows, sort_keys=True)
                     summary += f"; joint_limit_rejection_details={detail_text}"
+
+                # Diagnostic only: retry the exact same seeds with collision
+                # filtering disabled. These solutions are NEVER added to the
+                # planning graph or accepted for execution.
+                if self.collision_checking_enabled:
+                    diagnostic_counts = {
+                        'service_timeout': 0, 'empty_response': 0,
+                        'incomplete_joint_state': 0, 'non_finite_joint_state': 0,
+                        'joint_limit_rejection': 0, 'ik_success': 0,
+                    }
+                    diagnostic_solutions = []
+                    diagnostic_seen = set()
+                    for seed in seeds:
+                        diagnostic_solution = self._request_waypoint_ik(
+                            pose, seed, full_state, label, diagnostic_counts,
+                            avoid_collisions=False,
+                        )
+                        if diagnostic_solution is None:
+                            continue
+                        signature = tuple(
+                            round(diagnostic_solution[name], 5)
+                            for name in self.expected_joint_names
+                        )
+                        if signature in diagnostic_seen:
+                            continue
+                        diagnostic_seen.add(signature)
+                        diagnostic_solutions.append(diagnostic_solution)
+
+                    state_valid_count = 0
+                    state_collision_count = 0
+                    state_diagnostic_details = []
+                    for diagnostic_solution in diagnostic_solutions:
+                        state_valid, state_detail = (
+                            self._check_single_joint_state_collision(
+                                diagnostic_solution, full_state, label
+                            )
+                        )
+                        if state_valid is True:
+                            state_valid_count += 1
+                        elif state_valid is False:
+                            state_collision_count += 1
+                            if state_detail not in state_diagnostic_details:
+                                state_diagnostic_details.append(state_detail)
+                        elif state_detail not in state_diagnostic_details:
+                            state_diagnostic_details.append(state_detail)
+
+                    diagnostic_summary = ', '.join(
+                        f'{key}={value}'
+                        for key, value in sorted(diagnostic_counts.items())
+                    )
+                    diagnostic_summary += (
+                        f"; distinct_solutions={len(diagnostic_solutions)}"
+                        f"; state_valid={state_valid_count}"
+                        f"; state_colliding={state_collision_count}"
+                    )
+                    if state_diagnostic_details:
+                        diagnostic_summary += (
+                            "; state_details=" +
+                            " | ".join(state_diagnostic_details[:3])
+                        )
+                    summary += (
+                        "; collision_disabled_diagnostic={" +
+                        diagnostic_summary + "}"
+                    )
+                    self.get_logger().warning(
+                        f'{label}: diagnostic-only IK retry at TCP waypoint '
+                        f'{wi+1}/{len(waypoints)} with avoid_collisions=False: '
+                        f'{diagnostic_summary}. These solutions are not eligible '
+                        "for planning or execution."
+                    )
+
                 self.get_logger().error(
                     f'{label}: IK failure diagnostics at TCP waypoint '
                     f'{wi+1}/{len(waypoints)}: {summary}'
