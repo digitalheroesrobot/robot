@@ -1,11 +1,9 @@
-"""Robot1 left-arm reachability bridge for the interactive spray-route editor.
+"""Selected-robot left-arm reachability bridge for the interactive spray-route editor.
 
 The editor stores route poses in product-local CAD units. This module converts
-those poses to meters, runs the existing reachability workflow in the Robot1
-base coordinate system (openarmx_body_link0), and converts selected poses back.
-The ROS "world" frame is a distinct TF frame ID. In the default single-robot
-model it is coincident with openarmx_body_link0 through an identity fixed
-transform; this workflow uses the explicit body-link frame ID.
+those poses to meters, transforms them with the active Robot Settings pose, runs
+the existing local-base-frame MoveIt workflow, and converts selected poses back.
+The planning model retains its existing base-frame ID and left-arm configuration.
 """
 
 from __future__ import annotations
@@ -243,13 +241,13 @@ def analyze_interactive_trajectory(
                     float(row["selected_qw"]),
                 ])
                 selected_robot_rotation = Rotation.from_quat(
-                    selected_robot1_quaternion
+                    selected_robot_quaternion
                 ).as_matrix()
                 product_position_m = (
-                    inverse_transform[:3, :3] @ selected_robot1_position
+                    inverse_transform[:3, :3] @ selected_robot_position
                     + inverse_transform[:3, 3]
                 )
-                product_rotation = rotation.T @ selected_robot1_rotation
+                product_rotation = rotation.T @ selected_robot_rotation
                 product_quaternion = Rotation.from_matrix(
                     product_rotation
                 ).as_quat()
@@ -265,12 +263,12 @@ def analyze_interactive_trajectory(
                     float(input_rows[index]["qw"]),
                 ])
                 position_changed = float(np.linalg.norm(
-                    selected_robot1_position - (
+                    selected_robot_position - (
                         rotation @ original_position_m + position_robot_m
                     )
                 )) > 1e-6
                 orientation_changed = abs(float(np.dot(
-                    selected_robot1_quaternion,
+                    selected_robot_quaternion,
                     Rotation.from_matrix(
                         rotation @ Rotation.from_quat(original_quaternion).as_matrix()
                     ).as_quat()
