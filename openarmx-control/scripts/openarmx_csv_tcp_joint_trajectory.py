@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Phase 1: validate IK-selected joint-space paths through the existing MoveIt ExecuteTrajectory action.
-# Phase 2 (later): TCP-speed time parameterization and direct controller JointTrajectory streaming.
+# Phase 1: TCP arc-length time parameterization and simulation validation through MoveIt ExecuteTrajectory.
+# Direct controller JointTrajectory streaming remains a later phase.
 
 import argparse
 import copy
@@ -48,16 +48,15 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
-    The original PySide6 monitoring, verification, and stop workflow
-    is preserved. ExecuteTrajectory is intentionally retained only as the
-    first-stage simulation/algorithm validation backend. It is not the final
-    hardware command path; direct JointTrajectory controller streaming and
-    TCP-speed time parameterization are a later phase.
+    TCP timing is derived from FK-measured translation arc length. The
+    existing PySide6 monitoring, verification, and stop workflow is preserved.
+    ExecuteTrajectory remains the simulation/algorithm validation backend;
+    direct controller streaming is a later phase.
     """
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
-        tcp_speed=0.05,
+        tcp_speed=None,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -108,7 +107,11 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
-        self.tcp_speed = float(tcp_speed)
+        # The existing GUI only supplies velocity_scale. Interpret that setting
+        # as a percentage of a 0.05 m/s nominal TCP setpoint (1.00 = 50 mm/s).
+        self.tcp_speed = (
+            0.05 * self.velocity_scale if tcp_speed is None else float(tcp_speed)
+        )
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
         if not 0.0 < self.acceleration_scale <= 1.0:
@@ -2391,8 +2394,8 @@ def main(args=None):
         help='Joint velocity scaling value (valid range: (0, 1], default: 1.00).',
     )
     parser.add_argument(
-        '--tcp-speed', type=float, default=0.05,
-        help='Requested constant TCP translational speed in m/s (default: 0.05).',
+        '--tcp-speed', type=float, default=None,
+        help='Optional TCP translational speed override in m/s; otherwise velocity-scale sets 0.05 m/s at 1.00.',
     )
     parser.add_argument(
         '--acceleration-scale', type=float, default=0.80,
@@ -2423,7 +2426,9 @@ def main(args=None):
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
-    if not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0:
+    if options.tcp_speed is not None and (
+        not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0
+    ):
         parser.error('--tcp-speed must be a finite value greater than 0 m/s')
     if not 0.0 < options.acceleration_scale <= 1.0:
         parser.error(
