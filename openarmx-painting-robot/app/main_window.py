@@ -5405,9 +5405,9 @@ class MainWindow(QMainWindow):
             )
             return
         self.status_bar.showMessage(
-            "HOLE CIRCLE MODE | INSERT WITH WHEEL, THEN DRAW THE CIRCLE WITH LEFT MOUSE"
+            "HOLE ROUTE MODE | SET INSERTION DEPTH WITH WHEEL, THEN CLICK WAYPOINTS"
             if result
-            else "HOLE CIRCLE MODE OFF"
+            else "HOLE ROUTE MODE OFF"
         )
         self._refresh_workflow_ui()
 

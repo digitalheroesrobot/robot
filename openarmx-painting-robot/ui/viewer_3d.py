@@ -7609,7 +7609,7 @@ class ProductViewer(QWidget):
             nozzle_point, axis, center_world=plane_center
         )
 
-    def set_hole_circle_mode(self, enabled=True);
+    def set_hole_circle_mode(self, enabled=True):
         """Enable single spray-point placement mode inside a detected hole."""
         self._interactive_hole_circle_mode = bool(
             enabled
@@ -10369,7 +10369,7 @@ class ProductViewer(QWidget):
         self._interactive_remove_stroke_preview()
 
     def eventFilter(self, watched, event):
-        """Handle H-mode single-point placement and double-click confirmation."""
+        """Handle H-mode bore selection and double-click exit."""
         interactor_widget = getattr(getattr(self, "plotter", None), "interactor", None)
         if watched is interactor_widget and event.type() == QEvent.Type.KeyPress:
             if (
@@ -10380,18 +10380,6 @@ class ProductViewer(QWidget):
             ):
                 self.set_hole_circle_mode(not self._interactive_hole_circle_mode)
                 return True
-            if (
-                event.key() == Qt.Key.Key_G
-                and self._interactive_hole_circle_mode
-                and self._interactive_spray_active
-                and self._interactive_spray_mode == "spray"
-                and not event.isAutoRepeat()
-            ):
-                self._interactive_finalize_hole_spray_point(keep_h_mode=True)
-                self._update_interaction_mode_indicators("paint")
-                self.plotter.render()
-                return True
-
         if (
             watched is interactor_widget
             and event.type() == QEvent.Type.MouseButtonDblClick
@@ -10400,7 +10388,7 @@ class ProductViewer(QWidget):
             and self._interactive_spray_mode == "spray"
         ):
             if self._interactive_hole_circle_mode:
-                # Double-click exits H mode; G is the only point-registration key.
+                # Double-click exits H mode after the control points are entered.
                 self._interactive_cancel_hole_circle_gesture()
                 self._interactive_hole_circle_mode = False
                 self._interactive_hole_entry_point_world = None
@@ -10440,9 +10428,9 @@ class ProductViewer(QWidget):
                 ):
                     raw.append(self._interactive_copy_input_pose(pose))
                     self._interactive_refresh_stroke_preview()
+                self._interactive_update_cursor(pose)
             else:
                 self._interactive_update_cursor(pose, force_record=True)
-            self._interactive_update_cursor(pose)
             self.plotter.render()
             return
         if (
