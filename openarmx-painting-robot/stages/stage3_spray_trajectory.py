@@ -4383,13 +4383,13 @@ def generate_spray_trajectory(
         f"lane spacing {effective_lane_spacing_mm:.2f} mm"
     )
 
-    # 7a. Transform CAD-local samples and nozzle frames into World XYZ.
+    # 7a. Transform CAD-local samples and nozzle frames into the selected robot base frame.
     # The source mesh and CAD-local arrays remain unchanged.
-    world_surface_points = _transform_points(ordered['surface_points'], product_transform_matrix)
-    world_surface_normals = _transform_vectors(ordered['surface_normals'], product_transform_matrix)
-    world_nozzle_points = _transform_points(ordered['nozzle_points'], product_transform_matrix)
-    world_spray_directions = _transform_vectors(ordered['spray_directions'], product_transform_matrix)
-    world_nozzle_frames = np.einsum('ij,njk->nik', product_transform_matrix[:3, :3], ordered['nozzle_frames'])
+    robot_base_surface_points = _transform_points(ordered['surface_points'], product_transform_matrix)
+    robot_base_surface_normals = _transform_vectors(ordered['surface_normals'], product_transform_matrix)
+    robot_base_nozzle_points = _transform_points(ordered['nozzle_points'], product_transform_matrix)
+    robot_base_spray_directions = _transform_vectors(ordered['spray_directions'], product_transform_matrix)
+    robot_base_nozzle_frames = np.einsum('ij,njk->nik', product_transform_matrix[:3, :3], ordered['nozzle_frames'])
 
     # 8. Describe spray-OFF connectors geometrically only.
     inter_segment_travel_plan = _build_inter_segment_travel_plan(
@@ -4523,7 +4523,8 @@ def generate_spray_trajectory(
             "coating_process": coating_process_data,
             "product_transform_4x4": product_transform_matrix.tolist(),
             "product_coordinate_frame": "PRODUCT_CAD",
-            "world_coordinate_frame": "WORLD_XYZ",
+            "trajectory_coordinate_frame": "ROBOT_BASE",
+            "robot_base_coordinate_frame": "SELECTED_ROBOT_BASE",
             "nozzle_frame_convention": {
                 "matrix_columns": ["X", "Y", "Z"],
                 "Z_axis": "spray direction from nozzle toward surface",
@@ -4556,11 +4557,18 @@ def generate_spray_trajectory(
         "nozzle_points": ordered["nozzle_points"],
         "spray_directions": ordered["spray_directions"],
         "nozzle_frames": ordered["nozzle_frames"],
-        "surface_points_world": world_surface_points,
-        "surface_normals_world": world_surface_normals,
-        "nozzle_points_world": world_nozzle_points,
-        "spray_directions_world": world_spray_directions,
-        "nozzle_frames_world": world_nozzle_frames,
+        # Legacy *_world keys are retained as compatibility aliases. Their
+        # values now use the selected robot base frame, as declared in parameters.
+        "surface_points_robot_base": robot_base_surface_points,
+        "surface_normals_robot_base": robot_base_surface_normals,
+        "nozzle_points_robot_base": robot_base_nozzle_points,
+        "spray_directions_robot_base": robot_base_spray_directions,
+        "nozzle_frames_robot_base": robot_base_nozzle_frames,
+        "surface_points_world": robot_base_surface_points,
+        "surface_normals_world": robot_base_surface_normals,
+        "nozzle_points_world": robot_base_nozzle_points,
+        "spray_directions_world": robot_base_spray_directions,
+        "nozzle_frames_world": robot_base_nozzle_frames,
         "face_indices": ordered["face_indices"],
         "patch_ids": ordered["patch_ids"],
         "segment_ids": ordered["segment_ids"],
