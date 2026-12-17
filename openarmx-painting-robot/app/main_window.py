@@ -2836,14 +2836,26 @@ class MainWindow(QMainWindow):
     def _get_current_spray_parameters(self):
         profile = dict(self.sprayer_profile)
         coating_process = dict(self.coating_process)
+        if not self._source_unit_ready():
+            raise ValueError(
+                "Select the actual product coordinate unit before generating the spray trajectory."
+            )
+
+        # Stage 3 geometry is expressed in the selected robot base frame.
+        # Robot Settings stores installation/product translations in meters,
+        # while Stage 3 expects translation values in the source CAD unit.
+        product_transform_robot_m = self._get_selected_robot_product_transform()
+        product_transform_robot = product_transform_robot_m.copy()
+        meters_per_source_unit = MM_PER_UNIT[self.coordinate_unit] * 0.001
+        product_transform_robot[:3, 3] /= meters_per_source_unit
+
         return {
             "standoff_mm": float(profile["standoff_mm"]),
             # Geometric spacing is calculated from the active circular footprint.
             "sprayer_profile": profile,
             "coating_process": coating_process,
-            # Capture the operator-confirmed CAD-to-World pose before
-            # the background Stage 3 worker starts.
-            "product_transform_4x4": self.viewer.get_product_transform().tolist(),
+            "product_transform_4x4": product_transform_robot.tolist(),
+            "trajectory_coordinate_frame": f"{self.selected_robot.upper()}_BASE",
         }
 
     def _open_world_robot_settings(self):
