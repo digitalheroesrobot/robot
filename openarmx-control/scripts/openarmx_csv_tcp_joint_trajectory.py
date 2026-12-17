@@ -830,11 +830,20 @@ class OpenArmXCSVCircle(Node):
                         f'waypoint {i - 1} -> {i}, distance={distance:.4f} m'
                     )
 
-            dense_poses, dense_group_metadata = self._densify_csv_group(
-                group_id, waypoints, group_metadata[group_id]
-            )
-            dense_groups[group_id] = dense_poses
-            dense_metadata.extend(dense_group_metadata)
+            # Keep original CSV waypoints; do not insert interpolated TCP points.
+            original_poses = [self.copy_pose(pose) for pose in waypoints]
+            original_metadata = [
+                dict(meta) for meta in group_metadata[group_id]
+            ]
+
+            dense_groups[group_id] = original_poses
+            dense_metadata.extend(original_metadata)
+
+            # dense_poses, dense_group_metadata = self._densify_csv_group(
+            #     group_id, waypoints, group_metadata[group_id]
+            # )
+            # dense_groups[group_id] = dense_poses
+            # dense_metadata.extend(dense_group_metadata)
 
         return dense_groups, dense_metadata
 
