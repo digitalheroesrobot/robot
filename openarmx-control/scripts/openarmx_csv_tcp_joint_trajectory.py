@@ -13,6 +13,7 @@ import time
 import traceback
 import random
 import yaml
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
 
 import rclpy
@@ -40,6 +41,7 @@ from rclpy.duration import Duration
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 from sensor_msgs.msg import JointState
+from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 
@@ -147,6 +149,9 @@ class OpenArmXCSVCircle(Node):
         )
         self.ik_client = self.create_client(GetPositionIK, '/compute_ik')
         self.state_validity_client = self.create_client(GetStateValidity, '/check_state_validity')
+        self.robot_description_client = self.create_client(
+            GetParameters, '/robot_state_publisher/get_parameters'
+        )
         self._joint_velocity_limits = None
         self._joint_position_limits = None
         self.fk_client = self.create_client(GetPositionFK, '/compute_fk')
@@ -1013,6 +1018,64 @@ class OpenArmXCSVCircle(Node):
     def _load_joint_limits_for_spline(self):
         if self._joint_velocity_limits is not None:
             return
+
+        # Match ROBOT ARM MONITOR: read position limits from the live
+        # /robot_state_publisher robot_description URDF, not the package YAML.
+        if not self.robot_description_client.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError(
+                "ROBOT ARM MONITOR-compatible joint limits unavailable: "
+                "/robot_state_publisher/get_parameters service not found."
+            )
+        request = GetParameters.Request()
+        request.names = ["robot_description"]
+        future = self.robot_description_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
+        if not future.done() or future.result() is None or not future.result().values:
+            raise RuntimeError(
+                "Could not retrieve live robot_description for joint position limits."
+            )
+        robot_description = future.result().values[0].string_value
+        if not robot_description:
+            raise RuntimeError("Live robot_description parameter is empty.")
+
+        try:
+            root = ET.fromstring(robot_description)
+        except ET.ParseError as error:
+            raise RuntimeError(f"Live robot_description URDF is invalid: {error}")
+
+        urdf_position_limits = {}
+        for joint in root.findall("joint"):
+            name = joint.get("name")
+            if name not in self.expected_joint_names:
+                continue
+            limit = joint.find("limit")
+            if limit is None:
+                urdf_position_limits[name] = None
+                continue
+            lower, upper = limit.get("lower"), limit.get("upper")
+            if lower is None or upper is None:
+                urdf_position_limits[name] = None
+                continue
+            lower, upper = float(lower), float(upper)
+            if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper:
+                raise RuntimeError(
+                    f"{name}: invalid live URDF position limits "
+                    f"lower={lower}, upper={upper}."
+                )
+            urdf_position_limits[name] = (lower, upper)
+
+        missing = [
+            name for name in self.expected_joint_names
+            if name not in urdf_position_limits
+        ]
+        if missing:
+            raise RuntimeError(
+                "Live robot_description is missing position-limit entries for: "
+                + ", ".join(missing)
+            )
+
+        # Keep the existing velocity-limit policy, but do not use YAML position
+        # bounds: the monitor's live URDF bounds above are authoritative.
         try:
             moveit_share = get_package_share_directory("openarmx_bimanual_moveit_config")
             description_share = get_package_share_directory("openarmx_description")
@@ -1021,21 +1084,43 @@ class OpenArmXCSVCircle(Node):
             with open(os.path.join(description_share, "config", "arm", "v10", "joint_limits.yaml"), "r", encoding="utf-8") as f:
                 description_data = yaml.safe_load(f) or {}
         except Exception as error:
-            raise RuntimeError(f"Could not load original MoveIt/Robot1 joint limits: {error}")
-        velocity_limits, position_limits = {}, {}
+            raise RuntimeError(f"Could not load MoveIt/actuator velocity limits: {error}")
+
+        velocity_limits = {}
         moveit_joints = moveit_data.get("joint_limits", {})
         for index, name in enumerate(self.expected_joint_names, 1):
             limit = description_data.get("joint" + str(index), {}).get("limit", {})
-            lower, upper, actuator_velocity = float(limit["lower"]), float(limit["upper"]), float(limit["velocity"])
+            actuator_velocity = float(limit["velocity"])
             entry = moveit_joints.get(name, {})
             if not entry.get("has_velocity_limits", False):
                 raise RuntimeError(f"{name}: MoveIt velocity limit is disabled.")
             moveit_velocity = float(entry["max_velocity"])
-            if not all(math.isfinite(v) for v in (lower, upper, actuator_velocity, moveit_velocity)) or lower >= upper or actuator_velocity <= 0 or moveit_velocity <= 0:
-                raise RuntimeError(f"{name}: invalid configured joint limits.")
-            position_limits[name] = (lower, upper)
+            if (
+                not math.isfinite(actuator_velocity)
+                or not math.isfinite(moveit_velocity)
+                or actuator_velocity <= 0
+                or moveit_velocity <= 0
+            ):
+                raise RuntimeError(f"{name}: invalid configured velocity limits.")
             velocity_limits[name] = min(actuator_velocity, moveit_velocity)
-        self._joint_position_limits, self._joint_velocity_limits = position_limits, velocity_limits
+
+        self._joint_position_limits = urdf_position_limits
+        self._joint_velocity_limits = velocity_limits
+        limit_summary = []
+        for name in self.expected_joint_names:
+            bounds = urdf_position_limits[name]
+            if bounds is None:
+                limit_summary.append(f"{name}=CONTINUOUS/N/A")
+            else:
+                lo, hi = bounds
+                limit_summary.append(
+                    f"{name}=[{lo:+.6f},{hi:+.6f}]rad/"
+                    f"[{math.degrees(lo):+.2f},{math.degrees(hi):+.2f}]deg"
+                )
+        self.get_logger().info(
+            "Joint position limits loaded from live robot_description "
+            "(same source as ROBOT ARM MONITOR): " + "; ".join(limit_summary)
+        )
 
     def _current_full_joint_map(self, start_state=None):
         message = self._joint_state
@@ -1146,11 +1231,30 @@ class OpenArmXCSVCircle(Node):
         if not all(math.isfinite(v) for v in result.values()):
             diagnostics['non_finite_joint_state'] += 1
             return None
+        violations = []
         for n, v in result.items():
-            lo, hi = self._joint_position_limits[n]
+            bounds = self._joint_position_limits[n]
+            if bounds is None:
+                continue
+            lo, hi = bounds
             if v < lo-1e-5 or v > hi+1e-5:
-                diagnostics['joint_limit_rejection'] += 1
-                return None
+                excess = lo-v if v < lo else v-hi
+                violations.append({
+                    "joint": n,
+                    "value_rad": v,
+                    "value_deg": math.degrees(v),
+                    "lower_rad": lo,
+                    "lower_deg": math.degrees(lo),
+                    "upper_rad": hi,
+                    "upper_deg": math.degrees(hi),
+                    "excess_rad": excess,
+                    "excess_deg": math.degrees(excess),
+                    "side": "below_lower" if v < lo else "above_upper",
+                })
+        if violations:
+            diagnostics['joint_limit_rejection'] += 1
+            diagnostics.setdefault('joint_limit_rejection_details', []).append(violations)
+            return None
         diagnostics['ik_success'] += 1
         return result
 
@@ -1177,6 +1281,7 @@ class OpenArmXCSVCircle(Node):
                 'service_timeout': 0, 'empty_response': 0,
                 'incomplete_joint_state': 0, 'non_finite_joint_state': 0,
                 'joint_limit_rejection': 0, 'ik_success': 0,
+                'joint_limit_rejection_details': [],
             }
             for seed in seeds:
                 solution = self._request_waypoint_ik(
@@ -1188,9 +1293,17 @@ class OpenArmXCSVCircle(Node):
                     continue
                 solutions.append(solution)
             if not solutions:
+                detail_rows = ik_diagnostics.get('joint_limit_rejection_details', [])
+                counters = {
+                    key: value for key, value in ik_diagnostics.items()
+                    if key != 'joint_limit_rejection_details'
+                }
                 summary = ', '.join(
-                    f'{key}={value}' for key, value in sorted(ik_diagnostics.items())
+                    f'{key}={value}' for key, value in sorted(counters.items())
                 )
+                if detail_rows:
+                    detail_text = json.dumps(detail_rows, sort_keys=True)
+                    summary += f"; joint_limit_rejection_details={detail_text}"
                 self.get_logger().error(
                     f'{label}: IK failure diagnostics at TCP waypoint '
                     f'{wi+1}/{len(waypoints)}: {summary}'
