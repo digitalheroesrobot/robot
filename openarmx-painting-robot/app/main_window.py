@@ -34,7 +34,8 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QListWidget,
     QListWidgetItem,
-    QPlainTextEdit
+    QPlainTextEdit,
+    QSpinBox,
 )
 
 from core.step_loader import load_step, convert_step_report_units
@@ -5070,6 +5071,10 @@ class MainWindow(QMainWindow):
                 "draw_order": draw_order,
                 "distance_mm": distance_mm,
                 "duration_s": distance_mm / speed,
+                "repeat_count": max(
+                    1,
+                    int(group_records[0].get("_repeat_count", 1)),
+                ),
             })
         return result
 
@@ -5079,8 +5084,12 @@ class MainWindow(QMainWindow):
             return
 
         metrics = self._recorded_spray_group_metrics()
-        total_distance = sum(item["distance_mm"] for item in metrics)
-        total_duration = sum(item["duration_s"] for item in metrics)
+        total_distance = sum(
+            item["distance_mm"] * item["repeat_count"] for item in metrics
+        )
+        total_duration = sum(
+            item["duration_s"] * item["repeat_count"] for item in metrics
+        )
         total_text = (
             f"TOTAL SPRAY LENGTH: {total_distance:.1f} mm\n"
             f"TOTAL EXECUTION TIME: {self.viewer._format_route_time(total_duration)}"
@@ -5099,7 +5108,7 @@ class MainWindow(QMainWindow):
             for index, metric in enumerate(metrics, start=1):
                 item = QListWidgetItem()
                 item.setData(Qt.UserRole, int(metric["group_id"]))
-                item.setSizeHint(QSize(350, 68))
+                item.setSizeHint(QSize(350, 76))
                 list_widget.addItem(item)
 
                 row = QWidget()
@@ -5145,6 +5154,26 @@ class MainWindow(QMainWindow):
                 metric_layout.addWidget(time_label)
                 row_layout.addLayout(metric_layout, 1)
 
+                repeat_layout = QVBoxLayout()
+                repeat_layout.setContentsMargins(0, 0, 0, 0)
+                repeat_layout.setSpacing(2)
+                repeat_label = QLabel("REPEAT")
+                repeat_label.setObjectName("SprayGroupMetric")
+                repeat_spin = QSpinBox()
+                repeat_spin.setRange(1, 99)
+                repeat_spin.setValue(int(metric.get("repeat_count", 1)))
+                repeat_spin.setFixedWidth(62)
+                repeat_spin.setToolTip(
+                    "Number of times this complete spray group is repeated in the exported CSV."
+                )
+                repeat_spin.valueChanged.connect(
+                    lambda value, gid=int(metric["group_id"]):
+                        self._set_recorded_spray_group_repeat_count(gid, value)
+                )
+                repeat_layout.addWidget(repeat_label)
+                repeat_layout.addWidget(repeat_spin)
+                row_layout.addLayout(repeat_layout)
+
                 delete_button = QPushButton()
                 delete_button.setObjectName("SprayGroupDeleteButton")
                 delete_button.setFixedSize(30, 30)
@@ -5186,6 +5215,31 @@ class MainWindow(QMainWindow):
                 list_widget.setItemWidget(item, row)
         finally:
             self._recorded_spray_list_updating = False
+
+    def _set_recorded_spray_group_repeat_count(self, group_id, repeat_count):
+        """Store a per-group CSV repeat count without duplicating editor records."""
+        if self._recorded_spray_list_updating or self._operation_running:
+            return
+        try:
+            group_id = int(group_id)
+            repeat_count = max(1, min(99, int(repeat_count)))
+        except (TypeError, ValueError):
+            return
+
+        records = getattr(self.viewer, "_interactive_spray_records", [])
+        changed = False
+        for record in records:
+            record_group_id = int(
+                record.get("group_id", int(record.get("stroke_id", 0)) + 1)
+            )
+            if record_group_id == group_id:
+                record["_repeat_count"] = repeat_count
+                changed = True
+        if changed:
+            self._refresh_recorded_spray_path_panel()
+            self.status_bar.showMessage(
+                f"SPRAY GROUP {group_id} REPEAT COUNT: {repeat_count}"
+            )
 
     def _confirm_delete_recorded_spray_group(self, group_id):
         """Ask for confirmation before removing one recorded spray group."""
