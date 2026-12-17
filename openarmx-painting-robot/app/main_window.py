@@ -430,7 +430,10 @@ class MainWindow(QMainWindow):
             "selected_robot", "robot1"
         )
         self._pending_world_product_transform_m = None
-        if self.world_robot_settings_path.is_file():
+        if (
+            self.world_robot_settings_path.is_file()
+            and self.world_robot_settings.get("product_world_configured", False)
+        ):
             from ui.world_robot_settings import _pose_matrix
             self._pending_world_product_transform_m = _pose_matrix(
                 self.world_robot_settings["product_world"]
@@ -2841,6 +2844,7 @@ class MainWindow(QMainWindow):
             dialog = WorldRobotSettingsDialog(settings, parent=self)
             if dialog.exec() != QDialog.Accepted:
                 return
+            dialog.settings["product_world_configured"] = True
             save_world_robot_settings(settings_path, dialog.settings)
             self.world_robot_settings = dict(dialog.settings)
             self.selected_robot = self.world_robot_settings.get(
