@@ -100,6 +100,11 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
+        if not 0.0 < self.acceleration_scale <= 1.0:
+            raise ValueError(
+                f'acceleration_scale must be greater than 0 and no more than 1.0; '
+                f'received {self.acceleration_scale}.'
+            )
         self.planning_time = 20.0
         self.planning_attempts = 10
 
@@ -160,8 +165,6 @@ class OpenArmXCSVCircle(Node):
         self._current_group_id = ''
         self._current_group_waypoints = []
         self._current_group_start_wp = 0
-        self._recovery_skipped_waypoints = 0
-        self._last_cartesian_failure = None
         self.executed_csv_file = executed_csv_file
         self.csv_fieldnames = None
         self._execution_recording_active = False
@@ -574,440 +577,6 @@ class OpenArmXCSVCircle(Node):
     # Permanent initial-approach failure diagnostics
     # ------------------------------------------------------------------
     @staticmethod
-    def _moveit_error_name(code):
-        names = {
-            1: 'SUCCESS', -1: 'PLANNING_FAILED',
-            -2: 'INVALID_MOTION_PLAN',
-            -3: 'MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE',
-            -4: 'CONTROL_FAILED', -5: 'UNABLE_TO_ACQUIRE_SENSOR_DATA',
-            -6: 'TIMED_OUT', -7: 'PREEMPTED',
-            -10: 'START_STATE_IN_COLLISION',
-            -11: 'START_STATE_VIOLATES_PATH_CONSTRAINTS',
-            -12: 'GOAL_IN_COLLISION',
-            -13: 'GOAL_VIOLATES_PATH_CONSTRAINTS',
-            -14: 'GOAL_CONSTRAINTS_VIOLATED',
-            -15: 'INVALID_GROUP_NAME', -16: 'INVALID_GOAL_CONSTRAINTS',
-            -17: 'INVALID_ROBOT_STATE', -18: 'INVALID_LINK_NAME',
-            -19: 'INVALID_OBJECT_NAME', -21: 'FRAME_TRANSFORM_FAILURE',
-            -22: 'COLLISION_CHECKING_UNAVAILABLE',
-            -23: 'ROBOT_STATE_STALE', -24: 'SENSOR_INFO_STALE',
-            -31: 'NO_IK_SOLUTION', 99999: 'FAILURE_GENERIC',
-        }
-        return names.get(int(code), 'UNKNOWN_MOVEIT_ERROR')
-
-    def _diagnose_initial_approach_failure(
-        self, label, target_pose, failure_stage, moveit_result=None,
-        action_status=None,
-    ):
-        """Capture permanent, read-only diagnostics after initial approach failure."""
-        details = {
-            'diagnostic': 'permanent_initial_approach_failure',
-            'timestamp_unix_sec': time.time(),
-            'failure_stage': failure_stage,
-            'group_name': self.group_name,
-            'tcp_link': self.tcp_link,
-            'reference_frame': self.base_frame,
-            'planning_time_limit_sec': self.planning_time,
-            'planning_attempts': self.planning_attempts,
-            'position_tolerance_m': self.approach_position_tolerance,
-            'orientation_tolerance_rad': self.approach_orientation_tolerance,
-            'velocity_scaling': self.velocity_scale,
-            'acceleration_scaling': self.acceleration_scale,
-            'planning_start_state': 'MoveIt current planning-scene state (is_diff=True)',
-            'action_status': action_status,
-            'target_pose': {
-                'position_m': [target_pose.position.x, target_pose.position.y, target_pose.position.z],
-                'orientation_xyzw': [
-                    target_pose.orientation.x, target_pose.orientation.y,
-                    target_pose.orientation.z, target_pose.orientation.w,
-                ],
-            },
-            'moveit_error_code': None,
-            'moveit_error_name': None,
-            'moveit_planning_time_sec': None,
-            'measured_joint_state': None,
-            'measured_tcp_pose': None,
-            'tcp_to_target_distance_mm': None,
-            'tcp_to_target_orientation_error_deg': None,
-            'ik_with_collision_check': 'not_run',
-            'ik_without_collision_check': 'not_run',
-        }
-        if moveit_result is not None:
-            code = int(moveit_result.error_code.val)
-            details['moveit_error_code'] = code
-            details['moveit_error_name'] = self._moveit_error_name(code)
-            value = getattr(moveit_result, 'planning_time', None)
-            if value is not None:
-                details['moveit_planning_time_sec'] = float(value)
-
-        message = self._joint_state
-        received_at = self._joint_state_received_at
-        if message is not None and received_at is not None:
-            age = max(0.0, time.monotonic() - received_at)
-            positions = dict(zip(message.name, message.position))
-            velocities = dict(zip(message.name, message.velocity))
-            details['measured_joint_state'] = {
-                'feedback_age_sec': age,
-                'fresh_within_0_5_sec': age <= 0.5,
-                'joint_positions_rad': {
-                    n: float(positions[n]) for n in self.expected_joint_names if n in positions
-                },
-                'missing_joints': [n for n in self.expected_joint_names if n not in positions],
-                'joint_velocities_rad_s': {
-                    n: float(velocities[n]) for n in self.expected_joint_names if n in velocities
-                },
-            }
-        else:
-            details['measured_joint_state'] = {'available': False}
-
-        try:
-            tf = self.tf_buffer.lookup_transform(self.base_frame, self.tcp_link, Time())
-            current = self.transform_to_pose(tf)
-            dx = target_pose.position.x - current.position.x
-            dy = target_pose.position.y - current.position.y
-            dz = target_pose.position.z - current.position.z
-            details['measured_tcp_pose'] = {
-                'position_m': [current.position.x, current.position.y, current.position.z],
-                'orientation_xyzw': [
-                    current.orientation.x, current.orientation.y,
-                    current.orientation.z, current.orientation.w,
-                ],
-            }
-            details['tcp_to_target_distance_mm'] = math.sqrt(dx*dx + dy*dy + dz*dz) * 1000.0
-            details['tcp_to_target_orientation_error_deg'] = math.degrees(
-                self.quaternion_difference(current.orientation, target_pose.orientation)
-            )
-        except (
-            tf2_ros.LookupException, tf2_ros.ConnectivityException,
-            tf2_ros.ExtrapolationException,
-        ) as error:
-            details['measured_tcp_pose'] = {'available': False, 'reason': str(error)}
-
-        if not self.ik_client.wait_for_service(timeout_sec=1.0):
-            details['ik_with_collision_check'] = 'service_unavailable'
-            details['ik_without_collision_check'] = 'service_unavailable'
-        else:
-            for avoid in (True, False):
-                key = 'ik_with_collision_check' if avoid else 'ik_without_collision_check'
-                request = GetPositionIK.Request()
-                ik = request.ik_request
-                ik.group_name = self.group_name
-                ik.ik_link_name = self.tcp_link
-                ik.pose_stamped = PoseStamped()
-                ik.pose_stamped.header.frame_id = self.base_frame
-                ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
-                ik.pose_stamped.pose = self.copy_pose(target_pose)
-                ik.avoid_collisions = avoid
-                ik.timeout = Duration(seconds=1.0).to_msg()
-                state = RobotState()
-                state.is_diff = True
-                if message is not None:
-                    positions = dict(zip(message.name, message.position))
-                    available = [n for n in self.expected_joint_names if n in positions]
-                    state.joint_state.name = available
-                    state.joint_state.position = [float(positions[n]) for n in available]
-                ik.robot_state = state
-                try:
-                    future = self.ik_client.call_async(request)
-                    rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
-                    if not future.done():
-                        details[key] = 'service_call_timeout'
-                    else:
-                        response = future.result()
-                        if response is None:
-                            details[key] = 'empty_service_response'
-                        else:
-                            code = int(response.error_code.val)
-                            details[key] = {
-                                'error_code': code,
-                                'error_name': self._moveit_error_name(code),
-                                'success': code == 1,
-                            }
-                except Exception as error:
-                    details[key] = {'diagnostic_error': str(error)}
-
-        with_collision = details['ik_with_collision_check']
-        without_collision = details['ik_without_collision_check']
-        if isinstance(with_collision, dict) and isinstance(without_collision, dict):
-            if not with_collision.get('success') and without_collision.get('success'):
-                details['interpretation'] = (
-                    'IK works only with collision checking disabled: likely collision-scene blockage.'
-                )
-            elif not without_collision.get('success'):
-                details['interpretation'] = (
-                    'IK fails even without collision checking: investigate reachability, '
-                    'target orientation, robot model, or IK solver.'
-                )
-            elif with_collision.get('success'):
-                details['interpretation'] = (
-                    'Collision-free IK exists; investigate path planning, constraints, '
-                    'planning-scene state, or planner timeout.'
-                )
-        details['note'] = (
-            'IK probes are read-only diagnostics; they do not command motion or change '
-            'the original MoveGroup planning request.'
-        )
-        payload = json.dumps(details, sort_keys=True)
-        self._emit_status(
-            'APPROACH_DIAGNOSTICS',
-            f'{label}: permanent failure diagnostics captured.',
-            extra=payload,
-        )
-        self.get_logger().error(
-            f'{label}: PERMANENT APPROACH FAILURE DIAGNOSTICS: {payload}'
-        )
-
-    @staticmethod
-    def interpolate_pose(start_pose, end_pose, fraction):
-        """Interpolate position linearly and orientation with quaternion SLERP."""
-        result = Pose()
-        t = float(fraction)
-        result.position.x = start_pose.position.x + (
-            end_pose.position.x - start_pose.position.x
-        ) * t
-        result.position.y = start_pose.position.y + (
-            end_pose.position.y - start_pose.position.y
-        ) * t
-        result.position.z = start_pose.position.z + (
-            end_pose.position.z - start_pose.position.z
-        ) * t
-
-        q0 = [
-            start_pose.orientation.x, start_pose.orientation.y,
-            start_pose.orientation.z, start_pose.orientation.w,
-        ]
-        q1 = [
-            end_pose.orientation.x, end_pose.orientation.y,
-            end_pose.orientation.z, end_pose.orientation.w,
-        ]
-        dot = sum(a * b for a, b in zip(q0, q1))
-        if dot < 0.0:
-            q1 = [-value for value in q1]
-            dot = -dot
-        dot = max(-1.0, min(1.0, dot))
-        if dot > 0.9995:
-            q = [a + t * (b - a) for a, b in zip(q0, q1)]
-            norm = math.sqrt(sum(value * value for value in q))
-            q = [value / norm for value in q]
-        else:
-            angle = math.acos(dot)
-            sin_angle = math.sin(angle)
-            weight0 = math.sin((1.0 - t) * angle) / sin_angle
-            weight1 = math.sin(t * angle) / sin_angle
-            q = [
-                weight0 * a + weight1 * b for a, b in zip(q0, q1)
-            ]
-        (
-            result.orientation.x, result.orientation.y,
-            result.orientation.z, result.orientation.w,
-        ) = q
-        return result
-
-    def diagnose_cartesian_segment_failure(
-        self, label, waypoints, start_state,
-    ):
-        """Probe a failed two-pose Cartesian segment with sequential read-only IK."""
-        start_pose, end_pose = waypoints[0], waypoints[-1]
-        dx = end_pose.position.x - start_pose.position.x
-        dy = end_pose.position.y - start_pose.position.y
-        dz = end_pose.position.z - start_pose.position.z
-        distance = math.sqrt(dx * dx + dy * dy + dz * dz)
-        orientation_delta = self.quaternion_difference(
-            start_pose.orientation, end_pose.orientation
-        )
-        sample_count = min(
-            80,
-            max(
-                2,
-                int(math.ceil(distance / self.max_step)),
-                int(math.ceil(orientation_delta / math.radians(1.0))),
-            ),
-        )
-        details = {
-            'diagnostic': 'failed_two_waypoint_cartesian_segment',
-            'label': label,
-            'group_name': self.group_name,
-            'tcp_link': self.tcp_link,
-            'reference_frame': self.base_frame,
-            'cartesian_max_step_m': float(self.max_step),
-            'cartesian_minimum_fraction': float(self.minimum_fraction),
-            'cartesian_failure': self._last_cartesian_failure,
-            'segment_start_pose': {
-                'position_m': [
-                    start_pose.position.x, start_pose.position.y, start_pose.position.z,
-                ],
-                'orientation_xyzw': [
-                    start_pose.orientation.x, start_pose.orientation.y,
-                    start_pose.orientation.z, start_pose.orientation.w,
-                ],
-            },
-            'segment_end_pose': {
-                'position_m': [
-                    end_pose.position.x, end_pose.position.y, end_pose.position.z,
-                ],
-                'orientation_xyzw': [
-                    end_pose.orientation.x, end_pose.orientation.y,
-                    end_pose.orientation.z, end_pose.orientation.w,
-                ],
-            },
-            'segment_delta_m': [dx, dy, dz],
-            'segment_distance_mm': distance * 1000.0,
-            'segment_orientation_delta_deg': math.degrees(orientation_delta),
-            'start_joint_state_rad': (
-                {
-                    name: float(position)
-                    for name, position in zip(
-                        start_state.joint_state.name,
-                        start_state.joint_state.position,
-                    )
-                }
-                if start_state is not None else None
-            ),
-            'sample_count': sample_count,
-            'samples_per_mode': {},
-            'joint_limit_note': (
-                'IK probes use MoveIt robot-model limits. Numeric limit margins '
-                'are not exposed by the GetPositionIK response.'
-            ),
-            'motion_commanded': False,
-        }
-
-        if not self.ik_client.wait_for_service(timeout_sec=2.0):
-            details['service_error'] = '/compute_ik service unavailable'
-        else:
-            for avoid_collisions in (True, False):
-                mode = (
-                    'collision_checked' if avoid_collisions
-                    else 'collision_check_disabled'
-                )
-                seed = RobotState()
-                if start_state is not None:
-                    seed = start_state
-                else:
-                    seed.is_diff = True
-                mode_result = {
-                    'avoid_collisions': avoid_collisions,
-                    'successful_samples': 0,
-                    'first_failure': None,
-                    'last_valid_joint_positions_rad': None,
-                }
-
-                for sample_index in range(1, sample_count + 1):
-                    fraction = sample_index / float(sample_count)
-                    sample_pose = self.interpolate_pose(
-                        start_pose, end_pose, fraction
-                    )
-                    request = GetPositionIK.Request()
-                    ik = request.ik_request
-                    ik.group_name = self.group_name
-                    ik.ik_link_name = self.tcp_link
-                    ik.pose_stamped = PoseStamped()
-                    ik.pose_stamped.header.frame_id = self.base_frame
-                    ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
-                    ik.pose_stamped.pose = sample_pose
-                    ik.avoid_collisions = avoid_collisions
-                    ik.timeout = Duration(seconds=0.25).to_msg()
-                    ik.robot_state = seed
-
-                    try:
-                        future = self.ik_client.call_async(request)
-                        rclpy.spin_until_future_complete(
-                            self, future, timeout_sec=1.0
-                        )
-                        if not future.done():
-                            mode_result['first_failure'] = {
-                                'sample_index': sample_index,
-                                'fraction': fraction,
-                                'error': 'service_call_timeout',
-                            }
-                            break
-                        response = future.result()
-                        if response is None:
-                            mode_result['first_failure'] = {
-                                'sample_index': sample_index,
-                                'fraction': fraction,
-                                'error': 'empty_service_response',
-                            }
-                            break
-
-                        code = int(response.error_code.val)
-                        if code != 1:
-                            mode_result['first_failure'] = {
-                                'sample_index': sample_index,
-                                'fraction': fraction,
-                                'error_code': code,
-                                'error_name': self._moveit_error_name(code),
-                                'pose_position_m': [
-                                    sample_pose.position.x,
-                                    sample_pose.position.y,
-                                    sample_pose.position.z,
-                                ],
-                            }
-                            break
-
-                        seed = response.solution
-                        mode_result['successful_samples'] += 1
-                        solution_positions = dict(zip(
-                            seed.joint_state.name, seed.joint_state.position
-                        ))
-                        mode_result['last_valid_joint_positions_rad'] = {
-                            name: float(solution_positions[name])
-                            for name in self.expected_joint_names
-                            if name in solution_positions
-                        }
-                    except Exception as error:
-                        mode_result['first_failure'] = {
-                            'sample_index': sample_index,
-                            'fraction': fraction,
-                            'error': str(error),
-                        }
-                        break
-
-                details['samples_per_mode'][mode] = mode_result
-
-        checked = details['samples_per_mode'].get('collision_checked')
-        unchecked = details['samples_per_mode'].get('collision_check_disabled')
-        if checked and unchecked:
-            if (
-                checked['first_failure'] is not None
-                and unchecked['first_failure'] is None
-            ):
-                details['interpretation'] = (
-                    'The sampled IK path succeeds without collision checking but fails '
-                    'with collision checking; inspect the planning-scene collision geometry.'
-                )
-            elif (
-                checked['first_failure'] is not None
-                and unchecked['first_failure'] is not None
-            ):
-                details['interpretation'] = (
-                    'Sequential sampled IK fails even with collision checking disabled; '
-                    'investigate reachability, joint limits, solver continuity, and target orientation.'
-                )
-            elif (
-                checked['first_failure'] is None
-                and unchecked['first_failure'] is None
-            ):
-                details['interpretation'] = (
-                    'Both sampled IK chains succeed; investigate Cartesian interpolation '
-                    'resolution, jump checks, and Cartesian planner behavior.'
-                )
-
-        payload = json.dumps(details, sort_keys=True)
-        self._emit_status(
-            'CARTESIAN_SEGMENT_DIAGNOSTICS',
-            f'{label}: sequential IK diagnostics captured; no motion was commanded.',
-            extra=payload,
-        )
-        self.get_logger().error(
-            f'{label}: CARTESIAN SEGMENT DIAGNOSTICS: {payload}'
-        )
-        return details
-
-    # ------------------------------------------------------------------
-    # CSV loading
-    # ------------------------------------------------------------------
-    @staticmethod
     def get_csv_value(row, key):
         value = row.get(key)
         if value is None or value.strip() == '':
@@ -1175,20 +744,12 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
     # MoveGroup pose-goal planning
     # ------------------------------------------------------------------
-    def compute_pose_goal_plan(
-        self, target_pose, label, use_measured_start_state=False,
-        start_state=None, recovery_scaling=False,
-    ):
-        """Plan a single target using the IK/joint-spline path generator."""
-        return self.compute_cartesian_path(
-            [target_pose], f"{label} IK joint-space",
-            use_measured_start_state=use_measured_start_state,
-            start_state=start_state, recovery_scaling=recovery_scaling,
-        )
 
-    # ------------------------------------------------------------------
-    # IK candidate search + continuous joint-space spline planning
-    # ------------------------------------------------------------------
+    def compute_pose_goal_plan(self, target_pose, label, start_state=None):
+        """Plan a single TCP target with the same IK/joint-spline backend."""
+        return self.compute_cartesian_path(
+            [target_pose], f'{label} IK joint-space', start_state=start_state
+        )
     def tcp_poses_match(self, first, second):
         dx = first.position.x - second.position.x
         dy = first.position.y - second.position.y
@@ -1479,53 +1040,45 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(f"{label}: {len(jt.points)} spline samples, duration={total:.3f}s.")
         return trajectory
 
-    def compute_cartesian_path(self, waypoints, label, use_measured_start_state=False, start_state=None, recovery_scaling=False):
-        """Legacy method name retained for callers; no Cartesian interpolation is performed."""
-        self._last_cartesian_failure = None
+
+    def compute_cartesian_path(self, waypoints, label, start_state=None):
+        """Generate a joint-space spline through the supplied TCP target poses."""
         if not waypoints:
-            self._emit_status("PLAN_FAIL", f"{label}: no TCP waypoints.")
+            self._emit_status('PLAN_FAIL', f'{label}: no TCP waypoints.')
             return None
-        original_velocity_scale = self.velocity_scale
-        original_acceleration_scale = self.acceleration_scale
         try:
-            planning_state = start_state
-            if planning_state is None and use_measured_start_state:
-                planning_state = self.build_measured_start_state()
-                if planning_state is None:
-                    raise RuntimeError("Measured planning start state unavailable.")
-            if use_measured_start_state or recovery_scaling:
-                self.velocity_scale = min(original_velocity_scale, 0.30)
-                self.acceleration_scale = min(original_acceleration_scale, 0.10)
-                self.get_logger().info(
-                    f"{label}: recovery scaling velocity={self.velocity_scale:.2f}, "
-                    f"acceleration={self.acceleration_scale:.2f}."
-                )
             poses = [self.copy_pose(p) for p in waypoints]
-            start_pose = self._get_tcp_fk(planning_state or RobotState(), f"{label} start FK")
+            start_pose = self._get_tcp_fk(
+                start_state or RobotState(), f'{label} start FK'
+            )
             removed = 0
             if start_pose is not None:
-                while poses and self.tcp_poses_match(poses[0],start_pose):
-                    poses.pop(0); removed += 1
+                while poses and self.tcp_poses_match(poses[0], start_pose):
+                    poses.pop(0)
+                    removed += 1
             if not poses:
-                self._emit_status("WAYPOINTS_ALREADY_SATISFIED", f"{label}: all poses already satisfied.")
+                self._emit_status(
+                    'WAYPOINTS_ALREADY_SATISFIED',
+                    f'{label}: all requested poses already match the start state.'
+                )
                 return None
-            joint_path, full_state = self._solve_continuous_ik_path(poses,planning_state,label)
-            trajectory = self._build_joint_spline_trajectory(joint_path,full_state,label)
-            self.get_logger().info(f"{label}: solved {len(poses)} original TCP targets; removed {removed} already-satisfied targets.")
+            joint_path, full_state = self._solve_continuous_ik_path(
+                poses, start_state, label
+            )
+            trajectory = self._build_joint_spline_trajectory(
+                joint_path, full_state, label
+            )
+            self.get_logger().info(
+                f'{label}: solved {len(poses)} original TCP targets; '
+                f'removed {removed} already-satisfied leading target(s).'
+            )
             return trajectory
         except Exception as error:
-            self._emit_status("PLAN_FAIL", f"{label}: {error}")
-            self.get_logger().error(f"{label}: IK joint-spline planning failed: {error}")
+            self._emit_status('PLAN_FAIL', f'{label}: {error}')
+            self.get_logger().error(
+                f'{label}: IK joint-spline planning failed: {error}'
+            )
             return None
-        finally:
-            self.velocity_scale = original_velocity_scale
-            self.acceleration_scale = original_acceleration_scale
-
-    # ------------------------------------------------------------------
-    # Phase-1 execution backend: existing MoveIt ExecuteTrajectory action.
-    # Keep this for algorithm validation; replace only in the later direct-
-    # controller phase after TCP-speed timing and joint-limit checks are ready.
-    # ------------------------------------------------------------------
     def _cancel_execution_goal(self, goal_handle, result_future, label):
         cancel_started = time.monotonic()
         self.get_logger().warning(
@@ -2121,7 +1674,7 @@ class OpenArmXCSVCircle(Node):
 
         self._emit_status(
             'JOB_PREFLIGHT_COMPLETED',
-            'Initial approach, all CSV groups, group transitions, joint limits, and collision checks passed.',
+            ('Initial approach, all CSV groups, group transitions, joint limits, and collision checks passed.' if self.collision_checking_enabled else 'Initial approach, all CSV groups, group transitions, and joint limits passed; collision checking is disabled for simulation.'),
             extra=json.dumps({
                 'group_count': len(group_items),
                 'waypoint_count': total_waypoints,
@@ -2250,6 +1803,10 @@ def main(args=None):
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
+        )
+    if not 0.0 < options.acceleration_scale <= 1.0:
+        parser.error(
+            "--acceleration-scale must be greater than 0 and no more than 1.0"
         )
     if not 0.0 <= options.verify_position_tolerance_mm <= 50.0:
         parser.error("--verify-position-tolerance-mm must be between 0 and 50")
