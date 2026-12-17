@@ -2,8 +2,9 @@
 
 The editor stores route poses in product-local CAD units. This module converts
 those poses to meters, runs the existing reachability workflow in the Robot1
-base coordinate system (MoveIt's configured planning frame is still named
-"world" in the current single-robot launch), and converts selected poses back.
+base coordinate system (openarmx_body_link0), and converts selected poses back.
+The ROS "world" frame is a separate URDF root frame and is never used as the
+Robot1 base coordinate frame by this workflow.
 """
 
 from __future__ import annotations
@@ -127,9 +128,9 @@ def analyze_interactive_trajectory(
             "--transformed-csv", str(transformed_csv),
             "--position", *(f"{value:.12f}" for value in position_robot1_m),
             "--rpy-deg", *(f"{value:.12f}" for value in rpy_deg),
-            # The current MoveIt launch exposes its Robot1 base as "world".
-            # This is a ROS planning-frame name, not a different coordinate system.
-            "--frame", "world",
+            # Reachability poses are expressed in the physical Robot1 base link.
+            # Do not substitute the separate ROS root frame named "world".
+            "--frame", "openarmx_body_link0",
             "--report-csv", str(report_csv),
             "--trajectory-csv", str(trajectory_csv),
             "--reachability-csv", str(reachability_csv),
