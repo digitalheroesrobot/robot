@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from core.world_pose import world_rpy_to_rotation_matrix
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
@@ -24,15 +25,7 @@ DEFAULT_WORLD_ROBOT_SETTINGS = {
 
 
 def _rotation_from_rpy(rpy_deg):
-    roll, pitch, yaw = np.radians(np.asarray(rpy_deg, dtype=np.float64))
-    cr, sr = np.cos(roll), np.sin(roll)
-    cp, sp = np.cos(pitch), np.sin(pitch)
-    cy, sy = np.cos(yaw), np.sin(yaw)
-    return np.array([
-        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-        [-sp, cp * sr, cp * cr],
-    ], dtype=np.float64)
+    return world_rpy_to_rotation_matrix(rpy_deg)
 
 
 def _rpy_from_rotation(rotation):
