@@ -13,9 +13,7 @@ from pathlib import Path
 from Config import (
     DEFAULT_FRAME,
     DEFAULT_INPUT_CSV,
-    DEFAULT_POSITION,
     DEFAULT_REPORT_CSV,
-    DEFAULT_RPY_DEG,
     DEFAULT_SEARCH_SCRIPT,
     DEFAULT_TRAJECTORY_CSV,
     DEFAULT_TRANSFORMED_CSV,
@@ -29,10 +27,10 @@ def parse_args():
     )
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--transformed-csv", default=str(DEFAULT_TRANSFORMED_CSV))
-    parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
+    parser.add_argument("--position", nargs=3, type=float, required=True,
                         metavar=("X", "Y", "Z"),
                         help="Product-frame origin expressed in the selected robot base frame, meters.")
-    parser.add_argument("--rpy-deg", nargs=3, type=float, default=DEFAULT_RPY_DEG,
+    parser.add_argument("--rpy-deg", nargs=3, type=float, required=True,
                         metavar=("ROLL", "PITCH", "YAW"),
                         help="Product-frame orientation in the selected robot base frame, degrees.")
     parser.add_argument("--frame", default=DEFAULT_FRAME,
