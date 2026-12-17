@@ -1128,6 +1128,12 @@ class SequentialPathBuilder(Node):
                         x, y, z, q, label
                     ) in candidates:
 
+                        # Leave the in-flight waypoint unclassified when a stop
+                        # arrives; the last fully completed waypoint is the checkpoint.
+                        if self.args.stop_file and os.path.exists(self.args.stop_file):
+                            stop_requested = True
+                            break
+
                         candidate_index += 1
 
                         # -------------------------------------
@@ -1259,8 +1265,17 @@ class SequentialPathBuilder(Node):
                         break
 
                     # 각 단계의 후보 탐색 종료
+                    if stop_requested:
+                        break
 
                 # 두 단계의 후보 탐색 종료
+                if stop_requested:
+                    self.get_logger().warning(
+                        f"Stop requested during waypoint {global_waypoint}; "
+                        "leaving this waypoint unclassified."
+                    )
+                    break
+
                 # -------------------------------------------------
                 # Successful target
                 # -------------------------------------------------
