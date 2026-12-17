@@ -1797,7 +1797,7 @@ class ProductViewer(QWidget):
         except (ImportError, OSError, RuntimeError) as exc:
             QMessageBox.critical(
                 self, "Import trajectory",
-                f"Could not load coordinate transform:\\n{exc}"
+                f"Could not load coordinate transform:\n{exc}"
             )
             return False
         finally:
