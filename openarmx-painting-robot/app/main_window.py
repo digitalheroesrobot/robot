@@ -52,6 +52,11 @@ from ui.viewer_3d import ProductViewer
 from core.trajectory_reachability import analyze_interactive_trajectory
 from ui.coating_process_settings import CoatingProcessSettingsDialog
 from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
+from ui.world_robot_settings import (
+    WorldRobotSettingsDialog,
+    load_world_robot_settings,
+    save_world_robot_settings,
+)
 from ui.sprayer_settings import (
     SprayerSettingsDialog,
     load_active_sprayer_profile_name,
@@ -1067,6 +1072,16 @@ class MainWindow(QMainWindow):
             self.viewer.reset_camera
         )
         layout.addWidget(self.reset_camera_button)
+
+        self.world_robot_settings_button = QPushButton("⌖  ROBOT SETTINGS")
+        self.world_robot_settings_button.setObjectName("PrimaryButton")
+        self.world_robot_settings_button.setToolTip(
+            "Configure Robot1, Robot2, Robot3 installation poses and the product pose in the World frame."
+        )
+        self.world_robot_settings_button.clicked.connect(
+            self._open_world_robot_settings
+        )
+        layout.addWidget(self.world_robot_settings_button)
 
         layout.addSpacing(8)
         layout.addWidget(self._section("SPRAYER"))
@@ -2701,6 +2716,32 @@ class MainWindow(QMainWindow):
             # the background Stage 3 worker starts.
             "product_transform_4x4": self.viewer.get_product_transform().tolist(),
         }
+
+    def _open_world_robot_settings(self):
+        if self._operation_running:
+            return
+        settings_path = self.project_root / "config" / "world_robot_settings.json"
+        current_product_transform = self.viewer.get_product_transform()
+        try:
+            settings = load_world_robot_settings(
+                settings_path, product_transform=current_product_transform
+            )
+            dialog = WorldRobotSettingsDialog(settings, parent=self)
+            if dialog.exec() != QDialog.Accepted:
+                return
+            save_world_robot_settings(settings_path, dialog.settings)
+            product_pose = dialog.settings["product_world"]
+            from ui.world_robot_settings import _pose_matrix
+            product_transform = _pose_matrix(product_pose)
+            if getattr(self.viewer, "_pose_actor", None) is not None:
+                self.viewer.restore_product_transform(product_transform)
+                self._save_product_transform(product_transform)
+            self.status_bar.showMessage(
+                "WORLD ROBOT SETTINGS SAVED | ROBOT 1 / 2 / 3 AND PRODUCT POSES UPDATED",
+                10000,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Robot Settings Error", str(exc))
 
     def _open_robot_settings(self):
         if self._operation_running:
