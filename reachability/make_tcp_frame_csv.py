@@ -13,7 +13,7 @@ P_WT = np.array([
 ])
 
 # Orientation of T frame expressed in W frame
-# Intrinsic XYZ: [Roll, Pitch, Yaw] (degrees)
+# Extrinsic XYZ: [Roll, Pitch, Yaw] (degrees), matching Coordinate_Transform.py
 RPY_WT = np.array([
      126.2, 17, -73
 ])
