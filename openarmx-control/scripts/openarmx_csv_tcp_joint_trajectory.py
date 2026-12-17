@@ -2416,7 +2416,7 @@ def main(args=None):
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
-            if not 0.0 < options.acceleration_scale <= 1.0:
+    if not 0.0 < options.acceleration_scale <= 1.0:
         parser.error(
             "--acceleration-scale must be greater than 0 and no more than 1.0"
         )
