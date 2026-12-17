@@ -26,7 +26,7 @@ def generate_launch_description():
     )
     config_share = os.path.join(moveit_share, "config")
     srdf_file = os.path.join(
-        config_share, "openarmx_bimanual.srdf"
+        config_share, "openarmx_robot1_reachability.srdf"
     )
     kinematics_file = os.path.join(config_share, "kinematics.yaml")
     joint_limits_file = os.path.join(config_share, "joint_limits.yaml")
@@ -54,7 +54,7 @@ def generate_launch_description():
 
     moveit_config = (
         MoveItConfigsBuilder(
-            "openarmx_bimanual",
+            "openarmx",
             package_name="openarmx_bimanual_moveit_config",
         )
         .robot_description_semantic(file_path=srdf_file)
@@ -63,6 +63,9 @@ def generate_launch_description():
         .to_moveit_configs()
     )
     moveit_parameters = moveit_config.to_dict()
+    # This offline reachability runtime has no depth camera; do not load the
+    # package placeholder sensor plugins into its planning scene monitor.
+    moveit_parameters.pop("sensors", None)
     moveit_parameters["robot_description"] = robot_description
 
     # Publish a complete zero-valued joint state for planning. This node does
