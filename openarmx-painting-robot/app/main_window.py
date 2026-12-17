@@ -569,8 +569,8 @@ class MainWindow(QMainWindow):
             return False
         transform = np.asarray(pending, dtype=np.float64).copy()
         transform[:3, 3] /= MM_PER_UNIT[self.coordinate_unit] * 0.001
-        self._pending_world_product_transform_m = None
         self.viewer.restore_product_transform(transform)
+        self._pending_world_product_transform_m = None
         return True
 
     def _refresh_selected_robot_pose_display(self, actor_transform=None):
