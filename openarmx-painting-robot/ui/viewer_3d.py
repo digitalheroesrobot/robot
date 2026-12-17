@@ -2434,6 +2434,7 @@ class ProductViewer(QWidget):
                 marker_actor = self.plotter.add_mesh(
                     marker,
                     color=color,
+                    opacity=0.32,
                     lighting=False,
                     pickable=False,
                 )
