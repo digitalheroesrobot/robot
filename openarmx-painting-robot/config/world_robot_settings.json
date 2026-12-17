@@ -1,4 +1,6 @@
 {
+  "selected_robot": "robot1",
+  "product_world_configured": true,
   "robots": {
     "robot1": {
       "position": [
@@ -45,7 +47,7 @@
     ],
     "rpy_deg": [
       126.0,
-      17.0,
+      17.000000000000004,
       107.0
     ]
   }
