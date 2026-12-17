@@ -3,8 +3,9 @@
 The editor stores route poses in product-local CAD units. This module converts
 those poses to meters, runs the existing reachability workflow in the Robot1
 base coordinate system (openarmx_body_link0), and converts selected poses back.
-The ROS "world" frame is a separate URDF root frame and is never used as the
-Robot1 base coordinate frame by this workflow.
+The ROS "world" frame is a distinct TF frame ID. In the default single-robot
+model it is coincident with openarmx_body_link0 through an identity fixed
+transform; this workflow uses the explicit body-link frame ID.
 """
 
 from __future__ import annotations
@@ -129,7 +130,7 @@ def analyze_interactive_trajectory(
             "--position", *(f"{value:.12f}" for value in position_robot1_m),
             "--rpy-deg", *(f"{value:.12f}" for value in rpy_deg),
             # Reachability poses are expressed in the physical Robot1 base link.
-            # Do not substitute the separate ROS root frame named "world".
+            # Use the explicit Robot1 base frame ID; default world transform is identity.
             "--frame", "openarmx_body_link0",
             "--report-csv", str(report_csv),
             "--trajectory-csv", str(trajectory_csv),
