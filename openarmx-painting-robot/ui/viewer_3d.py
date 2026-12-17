@@ -11152,8 +11152,14 @@ class ProductViewer(QWidget):
         parameters = trajectory_data.get("parameters", {})
         if not isinstance(parameters, dict):
             parameters = {}
+        # Stage 3 calculations use the selected robot-base transform.
+        # The viewport must instead display the CAD model at its origin with
+        # World orientation only; never apply the robot-base translation here.
         transform = np.asarray(
-            parameters.get("product_transform_4x4", np.eye(4)),
+            parameters.get(
+                "display_transform_4x4",
+                parameters.get("product_transform_4x4", np.eye(4)),
+            ),
             dtype=float,
         )
         if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
