@@ -1285,6 +1285,83 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
+    def _check_joint_transition_collision(
+        self, first, second, full_state, label, waypoint_index,
+        max_joint_step=0.04,
+    ):
+        """Collision-check the complete linear joint-space connection of two IK states.
+
+        This is an edge test in the IK candidate graph, not a waypoint-only
+        validity test. The final fitted spline is checked separately.
+        """
+        if not self.collision_checking_enabled:
+            return True, "collision checking disabled"
+
+        if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError(
+                "/check_state_validity unavailable; collision-aware IK connection "
+                "search cannot continue."
+            )
+
+        max_delta = max(
+            abs(float(second[name]) - float(first[name]))
+            for name in self.expected_joint_names
+        )
+        sample_count = max(1, int(math.ceil(max_delta / max_joint_step)))
+
+        for sample_index in range(1, sample_count + 1):
+            u = sample_index / float(sample_count)
+            q = {
+                name: float(first[name]) +
+                      u * (float(second[name]) - float(first[name]))
+                for name in self.expected_joint_names
+            }
+            merged = dict(full_state)
+            merged.update(q)
+            state = RobotState()
+            state.joint_state.name = list(merged.keys())
+            state.joint_state.position = [
+                float(merged[name]) for name in state.joint_state.name
+            ]
+            state.is_diff = True
+
+            request = GetStateValidity.Request()
+            request.group_name = self.group_name
+            request.robot_state = state
+            future = self.state_validity_client.call_async(request)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+            if not future.done() or future.result() is None:
+                raise RuntimeError(
+                    f"{label}: collision-state query timed out while checking "
+                    f"connection to CSV TCP waypoint {waypoint_index}; "
+                    f"sample {sample_index}/{sample_count}."
+                )
+
+            response = future.result()
+            if not response.valid:
+                contacts = []
+                for contact in getattr(response, "contacts", []) or []:
+                    body1 = getattr(contact, "contact_body_1", "")
+                    body2 = getattr(contact, "contact_body_2", "")
+                    if body1 or body2:
+                        pair = f"{body1} <-> {body2}"
+                        if pair not in contacts:
+                            contacts.append(pair)
+                contact_text = (
+                    ", ".join(contacts[:5]) if contacts
+                    else "contact pair details unavailable"
+                )
+                joint_text = ", ".join(
+                    f"{name}={q[name]:.4f} rad ({math.degrees(q[name]):.2f} deg)"
+                    for name in self.expected_joint_names
+                )
+                return False, (
+                    f"sample {sample_index}/{sample_count} (u={u:.3f}); "
+                    f"contact(s): {contact_text}; joints: {joint_text}"
+                )
+
+        return True, None
+
     def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
@@ -1331,24 +1408,80 @@ class OpenArmXCSVCircle(Node):
                     f"after {len(seeds)} seed attempts; diagnostics: {summary}"
                 )
 
-            # Keep each IK solution connected to several predecessor branches.
-            # A later spline/collision failure can then fall back to another
-            # complete joint-space path instead of committing to one parent.
+            # Build the IK graph only from predecessor edges whose entire
+            # interpolated joint-space connection is collision-free.
             candidates = []
+            edge_cache = {}
+            edge_checks = 0
+            edge_rejections = 0
+            failure_examples = []
             for solution in solutions:
-                for parent_index, parent in enumerate(parents):
+                parent_order = sorted(
+                    enumerate(parents),
+                    key=lambda item: (
+                        item[1]["cost"] +
+                        self._joint_transition_cost(item[1]["q"], solution)
+                    ),
+                )
+                accepted_from_solution = 0
+                for parent_index, parent in parent_order:
+                    parent_signature = tuple(
+                        round(parent["q"][name], 5)
+                        for name in self.expected_joint_names
+                    )
+                    solution_signature = tuple(
+                        round(solution[name], 5)
+                        for name in self.expected_joint_names
+                    )
+                    edge_key = (parent_signature, solution_signature)
+                    if edge_key not in edge_cache:
+                        edge_checks += 1
+                        edge_cache[edge_key] = self._check_joint_transition_collision(
+                            parent["q"], solution, full_state, label, wi + 1
+                        )
+                    edge_valid, edge_detail = edge_cache[edge_key]
+                    if not edge_valid:
+                        edge_rejections += 1
+                        if len(failure_examples) < 3:
+                            failure_examples.append(
+                                f"waypoint {wi+1}: {edge_detail}"
+                            )
+                        continue
+
                     transition = self._joint_transition_cost(parent["q"], solution)
                     candidates.append({
                         "q": solution,
                         "cost": parent["cost"] + transition,
                         "parent": parent_index,
                     })
+                    accepted_from_solution += 1
+                    # Keep several viable histories for each endpoint, while
+                    # avoiding an unbounded number of near-identical branches.
+                    if accepted_from_solution >= 4:
+                        break
+
+            if not candidates:
+                detail = " | ".join(failure_examples) or "no predecessor edge survived"
+                self.get_logger().error(
+                    f"{label}: no collision-free IK connection reaches TCP waypoint "
+                    f"{wi+1}/{len(waypoints)}; checked {edge_checks} edge(s), "
+                    f"rejected {edge_rejections}. {detail}"
+                )
+                raise RuntimeError(
+                    f"No collision-free joint-space connection to TCP waypoint "
+                    f"{wi+1}/{len(waypoints)} after checking {edge_checks} "
+                    f"candidate edge(s); {edge_rejections} edge(s) collided. "
+                    f"{detail}"
+                )
+
             candidates.sort(key=lambda c: c["cost"])
             parents = candidates[:max_paths]
             layers.append(parents)
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
-                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained."
+                f"{len(solutions)} distinct IK solutions; "
+                f"{edge_checks} connection(s) collision-checked, "
+                f"{edge_rejections} rejected, {len(parents)} viable path branches retained."
             )
 
         paths, seen = [], set()
@@ -1443,8 +1576,10 @@ class OpenArmXCSVCircle(Node):
             raise RuntimeError("/check_state_validity unavailable; collision checking cannot be preserved.")
         for seg in range(len(rows)-1):
             dt = times[seg+1]-times[seg]
-            for k in range(11):
-                q, _, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/10)
+            # Validate the fitted spline more densely than the IK-edge
+            # precheck; include both segment endpoints.
+            for k in range(21):
+                q, _, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/20)
                 req = GetStateValidity.Request()
                 req.group_name = self.group_name
                 state = RobotState()
@@ -1482,7 +1617,7 @@ class OpenArmXCSVCircle(Node):
                     )
                     raise RuntimeError(
                         f"Joint spline collision: {waypoint_range}; "
-                        f"segment {seg+1}, sample {k+1}/11 (u={k/10:.2f})"
+                        f"segment {seg+1}, sample {k+1}/21 (u={k/20:.2f})"
                         f"{contact_text}; joints: {joint_angles}."
                     )
 
