@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transform TCP poses from the product frame into the Robot1 base frame.
 
+The Robot1 base frame is openarmx_body_link0. It is not the ROS world frame.
 The transform math is kept the same as the original standalone program.
 """
 
@@ -29,7 +30,7 @@ def make_transform(position, rpy_deg):
     return T
 
 
-def transform_pose(T_WT, position_TO, quaternion_TO):
+def transform_pose(T_BT, position_TO, quaternion_TO):
     # Quaternion -> Rotation matrix (original calculation).
     R_TO = Rotation.from_quat(quaternion_TO).as_matrix()
 
@@ -37,12 +38,12 @@ def transform_pose(T_WT, position_TO, quaternion_TO):
     T_TO[:3, :3] = R_TO
     T_TO[:3, 3] = position_TO
 
-    # Product frame -> Robot1 base frame (MoveIt frame ID: world).
-    T_WO = T_WT @ T_TO
+    # Product frame -> Robot1 base frame (openarmx_body_link0).
+    T_BO = T_BT @ T_TO
 
-    position_WO = T_WO[:3, 3]
-    quaternion_WO = Rotation.from_matrix(T_WO[:3, :3]).as_quat()
-    return position_WO, quaternion_WO
+    position_BO = T_BO[:3, 3]
+    quaternion_BO = Rotation.from_matrix(T_BO[:3, :3]).as_quat()
+    return position_BO, quaternion_BO
 
 
 def coordinate_transform(input_file, output_file, position, rpy_deg):
@@ -62,7 +63,7 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
             raise ValueError(f"Missing CSV columns: {missing}")
         rows = list(reader)
 
-    T_WT = make_transform(
+    T_BT = make_transform(
         np.asarray(position, dtype=float),
         np.asarray(rpy_deg, dtype=float),
     )
@@ -84,12 +85,12 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
                 f"Invalid numeric pose in CSV row {row_number}: {exc}"
             ) from exc
 
-        position_WO, quaternion_WO = transform_pose(
-            T_WT, position_TO, quaternion_TO
+        position_BO, quaternion_BO = transform_pose(
+            T_BT, position_TO, quaternion_TO
         )
-        for column, value in zip(("x", "y", "z"), position_WO):
+        for column, value in zip(("x", "y", "z"), position_BO):
             row[column] = f"{value:.12g}"
-        for column, value in zip(("qx", "qy", "qz", "qw"), quaternion_WO):
+        for column, value in zip(("qx", "qy", "qz", "qw"), quaternion_BO):
             row[column] = f"{value:.12g}"
         if len(transformed_preview) < 5:
             transformed_preview.append({
@@ -103,12 +104,12 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
         writer.writerows(rows)
 
     print("=" * 60)
-    print("Coordinate transformation completed!")
+    print("Robot1 base-frame coordinate transformation completed!")
     print("=" * 60)
     print(f"Input : {input_file}")
     print(f"Output: {output_file}")
-    print("\nTransformation matrix T_WT:")
-    print(T_WT)
+    print("\nProduct-to-Robot1-base transform T_BT:")
+    print(T_BT)
     print("\nFirst 5 transformed poses:")
     for row in transformed_preview:
         print(row)
@@ -117,7 +118,7 @@ def coordinate_transform(input_file, output_file, position, rpy_deg):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Transform TCP poses from product frame to Robot1 base frame.")
+    parser = argparse.ArgumentParser(description="Transform product-frame TCP poses into Robot1 base coordinates.")
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--output-csv", default=str(DEFAULT_TRANSFORMED_CSV))
     parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
