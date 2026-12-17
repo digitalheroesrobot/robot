@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Run coordinate transformation, then the existing ROS 2 / MoveIt script.
+"""Run Robot1-base coordinate transformation, then the ROS 2 / MoveIt search.
 
 Run this from a terminal where ROS 2 and the OpenArmX workspace have
-already been sourced. Extra arguments not recognized here are forwarded
-to Reachability_Search.py.
+already been sourced. Extra options are forwarded to Reachability_Search.py.
 """
 
 import argparse
@@ -26,7 +25,7 @@ from Coordinate_Transform import coordinate_transform
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Transform waypoint CSV and run OpenArmX reachability search."
+        description="Transform product-frame waypoints into Robot1 base coordinates and run reachability."
     )
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--transformed-csv", default=str(DEFAULT_TRANSFORMED_CSV))
@@ -37,12 +36,11 @@ def parse_args():
                         metavar=("ROLL", "PITCH", "YAW"),
                         help="Product-frame orientation in the Robot1 base frame, degrees.")
     parser.add_argument("--frame", default=DEFAULT_FRAME,
-                        help="MoveIt planning frame corresponding to Robot1 base (currently named 'world').")
+                        help="TF frame for input poses; use openarmx_body_link0 (Robot1 base), not ROS world.")
     parser.add_argument("--search-script", default=str(DEFAULT_SEARCH_SCRIPT))
     parser.add_argument("--report-csv", default=str(DEFAULT_REPORT_CSV))
     parser.add_argument("--trajectory-csv", default=str(DEFAULT_TRAJECTORY_CSV))
     parser.add_argument("--resume", choices=("true", "false"), default="false")
-    # Unknown options are passed through to the reachability script.
     return parser.parse_known_args()
 
 
@@ -53,11 +51,9 @@ def main():
     if not search_script.is_file():
         raise FileNotFoundError(
             f"Reachability script not found: {search_script}\n"
-            "Save the second, original ROS 2 script as Reachability_Search.py "
-            "in this project directory, or pass --search-script."
+            "Save Reachability_Search.py in this project directory, or pass --search-script."
         )
 
-    # Stage 1: transform. If this raises an exception, stage 2 is not started.
     transformed_csv = coordinate_transform(
         args.input_csv,
         args.transformed_csv,
@@ -65,8 +61,6 @@ def main():
         args.rpy_deg,
     )
 
-    # Stage 2: run the existing ROS 2 program in a separate process.
-    # The current environment is inherited, including sourced ROS variables.
     command = [
         sys.executable,
         str(search_script),
@@ -79,7 +73,7 @@ def main():
     ]
 
     print("\n" + "=" * 60)
-    print("Starting OpenArmX reachability / path search")
+    print("Starting Robot1 base-frame reachability / path search")
     print("=" * 60)
     print("Command:", " ".join(command))
 
