@@ -8423,6 +8423,8 @@ class ProductViewer(QWidget):
                 "cell_id": int(pose.get("cell_id", -1)),
                 "paintable": True,
                 "timestamp": time.monotonic(),
+                "_is_control_point": index in (0, count - 1),
+                "_control_point_index": index if index in (0, count - 1) else None,
             }
             _, gun_polydata = self._interactive_build_gun_visual(
                 sample_nozzle, direction, render=False
@@ -8526,6 +8528,7 @@ class ProductViewer(QWidget):
         ) + 1
         self._interactive_spray_stroke_id = stroke_id
         for pose in poses:
+            pose["_is_control_point"] = False
             local = self._interactive_pose_to_product_frame(pose)
             self._interactive_store_record_sample(
                 {**pose, "group_id": group_id}, local
@@ -9116,6 +9119,9 @@ class ProductViewer(QWidget):
                 self, "_interactive_route_control_groups", {}
             )
         ):
+            self._interactive_selected_control_point_index = int(
+                record.get("_control_point_index", -1)
+            )
             self._interactive_preview_control_point_deformation(
                 index, previous_control_pose, record
             )
@@ -9220,6 +9226,13 @@ class ProductViewer(QWidget):
         if primary_index not in valid_updates:
             primary_index = min(valid_updates)
         primary_record = records[primary_index]
+        if (
+            bool(primary_record.get("_is_control_point", False))
+            and primary_record.get("_control_group_id") is not None
+        ):
+            self._interactive_selected_control_point_index = int(
+                primary_record.get("_control_point_index", -1)
+            )
         self._interactive_spray_latest_pose = self._interactive_record_pose_for_edit(
             primary_record
         )
