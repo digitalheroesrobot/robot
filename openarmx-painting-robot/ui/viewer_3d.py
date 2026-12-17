@@ -3792,7 +3792,7 @@ class ProductViewer(QWidget):
         for index in range(1, 4):
             self.robot_selector.addItem(f"ROBOT {index}", f"robot{index}")
         self.robot_selector.setCurrentIndex(0)
-        self.robot_selector.setMinimumWidth(112)
+        self.robot_selector.setFixedWidth(92)
         self.robot_selector.setToolTip(
             "Select the robot base frame used for product pose display and coordinate transforms."
         )
@@ -3810,7 +3810,7 @@ class ProductViewer(QWidget):
             field.setRange(-100000.0, 100000.0)
             field.setDecimals(4)
             field.setSuffix(f" {axis}")
-            field.setFixedWidth(78)
+            field.setFixedWidth(74)
             field.setReadOnly(True)
             field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             field.setFocusPolicy(Qt.NoFocus)
@@ -3827,7 +3827,7 @@ class ProductViewer(QWidget):
             field.setRange(-3600.0, 3600.0)
             field.setDecimals(2)
             field.setSuffix(f"° {label[0]}")
-            field.setFixedWidth(88)
+            field.setFixedWidth(84)
             field.setReadOnly(True)
             field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             field.setFocusPolicy(Qt.NoFocus)
