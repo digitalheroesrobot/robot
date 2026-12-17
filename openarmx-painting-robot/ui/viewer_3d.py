@@ -9087,6 +9087,97 @@ class ProductViewer(QWidget):
         self._interactive_show_selected_point()
         return True
 
+    @staticmethod
+    def _interactive_spray_group_rotation_matrix(direction, yaw_deg, pitch_deg):
+        """Build the same ordered yaw/pitch rotation used by the spray editor."""
+        axis = np.asarray(direction, dtype=np.float64).copy()
+        axis /= max(float(np.linalg.norm(axis)), 1e-12)
+        yaw = math.radians(float(yaw_deg))
+        pitch = math.radians(float(pitch_deg))
+        if abs(yaw) < 1e-12 and abs(pitch) < 1e-12:
+            return np.eye(3, dtype=np.float64)
+
+        reference = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(float(np.dot(reference, axis))) > 0.92:
+            reference = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        yaw_axis = np.cross(reference, axis)
+        yaw_axis /= max(float(np.linalg.norm(yaw_axis)), 1e-12)
+        pitch_axis = np.cross(axis, yaw_axis)
+        pitch_axis /= max(float(np.linalg.norm(pitch_axis)), 1e-12)
+
+        yaw_rotation = Rotation.from_rotvec(yaw_axis * yaw).as_matrix()
+        rotated_pitch_axis = yaw_rotation @ pitch_axis
+        pitch_rotation = Rotation.from_rotvec(
+            rotated_pitch_axis * pitch
+        ).as_matrix()
+        return pitch_rotation @ yaw_rotation
+
+    def _interactive_update_selected_records(self, pose_updates):
+        """Apply world poses to all selected records and refresh the route once."""
+        records = self._interactive_spray_records
+        valid_updates = {}
+        for raw_index, pose in pose_updates.items():
+            index = int(raw_index)
+            if index < 0 or index >= len(records):
+                continue
+            nozzle = np.asarray(pose["nozzle_point_world"], dtype=np.float64)
+            surface = np.asarray(pose["surface_point_world"], dtype=np.float64)
+            normal = np.asarray(pose["surface_normal_world"], dtype=np.float64)
+            direction = np.asarray(pose["spray_direction_world"], dtype=np.float64)
+            normal_length = float(np.linalg.norm(normal))
+            direction_length = float(np.linalg.norm(direction))
+            if (
+                nozzle.shape != (3,) or surface.shape != (3,)
+                or normal.shape != (3,) or direction.shape != (3,)
+                or not np.all(np.isfinite(nozzle))
+                or not np.all(np.isfinite(surface))
+                or not np.all(np.isfinite(normal))
+                or not np.all(np.isfinite(direction))
+                or normal_length <= 1e-12 or direction_length <= 1e-12
+            ):
+                continue
+            valid_updates[index] = {
+                "nozzle_point_world": nozzle.copy(),
+                "surface_point_world": surface.copy(),
+                "surface_normal_world": normal / normal_length,
+                "spray_direction_world": direction / direction_length,
+            }
+
+        if not valid_updates:
+            return False
+
+        for index, pose in valid_updates.items():
+            local = self._interactive_pose_to_product_frame(pose)
+            record = records[index]
+            record["nozzle_point_world"] = pose["nozzle_point_world"].copy()
+            record["surface_point_world"] = pose["surface_point_world"].copy()
+            record["surface_normal_world"] = pose["surface_normal_world"].copy()
+            record["spray_direction_world"] = pose["spray_direction_world"].copy()
+            record["nozzle_point_product"] = local["nozzle_point"].copy()
+            record["surface_point_product"] = local["surface_point"].copy()
+            record["surface_normal_product"] = local["surface_normal"].copy()
+            record["spray_direction_product"] = local["spray_direction"].copy()
+            record["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
+
+        primary_index = self._interactive_selected_spray_point_index
+        if primary_index not in valid_updates:
+            primary_index = min(valid_updates)
+        primary_record = records[primary_index]
+        self._interactive_spray_latest_pose = self._interactive_record_pose_for_edit(
+            primary_record
+        )
+        self._interactive_spray_standoff = float(np.linalg.norm(
+            np.asarray(primary_record["surface_point_world"], dtype=np.float64)
+            - np.asarray(primary_record["nozzle_point_world"], dtype=np.float64)
+        ))
+        mm_factor = float(self._get_source_mm_factor() or 1.0)
+        self.working_distance_spin.blockSignals(True)
+        self.working_distance_spin.setValue(self._interactive_spray_standoff * mm_factor)
+        self.working_distance_spin.blockSignals(False)
+        self._refresh_interactive_recorded_path_actor()
+        self._interactive_show_selected_point()
+        return True
+
     def _interactive_display_ray_plane_hit(self, x, y, plane_point, plane_normal):
         renderer = self.plotter.renderer
         world_points = []
@@ -9181,8 +9272,19 @@ class ProductViewer(QWidget):
             )
             return 1
 
-        self._interactive_spray_selection_anchor_index = point_index
-        self._interactive_selected_spray_point_indices = {point_index}
+        existing_selection = {
+            int(value)
+            for value in getattr(
+                self, "_interactive_selected_spray_point_indices", set()
+            )
+            if 0 <= int(value) < len(self._interactive_spray_records)
+        }
+        preserve_multi_selection = (
+            len(existing_selection) > 1 and point_index in existing_selection
+        )
+        if not preserve_multi_selection:
+            self._interactive_spray_selection_anchor_index = point_index
+            self._interactive_selected_spray_point_indices = {point_index}
         self._interactive_selected_spray_point_index = point_index
         self._sync_interactive_waypoint_index_input()
         self._interactive_begin_point_edit_mode()
@@ -9196,15 +9298,31 @@ class ProductViewer(QWidget):
         )
         self._interactive_spray_point_drag_state = None
         if pointer_hit is not None:
-            self._interactive_spray_point_drag_state = {
-                "plane_point": plane_point,
-                "plane_normal": direction.copy(),
-                "pointer_start": pointer_hit.copy(),
-                "nozzle_start": pose["nozzle_point_world"].copy(),
-                "surface_start": pose["surface_point_world"].copy(),
-                "normal_start": pose["surface_normal_world"].copy(),
-                "direction_start": direction.copy(),
-            }
+            if preserve_multi_selection:
+                selected_indices = sorted(existing_selection)
+                start_poses = {
+                    index: self._interactive_record_pose_for_edit(
+                        self._interactive_spray_records[index]
+                    )
+                    for index in selected_indices
+                }
+                self._interactive_spray_point_drag_state = {
+                    "plane_point": plane_point,
+                    "plane_normal": direction.copy(),
+                    "pointer_start": pointer_hit.copy(),
+                    "selected_indices": tuple(selected_indices),
+                    "start_poses": start_poses,
+                }
+            else:
+                self._interactive_spray_point_drag_state = {
+                    "plane_point": plane_point,
+                    "plane_normal": direction.copy(),
+                    "pointer_start": pointer_hit.copy(),
+                    "nozzle_start": pose["nozzle_point_world"].copy(),
+                    "surface_start": pose["surface_point_world"].copy(),
+                    "normal_start": pose["surface_normal_world"].copy(),
+                    "direction_start": direction.copy(),
+                }
         self._interactive_spray_standoff = float(np.linalg.norm(
             pose["surface_point_world"] - pose["nozzle_point_world"]
         ))
@@ -9230,6 +9348,20 @@ class ProductViewer(QWidget):
         if pointer_now is None:
             return
         delta = pointer_now - state["pointer_start"]
+        selected_indices = state.get("selected_indices")
+        if selected_indices:
+            pose_updates = {}
+            for index in selected_indices:
+                start_pose = state["start_poses"][index]
+                pose_updates[index] = {
+                    "nozzle_point_world": start_pose["nozzle_point_world"] + delta,
+                    "surface_point_world": start_pose["surface_point_world"] + delta,
+                    "surface_normal_world": start_pose["surface_normal_world"].copy(),
+                    "spray_direction_world": start_pose["spray_direction_world"].copy(),
+                }
+            self._interactive_update_selected_records(pose_updates)
+            return
+
         pose = {
             "nozzle_point_world": state["nozzle_start"] + delta,
             "surface_point_world": state["surface_start"] + delta,
@@ -9260,9 +9392,29 @@ class ProductViewer(QWidget):
             self.working_distance_spin.blockSignals(False)
             self._interactive_spray_angle_x_deg = 0.0
             self._interactive_spray_angle_y_deg = 0.0
-            # The selected trajectory/nozzle point is the fixed pivot.
-            # Middle-drag changes only its spray direction.
-            pose["angle_pivot_world"] = pose["nozzle_point_world"].copy()
+            selected_indices = sorted({
+                int(value)
+                for value in getattr(
+                    self, "_interactive_selected_spray_point_indices", set()
+                )
+                if 0 <= int(value) < len(self._interactive_spray_records)
+            })
+            if len(selected_indices) > 1:
+                group_start_poses = {
+                    selected_index: self._interactive_record_pose_for_edit(
+                        self._interactive_spray_records[selected_index]
+                    )
+                    for selected_index in selected_indices
+                }
+                group_center = np.mean(np.asarray([
+                    group_start_poses[selected_index]["nozzle_point_world"]
+                    for selected_index in selected_indices
+                ], dtype=np.float64), axis=0)
+                pose["angle_pivot_world"] = group_center.copy()
+                pose["group_records_start"] = group_start_poses
+            else:
+                # A single point rotates around its own nozzle position.
+                pose["angle_pivot_world"] = pose["nozzle_point_world"].copy()
             self._interactive_spray_angle_anchor_pose = pose
             self._interactive_begin_point_edit_mode()
             self._interactive_spray_angle_dragging = True
@@ -9430,7 +9582,45 @@ class ProductViewer(QWidget):
             if key != "angle_pivot_world"
         }
         if self._interactive_is_postfinish_point_editing():
-            # Keep the selected nozzle/trajectory point fixed. Only the
+            group_start_poses = anchor.get("group_records_start")
+            if group_start_poses:
+                rotation_matrix = self._interactive_spray_group_rotation_matrix(
+                    anchor["spray_direction_world"],
+                    self._interactive_spray_angle_y_deg,
+                    self._interactive_spray_angle_x_deg,
+                )
+                group_center = np.asarray(
+                    anchor["angle_pivot_world"], dtype=np.float64
+                )
+                pose_updates = {}
+                for selected_index, start_pose in group_start_poses.items():
+                    original_nozzle = np.asarray(
+                        start_pose["nozzle_point_world"], dtype=np.float64
+                    )
+                    original_surface = np.asarray(
+                        start_pose["surface_point_world"], dtype=np.float64
+                    )
+                    new_nozzle = (
+                        group_center
+                        + rotation_matrix @ (original_nozzle - group_center)
+                    )
+                    pose_updates[selected_index] = {
+                        "nozzle_point_world": new_nozzle,
+                        "surface_point_world": (
+                            new_nozzle
+                            + rotation_matrix @ (original_surface - original_nozzle)
+                        ),
+                        "surface_normal_world": (
+                            rotation_matrix @ start_pose["surface_normal_world"]
+                        ),
+                        "spray_direction_world": (
+                            rotation_matrix @ start_pose["spray_direction_world"]
+                        ),
+                    }
+                self._interactive_update_selected_records(pose_updates)
+                return
+
+            # Keep a single selected nozzle/trajectory point fixed. Only its
             # surface aim point moves along the newly rotated spray axis.
             fixed_nozzle = np.asarray(
                 anchor["angle_pivot_world"], dtype=np.float64
