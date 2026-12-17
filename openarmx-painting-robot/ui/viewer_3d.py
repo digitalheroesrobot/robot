@@ -3784,23 +3784,6 @@ class ProductViewer(QWidget):
         layout.setContentsMargins(8, 5, 8, 5)
         layout.setSpacing(3)
 
-        frame_label = QLabel("FRAME:")
-        frame_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
-        layout.addWidget(frame_label)
-
-        self.robot_selector = QComboBox()
-        for index in range(1, 4):
-            self.robot_selector.addItem(f"ROBOT {index}", f"robot{index}")
-        self.robot_selector.setCurrentIndex(0)
-        self.robot_selector.setFixedWidth(92)
-        self.robot_selector.setToolTip(
-            "Select the robot base frame used for product pose display and coordinate transforms."
-        )
-        self.robot_selector.currentIndexChanged.connect(
-            self._on_robot_selector_changed
-        )
-        layout.addWidget(self.robot_selector)
-
         position_label = QLabel("XYZ (m):")
         position_label.setStyleSheet("QLabel { color: #70C8A7; font-weight: 800; }")
         layout.addWidget(position_label)
@@ -3817,6 +3800,23 @@ class ProductViewer(QWidget):
             field.setToolTip(f"Product CAD origin position in the selected robot base frame ({axis}, meters).")
             layout.addWidget(field)
             self.position_readouts.append(field)
+
+        frame_label = QLabel("ROBOT:")
+        frame_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
+        layout.addWidget(frame_label)
+
+        self.robot_selector = QComboBox()
+        for index in range(1, 4):
+            self.robot_selector.addItem(f"ROBOT {index}", f"robot{index}")
+        self.robot_selector.setCurrentIndex(0)
+        self.robot_selector.setFixedWidth(92)
+        self.robot_selector.setToolTip(
+            "Select the robot base frame used for product pose display and coordinate transforms."
+        )
+        self.robot_selector.currentIndexChanged.connect(
+            self._on_robot_selector_changed
+        )
+        layout.addWidget(self.robot_selector)
 
         attitude_label = QLabel("RPY (°):")
         attitude_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
