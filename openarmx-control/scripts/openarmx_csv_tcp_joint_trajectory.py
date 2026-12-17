@@ -1173,10 +1173,10 @@ class OpenArmXCSVCircle(Node):
             (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
             (0,0,0,.20),(0,0,0,-.20)
         )
-        # The path beam can contain several histories ending at the same
-        # joint configuration. Do not spend all IK attempts perturbing only
-        # the first history: deduplicate endpoint states and distribute seeds
-        # across up to four distinct predecessor configurations.
+        # The path beam may retain up to 12 distinct IK solutions at the
+        # preceding TCP waypoint. Try every distinct predecessor solution as
+        # an exact seed before spending attempts on perturbations; this is
+        # especially important near joint-limit/workspace boundaries.
         unique_parents, seen = [], set()
         for parent in parents:
             signature = tuple(round(parent["q"][n], 5) for n in self.expected_joint_names)
@@ -1184,7 +1184,7 @@ class OpenArmXCSVCircle(Node):
                 continue
             seen.add(signature)
             unique_parents.append(parent)
-            if len(unique_parents) >= 4:
+            if len(unique_parents) >= min(count, 12):
                 break
         if not unique_parents:
             raise RuntimeError("Cannot generate IK seeds: no predecessor joint states.")
@@ -1586,6 +1586,7 @@ class OpenArmXCSVCircle(Node):
                         'service_timeout': 0, 'empty_response': 0,
                         'incomplete_joint_state': 0, 'non_finite_joint_state': 0,
                         'joint_limit_rejection': 0, 'ik_success': 0,
+                        'joint_limit_rejection_details': [],
                     }
                     diagnostic_solutions = []
                     diagnostic_seen = set()
@@ -1623,15 +1624,26 @@ class OpenArmXCSVCircle(Node):
                         elif state_detail not in state_diagnostic_details:
                             state_diagnostic_details.append(state_detail)
 
+                    diagnostic_details = diagnostic_counts.get(
+                        'joint_limit_rejection_details', []
+                    )
                     diagnostic_summary = ', '.join(
                         f'{key}={value}'
                         for key, value in sorted(diagnostic_counts.items())
+                        if key != 'joint_limit_rejection_details'
                     )
                     diagnostic_summary += (
+                        f"; predecessor_branches={len({tuple(round(p['q'][n], 5) for n in self.expected_joint_names) for p in parents})}"
+                        f"; seeds_tried={len(seeds)}"
                         f"; distinct_solutions={len(diagnostic_solutions)}"
                         f"; state_valid={state_valid_count}"
                         f"; state_colliding={state_collision_count}"
                     )
+                    if diagnostic_details:
+                        diagnostic_summary += (
+                            "; joint_limit_rejection_details="
+                            + json.dumps(diagnostic_details, sort_keys=True)
+                        )
                     if state_diagnostic_details:
                         diagnostic_summary += (
                             "; state_details=" +
@@ -1643,7 +1655,8 @@ class OpenArmXCSVCircle(Node):
                     )
                     self.get_logger().warning(
                         f'{label}: diagnostic-only IK retry at TCP waypoint '
-                        f'{wi+1}/{len(waypoints)} with avoid_collisions=False: '
+                        f'{wi+1}/{len(waypoints)} with avoid_collisions=False, '
+                        f'trying predecessor IK states as seeds: '
                         f'{diagnostic_summary}. These solutions are not eligible '
                         "for planning or execution."
                     )
