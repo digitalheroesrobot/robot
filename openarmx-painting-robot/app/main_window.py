@@ -430,6 +430,11 @@ class MainWindow(QMainWindow):
             "selected_robot", "robot1"
         )
         self._pending_world_product_transform_m = None
+        if self.world_robot_settings_path.is_file():
+            from ui.world_robot_settings import _pose_matrix
+            self._pending_world_product_transform_m = _pose_matrix(
+                self.world_robot_settings["product_world"]
+            )
 
         self.coating_process_config_path = (
             self.project_root / "config" / "coating_process.json"
