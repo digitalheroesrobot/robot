@@ -1168,15 +1168,10 @@ class OpenArmXCSVCircle(Node):
         return state
 
     def _ik_seed_candidates(self, parents, count, rng):
-        offsets = (
-            (0,0,0,0),(.20,0,0,0),(-.20,0,0,0),(.40,0,0,0),(-.40,0,0,0),
-            (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
-            (0,0,0,.20),(0,0,0,-.20)
-        )
-        # The path beam can contain several histories ending at the same
-        # joint configuration. Do not spend all IK attempts perturbing only
-        # the first history: deduplicate endpoint states and distribute seeds
-        # across up to four distinct predecessor configurations.
+        # Spread the IK search over up to four distinct predecessor branches.
+        # Every perturbed seed explores all seven arm joints, not only joints
+        # 4-7. Keep one unperturbed seed for each predecessor before sampling
+        # broader configurations around those predecessors.
         unique_parents, seen = [], set()
         for parent in parents:
             signature = tuple(round(parent["q"][n], 5) for n in self.expected_joint_names)
@@ -1188,33 +1183,28 @@ class OpenArmXCSVCircle(Node):
                 break
         if not unique_parents:
             raise RuntimeError("Cannot generate IK seeds: no predecessor joint states.")
+
         seeds, parent_ids = [], []
-        round_index = 0
-        while len(seeds) < count and round_index < len(offsets):
-            for pi, parent in enumerate(unique_parents):
-                if len(seeds) >= count:
-                    break
-                seed = dict(parent["q"])
-                off = offsets[round_index]
-                for ji, delta in zip((6,5,4,3), off):
-                    name = self.expected_joint_names[ji]
-                    lo, hi = self._joint_position_limits[name]
-                    seed[name] = min(hi, max(lo, seed[name] + delta))
-                seeds.append(seed)
-                parent_ids.append(pi)
-            round_index += 1
+        for pi, parent in enumerate(unique_parents):
+            if len(seeds) >= count:
+                break
+            seeds.append(dict(parent["q"]))
+            parent_ids.append(pi)
+
         while len(seeds) < count:
             pi = len(seeds) % len(unique_parents)
             seed = dict(unique_parents[pi]["q"])
             for name in self.expected_joint_names:
                 lo, hi = self._joint_position_limits[name]
-                seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-.35,.35)))
+                seed[name] = min(
+                    hi, max(lo, seed[name] + rng.uniform(-0.45, 0.45))
+                )
             seeds.append(seed)
             parent_ids.append(pi)
         return seeds, parent_ids
 
     def _request_waypoint_ik(self, pose, seed, full_state, label, diagnostics):
-        if not self.ik_client.wait_for_service(timeout_sec=5.0):
+        if not self.ik_client.wait_for_service(timeout_sec=3.0):
             raise RuntimeError("/compute_ik service unavailable.")
         req = GetPositionIK.Request()
         ik = req.ik_request
@@ -1225,9 +1215,9 @@ class OpenArmXCSVCircle(Node):
         ik.pose_stamped.pose = self.copy_pose(pose)
         ik.robot_state = self._make_ik_seed_state(full_state, seed)
         ik.avoid_collisions = self.collision_checking_enabled
-        ik.timeout = Duration(seconds=.35).to_msg()
+        ik.timeout = Duration(seconds=.75).to_msg()
         future = self.ik_client.call_async(req)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
         if not future.done():
             diagnostics['service_timeout'] += 1
             return None
@@ -1293,7 +1283,7 @@ class OpenArmXCSVCircle(Node):
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
-            seeds, _ = self._ik_seed_candidates(parents, 16, rng)
+            seeds, _ = self._ik_seed_candidates(parents, 64, rng)
             solutions = []
             ik_diagnostics = {
                 'service_timeout': 0, 'empty_response': 0,
