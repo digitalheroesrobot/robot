@@ -11,6 +11,7 @@ transform; this workflow uses the explicit body-link frame ID.
 from __future__ import annotations
 
 import csv
+import importlib.util
 import os
 import subprocess
 import sys
@@ -63,22 +64,46 @@ def analyze_interactive_trajectory(
         raise ValueError("The current product transform must be a finite 4x4 matrix.")
     if not np.allclose(transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8):
         raise ValueError("The current product transform is not affine.")
-    rotation_matrix = transform[:3, :3]
-    u, singular_values, vt = np.linalg.svd(rotation_matrix)
-    rotation = u @ vt
-    if np.linalg.det(rotation) < 0.0:
+    # Validate the viewport CAD-to-World actor transform separately. It is
+    # retained only for returning corrected CAD poses to the 3D editor.
+    viewport_rotation = transform[:3, :3]
+    u, singular_values, vt = np.linalg.svd(viewport_rotation)
+    viewport_rotation = u @ vt
+    if np.linalg.det(viewport_rotation) < 0.0:
         u[:, -1] *= -1.0
-        rotation = u @ vt
+        viewport_rotation = u @ vt
     if not np.allclose(singular_values, 1.0, atol=1e-4):
         raise ValueError(
-            "The product-to-Robot1 transform contains scale or shear; "
-            "reachability requires a rigid transform."
+            "The viewport product transform contains scale or shear; "
+            "reachability display requires a rigid actor transform."
         )
 
-    # The editor's product transform is expressed in source CAD units.
-    # Reachability CSV and the Main.py transform interface both use meters.
-    position_robot1_m = transform[:3, 3] * scale_to_m
-    rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
+    reachability_dir = Path(reachability_dir).expanduser().resolve()
+    config_path = reachability_dir / "Config.py"
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Reachability configuration not found: {config_path}")
+    config_spec = importlib.util.spec_from_file_location(
+        "openarmx_reachability_config", config_path
+    )
+    if config_spec is None or config_spec.loader is None:
+        raise ImportError(f"Could not load reachability configuration: {config_path}")
+    config_module = importlib.util.module_from_spec(config_spec)
+    config_spec.loader.exec_module(config_module)
+
+    # This is the measured physical pose of the CAD product origin in
+    # openarmx_body_link0. Never substitute the viewport actor's World pose.
+    position_robot1_m = np.asarray(
+        config_module.DEFAULT_POSITION, dtype=np.float64
+    )
+    rpy_deg = np.asarray(config_module.DEFAULT_RPY_DEG, dtype=np.float64)
+    if (
+        position_robot1_m.shape != (3,)
+        or rpy_deg.shape != (3,)
+        or not np.all(np.isfinite(position_robot1_m))
+        or not np.all(np.isfinite(rpy_deg))
+    ):
+        raise ValueError("Robot1 product reference pose in Config.py is invalid.")
+    rotation = Rotation.from_euler("xyz", rpy_deg, degrees=True).as_matrix()
 
     with tempfile.TemporaryDirectory(prefix="openarmx_reachability_") as temp_dir:
         work = Path(temp_dir)
@@ -87,7 +112,6 @@ def analyze_interactive_trajectory(
         report_csv = work / "robot1_left_report.csv"
         trajectory_csv = work / "robot1_left_joint_trajectory.csv"
         reachability_csv = work / "robot1_left_reachability.csv"
-        reachability_dir = Path(reachability_dir).expanduser().resolve()
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
@@ -254,6 +278,7 @@ def analyze_interactive_trajectory(
             "pass_count": sum(item["status"] == "PASS" for item in results),
             "fail_count": sum(item["status"] == "FAIL" for item in results),
             "corrected_count": sum(item["corrected"] for item in results),
+            # Preserve the actor transform only for viewport synchronization.
             "product_transform": transform.tolist(),
             "source_unit": str(source_unit),
         }
