@@ -1172,11 +1172,10 @@ class OpenArmXCSVCircle(Node):
         # The offsets map to joints 7, 6, 5, and 4 below.
         offsets = (
             (0,0,0,0),
-            (.25,0,0,0),(-.25,0,0,0),(.55,0,0,0),(-.55,0,0,0),
-            (.85,0,0,0),(-.85,0,0,0),
-            (0,.35,0,0),(0,-.35,0,0),(0,.70,0,0),(0,-.70,0,0),
-            (0,0,.35,0),(0,0,-.35,0),(0,0,.70,0),(0,0,-.70,0),
-            (0,0,0,.35),(0,0,0,-.35),(0,0,0,.70),(0,0,0,-.70),
+            (.55,0,0,0),(-.55,0,0,0),
+            (0,.70,0,0),(0,-.70,0,0),
+            (0,0,.55,0),(0,0,-.55,0),
+            (0,0,0,.55),(0,0,0,-.55),
         )
         # The path beam can contain several histories ending at the same
         # joint configuration. Do not spend all IK attempts perturbing only
