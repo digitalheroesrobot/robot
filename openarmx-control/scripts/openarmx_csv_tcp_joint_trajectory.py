@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# Current: IK-selected joint-space paths with an FK-sampled TCP linear-speed ceiling,
-# executed through the existing MoveIt ExecuteTrajectory action.
-# Later: direct controller JointTrajectory streaming.
+# Phase 1: validate IK-selected joint-space paths through the existing MoveIt ExecuteTrajectory action.
+# Phase 2 (later): TCP-speed time parameterization and direct controller JointTrajectory streaming.
 
 import argparse
 import copy
@@ -50,15 +49,14 @@ class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
     The original PySide6 monitoring, verification, and stop workflow
-    is preserved. A common FK-sampled TCP linear-speed ceiling is applied
-    to approach, group-transition, and within-group trajectories. ExecuteTrajectory
-    remains the current simulation/algorithm validation backend; direct
-    JointTrajectory controller streaming is a later phase.
+    is preserved. ExecuteTrajectory is intentionally retained only as the
+    first-stage simulation/algorithm validation backend. It is not the final
+    hardware command path; direct JointTrajectory controller streaming and
+    TCP-speed time parameterization are a later phase.
     """
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
-        tcp_speed=0.05,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -109,11 +107,6 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
-        self.tcp_speed = float(tcp_speed)
-        if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
-            raise ValueError(
-                f"tcp_speed must be a finite value greater than 0 m/s; received {self.tcp_speed}."
-            )
         if not 0.0 < self.acceleration_scale <= 1.0:
             raise ValueError(
                 f'acceleration_scale must be greater than 0 and no more than 1.0; '
@@ -1019,14 +1012,6 @@ class OpenArmXCSVCircle(Node):
         if not self.validate_trajectory(trajectory, label):
             self._emit_status('PLAN_FAIL', f'{label}: MoveGroup trajectory validation failed.')
             return None
-        try:
-            trajectory = self._apply_tcp_speed_limit(trajectory, label)
-        except Exception as error:
-            self._emit_status('PLAN_FAIL', f'{label}: TCP speed parameterization failed: {error}')
-            self.get_logger().error(
-                f'{label}: TCP speed parameterization failed: {error}'
-            )
-            return None
         return trajectory
     def tcp_poses_match(self, first, second):
         dx = first.position.x - second.position.x
@@ -1583,7 +1568,6 @@ class OpenArmXCSVCircle(Node):
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
-                    trajectory = self._apply_tcp_speed_limit(trajectory, label)
                     self.get_logger().info(
                         f'{label}: accepted IK path candidate {path_index}/{len(joint_paths)}.'
                     )
@@ -2056,127 +2040,6 @@ class OpenArmXCSVCircle(Node):
             return None
         return response.pose_stamped[0].pose
 
-    def _apply_tcp_speed_limit(self, trajectory, label):
-        """
-        Apply one TCP linear-speed ceiling to every planned motion type.
-        FK is evaluated on a 20 ms time grid; only trajectory timestamps,
-        velocities, and accelerations are changed, never its joint path.
-        """
-        jt = trajectory.joint_trajectory
-        if len(jt.points) < 2:
-            raise RuntimeError("TCP speed limiting requires at least two trajectory points.")
-        if self._joint_state is None:
-            raise RuntimeError("Joint-state feedback is unavailable for TCP FK speed checking.")
-
-        base_state = RobotState()
-        base_state.joint_state = copy.deepcopy(self._joint_state)
-        base_state.is_diff = True
-        state_names = list(base_state.joint_state.name)
-        state_positions = list(base_state.joint_state.position)
-        if len(state_names) != len(state_positions):
-            raise RuntimeError("Current joint-state feedback has mismatched names and positions.")
-        state_values = dict(zip(state_names, state_positions))
-
-        point_times = [
-            point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
-            for point in jt.points
-        ]
-        if any(b <= a for a, b in zip(point_times[:-1], point_times[1:])):
-            raise RuntimeError("Trajectory contains non-increasing timestamps.")
-
-        # Sample the entire trajectory at 50 Hz, including MoveGroup paths
-        # whose native waypoint spacing may be much larger than 20 ms.
-        total_time = point_times[-1]
-        sample_times = set(point_times)
-        sample_times.update(
-            0.02 * index for index in range(int(total_time / 0.02) + 1)
-        )
-        sample_times.add(total_time)
-        sample_times = sorted(sample_times)
-
-        tcp_positions = []
-        for sample_index, sample_time in enumerate(sample_times):
-            segment = 0
-            while segment < len(point_times) - 2 and sample_time > point_times[segment + 1]:
-                segment += 1
-            t0, t1 = point_times[segment], point_times[segment + 1]
-            u = max(0.0, min(1.0, (sample_time - t0) / (t1 - t0)))
-            first, second = jt.points[segment], jt.points[segment + 1]
-            q = [
-                float(a) + u * (float(b) - float(a))
-                for a, b in zip(first.positions, second.positions)
-            ]
-
-            state = copy.deepcopy(base_state)
-            current_values = dict(state_values)
-            for name, value in zip(jt.joint_names, q):
-                current_values[name] = value
-            missing = [name for name in jt.joint_names if name not in current_values]
-            if missing:
-                raise RuntimeError(
-                    "Current joint-state feedback is missing trajectory joints: "
-                    + ", ".join(missing)
-                )
-            state.joint_state.position = [
-                float(current_values[name]) for name in state.joint_state.name
-            ]
-            pose = self._get_tcp_fk(
-                state,
-                f"{label} TCP-speed FK sample {sample_index + 1}/{len(sample_times)}",
-            )
-            if pose is None:
-                raise RuntimeError(
-                    f"TCP FK failed at sampled trajectory time {sample_time:.3f}s."
-                )
-            tcp_positions.append((
-                float(pose.position.x),
-                float(pose.position.y),
-                float(pose.position.z),
-            ))
-
-        max_sampled_speed = 0.0
-        for index in range(1, len(tcp_positions)):
-            dt = sample_times[index] - sample_times[index - 1]
-            if dt <= 0.0:
-                raise RuntimeError("Non-increasing TCP FK sample times.")
-            a, b = tcp_positions[index - 1], tcp_positions[index]
-            distance = math.sqrt(sum((b[axis] - a[axis]) ** 2 for axis in range(3)))
-            max_sampled_speed = max(max_sampled_speed, distance / dt)
-
-        stretch = max(1.0, max_sampled_speed / self.tcp_speed * 1.05)
-        if stretch > 1.0:
-            for point in jt.points:
-                old_time = (
-                    point.time_from_start.sec
-                    + point.time_from_start.nanosec * 1e-9
-                )
-                new_time = old_time * stretch
-                sec = int(new_time)
-                nanosec = int(round((new_time - sec) * 1e9))
-                if nanosec >= 1_000_000_000:
-                    sec += 1
-                    nanosec -= 1_000_000_000
-                point.time_from_start.sec = sec
-                point.time_from_start.nanosec = nanosec
-                if point.velocities:
-                    point.velocities = [
-                        float(value) / stretch for value in point.velocities
-                    ]
-                if point.accelerations:
-                    point.accelerations = [
-                        float(value) / (stretch * stretch)
-                        for value in point.accelerations
-                    ]
-
-        self.get_logger().info(
-            f"{label}: TCP linear speed ceiling={self.tcp_speed:.4f} m/s "
-            f"({self.tcp_speed * 1000.0:.1f} mm/s); "
-            f"max FK-sampled speed={max_sampled_speed:.4f} m/s; "
-            f"time stretch={stretch:.4f}; "
-            f"estimated post-scale max={max_sampled_speed / stretch:.4f} m/s."
-        )
-        return trajectory
-
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Plan one complete CSV group; never skip or locally replan waypoints."""
         label = f'Joint-spline TCP group {group_id}'
@@ -2428,10 +2291,6 @@ def main(args=None):
         help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
     )
     parser.add_argument(
-        '--tcp-speed', type=float, default=0.05,
-        help='Maximum TCP linear speed in m/s for approach, transitions, and groups (default: 0.05).',
-    )
-    parser.add_argument(
         '--disable-collision-checking', action='store_true',
         help='Disable collision checking for simulation-only full-path testing.',
     )
@@ -2460,8 +2319,6 @@ def main(args=None):
         parser.error(
             "--acceleration-scale must be greater than 0 and no more than 1.0"
         )
-    if not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0:
-        parser.error("--tcp-speed must be a finite value greater than 0 m/s")
     if not 0.0 <= options.verify_position_tolerance_mm <= 50.0:
         parser.error("--verify-position-tolerance-mm must be between 0 and 50")
     if not 0.0 <= options.verify_orientation_tolerance_deg <= 180.0:
@@ -2479,7 +2336,6 @@ def main(args=None):
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
-            tcp_speed=options.tcp_speed,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
