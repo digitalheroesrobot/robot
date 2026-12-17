@@ -8624,6 +8624,18 @@ class ProductViewer(QWidget):
         self._interactive_spray_selection_anchor_index = None
         self._interactive_spray_point_drag_state = None
         self._interactive_remove_selected_point_visuals()
+
+        # A deleted waypoint must disappear from every renderer, not only
+        # the finalized route actor. Clear any retained red control-point and
+        # smoothed-stroke preview actors before rebuilding the route.
+        for preview_group in getattr(
+            self, "_interactive_completed_stroke_preview_actors", []
+        ):
+            self._interactive_remove_preview_actor_group(preview_group)
+        self._interactive_completed_stroke_preview_actors = []
+        self._interactive_remove_stroke_preview()
+        self._interactive_spray_stroke_input_poses = []
+
         self._interactive_end_point_edit_mode()
         self._interactive_recorded_replay_timing = None
         self._refresh_interactive_recorded_path_actor()
