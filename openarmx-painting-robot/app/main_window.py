@@ -1039,7 +1039,7 @@ class MainWindow(QMainWindow):
 
         self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
         self.analyse_trajectory_button.setToolTip(
-            "Check every recorded spray pose with the Robot1 left arm and correct nearby reachable poses."
+            "Check every recorded spray pose with the selected robot left-arm model and correct nearby reachable poses."
         )
         self.analyse_trajectory_button.setMinimumHeight(40)
         self.analyse_trajectory_button.setSizePolicy(
@@ -4666,10 +4666,12 @@ class MainWindow(QMainWindow):
         self._append_reachability_log("[FAILED] " + str(error_message))
         self._reachability_input_snapshot = None
         self._reachability_transform_snapshot = None
+        self._reachability_robot_transform_snapshot = None
+        self._reachability_robot_name_snapshot = None
         self._finish_operation_ui(False)
         QMessageBox.critical(
             self,
-            "Robot1 reachability analysis failed",
+            f"{self.selected_robot.upper()} reachability analysis failed",
             error_message,
         )
 
