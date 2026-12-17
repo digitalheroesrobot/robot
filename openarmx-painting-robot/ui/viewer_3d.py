@@ -9448,6 +9448,12 @@ class ProductViewer(QWidget):
                     group_id=int(group_id),
                 )
                 rebuilt_records = list(self._interactive_spray_records)
+            except Exception as exc:
+                print(
+                    "[CONTROL POINT REBUILD WARNING] "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                rebuilt_records = []
             finally:
                 self._interactive_spray_records = original_records
                 self._interactive_spray_start_timestamp = original_timestamp
@@ -9513,6 +9519,7 @@ class ProductViewer(QWidget):
             self._sync_interactive_waypoint_index_input()
             self._refresh_interactive_recorded_path_actor()
             self._interactive_show_selected_point()
+            self.spray_samples_changed.emit()
         return changed
 
     def _interactive_display_ray_plane_hit(self, x, y, plane_point, plane_normal):
@@ -9700,6 +9707,7 @@ class ProductViewer(QWidget):
         self._interactive_spray_point_drag_state = None
         self._interactive_rebuild_pending_control_groups()
         self._optimize_interactive_recorded_path()
+        self.spray_samples_changed.emit()
         self._interactive_show_selected_point()
         return 1
 
@@ -9847,6 +9855,7 @@ class ProductViewer(QWidget):
             self._interactive_spray_angle_anchor_pose = None
             self._interactive_rebuild_pending_control_groups()
             self._optimize_interactive_recorded_path()
+            self.spray_samples_changed.emit()
             self._interactive_show_selected_point()
             return 1
         self._interactive_spray_angle_dragging = False
@@ -10137,6 +10146,7 @@ class ProductViewer(QWidget):
             self._interactive_update_selected_record(selected_pose)
             self._interactive_rebuild_pending_control_groups()
             self._optimize_interactive_recorded_path()
+            self.spray_samples_changed.emit()
             return 1
 
         # A distance change is a deliberate discontinuity in nozzle position.
