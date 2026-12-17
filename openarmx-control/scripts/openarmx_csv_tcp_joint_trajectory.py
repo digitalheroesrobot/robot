@@ -2137,7 +2137,7 @@ class OpenArmXCSVCircle(Node):
             if ready_parent:
                 os.makedirs(ready_parent, exist_ok=True)
             with open(self.ready_file, 'w', encoding='utf-8') as ready_stream:
-                ready_stream.write('READY\\n')
+                ready_stream.write('READY\n')
                 ready_stream.flush()
         if self.trigger_file:
             self.get_logger().info('Waiting for the conveyor World X trigger.')
