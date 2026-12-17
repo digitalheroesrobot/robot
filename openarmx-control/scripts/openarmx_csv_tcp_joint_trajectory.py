@@ -1827,6 +1827,10 @@ class OpenArmXCSVCircle(Node):
             start_pose = self._get_tcp_fk(
                 start_state or RobotState(), f'{label} start FK'
             )
+            if start_pose is None:
+                raise RuntimeError(
+                    f"{label}: cannot validate TCP spline shape without start-state FK."
+                )
             removed = 0
             if start_pose is not None:
                 while poses and self.tcp_poses_match(poses[0], start_pose):
