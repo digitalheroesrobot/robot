@@ -4700,10 +4700,40 @@ class MainWindow(QMainWindow):
                     f"PROCESSED: {summary['processed_count']}/{summary['input_count']}  |  "
                     f"UNPROCESSED: {summary['unprocessed_count']}"
                 )
+                checkpoint = result.get("last_checkpoint")
+                if checkpoint:
+                    checkpoint_position = (
+                        checkpoint.get("selected_position_robot_m")
+                        or checkpoint.get("original_position_robot_m")
+                    )
+                    checkpoint_text = (
+                        f"Last completed waypoint: {checkpoint['row_index']}\n"
+                        f"Group: {checkpoint['group_id']}  |  t: {checkpoint['t']}\n"
+                        f"Result: {checkpoint['result']}  |  "
+                        f"Path: {checkpoint.get('path_status', '')}\n"
+                        f"TCP position in robot base (m): "
+                        f"{checkpoint_position[0]:.6f}, "
+                        f"{checkpoint_position[1]:.6f}, "
+                        f"{checkpoint_position[2]:.6f}\n"
+                    )
+                    checkpoint_quaternion = checkpoint.get(
+                        "selected_quaternion_xyzw"
+                    )
+                    if checkpoint_quaternion:
+                        checkpoint_text += (
+                            "TCP quaternion XYZW: "
+                            + ", ".join(f"{value:.6f}" for value in checkpoint_quaternion)
+                            + "\n"
+                        )
+                else:
+                    checkpoint_text = "No waypoint had completed before the stop request.\n"
+
                 QMessageBox.information(
                     self,
                     "Analyse trajectory stopped",
                     f"{robot_name} left-arm analysis was stopped safely.\n\n"
+                    + checkpoint_text
+                    + "\n"
                     f"Completed checkpoints: {summary['processed_count']} / {summary['input_count']}\n"
                     f"Reachable: {summary['pass_count']}\n"
                     f"Corrected: {summary['corrected_count']}\n"
