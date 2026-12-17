@@ -352,6 +352,7 @@ class ProductViewer(QWidget):
     patch_selected = Signal(int)
     route_readiness_changed = Signal(bool)
     spray_samples_changed = Signal()
+    hole_insertion_depth_changed = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -6512,6 +6513,94 @@ class ProductViewer(QWidget):
             self._interactive_spray_collision_filter = None
             return True
 
+    def _interactive_hole_spray_plume_touches_wall(
+        self, nozzle_world, spray_direction_world
+    ):
+        """Return True when the spray cone intersects a bore sidewall."""
+        surface = self._interactive_spray_surface
+        locator = self._interactive_spray_locator
+        if surface is None or locator is None or surface.n_cells == 0:
+            return True
+        try:
+            mm_factor = max(float(self._get_source_mm_factor() or 1.0), 1e-12)
+            try:
+                plume_length_mm = float(self.working_distance_spin.value())
+            except (AttributeError, TypeError, ValueError):
+                plume_length_mm = float(self._interactive_spray_standoff) * mm_factor
+            plume_length = max(plume_length_mm / mm_factor, 1e-6)
+            half_angle = math.radians(
+                max(float(self._interactive_spray_cone_angle_deg), 1.0) * 0.5
+            )
+            inverse = np.linalg.inv(self._interactive_spray_transform)
+            nozzle_local = (
+                inverse @ np.append(np.asarray(nozzle_world, dtype=np.float64), 1.0)
+            )[:3]
+            axis_local = (
+                inverse[:3, :3] @ np.asarray(spray_direction_world, dtype=np.float64)
+            )
+            axis_length = float(np.linalg.norm(axis_local))
+            if not np.isfinite(axis_length) or axis_length <= 1e-12:
+                return True
+            axis_local /= axis_length
+            reference = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            if abs(float(np.dot(reference, axis_local))) > 0.9:
+                reference = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            tangent_u = np.cross(axis_local, reference)
+            tangent_u /= max(float(np.linalg.norm(tangent_u)), 1e-12)
+            tangent_v = np.cross(axis_local, tangent_u)
+            tangent_v /= max(float(np.linalg.norm(tangent_v)), 1e-12)
+
+            # Test the complete cone cross-section at several radial fractions.
+            # Axial end faces remain valid targets; transverse bore walls do not.
+            for radial_fraction in (0.35, 0.70, 1.0):
+                theta = half_angle * radial_fraction
+                for ray_index in range(12):
+                    phi = 2.0 * math.pi * ray_index / 12.0
+                    radial = math.cos(phi) * tangent_u + math.sin(phi) * tangent_v
+                    ray = math.cos(theta) * axis_local + math.sin(theta) * radial
+                    endpoint = nozzle_local + ray * plume_length
+                    intersections = vtkPoints()
+                    intersected_cells = vtkIdList()
+                    hit = locator.IntersectWithLine(
+                        nozzle_local.tolist(), endpoint.tolist(),
+                        intersections, intersected_cells,
+                    )
+                    if not hit or intersected_cells.GetNumberOfIds() == 0:
+                        continue
+                    nearest_index = min(
+                        range(intersected_cells.GetNumberOfIds()),
+                        key=lambda index: float(np.linalg.norm(
+                            np.asarray(intersections.GetPoint(index), dtype=np.float64)
+                            - nozzle_local
+                        )),
+                    )
+                    hit_point = np.asarray(
+                        intersections.GetPoint(nearest_index), dtype=np.float64
+                    )
+                    if float(np.linalg.norm(hit_point - nozzle_local)) > plume_length + 1e-8:
+                        continue
+                    cell_id = int(intersected_cells.GetId(nearest_index))
+                    cell = surface.GetCell(cell_id)
+                    if cell is None or cell.GetNumberOfPoints() < 3:
+                        return True
+                    vertices = np.asarray([
+                        cell.GetPoints().GetPoint(index) for index in range(3)
+                    ], dtype=np.float64)
+                    normal = np.cross(vertices[1] - vertices[0], vertices[2] - vertices[0])
+                    normal_length = float(np.linalg.norm(normal))
+                    if normal_length <= 1e-12:
+                        return True
+                    normal /= normal_length
+                    if abs(float(np.dot(normal, axis_local))) < 0.65:
+                        return True
+            return False
+        except Exception as exc:
+            print(
+                "[HOLE SPRAY COLLISION WARNING] "
+                f"{type(exc).__name__}: {exc}"
+            )
+            return True
+
     def _interactive_spray_footprint_touches_excluded_face(
         self, nozzle_world, spray_direction_world
     ):
@@ -6896,6 +6985,12 @@ class ProductViewer(QWidget):
         # for that sample: doing both synchronously on every mouse-move event
         # made the cursor appear to freeze while crossing keep-out regions.
         surface_excluded = not bool(pose.get("paintable", True))
+        hole_plume_collision = bool(
+            hole_route and self._interactive_hole_spray_plume_touches_wall(
+                nozzle, direction
+            )
+        )
+        surface_excluded = surface_excluded or hole_plume_collision
         gun_actors, gun_polydata = self._interactive_build_gun_visual(
             nozzle, direction
         )
@@ -7635,6 +7730,7 @@ class ProductViewer(QWidget):
             and self._interactive_spray_mode == "spray"
         )
         if not self._interactive_hole_circle_mode:
+            self.hole_insertion_depth_changed.emit(-1.0, 0.0)
             self._interactive_cancel_hole_circle_gesture()
             self._interactive_hole_entry_point_world = None
             self._interactive_hole_entry_axis_world = None
@@ -7677,11 +7773,34 @@ class ProductViewer(QWidget):
             self._interactive_hole_route_plane_point_world = (
                 entry + depth * axis
             ).copy()
+            self._emit_hole_insertion_depth()
             self._interactive_update_cursor(pose)
         else:
             self._interactive_hole_entry_point_world = None
             self._interactive_hole_entry_axis_world = None
         return True
+
+    def _emit_hole_insertion_depth(self):
+        entry = getattr(self, "_interactive_hole_entry_point_world", None)
+        axis = getattr(self, "_interactive_hole_entry_axis_world", None)
+        plane = getattr(self, "_interactive_hole_route_plane_point_world", None)
+        if entry is None or axis is None or plane is None:
+            self.hole_insertion_depth_changed.emit(-1.0, 0.0)
+            return
+        axis = np.asarray(axis, dtype=np.float64)
+        axis /= max(float(np.linalg.norm(axis)), 1e-12)
+        depth_source = float(np.dot(
+            np.asarray(plane, dtype=np.float64) - np.asarray(entry, dtype=np.float64),
+            axis,
+        ))
+        mm_factor = float(self._get_source_mm_factor() or 1.0)
+        depth_mm = depth_source * mm_factor
+        hole = self._interactive_nearest_hole_candidate(entry)
+        max_depth_mm = (
+            abs(float(hole["item"]["hole_length_coordinate_units"])) * mm_factor
+            if hole is not None else 0.0
+        )
+        self.hole_insertion_depth_changed.emit(depth_mm, max_depth_mm)
 
     def is_hole_circle_mode(self):
         return bool(self._interactive_hole_circle_mode)
@@ -9303,6 +9422,7 @@ class ProductViewer(QWidget):
                 self._interactive_hole_route_plane_point_world = (
                     entry + depth * axis
                 ).copy()
+                self._emit_hole_insertion_depth()
             self._interactive_update_cursor(updated_pose)
             # Circle generation is explicit (G key), not timer-driven.
             return
@@ -10296,10 +10416,16 @@ class ProductViewer(QWidget):
                         nozzle, direction
                     )
                 )
-                self._interactive_spray_surface_excluded = bool(
-                    footprint_excluded
+                hole_plume_collision = bool(
+                    sample_pose["_hole_route"]
+                    and self._interactive_hole_spray_plume_touches_wall(
+                        nozzle, direction
+                    )
                 )
-                if collision or footprint_excluded:
+                self._interactive_spray_surface_excluded = bool(
+                    footprint_excluded or hole_plume_collision
+                )
+                if collision or footprint_excluded or hole_plume_collision:
                     if run_has_record:
                         next_stroke_id += 1
                         run_has_record = False
@@ -10461,10 +10587,22 @@ class ProductViewer(QWidget):
                 # stroke. Force each click to register even after the mouse
                 # release has ended the temporary recording state.
                 self._interactive_update_cursor(pose, force_record=True)
+                if (
+                    self._interactive_spray_surface_excluded
+                    or self._interactive_spray_gun_collision
+                ):
+                    self.plotter.render()
+                    return
                 if len(raw) > previous_count:
                     self._interactive_refresh_stroke_preview()
             else:
                 self._interactive_update_cursor(pose, force_record=True)
+                if (
+                    self._interactive_spray_surface_excluded
+                    or self._interactive_spray_gun_collision
+                ):
+                    self.plotter.render()
+                    return
             self.plotter.render()
             return
         if (
