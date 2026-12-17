@@ -1647,13 +1647,29 @@ class ProductViewer(QWidget):
             )
             return False
 
-        output_rows = []
-        for record_index, record in enumerate(records):
+        # Repeat complete groups in their current execution order. Each
+        # repetition receives a fresh CSV group_id so the importer inserts a
+        # SPRAY-OFF transfer boundary instead of connecting end-to-start.
+        grouped_records = {}
+        for record in records:
             source_group_id = int(
                 record.get("group_id", int(record.get("stroke_id", 0)) + 1)
             )
-            if source_group_id < 1:
-                raise ValueError("Trajectory group IDs must be positive 1-based integers.")
+            grouped_records.setdefault(source_group_id, []).append(record)
+
+        export_sequence = []
+        output_group_id = 0
+        for source_group_id, group_records in grouped_records.items():
+            repeat_count = max(
+                1, min(99, int(group_records[0].get("_repeat_count", 1)))
+            )
+            for _ in range(repeat_count):
+                output_group_id += 1
+                for record in group_records:
+                    export_sequence.append((record, output_group_id))
+
+        output_rows = []
+        for record_index, (record, output_group_id) in enumerate(export_sequence):
 
             # XYZ is the actual nozzle/spray-exit point in the original CAD frame,
             # already offset from the picked surface by the working distance.
@@ -1701,7 +1717,7 @@ class ProductViewer(QWidget):
                 "qy": f"{quaternion[1]:.9f}",
                 "qz": f"{quaternion[2]:.9f}",
                 "qw": f"{quaternion[3]:.9f}",
-                "group_id": str(source_group_id),
+                "group_id": str(output_group_id),
             })
 
         if not output_rows:
@@ -1777,13 +1793,13 @@ class ProductViewer(QWidget):
             0.0,
         )
         self.recorded_path_status_label.setText(
-            f"CSV EXPORTED · {len(output_rows):,} recorded points · {recorded_duration:.2f} s"
+            f"CSV EXPORTED · {len(output_rows):,} spray points · {recorded_duration:.2f} s"
         )
         QMessageBox.information(
             self,
             "Export trajectory",
-            f"Exported {len(output_rows):,} recorded spray points in "
-            f"{len({row['group_id'] for row in output_rows})} groups.\\n"
+            f"Exported {len(output_rows):,} spray points in "
+            f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
             "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
