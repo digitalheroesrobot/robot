@@ -6887,6 +6887,10 @@ class ProductViewer(QWidget):
         route_only = bool(
             getattr(self, "_interactive_route_generation_only", False)
         )
+        hole_route = bool(
+            getattr(self, "_interactive_hole_circle_mode", False)
+            or pose.get("_hole_route", False)
+        )
         # An excluded center hit is already a definitive spray block. Do
         # not run the expensive VTK collision filter or footprint ray casting
         # for that sample: doing both synchronously on every mouse-move event
@@ -6922,7 +6926,7 @@ class ProductViewer(QWidget):
     
         local_pose = self._interactive_pose_to_product_frame(pose)
         footprints = []
-        if not surface_excluded:
+        if not surface_excluded and not hole_route:
             footprints = _build_spray_footprint_overlay(
                 self.current_mesh,
                 local_pose["nozzle_point"].reshape(1, 3),
@@ -6938,7 +6942,7 @@ class ProductViewer(QWidget):
         # explicitly excluded source face. The picked center point alone is
         # not sufficient: the cone rim can overlap a neighboring keep-out face.
         footprint_excluded = False
-        if footprints and footprints[0][0].n_cells:
+        if not hole_route and footprints and footprints[0][0].n_cells:
             footprint_ids = footprints[0][0].cell_data.get(
                 "InteractiveOriginalCellId"
             )
@@ -7770,90 +7774,25 @@ class ProductViewer(QWidget):
     def _interactive_hole_circle_pose(
         self, nozzle_world, axis_world, center_world=None
     ):
-        """Create a radial spray pose by ray-casting from the nozzle to the bore wall."""
+        """Create a hole-route pose on the insertion plane without surface projection."""
         nozzle = np.asarray(nozzle_world, dtype=np.float64)
         axis = np.asarray(axis_world, dtype=np.float64)
-        axis /= max(float(np.linalg.norm(axis)), 1e-12)
-        center_source = (
-            self._interactive_hole_circle_center_world
-            if center_world is None else center_world
-        )
-        if center_source is None:
+        axis_length = float(np.linalg.norm(axis))
+        if not np.isfinite(axis_length) or axis_length <= 1e-12:
             return None
-        center = np.asarray(center_source, dtype=np.float64)
-        radial = nozzle - center
-        radial -= axis * float(np.dot(radial, axis))
-        radial_length = float(np.linalg.norm(radial))
-        if radial_length <= 1e-8:
-            return None
-        direction = radial / radial_length
+        axis /= axis_length
 
-        start_local = (
-            self._interactive_spray_transform_inverse
-            @ np.append(nozzle, 1.0)
-        )[:3]
-        direction_local = (
-            self._interactive_spray_transform_inverse[:3, :3] @ direction
-        )
-        direction_local /= max(float(np.linalg.norm(direction_local)), 1e-12)
-        ray_length = max(float(self._interactive_mesh_diagonal) * 2.0, 100.0)
-        endpoint_local = start_local + direction_local * ray_length
-        intersections = vtkPoints()
-        intersected_cells = vtkIdList()
-        hit = self._interactive_spray_locator.IntersectWithLine(
-            start_local.tolist(),
-            endpoint_local.tolist(),
-            intersections,
-            intersected_cells,
-        )
-        if not hit or intersections.GetNumberOfPoints() == 0:
-            return None
-
-        nearest_index = 0
-        nearest_distance = float("inf")
-        nearest_local = None
-        nearest_cell = -1
-        for hit_index in range(intersections.GetNumberOfPoints()):
-            hit_point = np.asarray(
-                intersections.GetPoint(hit_index), dtype=np.float64
-            )
-            distance = float(np.linalg.norm(hit_point - start_local))
-            if distance < nearest_distance:
-                nearest_distance = distance
-                nearest_local = hit_point
-                if intersected_cells.GetNumberOfIds() > hit_index:
-                    nearest_cell = int(intersected_cells.GetId(hit_index))
-        if nearest_local is None or nearest_cell < 0:
-            return None
-
-        surface_world = (
-            self._interactive_spray_transform[:3, :3] @ nearest_local
-            + self._interactive_spray_transform[:3, 3]
-        )
-        if nearest_cell >= len(self._interactive_mesh_face_normals):
-            return None
-        normal_local = np.asarray(
-            self._interactive_mesh_face_normals[nearest_cell], dtype=np.float64
-        )
-        try:
-            normal_world = (
-                np.linalg.inv(self._interactive_spray_transform[:3, :3]).T
-                @ normal_local
-            )
-        except np.linalg.LinAlgError:
-            return None
-        normal_length = float(np.linalg.norm(normal_world))
-        if normal_length <= 1e-12:
-            return None
-        normal_world /= normal_length
-
+        # Hole routes are the deliberate exception to surface-normal aiming:
+        # every point stays on the wheel-selected insertion plane and the gun
+        # keeps the bore-entry direction, even where no CAD face is in front.
         return {
             "nozzle_point_world": nozzle.copy(),
-            "surface_point_world": surface_world,
-            "surface_normal_world": normal_world,
-            "spray_direction_world": direction.copy(),
-            "cell_id": int(nearest_cell),
+            "surface_point_world": nozzle.copy(),
+            "surface_normal_world": -axis.copy(),
+            "spray_direction_world": axis.copy(),
+            "cell_id": -1,
             "paintable": True,
+            "_hole_route": True,
             "timestamp": time.monotonic(),
         }
 
@@ -10054,8 +9993,13 @@ class ProductViewer(QWidget):
                     first_standoff * (1.0 - t) + second_standoff * t
                 )
 
-                projected = self._interactive_project_smoothed_surface_point(
-                    curve_point
+                hole_route = bool(
+                    first_raw.get("_hole_route", False)
+                    and second_raw.get("_hole_route", False)
+                )
+                projected = (
+                    None if hole_route
+                    else self._interactive_project_smoothed_surface_point(curve_point)
                 )
 
                 # A geometric hole is classified by distance before checking
@@ -10070,11 +10014,13 @@ class ProductViewer(QWidget):
                     is_hole = projection_distance > hole_tolerance
 
                 if is_hole:
-                    cell_id = int(
-                        first_raw.get("cell_id", -1)
-                        if t < 0.5 else second_raw.get("cell_id", -1)
+                    cell_id = (
+                        -1 if hole_route else int(
+                            first_raw.get("cell_id", -1)
+                            if t < 0.5 else second_raw.get("cell_id", -1)
+                        )
                     )
-                    if cell_id < 0:
+                    if cell_id < 0 and not hole_route:
                         return
                     dense.append({
                         "surface_point_world": np.asarray(
@@ -10085,6 +10031,7 @@ class ProductViewer(QWidget):
                         "standoff": standoff,
                         "cell_id": cell_id,
                         "paintable": True,
+                        "_hole_route": hole_route,
                         "timestamp": timestamp,
                         "is_hole_bridge": True,
                     })
@@ -10100,6 +10047,7 @@ class ProductViewer(QWidget):
                     **projected,
                     "spray_direction_world": spray_direction.copy(),
                     "standoff": standoff,
+                    "_hole_route": hole_route,
                     "timestamp": timestamp,
                     "is_hole_bridge": False,
                 })
@@ -10264,6 +10212,10 @@ class ProductViewer(QWidget):
                         int(group_id) if group_id is not None
                         else int(self._interactive_spray_stroke_id) + 1
                     ),
+                    "_hole_route": bool(
+                        first.get("_hole_route", False)
+                        and second.get("_hole_route", False)
+                    ),
                 }
 
                 # Recheck the complete sprayer envelope at the final, smoothed
@@ -10279,7 +10231,8 @@ class ProductViewer(QWidget):
                         pass
                 self._interactive_spray_gun_collision = bool(collision)
                 footprint_excluded = (
-                    self._interactive_spray_footprint_touches_excluded_face(
+                    False if sample_pose["_hole_route"]
+                    else self._interactive_spray_footprint_touches_excluded_face(
                         nozzle, direction
                     )
                 )
@@ -10436,16 +10389,10 @@ class ProductViewer(QWidget):
                 if not raw:
                     self._interactive_begin_spray_stroke()
                     raw = self._interactive_spray_stroke_input_poses
-                point = np.asarray(pose["surface_point_world"], dtype=np.float64)
-                if not raw or raw[-1].get("_stroke_break", False) or (
-                    np.linalg.norm(
-                        np.asarray(raw[-1]["surface_point_world"], dtype=np.float64)
-                        - point
-                    ) > 1e-8
-                ):
-                    raw.append(self._interactive_copy_input_pose(pose))
-                    self._interactive_refresh_stroke_preview()
+                previous_count = len(raw)
                 self._interactive_update_cursor(pose)
+                if len(raw) > previous_count:
+                    self._interactive_refresh_stroke_preview()
             else:
                 self._interactive_update_cursor(pose, force_record=True)
             self.plotter.render()
