@@ -2412,16 +2412,19 @@ class ProductViewer(QWidget):
                 )
                 self._interactive_spray_route_actors.append(arrow_actor)
 
-            # Small blue and red endpoint markers identify route direction.
+            # Compact endpoint spheres identify the route start and finish.
+            # A single low-poly arrow actor inside both spheres shows the
+            # trajectory order without adding per-point rendering overhead.
             marker_spacing = max(
                 float(self._interactive_spray_sampling_spacing), 1e-6
             )
             start_radius = max(marker_spacing * 0.90, 1.2)
             end_radius = max(marker_spacing * 0.55, 0.8)
-            for endpoint, color, endpoint_radius in (
+            endpoint_markers = (
                 (points[0], "#246BFD", start_radius),
                 (points[-1], "#F04438", end_radius),
-            ):
+            )
+            for endpoint, color, endpoint_radius in endpoint_markers:
                 marker = pv.Sphere(
                     radius=endpoint_radius,
                     center=endpoint,
@@ -2435,6 +2438,60 @@ class ProductViewer(QWidget):
                     pickable=False,
                 )
                 self._interactive_spray_route_actors.append(marker_actor)
+
+            if len(points) >= 2:
+                endpoint_directions = np.asarray(
+                    (points[1] - points[0], points[-1] - points[-2]),
+                    dtype=np.float64,
+                )
+                direction_lengths = np.linalg.norm(
+                    endpoint_directions, axis=1
+                )
+                valid_endpoints = (
+                    np.isfinite(direction_lengths)
+                    & (direction_lengths > 1e-12)
+                )
+                if np.any(valid_endpoints):
+                    endpoint_directions = (
+                        endpoint_directions[valid_endpoints]
+                        / direction_lengths[valid_endpoints, None]
+                    )
+                    endpoint_origins = np.asarray(
+                        (points[0], points[-1]), dtype=np.float64
+                    )[valid_endpoints]
+                    endpoint_radii = np.asarray(
+                        (start_radius, end_radius), dtype=np.float64
+                    )[valid_endpoints]
+                    # Center each arrow inside its sphere and point it along
+                    # the actual first/last trajectory segment.
+                    arrow_data = pv.PolyData(
+                        endpoint_origins
+                        - endpoint_directions * endpoint_radii[:, None] * 0.55
+                    )
+                    arrow_data["route_direction"] = endpoint_directions
+                    endpoint_arrow = pv.Arrow(
+                        scale=1.10,
+                        tip_length=0.38,
+                        tip_radius=0.20,
+                        shaft_radius=0.075,
+                        shaft_resolution=6,
+                        tip_resolution=8,
+                    )
+                    endpoint_arrows = arrow_data.glyph(
+                        orient="route_direction",
+                        scale=endpoint_radii,
+                        factor=1.0,
+                        geom=endpoint_arrow,
+                    )
+                    endpoint_arrow_actor = self.plotter.add_mesh(
+                        endpoint_arrows,
+                        color="#FFFFFF",
+                        lighting=False,
+                        pickable=False,
+                    )
+                    self._interactive_spray_route_actors.append(
+                        endpoint_arrow_actor
+                    )
 
         # Keep the exact sample geometry available for post-finish point
         # selection and dragging, but do not render dense per-sample markers.
