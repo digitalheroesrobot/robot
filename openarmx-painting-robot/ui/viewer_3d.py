@@ -6554,8 +6554,8 @@ class ProductViewer(QWidget):
             # Axial end faces remain valid targets; transverse bore walls do not.
             for radial_fraction in (0.35, 0.70, 1.0):
                 theta = half_angle * radial_fraction
-                for ray_index in range(12):
-                    phi = 2.0 * math.pi * ray_index / 12.0
+                for ray_index in range(24):
+                    phi = 2.0 * math.pi * ray_index / 24.0
                     radial = math.cos(phi) * tangent_u + math.sin(phi) * tangent_v
                     ray = math.cos(theta) * axis_local + math.sin(theta) * radial
                     endpoint = nozzle_local + ray * plume_length
