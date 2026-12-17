@@ -873,6 +873,9 @@ class MainWindow(QMainWindow):
         self.viewer.spray_samples_changed.connect(
             self._on_spray_samples_changed
         )
+        self.viewer.hole_insertion_depth_changed.connect(
+            self._on_hole_insertion_depth_changed
+        )
 
         # Left sidebar
         self.left_panel = self._build_left_panel()
@@ -1407,6 +1410,43 @@ class MainWindow(QMainWindow):
         self.workflow_description.setObjectName("Muted")
         self.workflow_description.setWordWrap(True)
         active_layout.addWidget(self.workflow_description)
+
+        self.hole_insertion_depth_panel = QFrame()
+        self.hole_insertion_depth_panel.setObjectName("HoleInsertionDepthPanel")
+        self.hole_insertion_depth_panel.setStyleSheet(
+            "QFrame#HoleInsertionDepthPanel { background: #10232D; "
+            "border: 1px solid #315566; border-radius: 6px; }"
+        )
+        hole_depth_layout = QVBoxLayout(self.hole_insertion_depth_panel)
+        hole_depth_layout.setContentsMargins(9, 7, 9, 8)
+        hole_depth_layout.setSpacing(5)
+        hole_depth_title = QLabel("HOLE INSERTION DEPTH")
+        hole_depth_title.setStyleSheet(
+            "color: #8FA8B8; font-size: 8pt; font-weight: 800; border: none;"
+        )
+        hole_depth_layout.addWidget(hole_depth_title)
+        self.hole_insertion_depth_value = QLabel("0.0 mm")
+        self.hole_insertion_depth_value.setStyleSheet(
+            "color: #00E5A8; font-size: 19pt; font-weight: 800; border: none;"
+        )
+        hole_depth_layout.addWidget(self.hole_insertion_depth_value)
+        self.hole_insertion_depth_bar = QProgressBar()
+        self.hole_insertion_depth_bar.setRange(0, 1000)
+        self.hole_insertion_depth_bar.setValue(0)
+        self.hole_insertion_depth_bar.setTextVisible(False)
+        self.hole_insertion_depth_bar.setFixedHeight(8)
+        self.hole_insertion_depth_bar.setStyleSheet(
+            "QProgressBar { background: #1A303B; border: none; border-radius: 4px; } "
+            "QProgressBar::chunk { background: #00C995; border-radius: 4px; }"
+        )
+        hole_depth_layout.addWidget(self.hole_insertion_depth_bar)
+        self.hole_insertion_depth_range = QLabel("0 mm  |  HOLE END: --")
+        self.hole_insertion_depth_range.setStyleSheet(
+            "color: #8FA8B8; font-size: 8pt; border: none;"
+        )
+        hole_depth_layout.addWidget(self.hole_insertion_depth_range)
+        self.hole_insertion_depth_panel.hide()
+        active_layout.addWidget(self.hole_insertion_depth_panel)
 
         self.workflow_status_label = QLabel(
             "STATUS: WAITING FOR PRODUCT"
@@ -5391,6 +5431,26 @@ class MainWindow(QMainWindow):
             self._simulation_loading = False
             self.simulation_loading_progress.hide()
             self._refresh_workflow_ui()
+
+    def _on_hole_insertion_depth_changed(self, depth_mm, max_depth_mm):
+        if float(depth_mm) < 0.0:
+            self.hole_insertion_depth_panel.hide()
+            return
+        depth = float(depth_mm)
+        maximum = max(float(max_depth_mm), 0.0)
+        self.hole_insertion_depth_value.setText(f"{depth:.1f} mm")
+        if maximum > 0.0:
+            ratio = max(0.0, min(depth / maximum, 1.0))
+            self.hole_insertion_depth_bar.setValue(int(round(ratio * 1000.0)))
+            self.hole_insertion_depth_range.setText(
+                f"0 mm  |  HOLE END: {maximum:.1f} mm"
+            )
+        else:
+            self.hole_insertion_depth_bar.setValue(0)
+            self.hole_insertion_depth_range.setText(
+                "DEPTH FROM HOLE ENTRY  |  END DEPTH UNKNOWN"
+            )
+        self.hole_insertion_depth_panel.show()
 
     def _toggle_hole_circle_mode(self):
         if not bool(getattr(self.viewer, "_interactive_spray_active", False)):
