@@ -2252,7 +2252,7 @@ class ProductViewer(QWidget):
                 "safety_status": "SAFE",
                 "transfer_planning": "DELEGATED_TO_MOVEIT2"}
 
-    def _optimize_interactive_recorded_path(self):
+    def _optimize_interactive_recorded_path(self, refresh_actor=True):
         """Finalize spray strokes only; never construct inter-stroke transfer paths."""
         records = list(self._interactive_spray_records)
         if len(records) < 2:
@@ -2299,7 +2299,8 @@ class ProductViewer(QWidget):
             f"{stroke_count} SPRAY STROKES · ORDER PRESERVED · MOVEIT2 GENERATES TRANSFERS"
         )
         self._interactive_route_optimization_metrics = {"stroke_count": stroke_count}
-        self._refresh_interactive_recorded_path_actor()
+        if refresh_actor:
+            self._refresh_interactive_recorded_path_actor()
         self.route_readiness_changed.emit(bool(ready))
         return bool(ready)
 
@@ -9378,6 +9379,50 @@ class ProductViewer(QWidget):
             sample["spray_direction_product"] = local["spray_direction"].copy()
             sample["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
 
+    def _interactive_commit_pending_control_groups(self):
+        """Commit live control-point deformation without rebuilding the spline."""
+        pending = set(getattr(
+            self, "_interactive_pending_control_group_ids", set()
+        ))
+        self._interactive_pending_control_group_ids = set()
+        if not pending:
+            return False
+
+        raw_groups = getattr(self, "_interactive_route_control_groups", {})
+        records = self._interactive_spray_records
+        changed = False
+        for group_id in pending:
+            raw_controls = raw_groups.get(int(group_id))
+            if not raw_controls:
+                continue
+            raw_by_index = {
+                int(item["_control_point_index"]): item
+                for item in raw_controls
+                if item.get("_control_point_index") is not None
+                and not item.get("_stroke_break", False)
+            }
+            for record in records:
+                if (
+                    int(record.get("group_id", -1)) != int(group_id)
+                    or not bool(record.get("_is_control_point", False))
+                    or record.get("_control_point_index") is None
+                ):
+                    continue
+                raw_pose = raw_by_index.get(int(record["_control_point_index"]))
+                if raw_pose is None:
+                    continue
+                for key in (
+                    "nozzle_point_world", "surface_point_world",
+                    "surface_normal_world", "spray_direction_world",
+                ):
+                    raw_pose[key] = np.asarray(record[key], dtype=np.float64).copy()
+                raw_pose["timestamp"] = float(record.get("timestamp", time.monotonic()))
+                raw_pose["cell_id"] = int(record.get("face_index", -1))
+                raw_pose["group_id"] = int(group_id)
+                changed = True
+
+        return changed
+
     def _interactive_rebuild_pending_control_groups(self):
         """Recompute interpolation after original control points have been edited."""
         pending = sorted(getattr(
@@ -9717,8 +9762,8 @@ class ProductViewer(QWidget):
         if self._interactive_spray_point_drag_state is None:
             return
         self._interactive_spray_point_drag_state = None
-        self._interactive_rebuild_pending_control_groups()
-        self._optimize_interactive_recorded_path()
+        self._interactive_commit_pending_control_groups()
+        self._optimize_interactive_recorded_path(refresh_actor=False)
         self.spray_samples_changed.emit()
         self._interactive_show_selected_point()
         return 1
@@ -9865,8 +9910,8 @@ class ProductViewer(QWidget):
             self._interactive_spray_angle_dragging = False
             self._interactive_spray_angle_last_position = None
             self._interactive_spray_angle_anchor_pose = None
-            self._interactive_rebuild_pending_control_groups()
-            self._optimize_interactive_recorded_path()
+            self._interactive_commit_pending_control_groups()
+            self._optimize_interactive_recorded_path(refresh_actor=False)
             self.spray_samples_changed.emit()
             self._interactive_show_selected_point()
             return 1
@@ -10156,8 +10201,8 @@ class ProductViewer(QWidget):
                 - selected_pose["spray_direction_world"] * distance_source
             )
             self._interactive_update_selected_record(selected_pose)
-            self._interactive_rebuild_pending_control_groups()
-            self._optimize_interactive_recorded_path()
+            self._interactive_commit_pending_control_groups()
+            self._optimize_interactive_recorded_path(refresh_actor=False)
             self.spray_samples_changed.emit()
             return 1
 
