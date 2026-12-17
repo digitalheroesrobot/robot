@@ -1374,8 +1374,7 @@ class OpenArmXCSVCircle(Node):
         """
         bridge = []
         current_q = dict(first_q)
-        current_pose = self.copy_pose(first_pose)
-        intermediate_count = 9
+        intermediate_count = 5
 
         for step in range(1, intermediate_count + 1):
             fraction = step / float(intermediate_count + 1)
@@ -1414,7 +1413,7 @@ class OpenArmXCSVCircle(Node):
                 {"q": last_q, "cost": 0.0, "parent": -1},
                 {"q": blended_seed, "cost": 0.0, "parent": -1},
             ]
-            seeds, _ = self._ik_seed_candidates(seed_parents, 12, rng)
+            seeds, _ = self._ik_seed_candidates(seed_parents, 8, rng)
             seeds.insert(0, blended_seed)
             seeds.insert(0, dict(current_q))
             seeds.insert(0, dict(last_q))
@@ -1575,14 +1574,14 @@ class OpenArmXCSVCircle(Node):
                             f"for TCP waypoint {wi+1} using {len(connection)} internal knots."
                         )
 
-                    transition = self._joint_transition_cost(parent["q"], solution)
-                    bridge_cost = sum(
+                    complete_connection = [parent["q"]] + connection + [solution]
+                    connection_cost = sum(
                         self._joint_transition_cost(a, b)
-                        for a, b in zip([parent["q"]] + connection, connection)
+                        for a, b in zip(complete_connection[:-1], complete_connection[1:])
                     )
                     candidates.append({
                         "q": solution,
-                        "cost": parent["cost"] + transition + bridge_cost,
+                        "cost": parent["cost"] + connection_cost,
                         "parent": parent_index,
                         "connection": connection,
                     })
