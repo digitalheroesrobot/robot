@@ -57,6 +57,7 @@ class OpenArmXCSVCircle(Node):
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
+        tcp_speed=0.05,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -107,6 +108,9 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
+        self.tcp_speed = float(tcp_speed)
+        if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
+            raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
         if not 0.0 < self.acceleration_scale <= 1.0:
             raise ValueError(
                 f'acceleration_scale must be greater than 0 and no more than 1.0; '
@@ -1012,7 +1016,12 @@ class OpenArmXCSVCircle(Node):
         if not self.validate_trajectory(trajectory, label):
             self._emit_status('PLAN_FAIL', f'{label}: MoveGroup trajectory validation failed.')
             return None
-        return trajectory
+        try:
+            return self._retime_trajectory_for_tcp_speed(trajectory, label)
+        except Exception as error:
+            self._emit_status('PLAN_FAIL', f'{label}: TCP-speed timing failed: {error}')
+            self.get_logger().error(f'{label}: TCP-speed timing failed: {error}')
+            return None
     def tcp_poses_match(self, first, second):
         dx = first.position.x - second.position.x
         dy = first.position.y - second.position.y
@@ -1568,6 +1577,7 @@ class OpenArmXCSVCircle(Node):
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
+                    trajectory = self._retime_trajectory_for_tcp_speed(trajectory, label)
                     self.get_logger().info(
                         f'{label}: accepted IK path candidate {path_index}/{len(joint_paths)}.'
                     )
@@ -2040,6 +2050,100 @@ class OpenArmXCSVCircle(Node):
             return None
         return response.pose_stamped[0].pose
 
+    def _retime_trajectory_for_tcp_speed(self, trajectory, label):
+        """Parameterize trajectory time from FK TCP translation arc length."""
+        jt = trajectory.joint_trajectory
+        if len(jt.points) < 2 or list(jt.joint_names) != self.expected_joint_names:
+            raise RuntimeError(f"{label}: invalid trajectory for TCP-speed retiming.")
+        self._load_joint_limits_for_spline()
+        full = self._current_full_joint_map()
+        qrows, poses = [], []
+        for i, point in enumerate(jt.points):
+            q = [float(v) for v in point.positions]
+            if len(q) != len(self.expected_joint_names) or not all(math.isfinite(v) for v in q):
+                raise RuntimeError(f"{label}: invalid joint positions at point {i+1}.")
+            merged = dict(full)
+            merged.update(dict(zip(self.expected_joint_names, q)))
+            state = RobotState()
+            state.joint_state.name = list(merged)
+            state.joint_state.position = [float(merged[n]) for n in state.joint_state.name]
+            state.is_diff = True
+            pose = self._get_tcp_fk(state, f"{label} FK {i+1}/{len(jt.points)}")
+            if pose is None:
+                raise RuntimeError(f"{label}: FK failed at sample {i+1}.")
+            qrows.append(q)
+            poses.append(pose)
+
+        ds_list, total = [], 0.0
+        for i in range(1, len(poses)):
+            a, b = poses[i-1], poses[i]
+            pa, pb = a.position, b.position
+            ds = math.sqrt((pb.x-pa.x)**2+(pb.y-pa.y)**2+(pb.z-pa.z)**2)
+            da = self.quaternion_difference(a.orientation, b.orientation)
+            if ds <= 1e-7 and da > math.radians(0.1):
+                raise RuntimeError(
+                    f"{label}: near-pure rotation at FK samples {i}/{i+1}; "
+                    "constant translational TCP speed is undefined for this segment."
+                )
+            ds_list.append(ds)
+            total += ds
+        if total <= 1e-7:
+            raise RuntimeError(f"{label}: TCP translation length is effectively zero.")
+
+        times = [0.0]
+        for ds in ds_list:
+            times.append(times[-1] + max(ds/self.tcp_speed, 1e-5))
+
+        # Reject rather than time-stretch if the requested TCP speed exceeds a joint limit.
+        max_ratio = 0.0
+        for i, dt in enumerate(times[1:]):
+            for j, name in enumerate(self.expected_joint_names):
+                v = abs(qrows[i+1][j]-qrows[i][j])/dt
+                allowed = self._joint_velocity_limits[name]*self.velocity_scale
+                ratio = v/allowed
+                max_ratio = max(max_ratio, ratio)
+                if ratio > 1.001:
+                    raise RuntimeError(
+                        f"{label}: TCP speed {self.tcp_speed:.6f} m/s requires "
+                        f"{name}={v:.6f} rad/s > {allowed:.6f} rad/s "
+                        f"between samples {i+1} and {i+2}; requested speed not reduced."
+                    )
+
+        def stamp(point, t):
+            sec = int(t)
+            ns = int(round((t-sec)*1e9))
+            if ns >= 1_000_000_000:
+                sec, ns = sec+1, ns-1_000_000_000
+            point.time_from_start.sec = sec
+            point.time_from_start.nanosec = ns
+
+        for i, point in enumerate(jt.points):
+            point.positions = list(qrows[i])
+            left, right = ((0, 1) if i == 0 else
+                ((len(jt.points)-2, len(jt.points)-1) if i == len(jt.points)-1 else (i-1, i+1)))
+            span = times[right]-times[left]
+            point.velocities = [(qrows[right][j]-qrows[left][j])/span
+                                for j in range(len(self.expected_joint_names))]
+            if i in (0, len(jt.points)-1):
+                point.accelerations = [0.0]*len(self.expected_joint_names)
+            else:
+                dl, dr = times[i]-times[i-1], times[i+1]-times[i]
+                point.accelerations = [
+                    2.0*(((qrows[i+1][j]-qrows[i][j])/dr) -
+                         ((qrows[i][j]-qrows[i-1][j])/dl))/(dl+dr)
+                    for j in range(len(self.expected_joint_names))
+                ]
+            stamp(point, times[i])
+
+        if not self.validate_trajectory(trajectory, label):
+            raise RuntimeError(f"{label}: retimed trajectory validation failed.")
+        self.get_logger().info(
+            f"{label}: TCP arc-length timing requested={self.tcp_speed:.6f} m/s; "
+            f"path={total:.4f} m; duration={times[-1]:.3f} s; "
+            f"max joint velocity ratio={max_ratio:.3f}."
+        )
+        return trajectory
+
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Plan one complete CSV group; never skip or locally replan waypoints."""
         label = f'Joint-spline TCP group {group_id}'
@@ -2284,7 +2388,11 @@ def main(args=None):
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument(
         '--velocity-scale', type=float, default=1.00,
-        help='MoveIt Cartesian velocity scaling value (valid range: (0, 1], default: 1.00).',
+        help='Joint velocity scaling value (valid range: (0, 1], default: 1.00).',
+    )
+    parser.add_argument(
+        '--tcp-speed', type=float, default=0.05,
+        help='Requested constant TCP translational speed in m/s (default: 0.05).',
     )
     parser.add_argument(
         '--acceleration-scale', type=float, default=0.80,
@@ -2315,6 +2423,8 @@ def main(args=None):
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
+    if not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0:
+        parser.error('--tcp-speed must be a finite value greater than 0 m/s')
     if not 0.0 < options.acceleration_scale <= 1.0:
         parser.error(
             "--acceleration-scale must be greater than 0 and no more than 1.0"
@@ -2336,6 +2446,7 @@ def main(args=None):
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
+            tcp_speed=options.tcp_speed,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
