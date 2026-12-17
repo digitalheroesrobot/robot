@@ -66,12 +66,7 @@ def analyze_interactive_trajectory(
         raise ValueError("The current product transform is not affine.")
     # Validate the viewport CAD-to-World actor transform separately. It is
     # retained only for returning corrected CAD poses to the 3D editor.
-    viewport_rotation = transform[:3, :3]
-    u, singular_values, vt = np.linalg.svd(viewport_rotation)
-    viewport_rotation = u @ vt
-    if np.linalg.det(viewport_rotation) < 0.0:
-        u[:, -1] *= -1.0
-        viewport_rotation = u @ vt
+    _, singular_values, _ = np.linalg.svd(transform[:3, :3])
     if not np.allclose(singular_values, 1.0, atol=1e-4):
         raise ValueError(
             "The viewport product transform contains scale or shear; "
@@ -171,14 +166,13 @@ def analyze_interactive_trajectory(
             bufsize=1,
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
-        output_lines = []
+        output_text = ""
         if process.stdout is not None:
             for line in process.stdout:
-                output_lines.append(line)
+                output_text = (output_text + line)[-12000:]
                 if progress_callback is not None:
                     progress_callback(line.rstrip("\r\n"))
         return_code = process.wait()
-        output_text = "".join(output_lines)
         if return_code not in (0, 2):
             raise RuntimeError(
                 "Robot1 reachability process failed "
