@@ -7584,7 +7584,32 @@ class ProductViewer(QWidget):
             "reference_surface": "product_bounding_box",
         }
 
-    def set_hole_circle_mode(self, enabled=True):
+    def _interactive_pick_hole_route_pose(self, x, y):
+        """Pick a nozzle waypoint on the current insertion-depth plane."""
+        axis_value = getattr(self, "_interactive_hole_entry_axis_world", None)
+        entry_value = getattr(self, "_interactive_hole_entry_point_world", None)
+        latest = getattr(self, "_interactive_spray_latest_pose", None)
+        if axis_value is None or entry_value is None or latest is None:
+            return None
+        axis = np.asarray(axis_value, dtype=np.float64)
+        axis_length = float(np.linalg.norm(axis))
+        if not np.isfinite(axis_length) or axis_length <= 1e-12:
+            return None
+        axis /= axis_length
+        nozzle_anchor = np.asarray(latest["nozzle_point_world"], dtype=np.float64)
+        entry = np.asarray(entry_value, dtype=np.float64)
+        axial_depth = float(np.dot(nozzle_anchor - entry, axis))
+        plane_center = entry + axial_depth * axis
+        nozzle_point = self._interactive_display_ray_plane_hit(
+            int(x), int(y), plane_center, axis
+        )
+        if nozzle_point is None:
+            return None
+        return self._interactive_hole_circle_pose(
+            nozzle_point, axis, center_world=plane_center
+        )
+
+    def set_hole_circle_mode(self, enabled=True);
         """Enable single spray-point placement mode inside a detected hole."""
         self._interactive_hole_circle_mode = bool(
             enabled
@@ -7742,14 +7767,20 @@ class ProductViewer(QWidget):
             self._interactive_hole_circle_axis_world,
         )
 
-    def _interactive_hole_circle_pose(self, nozzle_world, axis_world):
+    def _interactive_hole_circle_pose(
+        self, nozzle_world, axis_world, center_world=None
+    ):
         """Create a radial spray pose by ray-casting from the nozzle to the bore wall."""
         nozzle = np.asarray(nozzle_world, dtype=np.float64)
         axis = np.asarray(axis_world, dtype=np.float64)
         axis /= max(float(np.linalg.norm(axis)), 1e-12)
-        center = np.asarray(
-            self._interactive_hole_circle_center_world, dtype=np.float64
+        center_source = (
+            self._interactive_hole_circle_center_world
+            if center_world is None else center_world
         )
+        if center_source is None:
+            return None
+        center = np.asarray(center_source, dtype=np.float64)
         radial = nozzle - center
         radial -= axis * float(np.dot(radial, axis))
         radial_length = float(np.linalg.norm(radial))
@@ -9384,9 +9415,9 @@ class ProductViewer(QWidget):
     
         x, y = interactor.GetEventPosition()
         if self._interactive_hole_circle_mode:
-            # Resolve every H-mode cursor position against the bore axis.
-            # Never fall back to an arbitrary picked triangle normal.
-            pose = self._interactive_pick_hole_opening_pose(x, y)
+            # Keep the cursor on the selected bore axis at the wheel-adjusted
+            # insertion depth. Mouse clicks use this same plane for waypoints.
+            pose = self._interactive_pick_hole_route_pose(x, y)
             if pose is not None:
                 self._interactive_update_cursor(pose)
             else:
@@ -9996,6 +10027,21 @@ class ProductViewer(QWidget):
                 if normal_length <= 1e-12:
                     return
                 normal /= normal_length
+                spray_direction = (
+                    np.asarray(first_raw["spray_direction_world"], dtype=np.float64)
+                    * (1.0 - t)
+                    + np.asarray(second_raw["spray_direction_world"], dtype=np.float64)
+                    * t
+                )
+                direction_length = float(np.linalg.norm(spray_direction))
+                if direction_length <= 1e-12:
+                    spray_direction = np.asarray(
+                        first_raw["spray_direction_world"], dtype=np.float64
+                    )
+                    direction_length = float(np.linalg.norm(spray_direction))
+                if direction_length <= 1e-12:
+                    return
+                spray_direction /= direction_length
 
                 projected = self._interactive_project_smoothed_surface_point(
                     curve_point
@@ -10024,6 +10070,7 @@ class ProductViewer(QWidget):
                             curve_point, dtype=np.float64
                         ),
                         "surface_normal_world": normal.copy(),
+                        "spray_direction_world": spray_direction.copy(),
                         "cell_id": cell_id,
                         "paintable": True,
                         "timestamp": timestamp,
@@ -10039,6 +10086,7 @@ class ProductViewer(QWidget):
 
                 dense.append({
                     **projected,
+                    "spray_direction_world": spray_direction.copy(),
                     "timestamp": timestamp,
                     "is_hole_bridge": False,
                 })
@@ -10167,7 +10215,17 @@ class ProductViewer(QWidget):
                 if normal_length <= 1e-12:
                     continue
                 normal /= normal_length
-                nozzle = surface_point - direction * float(
+                sample_direction = (
+                    np.asarray(first["spray_direction_world"], dtype=np.float64)
+                    * (1.0 - fraction)
+                    + np.asarray(second["spray_direction_world"], dtype=np.float64)
+                    * fraction
+                )
+                sample_direction_length = float(np.linalg.norm(sample_direction))
+                if sample_direction_length <= 1e-12:
+                    continue
+                sample_direction /= sample_direction_length
+                nozzle = surface_point - sample_direction * float(
                     self._interactive_spray_standoff
                 )
                 timestamp = (
@@ -10181,7 +10239,7 @@ class ProductViewer(QWidget):
                     "surface_point_world": surface_point,
                     "surface_normal_world": normal,
                     "nozzle_point_world": nozzle,
-                    "spray_direction_world": direction.copy(),
+                    "spray_direction_world": sample_direction.copy(),
                     "cell_id": cell_id,
                     "paintable": True,
                     "timestamp": timestamp,
@@ -10364,7 +10422,28 @@ class ProductViewer(QWidget):
             and self._interactive_spray_active
             and self._interactive_spray_mode == "spray"
         ):
-            # H mode places one point only; mouse clicks do not start a stroke.
+            x, y = interactor.GetEventPosition()
+            pose = self._interactive_pick_hole_route_pose(x, y)
+            if pose is None or not bool(pose.get("paintable", True)):
+                return
+            if getattr(self, "_interactive_route_generation_only", False):
+                raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
+                if not raw:
+                    self._interactive_begin_spray_stroke()
+                    raw = self._interactive_spray_stroke_input_poses
+                point = np.asarray(pose["surface_point_world"], dtype=np.float64)
+                if not raw or raw[-1].get("_stroke_break", False) or (
+                    np.linalg.norm(
+                        np.asarray(raw[-1]["surface_point_world"], dtype=np.float64)
+                        - point
+                    ) > 1e-8
+                ):
+                    raw.append(self._interactive_copy_input_pose(pose))
+                    self._interactive_refresh_stroke_preview()
+            else:
+                self._interactive_update_cursor(pose, force_record=True)
+            self._interactive_update_cursor(pose)
+            self.plotter.render()
             return
         if (
             not self._interactive_spray_active
