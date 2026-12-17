@@ -1489,7 +1489,8 @@ class OpenArmXCSVCircle(Node):
                         "; contact pair(s): " + ", ".join(contacts[:5])
                         if contacts else "; contact pair details unavailable from /check_state_validity"
                     )
-                    raise RuntimeError(
+                    raise WaypointPlanningFailure(
+                        seg,
                         f"Joint spline collision: {waypoint_range}; "
                         f"segment {seg+1}, sample {k+1}/11 (u={k/10:.2f})"
                         f"{contact_text}; joints: {joint_angles}."
@@ -1587,6 +1588,7 @@ class OpenArmXCSVCircle(Node):
                 error.waypoint_index += removed
                 raise
             last_error = None
+            waypoint_failures = []
             for path_index, joint_path in enumerate(joint_paths, start=1):
                 try:
                     trajectory = self._build_joint_spline_trajectory(
@@ -1602,12 +1604,37 @@ class OpenArmXCSVCircle(Node):
                         f'removed {removed} already-satisfied leading target(s).'
                     )
                     return trajectory
+                except WaypointPlanningFailure as path_error:
+                    last_error = path_error
+                    waypoint_failures.append(path_error)
+                    self.get_logger().warning(
+                        f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
+                        f'rejected by spline validation: {path_error}'
+                    )
                 except Exception as path_error:
                     last_error = path_error
                     self.get_logger().warning(
                         f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
                         f'rejected by spline validation: {path_error}'
                     )
+            if waypoint_failures and len(waypoint_failures) == len(joint_paths):
+                # Every complete IK branch collided at an identifiable target
+                # segment. Split at the earliest affected target so the safe
+                # prefix can finish, then MoveGroup can reach that exact CSV pose.
+                failed_index = min(
+                    failure.waypoint_index for failure in waypoint_failures
+                )
+                matching_failure = next(
+                    failure for failure in waypoint_failures
+                    if failure.waypoint_index == failed_index
+                )
+                raise WaypointPlanningFailure(
+                    failed_index + removed,
+                    f"All {len(joint_paths)} IK path candidate(s) failed spline "
+                    f"validation at or after original target waypoint "
+                    f"{failed_index + removed + 1}. Earliest failure: "
+                    f"{matching_failure}"
+                )
             raise RuntimeError(
                 f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
                 f"validation. Last failure: {last_error}"
