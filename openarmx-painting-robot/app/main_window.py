@@ -3,6 +3,7 @@ from pathlib import Path
 import copy
 import json
 import traceback
+import threading
 
 import numpy as np
 
@@ -469,6 +470,7 @@ class MainWindow(QMainWindow):
         self._worker = None
         self._operation_running = False
         self._simulation_loading = False
+        self._reachability_stop_event = None
 
         self.patch_inspection = {}
         self.patch_row_widgets = {}
@@ -1091,6 +1093,20 @@ class MainWindow(QMainWindow):
             self._analyse_interactive_trajectory
         )
         csv_layout.addWidget(self.analyse_trajectory_button)
+
+        self.stop_analyse_trajectory_button = QPushButton("STOP ANALYSIS")
+        self.stop_analyse_trajectory_button.setMinimumHeight(40)
+        self.stop_analyse_trajectory_button.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
+        )
+        self.stop_analyse_trajectory_button.setToolTip(
+            "Finish the current waypoint, save its checkpoint, and leave later points unprocessed."
+        )
+        self.stop_analyse_trajectory_button.clicked.connect(
+            self._request_stop_interactive_trajectory_analysis
+        )
+        self.stop_analyse_trajectory_button.hide()
+        csv_layout.addWidget(self.stop_analyse_trajectory_button)
 
         right_panel_layout = self.right_panel.layout()
         # _build_right_panel already places a stretch before the action footer.
@@ -3802,6 +3818,12 @@ class MainWindow(QMainWindow):
 
     def _finish_operation_ui(self, success):
         self._operation_running = False
+        if hasattr(self, "stop_analyse_trajectory_button"):
+            self.stop_analyse_trajectory_button.hide()
+            self.stop_analyse_trajectory_button.setEnabled(True)
+        if hasattr(self, "analyse_trajectory_button"):
+            self.analyse_trajectory_button.show()
+        self._reachability_stop_event = None
         self.operation_panel.hide()
 
         self.load_button.setEnabled(True)
@@ -4542,6 +4564,11 @@ class MainWindow(QMainWindow):
         self._reachability_robot_transform_snapshot = robot_product_transform.copy()
         self._reachability_robot_name_snapshot = robot_name
 
+        self._reachability_stop_event = threading.Event()
+        self.analyse_trajectory_button.hide()
+        self.stop_analyse_trajectory_button.show()
+        self.stop_analyse_trajectory_button.setEnabled(True)
+
         self._start_operation_ui(
             f"{robot_name.upper()} LEFT ARM REACHABILITY ANALYSIS"
         )
@@ -4582,6 +4609,7 @@ class MainWindow(QMainWindow):
             robot_product_transform=robot_product_transform,
             robot_name=robot_name,
             progress_callback=lambda message: self._worker.progress.emit(message),
+            stop_event=self._reachability_stop_event,
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
@@ -4666,17 +4694,36 @@ class MainWindow(QMainWindow):
                 f"CORRECTED: {summary['corrected_count']}  |  "
                 f"UNREACHABLE: {summary['fail_count']}"
             )
-            QMessageBox.information(
-                self,
-                "Analyse trajectory",
-                f"{robot_name} left-arm reachability analysis completed.\n\n"
-                f"Total points: {summary['input_count']}\n"
-                f"Reachable: {summary['pass_count']}\n"
-                f"Corrected: {summary['corrected_count']}\n"
-                f"Unreachable (black): {summary['fail_count']}\n\n"
-                "Original reachable points were preserved. Corrected points "
-                "were returned to the product coordinate frame.",
-            )
+            if result.get("stopped", False):
+                self.status_bar.showMessage(
+                    f"{robot_name} ANALYSIS STOPPED AT CHECKPOINT  |  "
+                    f"PROCESSED: {summary['processed_count']}/{summary['input_count']}  |  "
+                    f"UNPROCESSED: {summary['unprocessed_count']}"
+                )
+                QMessageBox.information(
+                    self,
+                    "Analyse trajectory stopped",
+                    f"{robot_name} left-arm analysis was stopped safely.\n\n"
+                    f"Completed checkpoints: {summary['processed_count']} / {summary['input_count']}\n"
+                    f"Reachable: {summary['pass_count']}\n"
+                    f"Corrected: {summary['corrected_count']}\n"
+                    f"Unreachable: {summary['fail_count']}\n"
+                    f"Not analysed: {summary['unprocessed_count']}\n\n"
+                    "Only completed waypoints were classified. Remaining points "
+                    "are marked NOT ANALYZED, not unreachable.",
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    "Analyse trajectory",
+                    f"{robot_name} left-arm reachability analysis completed.\n\n"
+                    f"Total points: {summary['input_count']}\n"
+                    f"Reachable: {summary['pass_count']}\n"
+                    f"Corrected: {summary['corrected_count']}\n"
+                    f"Unreachable (black): {summary['fail_count']}\n\n"
+                    "Original reachable points were preserved. Corrected points "
+                    "were returned to the product coordinate frame.",
+                )
         except Exception as exc:
             traceback.print_exc()
             self._reachability_input_snapshot = None
@@ -4689,6 +4736,19 @@ class MainWindow(QMainWindow):
                 "Reachability display error",
                 str(exc),
             )
+
+    def _request_stop_interactive_trajectory_analysis(self):
+        stop_event = self._reachability_stop_event
+        if stop_event is None or stop_event.is_set():
+            return
+        stop_event.set()
+        self.stop_analyse_trajectory_button.setEnabled(False)
+        self._append_reachability_log(
+            "[CONTROL STATION] Stop requested. The current waypoint will finish before checkpointing."
+        )
+        self.status_bar.showMessage(
+            "STOP REQUESTED — WAITING FOR THE CURRENT WAYPOINT CHECKPOINT"
+        )
 
     def _append_reachability_log(self, message):
         view = getattr(self, "_reachability_log_view", None)
