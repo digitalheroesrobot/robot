@@ -1844,15 +1844,15 @@ class ProductViewer(QWidget):
             transform_module = _load_coordinate_transform_module(
                 reachability_dir, "openarmx_coordinate_transform_import"
             )
-        except (ImportError, OSError, RuntimeError) as exc:
+            T_BT = self.get_robot_product_transform()
+            robot_name = self._selected_robot_name
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
             QMessageBox.critical(
                 self, "Import trajectory",
-                f"Could not load coordinate transform:\n{exc}"
+                f"Could not load the selected robot coordinate transform:\\n{exc}"
             )
             return False
 
-        T_BT = self.get_robot_product_transform()
-        robot_name = self._selected_robot_name
         parsed = []
         try:
             for row_number, row in enumerate(rows, start=2):
