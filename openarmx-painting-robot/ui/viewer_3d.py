@@ -3897,8 +3897,8 @@ class ProductViewer(QWidget):
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
             raise ValueError("Product transform must be a finite 4x4 matrix.")
         # The CAD axes are attached to the product: preserve their source
-        # orientation at the neutral pose, then follow every user RPY rotation
-        # and translation exactly as the product mesh does.
+        # orientation at the neutral pose, then follow every user RPY rotation.
+        # Product translation is intentionally excluded from the viewport.
         return matrix.copy()
 
     def _apply_product_transform_to_display_actors(self, matrix):
@@ -3963,7 +3963,7 @@ class ProductViewer(QWidget):
         self.plotter.render()
 
     def _apply_rpy_inputs(self):
-        """Apply absolute Control Station World-frame RPY about the STEP origin."""
+        """Apply absolute Control Station World-frame RPY at the viewport origin."""
         if self._pose_actor is None:
             return
 
@@ -4181,7 +4181,7 @@ class ProductViewer(QWidget):
             "product_frame": "PRODUCT_CAD",
             "rotation_pivot": "STEP_CAD_ORIGIN",
             "rotation_pivot_cad": [0.0, 0.0, 0.0],
-            "position_world_xyz_source_units": matrix[:3, 3].tolist(),
+            "position_world_xyz_source_units": [0.0, 0.0, 0.0],
             "roll_pitch_yaw_world_xyz_deg": self._rotation_to_rpy(rotation).tolist(),
             "rotation_matrix_3x3": rotation.tolist(),
             "transform_matrix_4x4": matrix.tolist(),
@@ -4192,8 +4192,8 @@ class ProductViewer(QWidget):
     def _update_pose_readout(self):
         if self._pose_actor is None:
             return
-        # Preserve the source CAD axis directions; only the CAD origin
-        # follows its displayed position. The robot/World frame is untouched.
+        # Preserve the source CAD axis directions at the fixed viewport origin.
+        # The robot/World frame is untouched.
         if self._cad_axes_actor is not None:
             self._cad_axes_actor.SetUserMatrix(
                 self._vtk_matrix_from_numpy(self._cad_axes_display_matrix())
