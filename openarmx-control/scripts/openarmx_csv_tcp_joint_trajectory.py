@@ -1168,10 +1168,15 @@ class OpenArmXCSVCircle(Node):
         return state
 
     def _ik_seed_candidates(self, parents, count, rng):
+        # Deliberately explore a wider range of wrist/elbow seed configurations.
+        # The offsets map to joints 7, 6, 5, and 4 below.
         offsets = (
-            (0,0,0,0),(.20,0,0,0),(-.20,0,0,0),(.40,0,0,0),(-.40,0,0,0),
-            (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
-            (0,0,0,.20),(0,0,0,-.20)
+            (0,0,0,0),
+            (.25,0,0,0),(-.25,0,0,0),(.55,0,0,0),(-.55,0,0,0),
+            (.85,0,0,0),(-.85,0,0,0),
+            (0,.35,0,0),(0,-.35,0,0),(0,.70,0,0),(0,-.70,0,0),
+            (0,0,.35,0),(0,0,-.35,0),(0,0,.70,0),(0,0,-.70,0),
+            (0,0,0,.35),(0,0,0,-.35),(0,0,0,.70),(0,0,0,-.70),
         )
         # The path beam can contain several histories ending at the same
         # joint configuration. Do not spend all IK attempts perturbing only
@@ -1285,7 +1290,7 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
-    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
+    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=32):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1293,7 +1298,7 @@ class OpenArmXCSVCircle(Node):
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
-            seeds, _ = self._ik_seed_candidates(parents, 16, rng)
+            seeds, _ = self._ik_seed_candidates(parents, 40, rng)
             solutions = []
             ik_diagnostics = {
                 'service_timeout': 0, 'empty_response': 0,
@@ -1344,7 +1349,20 @@ class OpenArmXCSVCircle(Node):
                         "parent": parent_index,
                     })
             candidates.sort(key=lambda c: c["cost"])
-            parents = candidates[:max_paths]
+            # Preserve path-history alternatives, but do not let many copies
+            # of one identical IK endpoint consume the entire beam.
+            parents = []
+            endpoint_counts = {}
+            for candidate in candidates:
+                signature = tuple(
+                    round(candidate["q"][n], 5) for n in self.expected_joint_names
+                )
+                if endpoint_counts.get(signature, 0) >= 4:
+                    continue
+                parents.append(candidate)
+                endpoint_counts[signature] = endpoint_counts.get(signature, 0) + 1
+                if len(parents) >= max_paths:
+                    break
             layers.append(parents)
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
@@ -1388,7 +1406,7 @@ class OpenArmXCSVCircle(Node):
             a.append(ddh00*q0[i]+ddh10*m0[i]+ddh01*q1[i]+ddh11*m1[i])
         return p, v, a
 
-    def _spline_parameters(self, joint_path):
+    def _spline_parameters(self, joint_path, tangent_scale=1.0):
         if not 0.0 < self.velocity_scale <= 1.0 or not 0.0 < self.acceleration_scale <= 1.0:
             raise RuntimeError("Velocity and acceleration scales must both be in (0, 1].")
         names = self.expected_joint_names
@@ -1422,6 +1440,11 @@ class OpenArmXCSVCircle(Node):
                 w2 = h_next+2.0*h_prev
                 tangents[i][j] = (w1+w2)/(w1/d_prev+w2/d_next)
 
+        # Reduce knot tangents when the nominal PCHIP connection collides.
+        # Zero tangents produce a stop-at-waypoint, shape-preserving fallback.
+        tangent_scale = max(0.0, min(1.0, float(tangent_scale)))
+        tangents = [[value*tangent_scale for value in row] for row in tangents]
+
         ratio = 1.0
         for i in range(len(rows)-1):
             dt = times[i+1]-times[i]
@@ -1441,10 +1464,14 @@ class OpenArmXCSVCircle(Node):
             return
         if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/check_state_validity unavailable; collision checking cannot be preserved.")
+        # Check every spline interval at 5% increments, including both endpoints.
         for seg in range(len(rows)-1):
             dt = times[seg+1]-times[seg]
-            for k in range(11):
-                q, _, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/10)
+            for k in range(21):
+                u = k/20.0
+                q, _, _ = self._hermite_sample(
+                    rows[seg], rows[seg+1], tangents[seg], tangents[seg+1], dt, u
+                )
                 req = GetStateValidity.Request()
                 req.group_name = self.group_name
                 state = RobotState()
@@ -1461,9 +1488,9 @@ class OpenArmXCSVCircle(Node):
                 response = future.result()
                 if not response.valid:
                     if seg == 0:
-                        waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
+                        waypoint_range = f"current start -> CSV TCP waypoint {global_start_wp+1}"
                     else:
-                        waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
+                        waypoint_range = f"CSV TCP waypoint {global_start_wp+seg} -> CSV TCP waypoint {global_start_wp+seg+1}"
                     joint_angles = ", ".join(
                         f"{name}={value:.4f} rad ({math.degrees(value):.2f} deg)"
                         for name, value in zip(self.expected_joint_names, q)
@@ -1482,69 +1509,98 @@ class OpenArmXCSVCircle(Node):
                     )
                     raise RuntimeError(
                         f"Joint spline collision: {waypoint_range}; "
-                        f"segment {seg+1}, sample {k+1}/11 (u={k/10:.2f})"
+                        f"segment {seg+1}, sample {k+1}/21 (u={u:.2f})"
                         f"{contact_text}; joints: {joint_angles}."
                     )
 
     def _build_joint_spline_trajectory(self, joint_path, full_state, label, global_start_wp=0):
         if len(joint_path) < 2:
             raise RuntimeError("Joint path must contain at least a start and target.")
-        times, rows, tangents = self._spline_parameters(joint_path)
-        names = self.expected_joint_names
-        for seg in range(len(rows)-1):
-            dt = times[seg+1]-times[seg]
-            for k in range(101):
-                q, vel, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/100)
-                for j,n in enumerate(names):
-                    lo, hi = self._joint_position_limits[n]
-                    if q[j] < lo-1e-9 or q[j] > hi+1e-9:
-                        if seg == 0:
-                            waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
-                        else:
-                            waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
-                        excess = lo-q[j] if q[j] < lo else q[j]-hi
-                        bound = lo if q[j] < lo else hi
-                        raise RuntimeError(
-                            f"Joint position limit violation: {n}; {waypoint_range}; "
-                            f"sample {k+1}/101 (u={k/100:.2f}); "
-                            f"angle={q[j]:.6f} rad ({math.degrees(q[j]):.3f} deg); "
-                            f"nearest limit={bound:.6f} rad ({math.degrees(bound):.3f} deg); "
-                            f"excess={excess:.6f} rad ({math.degrees(excess):.3f} deg)."
-                        )
-                    if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
-                        raise RuntimeError(f"Spline exceeds {n} velocity limit.")
-        self._check_spline_collision(times,rows,tangents,full_state,label,global_start_wp)
-        trajectory = RobotTrajectory()
-        jt = trajectory.joint_trajectory
-        jt.joint_names = list(names)
-        jt.header.frame_id = self.base_frame
-        total = times[-1]
-        sample_period = .02
-        sample_times = set(sample_period*i for i in range(int(total/sample_period)+1))
-        sample_times.update(times)
-        sample_times.add(total)
-        for t in sorted(sample_times):
-            if t >= total:
-                q, v, a = rows[-1], [0.0]*len(names), [0.0]*len(names)
-            else:
-                seg = 0
-                while seg < len(times)-2 and t > times[seg+1]:
-                    seg += 1
-                dt = times[seg+1]-times[seg]
-                q, v, a = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,max(0.0,min(1.0,(t-times[seg])/dt)))
-            point = JointTrajectoryPoint()
-            point.positions, point.velocities, point.accelerations = list(q), list(v), list(a)
-            sec = int(t)
-            nsec = int(round((t-sec)*1e9))
-            if nsec >= 1_000_000_000:
-                sec += 1; nsec -= 1_000_000_000
-            point.time_from_start.sec, point.time_from_start.nanosec = sec, nsec
-            jt.points.append(point)
-        if not self.validate_trajectory(trajectory,label):
-            raise RuntimeError("Generated joint trajectory failed validation.")
-        self.get_logger().info(f"{label}: {len(jt.points)} spline samples, duration={total:.3f}s.")
-        return trajectory
 
+        last_error = None
+        # First try the nominal PCHIP spline. If it collides, progressively
+        # reduce its knot tangents and revalidate the complete spline.
+        for tangent_scale in (1.0, 0.5, 0.0):
+            try:
+                times, rows, tangents = self._spline_parameters(
+                    joint_path, tangent_scale=tangent_scale
+                )
+                names = self.expected_joint_names
+                for seg in range(len(rows)-1):
+                    dt = times[seg+1]-times[seg]
+                    for k in range(101):
+                        q, vel, _ = self._hermite_sample(
+                            rows[seg], rows[seg+1], tangents[seg], tangents[seg+1],
+                            dt, k/100
+                        )
+                        for j,n in enumerate(names):
+                            lo, hi = self._joint_position_limits[n]
+                            if q[j] < lo-1e-9 or q[j] > hi+1e-9:
+                                if seg == 0:
+                                    waypoint_range = f"current start -> CSV TCP waypoint {global_start_wp+1}"
+                                else:
+                                    waypoint_range = f"CSV TCP waypoint {global_start_wp+seg} -> CSV TCP waypoint {global_start_wp+seg+1}"
+                                excess = lo-q[j] if q[j] < lo else q[j]-hi
+                                bound = lo if q[j] < lo else hi
+                                raise RuntimeError(
+                                    f"Joint position limit violation: {n}; {waypoint_range}; "
+                                    f"sample {k+1}/101 (u={k/100:.2f}); "
+                                    f"angle={q[j]:.6f} rad ({math.degrees(q[j]):.3f} deg); "
+                                    f"nearest limit={bound:.6f} rad ({math.degrees(bound):.3f} deg); "
+                                    f"excess={excess:.6f} rad ({math.degrees(excess):.3f} deg)."
+                                )
+                            if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
+                                raise RuntimeError(f"Spline exceeds {n} velocity limit.")
+
+                self._check_spline_collision(
+                    times, rows, tangents, full_state, label, global_start_wp
+                )
+                trajectory = RobotTrajectory()
+                jt = trajectory.joint_trajectory
+                jt.joint_names = list(names)
+                jt.header.frame_id = self.base_frame
+                total = times[-1]
+                sample_period = .02
+                sample_times = set(sample_period*i for i in range(int(total/sample_period)+1))
+                sample_times.update(times)
+                sample_times.add(total)
+                for t in sorted(sample_times):
+                    if t >= total:
+                        q, v, a = rows[-1], [0.0]*len(names), [0.0]*len(names)
+                    else:
+                        seg = 0
+                        while seg < len(times)-2 and t > times[seg+1]:
+                            seg += 1
+                        dt = times[seg+1]-times[seg]
+                        q, v, a = self._hermite_sample(
+                            rows[seg], rows[seg+1], tangents[seg], tangents[seg+1],
+                            dt, max(0.0,min(1.0,(t-times[seg])/dt))
+                        )
+                    point = JointTrajectoryPoint()
+                    point.positions, point.velocities, point.accelerations = list(q), list(v), list(a)
+                    sec = int(t)
+                    nsec = int(round((t-sec)*1e9))
+                    if nsec >= 1_000_000_000:
+                        sec += 1
+                        nsec -= 1_000_000_000
+                    point.time_from_start.sec, point.time_from_start.nanosec = sec, nsec
+                    jt.points.append(point)
+                if not self.validate_trajectory(trajectory,label):
+                    raise RuntimeError("Generated joint trajectory failed validation.")
+                self.get_logger().info(
+                    f"{label}: accepted collision-free spline with tangent_scale={tangent_scale:.2f}; "
+                    f"{len(jt.points)} trajectory samples, duration={total:.3f}s."
+                )
+                return trajectory
+            except Exception as spline_error:
+                last_error = spline_error
+                self.get_logger().warning(
+                    f"{label}: spline tangent_scale={tangent_scale:.2f} rejected: {spline_error}"
+                )
+
+        raise RuntimeError(
+            f"All collision-aware spline tangent variants failed. Last failure: {last_error}"
+        )
 
     def compute_cartesian_path(self, waypoints, label, start_state=None, global_start_wp=0):
         """Generate a joint-space spline through the supplied TCP target poses."""
