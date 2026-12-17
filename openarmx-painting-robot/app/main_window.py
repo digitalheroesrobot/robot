@@ -1058,7 +1058,7 @@ class MainWindow(QMainWindow):
 
         self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
         self.analyse_trajectory_button.setToolTip(
-            "Check every recorded spray pose with the selected robot left-arm model and correct nearby reachable poses."
+            "Check every recorded spray pose in the selected robot base frame using the existing left-arm MoveIt model."
         )
         self.analyse_trajectory_button.setMinimumHeight(40)
         self.analyse_trajectory_button.setSizePolicy(
