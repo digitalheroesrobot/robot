@@ -2315,6 +2315,17 @@ class ProductViewer(QWidget):
         return ranges
 
     def _refresh_interactive_recorded_path_actor(self):
+        # Remove the legacy consolidated route actor explicitly. Older route
+        # renderers stored this red line outside _interactive_spray_route_actors,
+        # so rebuilding the newer per-stroke actors could leave it visible.
+        legacy_path_actor = getattr(self, "_interactive_spray_path_actor", None)
+        if legacy_path_actor is not None:
+            try:
+                self.plotter.remove_actor(legacy_path_actor, render=False)
+            except Exception:
+                pass
+        self._interactive_spray_path_actor = None
+
         for actor in getattr(self, "_interactive_spray_route_actors", []):
             try:
                 self.plotter.remove_actor(actor, render=False)
