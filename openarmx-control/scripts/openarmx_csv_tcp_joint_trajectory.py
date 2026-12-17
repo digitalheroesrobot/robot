@@ -1491,7 +1491,7 @@ class OpenArmXCSVCircle(Node):
 
 
     # ------------------------------------------------------------------
-    # Collision-aware joint-space TCP detour
+    # Forward kinematics and joint-state planning helpers
     # ------------------------------------------------------------------
     def _get_tcp_fk(self, state, label):
         if not self.fk_client.wait_for_service(timeout_sec=5.0):
@@ -1528,7 +1528,6 @@ class OpenArmXCSVCircle(Node):
             return None
         return response.pose_stamped[0].pose
 
-    @staticmethod
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Plan one complete CSV group; never skip or locally replan waypoints."""
         label = f'Joint-spline TCP group {group_id}'
