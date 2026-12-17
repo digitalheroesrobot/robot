@@ -51,9 +51,11 @@ def analyze_interactive_trajectory(
     product_transform,
     source_unit,
     reachability_dir,
+    robot_product_transform=None,
+    robot_name="robot1",
     progress_callback=None,
 ):
-    """Run Robot1 left-arm reachability and return per-record product-frame results."""
+    """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
     if len(records) < 2:
         raise ValueError("At least two recorded trajectory points are required.")
@@ -85,28 +87,43 @@ def analyze_interactive_trajectory(
     config_module = importlib.util.module_from_spec(config_spec)
     config_spec.loader.exec_module(config_module)
 
-    # This is the measured physical pose of the CAD product origin in
-    # openarmx_body_link0. Never substitute the viewport actor's World pose.
-    position_robot1_m = np.asarray(
-        config_module.DEFAULT_POSITION, dtype=np.float64
+    robot_name = str(robot_name).strip().lower()
+    if robot_name not in ("robot1", "robot2", "robot3"):
+        raise ValueError("robot_name must be robot1, robot2 or robot3.")
+    if robot_product_transform is None:
+        raise ValueError(
+            "A Product-CAD-to-selected-robot transform from Robot Settings is required."
+        )
+    transform_robot_product = np.asarray(
+        robot_product_transform, dtype=np.float64
     )
-    rpy_deg = np.asarray(config_module.DEFAULT_RPY_DEG, dtype=np.float64)
     if (
-        position_robot1_m.shape != (3,)
-        or rpy_deg.shape != (3,)
-        or not np.all(np.isfinite(position_robot1_m))
-        or not np.all(np.isfinite(rpy_deg))
+        transform_robot_product.shape != (4, 4)
+        or not np.all(np.isfinite(transform_robot_product))
+        or not np.allclose(
+            transform_robot_product[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8
+        )
     ):
-        raise ValueError("Robot1 product reference pose in Config.py is invalid.")
-    rotation = Rotation.from_euler("xyz", rpy_deg, degrees=True).as_matrix()
+        raise ValueError("Selected robot product transform must be a finite affine 4x4 matrix.")
+    rotation = transform_robot_product[:3, :3]
+    _, robot_singular_values, robot_vt = np.linalg.svd(rotation)
+    if not np.allclose(robot_singular_values, 1.0, atol=1e-4):
+        raise ValueError("Selected robot product transform contains scale or shear.")
+    if np.linalg.det(rotation) <= 0.0:
+        raise ValueError("Selected robot product transform must have a proper rotation.")
+    position_robot_m = transform_robot_product[:3, 3].copy()
+    rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
+    base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
 
-    with tempfile.TemporaryDirectory(prefix="openarmx_reachability_") as temp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix=f"openarmx_{robot_name}_reachability_"
+    ) as temp_dir:
         work = Path(temp_dir)
-        input_csv = work / "robot1_left_input.csv"
-        transformed_csv = work / "robot1_left_robot_frame.csv"
-        report_csv = work / "robot1_left_report.csv"
-        trajectory_csv = work / "robot1_left_joint_trajectory.csv"
-        reachability_csv = work / "robot1_left_reachability.csv"
+        input_csv = work / f"{robot_name}_left_input.csv"
+        transformed_csv = work / f"{robot_name}_left_robot_frame.csv"
+        report_csv = work / f"{robot_name}_left_report.csv"
+        trajectory_csv = work / f"{robot_name}_left_joint_trajectory.csv"
+        reachability_csv = work / f"{robot_name}_left_reachability.csv"
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
@@ -146,11 +163,11 @@ def analyze_interactive_trajectory(
             str(main_script),
             "--input-csv", str(input_csv),
             "--transformed-csv", str(transformed_csv),
-            "--position", *(f"{value:.12f}" for value in position_robot1_m),
+            "--position", *(f"{value:.12f}" for value in position_robot_m),
             "--rpy-deg", *(f"{value:.12f}" for value in rpy_deg),
-            # Reachability poses are expressed in the physical Robot1 base link.
-            # Use the explicit Robot1 base frame ID; default world transform is identity.
-            "--frame", "openarmx_body_link0",
+            # Every selected robot uses the same local base-frame convention
+            # for the existing single-arm MoveIt planning model.
+            "--frame", base_frame,
             "--report-csv", str(report_csv),
             "--trajectory-csv", str(trajectory_csv),
             "--reachability-csv", str(reachability_csv),
@@ -175,7 +192,7 @@ def analyze_interactive_trajectory(
         return_code = process.wait()
         if return_code not in (0, 2):
             raise RuntimeError(
-                "Robot1 reachability process failed "
+                f"{robot_name.upper()} reachability process failed "
                 f"(exit code {return_code}).\n{output_text[-12000:]}"
             )
         if not report_csv.is_file():
@@ -195,7 +212,7 @@ def analyze_interactive_trajectory(
 
         inverse_transform = np.eye(4, dtype=np.float64)
         inverse_transform[:3, :3] = rotation.T
-        inverse_transform[:3, 3] = -rotation.T @ position_robot1_m
+        inverse_transform[:3, 3] = -rotation.T @ position_robot_m
 
         results = []
         for index, (record, row) in enumerate(zip(records, report_rows)):
@@ -214,18 +231,18 @@ def analyze_interactive_trajectory(
                 "corrected": False,
             }
             if status == "PASS":
-                selected_robot1_position = np.asarray([
+                selected_robot_position = np.asarray([
                     float(row["selected_x"]),
                     float(row["selected_y"]),
                     float(row["selected_z"]),
                 ], dtype=np.float64)
-                selected_robot1_quaternion = _normalized_quaternion([
+                selected_robot_quaternion = _normalized_quaternion([
                     float(row["selected_qx"]),
                     float(row["selected_qy"]),
                     float(row["selected_qz"]),
                     float(row["selected_qw"]),
                 ])
-                selected_robot1_rotation = Rotation.from_quat(
+                selected_robot_rotation = Rotation.from_quat(
                     selected_robot1_quaternion
                 ).as_matrix()
                 product_position_m = (
@@ -249,7 +266,7 @@ def analyze_interactive_trajectory(
                 ])
                 position_changed = float(np.linalg.norm(
                     selected_robot1_position - (
-                        rotation @ original_position_m + position_robot1_m
+                        rotation @ original_position_m + position_robot_m
                     )
                 )) > 1e-6
                 orientation_changed = abs(float(np.dot(
@@ -275,4 +292,6 @@ def analyze_interactive_trajectory(
             # Preserve the actor transform only for viewport synchronization.
             "product_transform": transform.tolist(),
             "source_unit": str(source_unit),
+            "robot_name": robot_name,
+            "robot_base_frame": base_frame,
         }
