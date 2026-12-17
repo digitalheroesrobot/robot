@@ -2321,10 +2321,21 @@ class ProductViewer(QWidget):
                 np.ones(len(failed_points), dtype=np.int64),
                 np.arange(len(failed_points), dtype=np.int64),
             )).ravel()
+            # A light outer marker keeps the required black failure point
+            # visible against the dark viewport background.
+            failed_outline_actor = self.plotter.add_mesh(
+                failed_data,
+                color="#F2F2F2",
+                point_size=19.0,
+                render_points_as_spheres=True,
+                lighting=False,
+                pickable=False,
+            )
+            self._interactive_spray_route_actors.append(failed_outline_actor)
             failed_actor = self.plotter.add_mesh(
                 failed_data,
                 color="#000000",
-                point_size=15.0,
+                point_size=12.0,
                 render_points_as_spheres=True,
                 lighting=False,
                 pickable=False,
