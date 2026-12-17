@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import copy
 import csv
+import importlib.util
 import math
+import sys
+import tempfile
 import time
+from pathlib import Path
+
 import numpy as np
+from scipy.spatial.transform import Rotation
 import pyvista as pv
 
 from core.spray_coverage import (
@@ -1626,6 +1632,64 @@ class ProductViewer(QWidget):
             filename += ".csv"
 
         try:
+            # Convert the complete exported route into the Robot1 base frame
+            # using the same Coordinate_Transform implementation as reachability.
+            product_transform = self.get_product_transform()
+            rotation = Rotation.from_matrix(product_transform[:3, :3])
+            position_robot1_m = product_transform[:3, 3] * (mm_factor * 0.001)
+            rpy_robot1_deg = rotation.as_euler("xyz", degrees=True)
+
+            reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
+            transform_script = reachability_dir / "Coordinate_Transform.py"
+            if not transform_script.is_file():
+                raise FileNotFoundError(
+                    f"Coordinate_Transform.py was not found: {transform_script}"
+                )
+
+            # Load the existing transform module without duplicating its math.
+            reachability_path = str(reachability_dir)
+            sys.path.insert(0, reachability_path)
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "openarmx_coordinate_transform", transform_script
+                )
+                if spec is None or spec.loader is None:
+                    raise ImportError("Could not load Coordinate_Transform.py")
+                transform_module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(transform_module)
+
+                with tempfile.TemporaryDirectory(
+                    prefix="openarmx_robot1_csv_export_"
+                ) as temp_dir:
+                    input_path = Path(temp_dir) / "product_frame.csv"
+                    transformed_path = Path(temp_dir) / "robot1_base_frame.csv"
+                    with input_path.open(
+                        "w", newline="", encoding="utf-8"
+                    ) as stream:
+                        writer = csv.DictWriter(
+                            stream,
+                            fieldnames=[
+                                "t", "x", "y", "z",
+                                "qx", "qy", "qz", "qw", "group_id",
+                            ],
+                        )
+                        writer.writeheader()
+                        writer.writerows(output_rows)
+
+                    transform_module.coordinate_transform(
+                        input_path,
+                        transformed_path,
+                        position_robot1_m,
+                        rpy_robot1_deg,
+                    )
+                    with transformed_path.open(
+                        "r", newline="", encoding="utf-8-sig"
+                    ) as stream:
+                        output_rows = list(csv.DictReader(stream))
+            finally:
+                if sys.path and sys.path[0] == reachability_path:
+                    sys.path.pop(0)
+
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
                     stream,
@@ -1633,7 +1697,7 @@ class ProductViewer(QWidget):
                 )
                 writer.writeheader()
                 writer.writerows(output_rows)
-        except (OSError, csv.Error) as exc:
+        except (OSError, csv.Error, ValueError, ImportError, RuntimeError) as exc:
             QMessageBox.critical(
                 self, "Export trajectory", f"Could not write CSV file:\\n{exc}"
             )
@@ -1652,7 +1716,7 @@ class ProductViewer(QWidget):
             f"Exported {len(output_rows):,} recorded spray points in "
             f"{len({row['group_id'] for row in output_rows})} groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
-            "CSV columns: t (0.01 s per row), XYZ (product-local meters), XYZW quaternion, group_id.\\n"
+            "CSV coordinates: Robot1 base frame (openarmx_body_link0), XYZ in meters, XYZW quaternion.\\n"
             "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
         )
         return True
