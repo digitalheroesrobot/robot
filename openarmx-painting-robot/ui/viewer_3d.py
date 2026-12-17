@@ -3948,7 +3948,9 @@ class ProductViewer(QWidget):
         rotation = self._interactive_product_rotation_matrix(matrix[:3, :3])
         normalized = np.eye(4, dtype=np.float64)
         normalized[:3, :3] = rotation
-        normalized[:3, 3] = matrix[:3, 3]
+        # The 3D viewport displays orientation only. World translation remains
+        # part of Robot Settings and is used by coordinate transformations.
+        normalized[:3, 3] = 0.0
         for field, value in zip(self.world_position_inputs, normalized[:3, 3]):
             field.blockSignals(True)
             field.setValue(float(value))
