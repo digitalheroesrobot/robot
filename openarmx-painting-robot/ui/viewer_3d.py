@@ -1766,9 +1766,49 @@ class ProductViewer(QWidget):
 
         standoff = float(self._interactive_spray_standoff)
         transform = np.asarray(self._interactive_spray_transform, dtype=np.float64)
-        inverse = np.linalg.inv(transform)
         product_rotation = self._interactive_product_rotation_matrix(
             transform[:3, :3]
+        )
+        scale_to_m = mm_factor * 0.001
+        robot1_translation_m = transform[:3, 3] * scale_to_m
+
+        # Imported CSV poses are expressed in openarmx_body_link0.
+        # Build the exact Product-CAD -> Robot1-base transform used by
+        # reachability and CSV export, then invert it for viewport display.
+        reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
+        transform_script = reachability_dir / "Coordinate_Transform.py"
+        if not transform_script.is_file():
+            QMessageBox.critical(
+                self, "Import trajectory",
+                f"Coordinate_Transform.py was not found: {transform_script}"
+            )
+            return False
+
+        reachability_path = str(reachability_dir)
+        sys.path.insert(0, reachability_path)
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "openarmx_coordinate_transform_import", transform_script
+            )
+            if spec is None or spec.loader is None:
+                raise ImportError("Could not load Coordinate_Transform.py")
+            transform_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(transform_module)
+        except (ImportError, OSError, RuntimeError) as exc:
+            QMessageBox.critical(
+                self, "Import trajectory",
+                f"Could not load coordinate transform:\\n{exc}"
+            )
+            return False
+        finally:
+            if sys.path and sys.path[0] == reachability_path:
+                sys.path.pop(0)
+
+        rpy_robot1_deg = Rotation.from_matrix(product_rotation).as_euler(
+            "xyz", degrees=True
+        )
+        T_BT = transform_module.make_transform(
+            robot1_translation_m, rpy_robot1_deg
         )
         parsed = []
         try:
@@ -1804,18 +1844,24 @@ class ProductViewer(QWidget):
                     pose_values = np.asarray([float(value) for value in pose_fields], dtype=np.float64)
                     if not np.all(np.isfinite(pose_values)):
                         raise ValueError(f"Line {row_number}: pose values must be finite.")
-                    quaternion = pose_values[3:7]
-                    rotation_product = self._csv_quaternion_rotation_xyzw(quaternion)
+                    quaternion_robot1 = pose_values[3:7]
+                    # Reverse the same Product -> Robot1 transform used by
+                    # reachability/export. CSV positions are meters; the
+                    # returned product position is converted to CAD source units.
+                    nozzle_product_m, quaternion_product = (
+                        transform_module.inverse_transform_pose(
+                            T_BT, pose_values[:3], quaternion_robot1
+                        )
+                    )
+                    nozzle_product = nozzle_product_m / scale_to_m
+                    rotation_product = Rotation.from_quat(
+                        quaternion_product
+                    ).as_matrix()
                     # The nozzle tool's local +Z axis IS the spray direction.
-                    # Therefore the product-frame spray direction is exactly
-                    # the rotated local +Z axis; do not negate it.
                     direction_product = (
                         rotation_product @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
                     )
                     direction_product /= max(float(np.linalg.norm(direction_product)), 1e-12)
-                    # CSV XYZ is meters; convert back to the loaded CAD source units
-                    # for viewport playback. Export performs the inverse conversion.
-                    nozzle_product = (pose_values[:3] * 1000.0) / mm_factor
                     # The spray ray starts at the nozzle and travels along
                     # +Z-tool/spray_direction until it reaches the surface.
                     surface_product = nozzle_product + direction_product * standoff
@@ -1842,13 +1888,16 @@ class ProductViewer(QWidget):
                         "surface_normal_product": normal_product,
                         "spray_direction_product": direction_product,
                         "nozzle_quaternion_product_xyzw": (
-                            quaternion / max(float(np.linalg.norm(quaternion)), 1e-12)
+                            quaternion_product / max(float(np.linalg.norm(quaternion_product)), 1e-12)
                         ),
                         "face_index": cell_id,
                         "cell_id": cell_id,
                     }
                     parsed.append({"spray_on": True, "pose": pose, "group_id": group_id})
-        except (ValueError, TypeError, KeyError, IndexError, np.linalg.LinAlgError) as exc:
+        except (
+            ValueError, TypeError, KeyError, IndexError, ImportError,
+            OSError, RuntimeError, np.linalg.LinAlgError
+        ) as exc:
             QMessageBox.critical(self, "Import trajectory", f"Invalid trajectory data:\n{exc}")
             return False
 
