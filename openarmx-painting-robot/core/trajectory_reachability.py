@@ -104,7 +104,7 @@ def analyze_interactive_trajectory(
     ):
         raise ValueError("Selected robot product transform must be a finite affine 4x4 matrix.")
     rotation = transform_robot_product[:3, :3]
-    _, robot_singular_values, robot_vt = np.linalg.svd(rotation)
+    _, robot_singular_values, _ = np.linalg.svd(rotation)
     if not np.allclose(robot_singular_values, 1.0, atol=1e-4):
         raise ValueError("Selected robot product transform contains scale or shear.")
     if np.linalg.det(rotation) <= 0.0:
