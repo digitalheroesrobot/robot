@@ -1627,13 +1627,17 @@ class OpenArmXCSVCircle(Node):
                     diagnostic_details = diagnostic_counts.get(
                         'joint_limit_rejection_details', []
                     )
+                    predecessor_signatures = {
+                        tuple(round(parent["q"][name], 5) for name in self.expected_joint_names)
+                        for parent in parents
+                    }
                     diagnostic_summary = ', '.join(
                         f'{key}={value}'
                         for key, value in sorted(diagnostic_counts.items())
                         if key != 'joint_limit_rejection_details'
                     )
                     diagnostic_summary += (
-                        f"; predecessor_branches={len({tuple(round(p['q'][n], 5) for n in self.expected_joint_names) for p in parents})}"
+                        f"; predecessor_branches={len(predecessor_signatures)}"
                         f"; seeds_tried={len(seeds)}"
                         f"; distinct_solutions={len(diagnostic_solutions)}"
                         f"; state_valid={state_valid_count}"
