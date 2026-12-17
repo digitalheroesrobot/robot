@@ -3902,10 +3902,13 @@ class ProductViewer(QWidget):
         return matrix.copy()
 
     def _apply_product_transform_to_display_actors(self, matrix):
-        """Apply the same product pose to the mesh and its attached CAD axes."""
-        matrix = np.asarray(matrix, dtype=np.float64)
+        """Apply World orientation at the viewport origin to the product and CAD axes."""
+        matrix = np.asarray(matrix, dtype=np.float64).copy()
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
             raise ValueError("Product transform must be a finite 4x4 matrix.")
+        # The 3D viewport is an orientation reference only; never translate
+        # the displayed product away from the viewport World origin.
+        matrix[:3, 3] = 0.0
 
         self._last_product_transform = matrix.copy()
         vtk_matrix = self._vtk_matrix_from_numpy(matrix)
@@ -3991,14 +3994,11 @@ class ProductViewer(QWidget):
         self._update_pose_readout()
 
     def _set_cad_origin_world_position(self, desired_world_position):
-        """Place CAD coordinate origin at a requested World XYZ position."""
+        """Keep the displayed CAD origin at World (0, 0, 0)."""
         desired = np.asarray(desired_world_position, dtype=float)
         if desired.shape != (3,) or not np.all(np.isfinite(desired)):
             raise ValueError("CAD origin World position must be a finite XYZ vector.")
-        current = self._actor_matrix_array()[:3, 3]
-        delta = desired - current
-        actor_position = np.asarray(self._pose_actor.GetPosition(), dtype=float)
-        self._pose_actor.SetPosition(*(actor_position + delta).tolist())
+        self._pose_actor.SetPosition(0.0, 0.0, 0.0)
         self._last_product_transform = self._actor_matrix_array().copy()
         self.product_transform_changed.emit(self._last_product_transform.copy())
 
@@ -4010,8 +4010,7 @@ class ProductViewer(QWidget):
         point_world = (matrix @ np.append(self.selected_hook_point_cad, 1.0))[:3]
         target = np.array([0.0, 0.0, self.hook_length_source_units], dtype=float)
         delta = target - point_world
-        actor_position = np.asarray(self._pose_actor.GetPosition(), dtype=float)
-        self._pose_actor.SetPosition(*(actor_position + delta).tolist())
+        self._pose_actor.SetPosition(0.0, 0.0, 0.0)
         self._last_product_transform = self._actor_matrix_array().copy()
         self.product_transform_changed.emit(self._last_product_transform.copy())
         self.hook_world_position = target
