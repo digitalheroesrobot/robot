@@ -1031,8 +1031,11 @@ class SequentialPathBuilder(Node):
         # Stable waypoint index: use original CSV row index.
         # This is important when resuming after skipped targets.
         global_waypoint = 0
+        stop_requested = False
 
         for group_id in group_order:
+            if stop_requested:
+                break
 
             self.get_logger().info(
                 f"Starting group {group_id} "
@@ -1040,6 +1043,9 @@ class SequentialPathBuilder(Node):
             )
 
             for target in groups[group_id]:
+
+                if stop_requested:
+                    break
 
                 # Skip targets already recorded in the checkpoint.
                 if target.row_index in processed_indices:
@@ -1503,6 +1509,17 @@ class SequentialPathBuilder(Node):
                     self.save_checkpoint()
 
                     self.completed_since_checkpoint = 0
+
+                # Stop only after the current waypoint has been fully
+                # classified and committed to all checkpoint CSV files.
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    stop_requested = True
+                    self.get_logger().warning(
+                        f"Stop requested: preserving completed waypoint "
+                        f"{target.row_index} and leaving all later points unprocessed."
+                    )
+                    self.save_checkpoint()
+
                 # End of current target loop.
 
             # End of current group loop.
@@ -1510,6 +1527,8 @@ class SequentialPathBuilder(Node):
             # an earlier failed target.
             #
             # current is carried into the next group.
+            if stop_requested:
+                break
 
         # -----------------------------------------------------
         # Save outputs after ALL targets have been processed.
@@ -1552,15 +1571,21 @@ class SequentialPathBuilder(Node):
             f"Failed waypoints: {failed_count}"
         )
 
-        self.get_logger().info(
-            "All input targets have been processed."
-        )
+        if stop_requested:
+            self.get_logger().warning(
+                f"Analysis stopped at a safe checkpoint: "
+                f"processed={len(processed_indices)}/{len(targets)}."
+            )
+        else:
+            self.get_logger().info(
+                "All input targets have been processed."
+            )
 
         self.get_logger().info(
             "No trajectory was executed."
         )
 
-        return all_ok
+        return all_ok and not stop_requested
 
     @staticmethod
     def write_csv(path, rows, fieldnames):
@@ -2258,6 +2283,12 @@ def parse_args():
         "--reachability-csv",
         default="openarmx_left_reachability_results.csv",
         help="Final TCP reachability and candidate-point results CSV"
+    )
+
+    p.add_argument(
+        "--stop-file",
+        default="",
+        help="Stop after the current waypoint and save a consistent checkpoint"
     )
 
     return p.parse_args()
