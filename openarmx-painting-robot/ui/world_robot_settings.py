@@ -11,7 +11,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QDialog, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QScrollArea, QStyle, QVBoxLayout, QWidget,
 )
 
 
@@ -169,7 +169,7 @@ class WorldRobotSettingsDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 14)
         root.setSpacing(10)
 
-        title = QLabel("⌖  ROBOT SETTINGS")
+        title = QLabel("ROBOT SETTINGS")
         title.setObjectName("DialogTitle")
         root.addWidget(title)
         subtitle = QLabel("WORLD FRAME • INSTALLATION POSES • LIVE COORDINATE TRANSFORMS")
@@ -186,7 +186,7 @@ class WorldRobotSettingsDialog(QDialog):
         body_layout.setContentsMargins(2, 4, 8, 4)
         body_layout.setSpacing(8)
 
-        robot_group = QGroupBox("◈  ROBOT INSTALLATION — WORLD FRAME")
+        robot_group = QGroupBox("ROBOT INSTALLATION — WORLD FRAME")
         robot_layout = QVBoxLayout(robot_group)
         robot_layout.setSpacing(8)
         for index in range(1, 4):
@@ -196,14 +196,14 @@ class WorldRobotSettingsDialog(QDialog):
             ))
         body_layout.addWidget(robot_group)
 
-        product_group = QGroupBox("◎  PRODUCT POSE — WORLD FRAME")
+        product_group = QGroupBox("PRODUCT POSE — WORLD FRAME")
         product_layout = QVBoxLayout(product_group)
         product_layout.addWidget(self._make_pose_editor(
             "PRODUCT / CAD ORIGIN", ("product", "world"), self.settings["product_world"]
         ))
         body_layout.addWidget(product_group)
 
-        local_group = QGroupBox("⇄  AUTOMATIC PRODUCT POSES IN ROBOT BASE FRAMES")
+        local_group = QGroupBox("AUTOMATIC PRODUCT POSES IN ROBOT BASE FRAMES")
         local_layout = QVBoxLayout(local_group)
         local_note = QLabel("Read-only values. Updated immediately whenever a World-frame input changes.")
         local_note.setObjectName("UnitNote")
@@ -227,11 +227,13 @@ class WorldRobotSettingsDialog(QDialog):
 
         footer = QHBoxLayout()
         footer.addStretch(1)
-        cancel = QPushButton("✕  CANCEL")
+        cancel = QPushButton("CANCEL")
+        cancel.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCancelButton))
         cancel.setAutoDefault(False)
         cancel.setDefault(False)
         cancel.clicked.connect(self.reject)
-        save = QPushButton("✓  SAVE")
+        save = QPushButton("SAVE")
+        save.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
         save.setObjectName("SaveButton")
         save.setAutoDefault(False)
         save.setDefault(False)
@@ -290,7 +292,7 @@ class WorldRobotSettingsDialog(QDialog):
                 x, y, z = pose["position"]
                 roll, pitch, yaw = pose["rpy_deg"]
                 self._output_fields[name].setText(
-                    f"X {x:+.6f} m    Y {y:+.6f} m    Z {z:+.6f} m    "
+                    f"X {x:+.4f} m    Y {y:+.4f} m    Z {z:+.4f} m    "
                     f"R {roll:+.3f}°    P {pitch:+.3f}°    Y {yaw:+.3f}°"
                 )
         except (ValueError, np.linalg.LinAlgError) as exc:
