@@ -2529,32 +2529,41 @@ class ProductViewer(QWidget):
                         endpoint_arrow_actor
                     )
 
-        # Keep the exact sample geometry available for post-finish point
-        # selection and dragging, but do not render dense per-sample markers.
-        spray_point_data = pv.PolyData(np.asarray([
+        # Original user control points are larger; automatically interpolated
+        # samples are smaller. Both actors remain independently pickable.
+        route_positions = np.asarray([
             item["nozzle_point_world"] for item in records
-        ], dtype=np.float64))
-        spray_point_data.verts = np.column_stack((
-            np.ones(len(records), dtype=np.int64),
-            np.arange(len(records), dtype=np.int64),
-        )).ravel()
-        spray_point_data["route_progress"] = sample_progress
-        spray_point_actor = self.plotter.add_mesh(
-            spray_point_data,
-            scalars="route_progress",
-            cmap=route_colors,
-            clim=(0.0, 1.0),
-            show_scalar_bar=False,
-            # Make every recorded sample easy to target in point-edit mode.
-            # The dedicated start marker above remains visually larger.
-            point_size=10.0,
-            render_points_as_spheres=True,
-            opacity=1.0,
-            lighting=False,
-            pickable=True,
+        ], dtype=np.float64)
+        control_mask = np.asarray([
+            bool(item.get("_is_control_point", True)) for item in records
+        ], dtype=bool)
+        point_actors = []
+        for mask, point_size in ((control_mask, 15.0), (~control_mask, 6.0)):
+            if not np.any(mask):
+                continue
+            point_data = pv.PolyData(route_positions[mask])
+            point_data.verts = np.column_stack((
+                np.ones(int(np.count_nonzero(mask)), dtype=np.int64),
+                np.arange(int(np.count_nonzero(mask)), dtype=np.int64),
+            )).ravel()
+            point_data["route_progress"] = sample_progress[mask]
+            point_actor = self.plotter.add_mesh(
+                point_data,
+                scalars="route_progress",
+                cmap=route_colors,
+                clim=(0.0, 1.0),
+                show_scalar_bar=False,
+                point_size=point_size,
+                render_points_as_spheres=True,
+                opacity=1.0,
+                lighting=False,
+                pickable=True,
+            )
+            point_actors.append(point_actor)
+            self._interactive_spray_route_actors.append(point_actor)
+        self._interactive_spray_points_actor = (
+            point_actors[0] if point_actors else None
         )
-        self._interactive_spray_points_actor = spray_point_actor
-        self._interactive_spray_route_actors.append(spray_point_actor)
 
         # Failed reachability samples remain at their original poses and are
         # overlaid as black spheres without rebuilding the product mesh.
@@ -7536,6 +7545,15 @@ class ProductViewer(QWidget):
             # CSV exposes human-readable group IDs as 1, 2, 3, ...;
             # internal stroke IDs remain zero-based for compatibility.
             "group_id": int(pose.get("group_id", int(self._interactive_spray_stroke_id) + 1)),
+            "_is_control_point": bool(pose.get("_is_control_point", True)),
+            "_control_group_id": (
+                int(pose["_control_group_id"])
+                if pose.get("_control_group_id") is not None else None
+            ),
+            "_control_point_index": (
+                int(pose["_control_point_index"])
+                if pose.get("_control_point_index") is not None else None
+            ),
         }
         self._interactive_spray_records.append(record)
 
@@ -10395,6 +10413,12 @@ class ProductViewer(QWidget):
         self._interactive_remove_stroke_preview()
         if not raw:
             return 0
+        for control_index, raw_pose in enumerate(raw):
+            if raw_pose.get("_stroke_break", False):
+                continue
+            raw_pose.setdefault("_control_point_index", control_index)
+            if group_id is not None:
+                raw_pose["_control_group_id"] = int(group_id)
 
         spacing = max(float(self._interactive_spray_sampling_spacing), 1e-6)
         direction = np.asarray(
@@ -10537,6 +10561,13 @@ class ProductViewer(QWidget):
                         "_hole_route": hole_route,
                         "timestamp": timestamp,
                         "is_hole_bridge": True,
+                        "_control_point_index": (
+                            int(first_raw["_control_point_index"])
+                            if t <= 1e-8
+                            and first_raw.get("_control_point_index") is not None
+                            else None
+                        ),
+                        "_control_group_id": first_raw.get("_control_group_id"),
                     })
                     return
 
@@ -10553,6 +10584,13 @@ class ProductViewer(QWidget):
                     "_hole_route": hole_route,
                     "timestamp": timestamp,
                     "is_hole_bridge": False,
+                    "_control_point_index": (
+                        int(first_raw["_control_point_index"])
+                        if t <= 1e-8
+                        and first_raw.get("_control_point_index") is not None
+                        else None
+                    ),
+                    "_control_group_id": first_raw.get("_control_group_id"),
                 })
 
             if len(raw_segment) == 1:
@@ -10639,10 +10677,36 @@ class ProductViewer(QWidget):
                 ))
                 if not sample_distances or total_length - sample_distances[-1] > 1e-8:
                     sample_distances.append(total_length)
-                distances = np.asarray(sample_distances, dtype=np.float64)
+
+                # Insert every original control point into the final route,
+                # even when it does not fall on the regular sampling interval.
+                control_distances = {}
+                for raw_pose in raw:
+                    if raw_pose.get("_stroke_break", False):
+                        continue
+                    control_index = raw_pose.get("_control_point_index")
+                    if control_index is None:
+                        continue
+                    raw_point = np.asarray(
+                        raw_pose["surface_point_world"], dtype=np.float64
+                    )
+                    nearest_index = int(np.argmin(np.linalg.norm(
+                        points - raw_point[None, :], axis=1
+                    )))
+                    nearest_error = float(np.linalg.norm(
+                        points[nearest_index] - raw_point
+                    ))
+                    if nearest_error <= max(spacing * 0.35, 1e-5):
+                        control_distances[int(control_index)] = float(
+                            cumulative[nearest_index]
+                        )
+                sample_distances.extend(control_distances.values())
+                distances = np.asarray(sorted({
+                    round(float(value), 10) for value in sample_distances
+                }), dtype=np.float64)
 
             if len(run) == 1:
-                pairs = [(run[0], run[0], 0.0)]
+                pairs = [(run[0], run[0], 0.0, 0.0)]
             else:
                 pairs = []
                 for distance in distances:
@@ -10653,7 +10717,7 @@ class ProductViewer(QWidget):
                         0.0 if length <= 1e-12
                         else float((distance - cumulative[index]) / length)
                     )
-                    pairs.append((run[index], run[index + 1], fraction))
+                    pairs.append((run[index], run[index + 1], fraction, float(distance)))
 
             # A valid mouse stroke must produce at least two real spray
             # samples separated by the configured spatial sampling interval.
@@ -10662,7 +10726,7 @@ class ProductViewer(QWidget):
                 continue
 
             run_has_record = False
-            for first, second, fraction in pairs:
+            for first, second, fraction, sample_distance in pairs:
                 surface_point = (
                     np.asarray(first["surface_point_world"], dtype=np.float64)
                     * (1.0 - fraction)
@@ -10703,6 +10767,11 @@ class ProductViewer(QWidget):
                 cell_id = int(
                     first["cell_id"] if fraction < 0.5 else second["cell_id"]
                 )
+                control_point_index = None
+                for candidate_index, candidate_distance in control_distances.items():
+                    if abs(float(candidate_distance) - sample_distance) <= 1e-7:
+                        control_point_index = int(candidate_index)
+                        break
                 sample_pose = {
                     "surface_point_world": surface_point,
                     "surface_normal_world": normal,
@@ -10718,6 +10787,12 @@ class ProductViewer(QWidget):
                     "_hole_route": bool(
                         first.get("_hole_route", False)
                         and second.get("_hole_route", False)
+                    ),
+                    "_is_control_point": control_point_index is not None,
+                    "_control_point_index": control_point_index,
+                    "_control_group_id": (
+                        int(group_id) if control_point_index is not None
+                        and group_id is not None else None
                     ),
                 }
 
@@ -11263,19 +11338,33 @@ class ProductViewer(QWidget):
             for item in self._interactive_spray_records
         ]
         next_group_id = max(existing_group_ids, default=0) + 1
+        if not hasattr(self, "_interactive_route_control_groups"):
+            self._interactive_route_control_groups = {}
         for stroke_index, raw_stroke in enumerate(pending_strokes):
             if stroke_index:
                 # Preserve a distinct internal stroke sequence for each
                 # press-release gesture, independent of recorder group IDs.
                 self._interactive_spray_stroke_id += 1
+            control_group = []
+            control_index = 0
+            for raw_pose in raw_stroke:
+                copied_pose = self._interactive_copy_input_pose(raw_pose)
+                if not copied_pose.get("_stroke_break", False):
+                    copied_pose["_control_point_index"] = control_index
+                    copied_pose["_control_group_id"] = int(next_group_id)
+                    control_index += 1
+                control_group.append(copied_pose)
+            self._interactive_route_control_groups[next_group_id] = control_group
             stroke_sample_count = self._interactive_finalize_smoothed_spray_stroke(
-                raw_poses=raw_stroke,
+                raw_poses=control_group,
                 refresh_actor=False,
                 group_id=next_group_id,
             )
             finalized_sample_count += stroke_sample_count
             if stroke_sample_count:
                 next_group_id += 1
+            else:
+                self._interactive_route_control_groups.pop(next_group_id, None)
         if finalized_sample_count:
             self._refresh_interactive_recorded_path_actor()
 
