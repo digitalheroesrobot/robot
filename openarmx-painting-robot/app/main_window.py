@@ -517,34 +517,54 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._restore_last_product_session)
 
     def _save_product_transform(self, transform):
-        """Persist the current STEP-origin World position and rotation."""
-        matrix = np.asarray(transform, dtype=np.float64)
-        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+        """Persist orientation while keeping the configured World position separate from the viewport."""
+        from ui.world_robot_settings import _pose_record, save_world_robot_settings
+
+        display_matrix = np.asarray(transform, dtype=np.float64)
+        if display_matrix.shape != (4, 4) or not np.all(np.isfinite(display_matrix)):
             return
+        world_matrix_m = self._product_world_transform_m(display_matrix)
+        if self._source_unit_ready():
+            stored_matrix = world_matrix_m.copy()
+            stored_matrix[:3, 3] /= MM_PER_UNIT[self.coordinate_unit] * 0.001
+        else:
+            stored_matrix = display_matrix.copy()
+            stored_matrix[:3, 3] = 0.0
         self.product_file_settings.setValue(
-            "product/last_pose_matrix", json.dumps(matrix.tolist())
+            "product/last_pose_matrix", json.dumps(stored_matrix.tolist())
         )
         if self.current_stl_path is not None:
             self.product_file_settings.setValue(
                 "product/last_pose_path", str(self.current_stl_path.resolve())
             )
         self.product_file_settings.sync()
-        self._refresh_selected_robot_pose_display(matrix)
+
+        # Keep the World-frame pose authoritative for trajectory transforms.
+        self.world_robot_settings["product_world"] = _pose_record(world_matrix_m)
+        try:
+            save_world_robot_settings(
+                self.world_robot_settings_path, self.world_robot_settings
+            )
+        except (OSError, ValueError, TypeError):
+            pass
+        self._refresh_selected_robot_pose_display(display_matrix)
 
     def _product_world_transform_m(self, actor_transform=None):
-        """Return the current product CAD-to-World transform with meters as translation units."""
+        """Return the full configured World pose, independent of viewport translation."""
         from ui.world_robot_settings import _pose_matrix
 
+        settings_matrix = _pose_matrix(self.world_robot_settings["product_world"])
         actor = getattr(self.viewer, "_pose_actor", None)
         if actor is not None and self._source_unit_ready():
-            matrix = np.asarray(
+            display_matrix = np.asarray(
                 self.viewer.get_product_transform() if actor_transform is None
                 else actor_transform,
                 dtype=np.float64,
             ).copy()
-            matrix[:3, 3] *= MM_PER_UNIT[self.coordinate_unit] * 0.001
-            return matrix
-        return _pose_matrix(self.world_robot_settings["product_world"])
+            if display_matrix.shape != (4, 4) or not np.all(np.isfinite(display_matrix)):
+                raise ValueError("Viewport product transform is invalid.")
+            settings_matrix[:3, :3] = display_matrix[:3, :3]
+        return settings_matrix
 
     def _get_selected_robot_product_transform(self, actor_transform=None):
         """Build Product-CAD -> selected robot-base transform in meters."""
