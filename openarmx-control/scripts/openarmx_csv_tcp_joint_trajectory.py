@@ -935,22 +935,44 @@ class OpenArmXCSVCircle(Node):
             (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
             (0,0,0,.20),(0,0,0,-.20)
         )
+        # The path beam can contain several histories ending at the same
+        # joint configuration. Do not spend all IK attempts perturbing only
+        # the first history: deduplicate endpoint states and distribute seeds
+        # across up to four distinct predecessor configurations.
+        unique_parents, seen = [], set()
+        for parent in parents:
+            signature = tuple(round(parent["q"][n], 5) for n in self.expected_joint_names)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            unique_parents.append(parent)
+            if len(unique_parents) >= 4:
+                break
+        if not unique_parents:
+            raise RuntimeError("Cannot generate IK seeds: no predecessor joint states.")
         seeds, parent_ids = [], []
-        for pi, parent in enumerate(parents):
-            for off in offsets:
-                seed = dict(parent["q"])
-                for ji, delta in zip((6,5,4,3), off):
-                    seed[self.expected_joint_names[ji]] += delta
-                seeds.append(seed); parent_ids.append(pi)
+        round_index = 0
+        while len(seeds) < count and round_index < len(offsets):
+            for pi, parent in enumerate(unique_parents):
                 if len(seeds) >= count:
-                    return seeds, parent_ids
+                    break
+                seed = dict(parent["q"])
+                off = offsets[round_index]
+                for ji, delta in zip((6,5,4,3), off):
+                    name = self.expected_joint_names[ji]
+                    lo, hi = self._joint_position_limits[name]
+                    seed[name] = min(hi, max(lo, seed[name] + delta))
+                seeds.append(seed)
+                parent_ids.append(pi)
+            round_index += 1
         while len(seeds) < count:
-            pi = len(seeds) % len(parents)
-            seed = dict(parents[pi]["q"])
+            pi = len(seeds) % len(unique_parents)
+            seed = dict(unique_parents[pi]["q"])
             for name in self.expected_joint_names:
                 lo, hi = self._joint_position_limits[name]
                 seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-.35,.35)))
-            seeds.append(seed); parent_ids.append(pi)
+            seeds.append(seed)
+            parent_ids.append(pi)
         return seeds, parent_ids
 
     def _request_waypoint_ik(self, pose, seed, full_state, label):
@@ -999,7 +1021,7 @@ class OpenArmXCSVCircle(Node):
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
-            seeds, _ = self._ik_seed_candidates(parents, 8, rng)
+            seeds, _ = self._ik_seed_candidates(parents, 16, rng)
             solutions = []
             for seed in seeds:
                 solution = self._request_waypoint_ik(pose, seed, full_state, label)
@@ -1009,7 +1031,7 @@ class OpenArmXCSVCircle(Node):
                     continue
                 solutions.append(solution)
             if not solutions:
-                raise RuntimeError(f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)}.")
+                raise RuntimeError(\n                    f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} " \n                    f"after {len(seeds)} diversified seed attempts; all IK requests failed, " \n                    "returned incomplete joint states, or violated configured position limits."\n                )
 
             # Keep each IK solution connected to several predecessor branches.
             # A later spline/collision failure can then fall back to another
