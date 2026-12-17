@@ -346,6 +346,7 @@ def map_film_thickness_to_rgb(thickness_um, target_um):
 
 class ProductViewer(QWidget):
 
+    robot_selection_changed = Signal(str)
     pose_confirmed = Signal(dict)
     product_transform_changed = Signal(object)
     patch_selected = Signal(int)
@@ -423,6 +424,8 @@ class ProductViewer(QWidget):
         }
         self.trajectory_product_transform = np.eye(4, dtype=float)
         self._last_product_transform = np.eye(4, dtype=float)
+        self._selected_robot_name = "robot1"
+        self._robot_product_transform = None
 
         # Stage 3 sequential trajectory playback state.
         self._playback_index = 0
@@ -719,7 +722,7 @@ class ProductViewer(QWidget):
         self.interaction_mode_panel.hide()
         self.display_control_panel.hide()
         self.hole_control_panel.hide()
-        self.pose_control_panel.setVisible(self._interactive_route_generation_only)
+        self.pose_control_panel.setVisible(True)
         self._draw_empty_scene()
 
     # =========================================================
@@ -1477,6 +1480,64 @@ class ProductViewer(QWidget):
         # recorded strokes and never silently rewrites existing route points.
         self._interactive_recorded_replay_timing = None
 
+    def set_robot_coordinate_context(self, robot_name, product_transform):
+        """Set the selected robot and the Product-CAD -> robot-base transform."""
+        name = str(robot_name).strip().lower()
+        if name not in ("robot1", "robot2", "robot3"):
+            raise ValueError("Selected robot must be Robot1, Robot2 or Robot3.")
+        matrix = np.asarray(product_transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            raise ValueError("Robot-frame product transform must be a finite 4x4 matrix.")
+        if not np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8):
+            raise ValueError("Robot-frame product transform has an invalid homogeneous row.")
+        self._selected_robot_name = name
+        self._robot_product_transform = matrix.copy()
+        self._update_robot_pose_display()
+
+    def set_selected_robot(self, robot_name):
+        """Select the robot whose base frame is used by all coordinate conversions."""
+        name = str(robot_name).strip().lower()
+        if name not in ("robot1", "robot2", "robot3"):
+            raise ValueError("Selected robot must be Robot1, Robot2 or Robot3.")
+        index = self.robot_selector.findData(name)
+        if index >= 0 and index != self.robot_selector.currentIndex():
+            self.robot_selector.setCurrentIndex(index)
+        elif index >= 0:
+            self._selected_robot_name = name
+            self._update_robot_pose_display()
+
+    def _on_robot_selector_changed(self, index):
+        name = str(self.robot_selector.itemData(index) or "robot1")
+        self._selected_robot_name = name
+        self.robot_selection_changed.emit(name)
+
+    def _update_robot_pose_display(self):
+        matrix = self._robot_product_transform
+        if matrix is None:
+            values = [None] * 6
+        else:
+            values = list(matrix[:3, 3]) + list(
+                self._rotation_to_rpy(matrix[:3, :3])
+            )
+        for field, value in zip(self.position_readouts + self.rpy_inputs, values):
+            field.blockSignals(True)
+            if value is None:
+                field.setSpecialValueText("--")
+                field.setValue(field.minimum())
+            else:
+                field.setSpecialValueText("")
+                field.setValue(float(value))
+            field.blockSignals(False)
+
+    def get_robot_product_transform(self):
+        """Return the selected Product-CAD -> robot-base transform in meters."""
+        if self._robot_product_transform is None:
+            raise RuntimeError(
+                "The selected robot coordinate transform is unavailable. "
+                "Check Robot Settings and the product coordinate unit."
+            )
+        return self._robot_product_transform.copy()
+
     def set_recorded_path_page(self, page):
         """Show route-editing or simulation controls for the active workflow page."""
         page = str(page).lower()
@@ -1484,7 +1545,6 @@ class ProductViewer(QWidget):
             raise ValueError("Recorded path page must be 'route' or 'simulation'.")
         route_page = page == "route"
         self._interactive_route_generation_only = route_page
-        self.pose_control_panel.setVisible(route_page)
         # Verification replay intentionally uses a temporary bare-product
         # coating field. When the operator returns to route generation, restore
         # the saved route coating so ADD / EDIT starts from the actual recorded
@@ -1655,20 +1715,22 @@ class ProductViewer(QWidget):
             filename += ".csv"
 
         try:
-            # Convert every CAD-frame pose using the authoritative physical
-            # Robot1-base observation of the product origin from reachability/Config.py.
-            # Do not derive this transform from the viewport actor: viewport World
-            # placement is a display transform, not the physical Robot1 base pose.
+            # Convert every CAD-frame pose using the active Robot Settings transform.
+            robot_product_transform = self.get_robot_product_transform()
+            robot_product_rpy = Rotation.from_matrix(
+                robot_product_transform[:3, :3]
+            ).as_euler("xyz", degrees=True)
+            robot_name = self._selected_robot_name
             reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
             transform_module = _load_coordinate_transform_module(
                 reachability_dir, "openarmx_coordinate_transform"
             )
 
             with tempfile.TemporaryDirectory(
-                prefix="openarmx_robot1_csv_export_"
+                prefix=f"openarmx_{robot_name}_csv_export_"
             ) as temp_dir:
                 input_path = Path(temp_dir) / "product_frame.csv"
-                transformed_path = Path(temp_dir) / "robot1_base_frame.csv"
+                transformed_path = Path(temp_dir) / f"{robot_name}_base_frame.csv"
                 with input_path.open(
                     "w", newline="", encoding="utf-8"
                 ) as stream:
@@ -1685,8 +1747,8 @@ class ProductViewer(QWidget):
                 transform_module.coordinate_transform(
                     input_path,
                     transformed_path,
-                    transform_module.DEFAULT_POSITION,
-                    transform_module.DEFAULT_RPY_DEG,
+                    robot_product_transform[:3, 3],
+                    robot_product_rpy,
                 )
                 with transformed_path.open(
                     "r", newline="", encoding="utf-8-sig"
@@ -1719,7 +1781,7 @@ class ProductViewer(QWidget):
             f"Exported {len(output_rows):,} recorded spray points in "
             f"{len({row['group_id'] for row in output_rows})} groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
-            "CSV coordinates: Robot1 base frame (openarmx_body_link0), XYZ in meters, XYZW quaternion.\\n"
+            f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
             "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
         )
         return True
@@ -1768,18 +1830,15 @@ class ProductViewer(QWidget):
             return False
 
         standoff = float(self._interactive_spray_standoff)
-        # This actor transform is used only to place the recovered CAD-frame
-        # poses into the current viewport. It is not the physical Robot1 pose.
+        # This actor transform places recovered CAD-frame poses in the viewport.
         transform = np.asarray(self._interactive_spray_transform, dtype=np.float64)
         product_rotation = self._interactive_product_rotation_matrix(
             transform[:3, :3]
         )
         scale_to_m = mm_factor * 0.001
 
-        # Imported CSV poses are expressed in openarmx_body_link0.
-        # Use the same fixed physical Product-CAD -> Robot1-base transform
-        # as reachability and export, then map the recovered CAD pose into
-        # the current viewport with the actor transform above.
+        # Imported CSV poses use the currently selected robot base frame.
+        # Reverse the same Robot Settings transform used by analysis and export.
         reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
         try:
             transform_module = _load_coordinate_transform_module(
@@ -1792,10 +1851,8 @@ class ProductViewer(QWidget):
             )
             return False
 
-        T_BT = transform_module.make_transform(
-            np.asarray(transform_module.DEFAULT_POSITION, dtype=np.float64),
-            np.asarray(transform_module.DEFAULT_RPY_DEG, dtype=np.float64),
-        )
+        T_BT = self.get_robot_product_transform()
+        robot_name = self._selected_robot_name
         parsed = []
         try:
             for row_number, row in enumerate(rows, start=2):
@@ -1830,13 +1887,12 @@ class ProductViewer(QWidget):
                     pose_values = np.asarray([float(value) for value in pose_fields], dtype=np.float64)
                     if not np.all(np.isfinite(pose_values)):
                         raise ValueError(f"Line {row_number}: pose values must be finite.")
-                    quaternion_robot1 = pose_values[3:7]
-                    # Reverse the same Product -> Robot1 transform used by
-                    # reachability/export. CSV positions are meters; the
-                    # returned product position is converted to CAD source units.
+                    quaternion_robot = pose_values[3:7]
+                    # CSV positions are meters; the inverse selected-robot
+                    # transform returns the pose in product CAD coordinates.
                     nozzle_product_m, quaternion_product = (
                         transform_module.inverse_transform_pose(
-                            T_BT, pose_values[:3], quaternion_robot1
+                            T_BT, pose_values[:3], quaternion_robot
                         )
                     )
                     nozzle_product = nozzle_product_m / scale_to_m
@@ -3708,7 +3764,7 @@ class ProductViewer(QWidget):
     # =========================================================
 
     def _build_pose_controls(self):
-        """Simple native Qt numeric selectors for absolute Roll/Pitch/Yaw."""
+        """Build a read-only product pose display in the selected robot frame."""
         panel = QFrame()
         panel.setObjectName("PoseReferenceControls")
         panel.setStyleSheet("""
@@ -3718,62 +3774,67 @@ class ProductViewer(QWidget):
                 border-radius: 5px;
             }
             QLabel { color: #D8E5ED; padding: 2px; }
+            QDoubleSpinBox {
+                background: #101F2A; color: #9FE8F2;
+                border: 1px solid #29495B; border-radius: 4px;
+                padding: 2px 5px; font-family: monospace; font-weight: 700;
+            }
         """)
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(8, 5, 8, 5)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
+
+        frame_label = QLabel("ROBOT FRAME:")
+        frame_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
+        layout.addWidget(frame_label)
+
+        self.robot_selector = QComboBox()
+        for index in range(1, 4):
+            self.robot_selector.addItem(f"ROBOT {index}", f"robot{index}")
+        self.robot_selector.setCurrentIndex(0)
+        self.robot_selector.setMinimumWidth(112)
+        self.robot_selector.setToolTip(
+            "Select the robot base frame used for product pose display and coordinate transforms."
+        )
+        self.robot_selector.currentIndexChanged.connect(
+            self._on_robot_selector_changed
+        )
+        layout.addWidget(self.robot_selector)
+
+        position_label = QLabel("POSITION (m):")
+        position_label.setStyleSheet("QLabel { color: #70C8A7; font-weight: 800; }")
+        layout.addWidget(position_label)
+        self.position_readouts = []
+        for axis in ("X", "Y", "Z"):
+            field = QDoubleSpinBox()
+            field.setRange(-100000.0, 100000.0)
+            field.setDecimals(4)
+            field.setSuffix(f" {axis}")
+            field.setFixedWidth(102)
+            field.setReadOnly(True)
+            field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+            field.setFocusPolicy(Qt.NoFocus)
+            field.setToolTip(f"Product CAD origin position in the selected robot base frame ({axis}, meters).")
+            layout.addWidget(field)
+            self.position_readouts.append(field)
 
         attitude_label = QLabel("ATTITUDE RPY (°):")
-        attitude_label.setStyleSheet(
-            "QLabel { color: #19DDF2; font-weight: 700; }"
-        )
+        attitude_label.setStyleSheet("QLabel { color: #19DDF2; font-weight: 800; }")
         layout.addWidget(attitude_label)
-
         self.rpy_inputs = []
         for label in ("ROLL", "PITCH", "YAW"):
             field = QDoubleSpinBox()
             field.setRange(-3600.0, 3600.0)
             field.setDecimals(2)
-            field.setSingleStep(0.01)
             field.setSuffix(f"° {label}")
             field.setFixedWidth(112)
-            field.setToolTip(
-                f"Absolute {label.lower()} angle in the World XYZ frame. "
-                "The arrow increment is controlled by ANGLE STEP."
-            )
-            field.valueChanged.connect(self._apply_rpy_inputs)
-            field.editingFinished.connect(self._apply_rpy_inputs)
+            field.setReadOnly(True)
+            field.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+            field.setFocusPolicy(Qt.NoFocus)
+            field.setToolTip(f"Product orientation in the selected robot base frame: {label}.")
             layout.addWidget(field)
             self.rpy_inputs.append(field)
 
-        step_label = QLabel("ANGLE STEP (°):")
-        step_label.setStyleSheet(
-            "QLabel { color: #FFB84D; font-weight: 700; }"
-        )
-        layout.addWidget(step_label)
-
-        self.rpy_step_input = QDoubleSpinBox()
-        # Editable native number selector; its value drives all RPY arrow increments.
-        self.rpy_step_input.setRange(0.01, 90.0)
-        self.rpy_step_input.setDecimals(2)
-        self.rpy_step_input.setSingleStep(0.1)
-        self.rpy_step_input.setValue(1.0)
-        self.rpy_step_input.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.UpDownArrows)
-        self.rpy_step_input.setKeyboardTracking(False)
-        self.rpy_step_input.setFixedWidth(92)
-        self.rpy_step_input.setToolTip(
-            "Set the angular increment used by the Roll, Pitch and Yaw number selectors."
-        )
-        self.rpy_step_input.valueChanged.connect(self._on_rpy_step_changed)
-        layout.addWidget(self.rpy_step_input)
-        self._on_rpy_step_changed(self.rpy_step_input.value())
-
-        self.reset_rpy_button = QPushButton("RESET RPY")
-        self.reset_rpy_button.setToolTip(
-            "Reset product Roll, Pitch and Yaw to 0.00 degrees."
-        )
-        self.reset_rpy_button.clicked.connect(self._reset_rpy_angles)
-        layout.addWidget(self.reset_rpy_button)
         layout.addStretch(1)
 
         # Hidden compatibility controls used by the existing pose workflow.
@@ -3804,6 +3865,7 @@ class ProductViewer(QWidget):
             self.apply_rpy_button, self.reset_pose_button,
         ):
             widget.hide()
+        self._update_robot_pose_display()
         return panel
 
     def _on_rpy_step_changed(self, value):
@@ -3887,11 +3949,6 @@ class ProductViewer(QWidget):
         normalized = np.eye(4, dtype=np.float64)
         normalized[:3, :3] = rotation
         normalized[:3, 3] = matrix[:3, 3]
-        rpy = self._rotation_to_rpy(rotation)
-        for field, value in zip(self.rpy_inputs, rpy):
-            field.blockSignals(True)
-            field.setValue(float(value))
-            field.blockSignals(False)
         for field, value in zip(self.world_position_inputs, normalized[:3, 3]):
             field.blockSignals(True)
             field.setValue(float(value))
@@ -4134,11 +4191,6 @@ class ProductViewer(QWidget):
     def _update_pose_readout(self):
         if self._pose_actor is None:
             return
-        rpy = self._current_pose_record()["roll_pitch_yaw_world_xyz_deg"]
-        for field, value in zip(self.rpy_inputs, rpy):
-            field.blockSignals(True)
-            field.setValue(float(value))
-            field.blockSignals(False)
         # Preserve the source CAD axis directions; only the CAD origin
         # follows its displayed position. The robot/World frame is untouched.
         if self._cad_axes_actor is not None:
