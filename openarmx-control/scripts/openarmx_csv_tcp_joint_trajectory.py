@@ -56,7 +56,6 @@ class OpenArmXCSVCircle(Node):
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
-        tcp_speed=0.05,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -107,7 +106,8 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
-        # TCP translational speed setpoint is independent of joint velocity scaling.
+        # Change only this value to set the requested TCP translational speed (m/s).
+        tcp_speed = 0.05
         self.tcp_speed = float(tcp_speed)
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
@@ -2388,10 +2388,6 @@ def main(args=None):
         help='Joint velocity scaling value (valid range: (0, 1], default: 1.00).',
     )
     parser.add_argument(
-        '--tcp-speed', type=float, default=0.05,
-        help='Requested TCP translational speed in m/s (default: 0.05).',
-    )
-    parser.add_argument(
         '--acceleration-scale', type=float, default=0.80,
         help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
     )
@@ -2420,11 +2416,7 @@ def main(args=None):
         parser.error(
             "--velocity-scale must be greater than 0 and no more than 1.0"
         )
-    if options.tcp_speed is not None and (
-        not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0
-    ):
-        parser.error('--tcp-speed must be a finite value greater than 0 m/s')
-    if not 0.0 < options.acceleration_scale <= 1.0:
+            if not 0.0 < options.acceleration_scale <= 1.0:
         parser.error(
             "--acceleration-scale must be greater than 0 and no more than 1.0"
         )
@@ -2445,7 +2437,6 @@ def main(args=None):
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
-            tcp_speed=options.tcp_speed,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
