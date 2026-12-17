@@ -46,6 +46,29 @@ def transform_pose(T_BT, position_TO, quaternion_TO):
     return position_BO, quaternion_BO
 
 
+def inverse_transform_pose(T_BT, position_BO, quaternion_BO):
+    """Transform a Robot1-base XYZW pose back into the product frame."""
+    transform = np.asarray(T_BT, dtype=np.float64)
+    if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+        raise ValueError("T_BT must be a finite 4x4 transform.")
+
+    position_robot = np.asarray(position_BO, dtype=np.float64)
+    if position_robot.shape != (3,) or not np.all(np.isfinite(position_robot)):
+        raise ValueError("Robot1-base position must contain three finite values.")
+
+    rotation_robot = Rotation.from_quat(
+        np.asarray(quaternion_BO, dtype=np.float64)
+    ).as_matrix()
+    rotation_product_to_robot = transform[:3, :3]
+    rotation_robot_to_product = rotation_product_to_robot.T
+    position_product = rotation_robot_to_product @ (
+        position_robot - transform[:3, 3]
+    )
+    rotation_product = rotation_robot_to_product @ rotation_robot
+    quaternion_product = Rotation.from_matrix(rotation_product).as_quat()
+    return position_product, quaternion_product
+
+
 def coordinate_transform(input_file, output_file, position, rpy_deg):
     input_file = Path(input_file).expanduser().resolve()
     output_file = Path(output_file).expanduser().resolve()
