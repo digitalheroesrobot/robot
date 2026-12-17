@@ -1296,9 +1296,9 @@ class OpenArmXCSVCircle(Node):
                 response = future.result()
                 if not response.valid:
                     if seg == 0:
-                        waypoint_range = f"current start -> CSV waypoint {global_start_wp+1}"
+                        waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
                     else:
-                        waypoint_range = f"CSV waypoint {global_start_wp+seg} -> CSV waypoint {global_start_wp+seg+1}"
+                        waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
                     joint_angles = ", ".join(
                         f"{name}={value:.4f} rad ({math.degrees(value):.2f} deg)"
                         for name, value in zip(self.expected_joint_names, q)
@@ -1334,9 +1334,9 @@ class OpenArmXCSVCircle(Node):
                     lo, hi = self._joint_position_limits[n]
                     if q[j] < lo-1e-9 or q[j] > hi+1e-9:
                         if seg == 0:
-                            waypoint_range = f"current start -> CSV waypoint {global_start_wp+1}"
+                            waypoint_range = f"current start -> densified TCP waypoint {global_start_wp+1}"
                         else:
-                            waypoint_range = f"CSV waypoint {global_start_wp+seg} -> CSV waypoint {global_start_wp+seg+1}"
+                            waypoint_range = f"densified TCP waypoint {global_start_wp+seg} -> densified TCP waypoint {global_start_wp+seg+1}"
                         excess = lo-q[j] if q[j] < lo else q[j]-hi
                         bound = lo if q[j] < lo else hi
                         raise RuntimeError(
