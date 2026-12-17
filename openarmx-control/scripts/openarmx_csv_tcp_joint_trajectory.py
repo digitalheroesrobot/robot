@@ -93,6 +93,9 @@ class OpenArmXCSVCircle(Node):
             raise ValueError("Collision checking may only be disabled in simulation mode.")
 
         self.max_csv_jump = 0.50
+        # Densify each CSV group before IK so adjacent TCP position targets
+        # are no more than 10 mm apart. Original CSV targets are retained.
+        self.max_tcp_waypoint_spacing = 0.010
         self.velocity_scale = float(velocity_scale)
         if not 0.0 < self.velocity_scale <= 1.0:
             raise ValueError(
@@ -620,6 +623,122 @@ class OpenArmXCSVCircle(Node):
             )
         return result
 
+    @staticmethod
+    def _slerp_quaternion(q0, q1, fraction):
+        """Interpolate unit quaternions along the shortest spherical arc."""
+        q0 = OpenArmXCSVCircle.normalize_quaternion(q0)
+        q1 = OpenArmXCSVCircle.normalize_quaternion(q1)
+        dot = sum(a * b for a, b in zip(q0, q1))
+
+        # q and -q represent the same orientation; choose the shorter arc.
+        if dot < 0.0:
+            q1 = tuple(-value for value in q1)
+            dot = -dot
+        dot = max(-1.0, min(1.0, dot))
+
+        if dot > 0.9995:
+            blended = tuple(
+                a + fraction * (b - a) for a, b in zip(q0, q1)
+            )
+            return OpenArmXCSVCircle.normalize_quaternion(blended)
+
+        angle = math.acos(dot)
+        sin_angle = math.sin(angle)
+        weight0 = math.sin((1.0 - fraction) * angle) / sin_angle
+        weight1 = math.sin(fraction * angle) / sin_angle
+        return tuple(
+            weight0 * a + weight1 * b for a, b in zip(q0, q1)
+        )
+
+    def _densify_csv_group(self, group_id, waypoints, group_metadata):
+        """Insert TCP pose samples so each adjacent XYZ interval is <= 10 mm."""
+        dense_poses = []
+        dense_metadata = []
+        inserted = 0
+        largest_original_gap = 0.0
+
+        for index in range(len(waypoints) - 1):
+            pose0 = waypoints[index]
+            pose1 = waypoints[index + 1]
+            meta0 = group_metadata[index]
+            meta1 = group_metadata[index + 1]
+
+            dx = pose1.position.x - pose0.position.x
+            dy = pose1.position.y - pose0.position.y
+            dz = pose1.position.z - pose0.position.z
+            distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            largest_original_gap = max(largest_original_gap, distance)
+            divisions = max(
+                1, int(math.ceil(distance / self.max_tcp_waypoint_spacing))
+            )
+
+            # Include the segment start once; the final original endpoint is
+            # appended after the loop. This preserves every source waypoint.
+            dense_poses.append(self.copy_pose(pose0))
+            dense_metadata.append(dict(meta0))
+
+            q0 = (
+                pose0.orientation.x, pose0.orientation.y,
+                pose0.orientation.z, pose0.orientation.w,
+            )
+            q1 = (
+                pose1.orientation.x, pose1.orientation.y,
+                pose1.orientation.z, pose1.orientation.w,
+            )
+
+            for step in range(1, divisions):
+                fraction = step / float(divisions)
+                pose = Pose()
+                pose.position.x = pose0.position.x + fraction * dx
+                pose.position.y = pose0.position.y + fraction * dy
+                pose.position.z = pose0.position.z + fraction * dz
+                q = self._slerp_quaternion(q0, q1, fraction)
+                pose.orientation.x, pose.orientation.y = q[0], q[1]
+                pose.orientation.z, pose.orientation.w = q[2], q[3]
+                dense_poses.append(pose)
+
+                t0 = float(meta0['t'])
+                t1 = float(meta1['t'])
+                dense_metadata.append({
+                    'row': None,
+                    't': t0 + fraction * (t1 - t0),
+                    'group_id': group_id,
+                    'interpolated': True,
+                    'source_rows': (meta0['row'], meta1['row']),
+                })
+                inserted += 1
+
+        dense_poses.append(self.copy_pose(waypoints[-1]))
+        dense_metadata.append(dict(group_metadata[-1]))
+
+        largest_dense_gap = 0.0
+        for index in range(1, len(dense_poses)):
+            a = dense_poses[index - 1].position
+            b = dense_poses[index].position
+            largest_dense_gap = max(
+                largest_dense_gap,
+                math.sqrt(
+                    (b.x - a.x) ** 2
+                    + (b.y - a.y) ** 2
+                    + (b.z - a.z) ** 2
+                ),
+            )
+        if largest_dense_gap > self.max_tcp_waypoint_spacing + 1e-9:
+            raise RuntimeError(
+                f'Internal waypoint densification error in group {group_id}: '
+                f'maximum interval {largest_dense_gap:.6f} m exceeds '
+                f'{self.max_tcp_waypoint_spacing:.6f} m.'
+            )
+
+        self.get_logger().info(
+            f'CSV group {group_id}: {len(waypoints)} original waypoint(s), '
+            f'{inserted} interpolated waypoint(s), '
+            f'{len(dense_poses)} total; largest original XYZ gap '
+            f'{largest_original_gap * 1000.0:.1f} mm, '
+            f'largest resulting gap {largest_dense_gap * 1000.0:.1f} mm.'
+        )
+        return dense_poses, dense_metadata
+
     def load_csv_groups(self, filename):
         if not os.path.isfile(filename):
             raise FileNotFoundError(f'CSV file not found: {filename}')
@@ -628,7 +747,7 @@ class OpenArmXCSVCircle(Node):
             't', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'group_id'
         ]
         groups = OrderedDict()
-        metadata = []
+        group_metadata = OrderedDict()
 
         with open(filename, 'r', newline='', encoding='utf-8-sig') as csvfile:
             reader = csv.DictReader(csvfile)
@@ -644,6 +763,7 @@ class OpenArmXCSVCircle(Node):
             for row_number, row in enumerate(reader, start=2):
                 group_id = self.get_csv_value(row, 'group_id')
                 groups.setdefault(group_id, [])
+                group_metadata.setdefault(group_id, [])
 
                 values = {
                     key: self.parse_finite_float(
@@ -666,15 +786,18 @@ class OpenArmXCSVCircle(Node):
                 pose.orientation.w = q[3]
 
                 groups[group_id].append(pose)
-                metadata.append({
+                group_metadata[group_id].append({
                     'row': row_number,
                     't': values['t'],
                     'group_id': group_id,
+                    'interpolated': False,
                 })
 
         if not groups:
             raise ValueError('CSV contains no waypoints.')
 
+        dense_groups = OrderedDict()
+        dense_metadata = []
         for group_id, waypoints in groups.items():
             if len(waypoints) < 2:
                 raise ValueError(
@@ -696,7 +819,13 @@ class OpenArmXCSVCircle(Node):
                         f'waypoint {i - 1} -> {i}, distance={distance:.4f} m'
                     )
 
-        return groups, metadata
+            dense_poses, dense_group_metadata = self._densify_csv_group(
+                group_id, waypoints, group_metadata[group_id]
+            )
+            dense_groups[group_id] = dense_poses
+            dense_metadata.extend(dense_group_metadata)
+
+        return dense_groups, dense_metadata
 
     def print_csv_summary(self, groups):
         total = sum(len(points) for points in groups.values())
