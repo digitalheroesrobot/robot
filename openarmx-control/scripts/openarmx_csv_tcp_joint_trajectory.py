@@ -991,7 +991,7 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
-    def _solve_continuous_ik_path(self, waypoints, start_state, label):
+    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1000,35 +1000,60 @@ class OpenArmXCSVCircle(Node):
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
             seeds, _ = self._ik_seed_candidates(parents, 8, rng)
-            candidates = []
+            solutions = []
             for seed in seeds:
                 solution = self._request_waypoint_ik(pose, seed, full_state, label)
                 if solution is None:
                     continue
-                if any(max(abs(solution[n]-c["q"][n]) for n in self.expected_joint_names) < .015 for c in candidates):
+                if any(max(abs(solution[n]-c[n]) for n in self.expected_joint_names) < .015 for c in solutions):
                     continue
-                parent_index = min(
-                    range(len(parents)),
-                    key=lambda i: parents[i]["cost"] + self._joint_transition_cost(parents[i]["q"], solution)
-                )
-                candidates.append({
-                    "q": solution,
-                    "cost": parents[parent_index]["cost"] + self._joint_transition_cost(parents[parent_index]["q"], solution),
-                    "parent": parent_index,
-                })
-            if not candidates:
+                solutions.append(solution)
+            if not solutions:
                 raise RuntimeError(f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)}.")
+
+            # Keep each IK solution connected to several predecessor branches.
+            # A later spline/collision failure can then fall back to another
+            # complete joint-space path instead of committing to one parent.
+            candidates = []
+            for solution in solutions:
+                for parent_index, parent in enumerate(parents):
+                    transition = self._joint_transition_cost(parent["q"], solution)
+                    candidates.append({
+                        "q": solution,
+                        "cost": parent["cost"] + transition,
+                        "parent": parent_index,
+                    })
             candidates.sort(key=lambda c: c["cost"])
-            parents = candidates[:4]
+            parents = candidates[:max_paths]
             layers.append(parents)
-            self.get_logger().info(f"{label}: IK waypoint {wi+1}/{len(waypoints)}; {len(candidates)} candidates, {len(parents)} retained.")
-        selected, selected_index = [], 0
-        for layer in reversed(layers):
-            item = layer[selected_index]
-            selected.append(item)
-            selected_index = item["parent"]
-        selected.reverse()
-        return [start_q] + [item["q"] for item in selected], full_state
+            self.get_logger().info(
+                f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
+                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained."
+            )
+
+        paths, seen = [], set()
+        final_layer = layers[-1] if layers else []
+        for final_index in range(len(final_layer)):
+            selected, selected_index = [], final_index
+            for layer in reversed(layers):
+                item = layer[selected_index]
+                selected.append(item)
+                selected_index = item["parent"]
+            selected.reverse()
+            path = [start_q] + [item["q"] for item in selected]
+            signature = tuple(
+                round(q[n], 5) for q in path for n in self.expected_joint_names
+            )
+            if signature not in seen:
+                seen.add(signature)
+                paths.append((final_layer[final_index]["cost"], path))
+        paths.sort(key=lambda item: item[0])
+        if not paths:
+            raise RuntimeError("No complete IK path could be reconstructed.")
+        self.get_logger().info(
+            f"{label}: prepared {len(paths)} complete IK path candidate(s) for spline validation."
+        )
+        return [path for _, path in paths], full_state
 
     @staticmethod
     def _hermite_sample(q0, q1, m0, m1, duration, u):
@@ -1091,7 +1116,7 @@ class OpenArmXCSVCircle(Node):
             tangents = [[value/stretch for value in row] for row in tangents]
         return times, rows, tangents
 
-    def _check_spline_collision(self, times, rows, tangents, full_state, label):
+    def _check_spline_collision(self, times, rows, tangents, full_state, label, global_start_wp=0):
         if not self.collision_checking_enabled:
             return
         if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
@@ -1113,8 +1138,33 @@ class OpenArmXCSVCircle(Node):
                 rclpy.spin_until_future_complete(self,future,timeout_sec=3.0)
                 if not future.done() or future.result() is None:
                     raise RuntimeError(f"Collision validation timed out at spline segment {seg+1}.")
-                if not future.result().valid:
-                    raise RuntimeError(f"Joint spline collides at segment {seg+1}, sample {k+1}/11.")
+                response = future.result()
+                if not response.valid:
+                    if seg == 0:
+                        waypoint_range = f"current start -> CSV waypoint {global_start_wp+1}"
+                    else:
+                        waypoint_range = f"CSV waypoint {global_start_wp+seg} -> CSV waypoint {global_start_wp+seg+1}"
+                    joint_angles = ", ".join(
+                        f"{name}={value:.4f} rad ({math.degrees(value):.2f} deg)"
+                        for name, value in zip(self.expected_joint_names, q)
+                    )
+                    contacts = []
+                    for contact in getattr(response, "contacts", []) or []:
+                        body1 = getattr(contact, "contact_body_1", "")
+                        body2 = getattr(contact, "contact_body_2", "")
+                        if body1 or body2:
+                            pair = f"{body1} <-> {body2}"
+                            if pair not in contacts:
+                                contacts.append(pair)
+                    contact_text = (
+                        "; contact pair(s): " + ", ".join(contacts[:5])
+                        if contacts else "; contact pair details unavailable from /check_state_validity"
+                    )
+                    raise RuntimeError(
+                        f"Joint spline collision: {waypoint_range}; "
+                        f"segment {seg+1}, sample {k+1}/11 (u={k/10:.2f})"
+                        f"{contact_text}; joints: {joint_angles}."
+                    )
 
     def _build_joint_spline_trajectory(self, joint_path, full_state, label, global_start_wp=0):
         if len(joint_path) < 2:
@@ -1143,7 +1193,7 @@ class OpenArmXCSVCircle(Node):
                         )
                     if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
                         raise RuntimeError(f"Spline exceeds {n} velocity limit.")
-        self._check_spline_collision(times,rows,tangents,full_state,label)
+        self._check_spline_collision(times,rows,tangents,full_state,label,global_start_wp)
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
         jt.joint_names = list(names)
@@ -1197,17 +1247,34 @@ class OpenArmXCSVCircle(Node):
                     f'{label}: all requested poses already match the start state.'
                 )
                 return None
-            joint_path, full_state = self._solve_continuous_ik_path(
+            joint_paths, full_state = self._solve_continuous_ik_paths(
                 poses, start_state, label
             )
-            trajectory = self._build_joint_spline_trajectory(
-                joint_path, full_state, label, global_start_wp=global_start_wp + removed
+            last_error = None
+            for path_index, joint_path in enumerate(joint_paths, start=1):
+                try:
+                    trajectory = self._build_joint_spline_trajectory(
+                        joint_path, full_state, label,
+                        global_start_wp=global_start_wp + removed
+                    )
+                    self.get_logger().info(
+                        f'{label}: accepted IK path candidate {path_index}/{len(joint_paths)}.'
+                    )
+                    self.get_logger().info(
+                        f'{label}: solved {len(poses)} original TCP targets; '
+                        f'removed {removed} already-satisfied leading target(s).'
+                    )
+                    return trajectory
+                except Exception as path_error:
+                    last_error = path_error
+                    self.get_logger().warning(
+                        f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
+                        f'rejected by spline validation: {path_error}'
+                    )
+            raise RuntimeError(
+                f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
+                f"validation. Last failure: {last_error}"
             )
-            self.get_logger().info(
-                f'{label}: solved {len(poses)} original TCP targets; '
-                f'removed {removed} already-satisfied leading target(s).'
-            )
-            return trajectory
         except Exception as error:
             self._emit_status('PLAN_FAIL', f'{label}: {error}')
             self.get_logger().error(
