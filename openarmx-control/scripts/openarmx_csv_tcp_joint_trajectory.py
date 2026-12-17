@@ -497,8 +497,7 @@ class OpenArmXCSVCircle(Node):
                     diagnostics['reason'] = (
                         'collecting_stationary_samples'
                         if diagnostics['velocity_check'] != 'above_advisory_limit'
-                        else 'position_stable_velocity_above_advisory_limit'
-                    )
+                        else 'position_stable_velocity_above_advisory_limit'                    )
                 else:
                     previous = current
                     stable_samples = 0
@@ -997,8 +996,7 @@ class OpenArmXCSVCircle(Node):
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
         parents = [{"q": start_q, "cost": 0.0, "parent": -1}]
-        layers = []
-        rng = random.Random(20261216 + len(waypoints))
+        layers = []        rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
             seeds, _ = self._ik_seed_candidates(parents, 8, rng)
             candidates = []
@@ -1057,13 +1055,27 @@ class OpenArmXCSVCircle(Node):
             dt /= math.sqrt(self.acceleration_scale)
             times.append(times[-1]+dt)
         rows = [[q[n] for n in names] for q in joint_path]
-        tangents = []
-        for i in range(len(rows)):
-            if i == 0 or i == len(rows)-1:
-                tangents.append([0.0]*len(names))
-            else:
-                span = times[i+1]-times[i-1]
-                tangents.append([(rows[i+1][j]-rows[i-1][j])/span for j in range(len(names))])
+
+        # Shape-preserving PCHIP tangents: each joint remains between the
+        # two adjacent IK waypoint values, so the spline cannot overshoot
+        # a joint-position boundary that both endpoint values satisfy.
+        tangents = [[0.0]*len(names) for _ in rows]
+        for j in range(len(names)):
+            secants = [
+                (rows[i+1][j]-rows[i][j])/(times[i+1]-times[i])
+                for i in range(len(rows)-1)
+            ]
+            for i in range(1, len(rows)-1):
+                d_prev, d_next = secants[i-1], secants[i]
+                if d_prev == 0.0 or d_next == 0.0 or d_prev*d_next <= 0.0:
+                    tangents[i][j] = 0.0
+                    continue
+                h_prev = times[i]-times[i-1]
+                h_next = times[i+1]-times[i]
+                w1 = 2.0*h_next+h_prev
+                w2 = h_next+2.0*h_prev
+                tangents[i][j] = (w1+w2)/(w1/d_prev+w2/d_next)
+
         ratio = 1.0
         for i in range(len(rows)-1):
             dt = times[i+1]-times[i]
@@ -1074,13 +1086,8 @@ class OpenArmXCSVCircle(Node):
         if ratio > 1.0:
             stretch = ratio*1.02
             times = [t*stretch for t in times]
-            tangents = []
-            for i in range(len(rows)):
-                if i == 0 or i == len(rows)-1:
-                    tangents.append([0.0]*len(names))
-                else:
-                    span = times[i+1]-times[i-1]
-                    tangents.append([(rows[i+1][j]-rows[i-1][j])/span for j in range(len(names))])
+            # Uniform time stretching scales every PCHIP tangent inversely.
+            tangents = [[value/stretch for value in row] for row in tangents]
         return times, rows, tangents
 
     def _check_spline_collision(self, times, rows, tangents, full_state, label):
@@ -1108,7 +1115,7 @@ class OpenArmXCSVCircle(Node):
                 if not future.result().valid:
                     raise RuntimeError(f"Joint spline collides at segment {seg+1}, sample {k+1}/11.")
 
-    def _build_joint_spline_trajectory(self, joint_path, full_state, label):
+    def _build_joint_spline_trajectory(self, joint_path, full_state, label, global_start_wp=0):
         if len(joint_path) < 2:
             raise RuntimeError("Joint path must contain at least a start and target.")
         times, rows, tangents = self._spline_parameters(joint_path)
@@ -1119,8 +1126,20 @@ class OpenArmXCSVCircle(Node):
                 q, vel, _ = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,k/100)
                 for j,n in enumerate(names):
                     lo, hi = self._joint_position_limits[n]
-                    if q[j] < lo-1e-6 or q[j] > hi+1e-6:
-                        raise RuntimeError(f"Spline exceeds {n} position limits.")
+                    if q[j] < lo-1e-9 or q[j] > hi+1e-9:
+                        if seg == 0:
+                            waypoint_range = f"current start -> CSV waypoint {global_start_wp+1}"
+                        else:
+                            waypoint_range = f"CSV waypoint {global_start_wp+seg} -> CSV waypoint {global_start_wp+seg+1}"
+                        excess = lo-q[j] if q[j] < lo else q[j]-hi
+                        bound = lo if q[j] < lo else hi
+                        raise RuntimeError(
+                            f"Joint position limit violation: {n}; {waypoint_range}; "
+                            f"sample {k+1}/101 (u={k/100:.2f}); "
+                            f"angle={q[j]:.6f} rad ({math.degrees(q[j]):.3f} deg); "
+                            f"nearest limit={bound:.6f} rad ({math.degrees(bound):.3f} deg); "
+                            f"excess={excess:.6f} rad ({math.degrees(excess):.3f} deg)."
+                        )
                     if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
                         raise RuntimeError(f"Spline exceeds {n} velocity limit.")
         self._check_spline_collision(times,rows,tangents,full_state,label)
@@ -1156,7 +1175,7 @@ class OpenArmXCSVCircle(Node):
         return trajectory
 
 
-    def compute_cartesian_path(self, waypoints, label, start_state=None):
+    def compute_cartesian_path(self, waypoints, label, start_state=None, global_start_wp=0):
         """Generate a joint-space spline through the supplied TCP target poses."""
         if not waypoints:
             self._emit_status('PLAN_FAIL', f'{label}: no TCP waypoints.')
@@ -1181,7 +1200,7 @@ class OpenArmXCSVCircle(Node):
                 poses, start_state, label
             )
             trajectory = self._build_joint_spline_trajectory(
-                joint_path, full_state, label
+                joint_path, full_state, label, global_start_wp=global_start_wp
             )
             self.get_logger().info(
                 f'{label}: solved {len(poses)} original TCP targets; '
@@ -1497,8 +1516,7 @@ class OpenArmXCSVCircle(Node):
             ],
             "actual_orientation_xyzw": [
                 float(actual_pose.orientation.x),
-                float(actual_pose.orientation.y),
-                float(actual_pose.orientation.z),
+                float(actual_pose.orientation.y),                float(actual_pose.orientation.z),
                 float(actual_pose.orientation.w),
             ],
             "position_error_mm": float(position_error * 1000.0),
@@ -1647,7 +1665,7 @@ class OpenArmXCSVCircle(Node):
         """Plan one complete CSV group; never skip or locally replan waypoints."""
         label = f'Joint-spline TCP group {group_id}'
         trajectory = self.compute_cartesian_path(
-            waypoints, label, start_state=start_state
+            waypoints, label, start_state=start_state, global_start_wp=global_start_wp
         )
         if trajectory is None:
             self._emit_status(
