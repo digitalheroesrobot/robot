@@ -5164,7 +5164,8 @@ class MainWindow(QMainWindow):
                 repeat_spin.setValue(int(metric.get("repeat_count", 1)))
                 repeat_spin.setFixedWidth(62)
                 repeat_spin.setToolTip(
-                    "Number of times this complete spray group is repeated in the exported CSV."
+                    "Number of passes. Closed paths repeat in the same direction; "
+                    "open paths alternate forward and reverse."
                 )
                 repeat_spin.valueChanged.connect(
                     lambda value, gid=int(metric["group_id"]):
