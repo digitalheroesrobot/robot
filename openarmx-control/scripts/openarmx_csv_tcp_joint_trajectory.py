@@ -1519,7 +1519,7 @@ class OpenArmXCSVCircle(Node):
         last_error = None
         # First try the nominal PCHIP spline. If it collides, progressively
         # reduce its knot tangents and revalidate the complete spline.
-        for tangent_scale in (1.0, 0.5, 0.0):
+        for tangent_scale in (1.0, 0.5, 0.25):
             try:
                 times, rows, tangents = self._spline_parameters(
                     joint_path, tangent_scale=tangent_scale
