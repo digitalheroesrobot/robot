@@ -2632,9 +2632,14 @@ class ProductViewer(QWidget):
         """Apply corrected selected-robot poses and retain original/corrected/failed markers."""
         results = list(analysis.get("results", []))
         records = self._interactive_spray_records
-        if len(results) != len(records):
+        if len(results) > len(records):
             raise ValueError(
-                "Reachability result count does not match the current recorded route."
+                "Reachability result count exceeds the current recorded route."
+            )
+        partial = len(results) < len(records)
+        if partial and not bool(analysis.get("stopped", False)):
+            raise ValueError(
+                "An incomplete reachability result was received without a stop request."
             )
 
         transform = np.asarray(
@@ -2709,8 +2714,16 @@ class ProductViewer(QWidget):
             record["nozzle_point_world"] = nozzle_world.copy()
             record["spray_direction_world"] = direction_world.copy()
 
+        # Keep all remaining route points visible but explicitly unclassified.
+        # They must never be colored as unreachable merely because analysis stopped.
+        for record in records[len(results):]:
+            record["_reachability_status"] = "NOT_ANALYZED"
+
         self._reachability_analysis_summary = {
             "input_count": int(analysis.get("input_count", len(records))),
+            "processed_count": int(analysis.get("processed_count", len(results))),
+            "unprocessed_count": int(analysis.get("unprocessed_count", len(records) - len(results))),
+            "stopped": bool(analysis.get("stopped", False)),
             "pass_count": int(analysis.get("pass_count", 0)),
             "fail_count": int(analysis.get("fail_count", 0)),
             "corrected_count": int(analysis.get("corrected_count", 0)),
