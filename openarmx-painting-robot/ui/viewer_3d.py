@@ -9122,6 +9122,9 @@ class ProductViewer(QWidget):
             self._interactive_selected_control_point_index = int(
                 record.get("_control_point_index", -1)
             )
+            self._interactive_selected_control_group_id = int(
+                record["_control_group_id"]
+            )
             self._interactive_preview_control_point_deformation(
                 index, previous_control_pose, record
             )
@@ -9233,6 +9236,12 @@ class ProductViewer(QWidget):
             self._interactive_selected_control_point_index = int(
                 primary_record.get("_control_point_index", -1)
             )
+            self._interactive_selected_control_group_id = int(
+                primary_record["_control_group_id"]
+            )
+        else:
+            self._interactive_selected_control_point_index = None
+            self._interactive_selected_control_group_id = None
         self._interactive_spray_latest_pose = self._interactive_record_pose_for_edit(
             primary_record
         )
@@ -9422,7 +9431,7 @@ class ProductViewer(QWidget):
             original_timestamp = self._interactive_spray_start_timestamp
             original_stroke_id = self._interactive_spray_stroke_id
             self._interactive_spray_records = []
-            self._interactive_spray_start_timestamp = None
+            self._interactive_spray_start_timestamp = original_timestamp
             self._interactive_spray_stroke_id = old_min_stroke
             try:
                 self._interactive_finalize_smoothed_spray_stroke(
@@ -9461,6 +9470,10 @@ class ProductViewer(QWidget):
 
             selected_control_index = None
             selected_record = self._interactive_spray_records
+            is_active_selection_group = (
+                int(getattr(self, "_interactive_selected_control_group_id", -1))
+                == int(group_id)
+            )
             for index, item in enumerate(selected_record):
                 if (
                     int(item.get("group_id", -1)) == int(group_id)
@@ -9474,13 +9487,13 @@ class ProductViewer(QWidget):
                     ):
                         selected_control_index = index
                         break
-            if selected_control_index is None:
+            if selected_control_index is None and is_active_selection_group:
                 selected_control_index = next((
                     index for index, item in enumerate(selected_record)
                     if int(item.get("group_id", -1)) == int(group_id)
                     and bool(item.get("_is_control_point", False))
                 ), None)
-            if selected_control_index is not None:
+            if selected_control_index is not None and is_active_selection_group:
                 self._interactive_selected_spray_point_index = selected_control_index
                 self._interactive_selected_spray_point_indices = {
                     selected_control_index
@@ -9619,12 +9632,20 @@ class ProductViewer(QWidget):
         self._sync_interactive_waypoint_index_input()
         self._interactive_begin_point_edit_mode()
         record = self._interactive_spray_records[point_index]
-        if clicked_is_control and record.get("_control_point_index") is not None:
+        if (
+            clicked_is_control
+            and record.get("_control_point_index") is not None
+            and record.get("_control_group_id") is not None
+        ):
             self._interactive_selected_control_point_index = int(
                 record["_control_point_index"]
             )
+            self._interactive_selected_control_group_id = int(
+                record["_control_group_id"]
+            )
         else:
             self._interactive_selected_control_point_index = None
+            self._interactive_selected_control_group_id = None
         pose = self._interactive_record_pose_for_edit(record)
         direction = pose["spray_direction_world"]
         direction /= max(float(np.linalg.norm(direction)), 1e-12)
