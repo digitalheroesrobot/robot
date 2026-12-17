@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import os
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,7 @@ def analyze_interactive_trajectory(
     robot_product_transform=None,
     robot_name="robot1",
     progress_callback=None,
+    stop_event=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -122,6 +124,7 @@ def analyze_interactive_trajectory(
         report_csv = work / f"{robot_name}_left_report.csv"
         trajectory_csv = work / f"{robot_name}_left_joint_trajectory.csv"
         reachability_csv = work / f"{robot_name}_left_reachability.csv"
+        stop_file = work / "stop.request"
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
@@ -171,6 +174,7 @@ def analyze_interactive_trajectory(
             "--reachability-csv", str(reachability_csv),
             "--resume", "false",
             "--max-candidates", "80",
+            "--stop-file", str(stop_file),
         ]
         process = subprocess.Popen(
             command,
@@ -182,12 +186,44 @@ def analyze_interactive_trajectory(
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         output_text = ""
-        if process.stdout is not None:
-            for line in process.stdout:
-                output_text = (output_text + line)[-12000:]
-                if progress_callback is not None:
-                    progress_callback(line.rstrip("\r\n"))
-        return_code = process.wait()
+        try:
+            if process.stdout is not None:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while process.poll() is None:
+                        if (
+                            stop_event is not None
+                            and stop_event.is_set()
+                            and not stop_file.exists()
+                        ):
+                            stop_file.touch()
+                            if progress_callback is not None:
+                                progress_callback(
+                                    "[CONTROL STATION] Stop requested; waiting for the current waypoint checkpoint."
+                                )
+                        for key, _ in selector.select(timeout=0.1):
+                            line = key.fileobj.readline()
+                            if line:
+                                output_text = (output_text + line)[-12000:]
+                                if progress_callback is not None:
+                                    progress_callback(line.rstrip("\r\n"))
+                    # Drain any output already buffered after process exit.
+                    for line in process.stdout:
+                        output_text = (output_text + line)[-12000:]
+                        if progress_callback is not None:
+                            progress_callback(line.rstrip("\r\n"))
+            return_code = process.wait()
+        except Exception:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            raise
+
+        stopped = stop_file.is_file()
         if return_code not in (0, 2):
             raise RuntimeError(
                 f"{robot_name.upper()} reachability process failed "
@@ -202,7 +238,12 @@ def analyze_interactive_trajectory(
         with report_csv.open("r", newline="", encoding="utf-8-sig") as stream:
             report_rows = list(csv.DictReader(stream))
 
-        if len(report_rows) != len(records):
+        if len(report_rows) > len(records):
+            raise RuntimeError(
+                f"Reachability report contains {len(report_rows)} rows for "
+                f"{len(records)} input points."
+            )
+        if not stopped and len(report_rows) != len(records):
             raise RuntimeError(
                 f"Reachability report contains {len(report_rows)} rows for "
                 f"{len(records)} input points."
@@ -284,6 +325,9 @@ def analyze_interactive_trajectory(
             "results": results,
             "stdout": output_text[-12000:],
             "input_count": len(records),
+            "processed_count": len(results),
+            "unprocessed_count": len(records) - len(results),
+            "stopped": stopped,
             "pass_count": sum(item["status"] == "PASS" for item in results),
             "fail_count": sum(item["status"] == "FAIL" for item in results),
             "corrected_count": sum(item["corrected"] for item in results),
