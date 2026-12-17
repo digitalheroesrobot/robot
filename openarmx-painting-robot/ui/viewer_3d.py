@@ -7735,6 +7735,7 @@ class ProductViewer(QWidget):
             self._interactive_cancel_hole_circle_gesture()
             self._interactive_hole_entry_point_world = None
             self._interactive_hole_entry_axis_world = None
+            self._interactive_hole_insertion_origin_world = None
             if (
                 getattr(self, "_interactive_spray_active", False)
                 and getattr(self, "_interactive_spray_mode", None) == "spray"
@@ -7766,6 +7767,9 @@ class ProductViewer(QWidget):
             self._interactive_hole_entry_axis_world = np.asarray(
                 pose["spray_direction_world"], dtype=np.float64
             ).copy()
+            self._interactive_hole_insertion_origin_world = np.asarray(
+                pose["nozzle_point_world"], dtype=np.float64
+            ).copy()
             # Freeze the wheel-selected insertion depth for all H-mode clicks.
             axis = self._interactive_hole_entry_axis_world
             entry = self._interactive_hole_entry_point_world
@@ -7779,28 +7783,34 @@ class ProductViewer(QWidget):
         else:
             self._interactive_hole_entry_point_world = None
             self._interactive_hole_entry_axis_world = None
+            self._interactive_hole_insertion_origin_world = None
         return True
 
     def _emit_hole_insertion_depth(self):
         entry = getattr(self, "_interactive_hole_entry_point_world", None)
+        origin = getattr(self, "_interactive_hole_insertion_origin_world", None)
         axis = getattr(self, "_interactive_hole_entry_axis_world", None)
         plane = getattr(self, "_interactive_hole_route_plane_point_world", None)
-        if entry is None or axis is None or plane is None:
+        if entry is None or origin is None or axis is None or plane is None:
             self.hole_insertion_depth_changed.emit(-1.0, 0.0)
             return
         axis = np.asarray(axis, dtype=np.float64)
         axis /= max(float(np.linalg.norm(axis)), 1e-12)
         depth_source = float(np.dot(
-            np.asarray(plane, dtype=np.float64) - np.asarray(entry, dtype=np.float64),
+            np.asarray(plane, dtype=np.float64) - np.asarray(origin, dtype=np.float64),
             axis,
         ))
         mm_factor = float(self._get_source_mm_factor() or 1.0)
         depth_mm = depth_source * mm_factor
         hole = self._interactive_nearest_hole_candidate(entry)
-        max_depth_mm = (
-            abs(float(hole["item"]["hole_length_coordinate_units"])) * mm_factor
-            if hole is not None else 0.0
-        )
+        max_depth_mm = 0.0
+        if hole is not None:
+            hole_length = abs(float(hole["item"]["hole_length_coordinate_units"]))
+            start_offset = float(np.dot(
+                np.asarray(origin, dtype=np.float64)
+                - np.asarray(entry, dtype=np.float64), axis
+            ))
+            max_depth_mm = max(0.0, hole_length - start_offset) * mm_factor
         self.hole_insertion_depth_changed.emit(depth_mm, max_depth_mm)
 
     def is_hole_circle_mode(self):
@@ -10558,6 +10568,7 @@ class ProductViewer(QWidget):
                 self.hole_insertion_depth_changed.emit(-1.0, 0.0)
                 self._interactive_hole_entry_point_world = None
                 self._interactive_hole_entry_axis_world = None
+                self._interactive_hole_insertion_origin_world = None
                 self._update_interaction_mode_indicators("paint")
                 self.plotter.render()
                 return True
