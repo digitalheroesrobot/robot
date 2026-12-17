@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Integrated IK/joint-spline executor; preserves the original PySide6 execution contract.
+# Phase 1: validate IK-selected joint-space paths through the existing MoveIt ExecuteTrajectory action.
+# Phase 2 (later): TCP-speed time parameterization and direct controller JointTrajectory streaming.
 
 import argparse
 import copy
@@ -43,9 +44,13 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 
 class OpenArmXCSVCircle(Node):
-    """Execute CSV TCP painting using IK-selected joint waypoints and joint splines.
+    """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
-    Preserves the original PySide6 monitoring, verification, and execution workflow.
+    The original PySide6 monitoring, verification, recovery, and stop workflow
+    is preserved. ExecuteTrajectory is intentionally retained only as the
+    first-stage simulation/algorithm validation backend. It is not the final
+    hardware command path; direct JointTrajectory controller streaming and
+    TCP-speed time parameterization are a later phase.
     """
 
     def __init__(
@@ -1517,7 +1522,9 @@ class OpenArmXCSVCircle(Node):
             self.acceleration_scale = original_acceleration_scale
 
     # ------------------------------------------------------------------
-    # Execution
+    # Phase-1 execution backend: existing MoveIt ExecuteTrajectory action.
+    # Keep this for algorithm validation; replace only in the later direct-
+    # controller phase after TCP-speed timing and joint-limit checks are ready.
     # ------------------------------------------------------------------
     def _cancel_execution_goal(self, goal_handle, result_future, label):
         cancel_started = time.monotonic()
