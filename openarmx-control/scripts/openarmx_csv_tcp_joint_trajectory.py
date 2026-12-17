@@ -2201,10 +2201,18 @@ class OpenArmXCSVCircle(Node):
                 )
 
                 if prefix:
-                    prefix_trajectory = self.compute_cartesian_path(
-                        prefix, label, start_state=current_state,
-                        global_start_wp=current_global_start,
-                    )
+                    try:
+                        prefix_trajectory = self.compute_cartesian_path(
+                            prefix, label, start_state=current_state,
+                            global_start_wp=current_global_start,
+                            raise_on_failure=True,
+                        )
+                    except Exception as prefix_error:
+                        self.get_logger().error(
+                            f'{label}: the prefix before failed waypoint '
+                            f'could not be completed: {prefix_error}'
+                        )
+                        return None
                     if prefix_trajectory is None:
                         self.get_logger().error(
                             f'{label}: preceding waypoint prefix could not be planned; aborting.'
