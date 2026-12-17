@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Robot1-base coordinate transformation, then the ROS 2 / MoveIt search.
+"""Run selected-robot-base coordinate transformation, then the ROS 2 / MoveIt search.
 
 Run this from a terminal where ROS 2 and the OpenArmX workspace have
 already been sourced. Extra options are forwarded to Reachability_Search.py.
@@ -25,18 +25,18 @@ from Coordinate_Transform import coordinate_transform
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Transform product-frame waypoints into Robot1 base coordinates and run reachability."
+        description="Transform product-frame waypoints into the selected robot base coordinates and run reachability."
     )
     parser.add_argument("--input-csv", default=str(DEFAULT_INPUT_CSV))
     parser.add_argument("--transformed-csv", default=str(DEFAULT_TRANSFORMED_CSV))
     parser.add_argument("--position", nargs=3, type=float, default=DEFAULT_POSITION,
                         metavar=("X", "Y", "Z"),
-                        help="Product-frame origin expressed in the Robot1 base frame, meters.")
+                        help="Product-frame origin expressed in the selected robot base frame, meters.")
     parser.add_argument("--rpy-deg", nargs=3, type=float, default=DEFAULT_RPY_DEG,
                         metavar=("ROLL", "PITCH", "YAW"),
-                        help="Product-frame orientation in the Robot1 base frame, degrees.")
+                        help="Product-frame orientation in the selected robot base frame, degrees.")
     parser.add_argument("--frame", default=DEFAULT_FRAME,
-                        help="TF frame for input poses; use openarmx_body_link0 (Robot1 base), not ROS world.")
+                        help="TF frame for input poses; use the planning model's local base frame, not ROS world.")
     parser.add_argument("--search-script", default=str(DEFAULT_SEARCH_SCRIPT))
     parser.add_argument("--report-csv", default=str(DEFAULT_REPORT_CSV))
     parser.add_argument("--trajectory-csv", default=str(DEFAULT_TRAJECTORY_CSV))
@@ -73,7 +73,7 @@ def main():
     ]
 
     print("\n" + "=" * 60)
-    print("Starting Robot1 base-frame reachability / path search")
+    print("Starting selected-robot base-frame reachability / path search")
     print("=" * 60)
     print("Command:", " ".join(command))
 
