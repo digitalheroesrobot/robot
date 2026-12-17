@@ -96,6 +96,8 @@ class OpenArmXCSVCircle(Node):
         # Densify each CSV group before IK so adjacent TCP position targets
         # are no more than 10 mm apart. Original CSV targets are retained.
         self.max_tcp_waypoint_spacing = 0.010
+        # Also limit orientation change between adjacent interpolated TCP poses.
+        self.max_tcp_waypoint_rotation = math.radians(2.0)
         self.velocity_scale = float(velocity_scale)
         if not 0.0 < self.velocity_scale <= 1.0:
             raise ValueError(
@@ -668,15 +670,6 @@ class OpenArmXCSVCircle(Node):
             dz = pose1.position.z - pose0.position.z
             distance = math.sqrt(dx * dx + dy * dy + dz * dz)
             largest_original_gap = max(largest_original_gap, distance)
-            divisions = max(
-                1, int(math.ceil(distance / self.max_tcp_waypoint_spacing))
-            )
-
-            # Include the segment start once; the final original endpoint is
-            # appended after the loop. This preserves every source waypoint.
-            dense_poses.append(self.copy_pose(pose0))
-            dense_metadata.append(dict(meta0))
-
             q0 = (
                 pose0.orientation.x, pose0.orientation.y,
                 pose0.orientation.z, pose0.orientation.w,
@@ -685,6 +678,18 @@ class OpenArmXCSVCircle(Node):
                 pose1.orientation.x, pose1.orientation.y,
                 pose1.orientation.z, pose1.orientation.w,
             )
+            q0n = self.normalize_quaternion(q0)
+            q1n = self.normalize_quaternion(q1)
+            qdot = abs(sum(a * b for a, b in zip(q0n, q1n)))
+            rotation = 2.0 * math.acos(max(-1.0, min(1.0, qdot)))
+            position_divisions = int(math.ceil(distance / self.max_tcp_waypoint_spacing))
+            rotation_divisions = int(math.ceil(rotation / self.max_tcp_waypoint_rotation))
+            divisions = max(1, position_divisions, rotation_divisions)
+
+            # Include the segment start once; the final original endpoint is
+            # appended after the loop. This preserves every source waypoint.
+            dense_poses.append(self.copy_pose(pose0))
+            dense_metadata.append(dict(meta0))
 
             for step in range(1, divisions):
                 fraction = step / float(divisions)
@@ -735,7 +740,8 @@ class OpenArmXCSVCircle(Node):
             f'{inserted} interpolated waypoint(s), '
             f'{len(dense_poses)} total; largest original XYZ gap '
             f'{largest_original_gap * 1000.0:.1f} mm, '
-            f'largest resulting gap {largest_dense_gap * 1000.0:.1f} mm.'
+            f'largest resulting gap {largest_dense_gap * 1000.0:.1f} mm; '
+            f'orientation interpolation limit {math.degrees(self.max_tcp_waypoint_rotation):.1f} deg.'
         )
         return dense_poses, dense_metadata
 
@@ -1104,7 +1110,7 @@ class OpenArmXCSVCircle(Node):
             parent_ids.append(pi)
         return seeds, parent_ids
 
-    def _request_waypoint_ik(self, pose, seed, full_state, label):
+    def _request_waypoint_ik(self, pose, seed, full_state, label, diagnostics):
         if not self.ik_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("/compute_ik service unavailable.")
         req = GetPositionIK.Request()
@@ -1119,18 +1125,33 @@ class OpenArmXCSVCircle(Node):
         ik.timeout = Duration(seconds=.35).to_msg()
         future = self.ik_client.call_async(req)
         rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
-        if not future.done() or future.result() is None or future.result().error_code.val != 1:
+        if not future.done():
+            diagnostics['service_timeout'] += 1
             return None
-        result = dict(zip(future.result().solution.joint_state.name, future.result().solution.joint_state.position))
+        response = future.result()
+        if response is None:
+            diagnostics['empty_response'] += 1
+            return None
+        code = int(response.error_code.val)
+        if code != 1:
+            key = f'error_{code}_{self._moveit_error_name(code)}'
+            diagnostics[key] = diagnostics.get(key, 0) + 1
+            return None
+        joint_state = response.solution.joint_state
+        result = dict(zip(joint_state.name, joint_state.position))
         if any(n not in result for n in self.expected_joint_names):
+            diagnostics['incomplete_joint_state'] += 1
             return None
         result = {n: float(result[n]) for n in self.expected_joint_names}
         if not all(math.isfinite(v) for v in result.values()):
+            diagnostics['non_finite_joint_state'] += 1
             return None
         for n, v in result.items():
             lo, hi = self._joint_position_limits[n]
             if v < lo-1e-5 or v > hi+1e-5:
+                diagnostics['joint_limit_rejection'] += 1
                 return None
+        diagnostics['ik_success'] += 1
         return result
 
     def _joint_transition_cost(self, first, second):
@@ -1152,18 +1173,31 @@ class OpenArmXCSVCircle(Node):
         for wi, pose in enumerate(waypoints):
             seeds, _ = self._ik_seed_candidates(parents, 16, rng)
             solutions = []
+            ik_diagnostics = {
+                'service_timeout': 0, 'empty_response': 0,
+                'incomplete_joint_state': 0, 'non_finite_joint_state': 0,
+                'joint_limit_rejection': 0, 'ik_success': 0,
+            }
             for seed in seeds:
-                solution = self._request_waypoint_ik(pose, seed, full_state, label)
+                solution = self._request_waypoint_ik(
+                    pose, seed, full_state, label, ik_diagnostics
+                )
                 if solution is None:
                     continue
                 if any(max(abs(solution[n]-c[n]) for n in self.expected_joint_names) < .015 for c in solutions):
                     continue
                 solutions.append(solution)
             if not solutions:
+                summary = ', '.join(
+                    f'{key}={value}' for key, value in sorted(ik_diagnostics.items())
+                )
+                self.get_logger().error(
+                    f'{label}: IK failure diagnostics at TCP waypoint '
+                    f'{wi+1}/{len(waypoints)}: {summary}'
+                )
                 raise RuntimeError(
                     f"No collision-checked IK solution at TCP waypoint {wi+1}/{len(waypoints)} "
-                    f"after {len(seeds)} diversified seed attempts; all IK requests failed, "
-                    "returned incomplete joint states, or violated configured position limits."
+                    f"after {len(seeds)} seed attempts; diagnostics: {summary}"
                 )
 
             # Keep each IK solution connected to several predecessor branches.
