@@ -528,6 +528,9 @@ class ProductViewer(QWidget):
         # broad-phase search small and apply a strict pixel-distance check below.
         self._interactive_spray_point_picker.SetTolerance(0.005)
         self._interactive_selected_spray_point_index = None
+        self._interactive_selected_spray_point_indices = set()
+        self._interactive_spray_selection_anchor_index = None
+        self._interactive_spray_multi_selection_actor = None
         self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_edit_gun_actors = []
         self._interactive_spray_edit_marker_actor = None
@@ -8558,6 +8561,13 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._interactive_spray_edit_marker_actor = None
+        multi_actor = getattr(self, "_interactive_spray_multi_selection_actor", None)
+        if multi_actor is not None:
+            try:
+                self.plotter.remove_actor(multi_actor, render=False)
+            except Exception:
+                pass
+        self._interactive_spray_multi_selection_actor = None
 
     def _interactive_delete_selected_point(self):
         """Delete the selected recorded spray point and retain an undo snapshot."""
@@ -8569,21 +8579,34 @@ class ProductViewer(QWidget):
             return False
         if not self._interactive_is_postfinish_point_editing():
             return False
-        index = self._interactive_selected_spray_point_index
         records = self._interactive_spray_records
-        if index is None or index < 0 or index >= len(records):
+        selected_indices = sorted({
+            int(value)
+            for value in getattr(
+                self, "_interactive_selected_spray_point_indices", set()
+            )
+            if 0 <= int(value) < len(records)
+        })
+        if not selected_indices:
+            index = self._interactive_selected_spray_point_index
+            if index is not None and 0 <= index < len(records):
+                selected_indices = [int(index)]
+        if not selected_indices:
             return False
 
-        # Preserve the complete record, including product-frame pose,
-        # orientation, stroke/group IDs, and timing metadata.
-        removed_record = copy.deepcopy(records[index])
-        self._interactive_deleted_point_undo_stack.append({
-            "index": int(index),
-            "record": removed_record,
-        })
-        del records[index]
+        # Store complete records before deleting in descending order so each
+        # undo entry retains its original index.
+        for index in reversed(selected_indices):
+            self._interactive_deleted_point_undo_stack.append({
+                "index": int(index),
+                "record": copy.deepcopy(records[index]),
+            })
+            del records[index]
 
+        deleted_count = len(selected_indices)
         self._interactive_selected_spray_point_index = None
+        self._interactive_selected_spray_point_indices = set()
+        self._interactive_spray_selection_anchor_index = None
         self._interactive_spray_point_drag_state = None
         self._interactive_remove_selected_point_visuals()
         self._interactive_end_point_edit_mode()
@@ -8594,7 +8617,7 @@ class ProductViewer(QWidget):
         self.recorded_path_replay_button.setEnabled(len(records) >= 2)
         self.recorded_path_export_button.setEnabled(len(records) >= 2)
         self.recorded_path_status_label.setText(
-            f"POINT DELETED · {len(records)} POINTS REMAIN"
+            f"{deleted_count} POINTS DELETED · {len(records)} POINTS REMAIN"
         )
         self.plotter.render()
         return True
@@ -8610,6 +8633,8 @@ class ProductViewer(QWidget):
             index, copy.deepcopy(entry["record"])
         )
         self._interactive_selected_spray_point_index = index
+        self._interactive_selected_spray_point_indices = {index}
+        self._interactive_spray_selection_anchor_index = index
         self._interactive_spray_point_drag_state = None
         self._interactive_recorded_replay_timing = None
         self._refresh_interactive_recorded_path_actor()
@@ -8631,6 +8656,34 @@ class ProductViewer(QWidget):
         self._interactive_remove_selected_point_visuals()
         index = self._interactive_selected_spray_point_index
         records = self._interactive_spray_records
+        selected_indices = sorted({
+            int(value)
+            for value in getattr(
+                self, "_interactive_selected_spray_point_indices", set()
+            )
+            if 0 <= int(value) < len(records)
+        })
+        if len(selected_indices) > 1:
+            selected_points = np.asarray([
+                records[value]["nozzle_point_world"]
+                for value in selected_indices
+            ], dtype=np.float64)
+            diagonal = max(
+                float(getattr(self, "_interactive_mesh_diagonal", 0.0)), 1.0
+            )
+            marker_radius = max(diagonal * 0.004, 0.35)
+            marker_cloud = pv.PolyData(selected_points)
+            marker_glyph = marker_cloud.glyph(
+                geom=pv.Sphere(radius=marker_radius),
+                scale=False,
+            )
+            self._interactive_spray_multi_selection_actor = self.plotter.add_mesh(
+                marker_glyph,
+                color="#FFD166",
+                opacity=0.95,
+                lighting=False,
+                pickable=False,
+            )
         if index is None or index < 0 or index >= len(records):
             self.plotter.render()
             return
@@ -9054,13 +9107,39 @@ class ProductViewer(QWidget):
             or display_depth < 0.0
             or display_depth > 1.0
         ):
-            self._interactive_selected_spray_point_index = None
-            self._interactive_spray_point_drag_state = None
-            self._sync_interactive_waypoint_index_input()
-            self._interactive_remove_selected_point_visuals()
-            self._interactive_end_point_edit_mode()
+            if not interactor.GetShiftKey():
+                self._interactive_selected_spray_point_index = None
+                self._interactive_selected_spray_point_indices = set()
+                self._interactive_spray_selection_anchor_index = None
+                self._interactive_spray_point_drag_state = None
+                self._sync_interactive_waypoint_index_input()
+                self._interactive_remove_selected_point_visuals()
+                self._interactive_end_point_edit_mode()
             return
 
+        shift_pressed = bool(interactor.GetShiftKey())
+        if shift_pressed:
+            anchor = self._interactive_spray_selection_anchor_index
+            if anchor is None or not 0 <= int(anchor) < len(self._interactive_spray_records):
+                anchor = self._interactive_selected_spray_point_index
+            if anchor is None:
+                anchor = point_index
+                self._interactive_spray_selection_anchor_index = point_index
+            low, high = sorted((int(anchor), int(point_index)))
+            self._interactive_selected_spray_point_indices = set(
+                range(low, high + 1)
+            )
+            self._interactive_selected_spray_point_index = point_index
+            self._interactive_spray_point_drag_state = None
+            self._sync_interactive_waypoint_index_input()
+            self._interactive_show_selected_point()
+            self.recorded_path_status_label.setText(
+                f"{len(self._interactive_selected_spray_point_indices)} WAYPOINTS SELECTED"
+            )
+            return 1
+
+        self._interactive_spray_selection_anchor_index = point_index
+        self._interactive_selected_spray_point_indices = {point_index}
         self._interactive_selected_spray_point_index = point_index
         self._sync_interactive_waypoint_index_input()
         self._interactive_begin_point_edit_mode()
