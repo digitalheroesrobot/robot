@@ -31,18 +31,14 @@ def make_transform(position, rpy_deg):
 
 
 def transform_pose(T_BT, position_TO, quaternion_TO):
-    # Quaternion -> Rotation matrix (original calculation).
-    R_TO = Rotation.from_quat(quaternion_TO).as_matrix()
+    """Transform one product-frame XYZW pose into the Robot1 base frame."""
+    rotation_BT = T_BT[:3, :3]
+    rotation_TO = Rotation.from_quat(quaternion_TO).as_matrix()
 
-    T_TO = np.eye(4)
-    T_TO[:3, :3] = R_TO
-    T_TO[:3, 3] = position_TO
-
-    # Product frame -> Robot1 base frame (openarmx_body_link0).
-    T_BO = T_BT @ T_TO
-
-    position_BO = T_BO[:3, 3]
-    quaternion_BO = Rotation.from_matrix(T_BO[:3, :3]).as_quat()
+    # Apply the rigid transform directly without allocating two 4x4 pose matrices.
+    position_BO = rotation_BT @ position_TO + T_BT[:3, 3]
+    rotation_BO = rotation_BT @ rotation_TO
+    quaternion_BO = Rotation.from_matrix(rotation_BO).as_quat()
     return position_BO, quaternion_BO
 
 
