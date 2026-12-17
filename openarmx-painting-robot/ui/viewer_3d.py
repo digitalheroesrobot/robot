@@ -1647,9 +1647,10 @@ class ProductViewer(QWidget):
             )
             return False
 
-        # Repeat complete groups in their current execution order. Each
-        # repetition receives a fresh CSV group_id so the importer inserts a
-        # SPRAY-OFF transfer boundary instead of connecting end-to-start.
+        # Repeat each source group continuously. Closed paths keep their
+        # original direction; open paths alternate forward and reverse passes.
+        # A source group keeps one CSV group_id across all passes so no
+        # artificial SPRAY-OFF transfer is inserted at a reversal point.
         grouped_records = {}
         for record in records:
             source_group_id = int(
@@ -1663,10 +1664,59 @@ class ProductViewer(QWidget):
             repeat_count = max(
                 1, min(99, int(group_records[0].get("_repeat_count", 1)))
             )
-            for _ in range(repeat_count):
-                output_group_id += 1
-                for record in group_records:
+            positions = np.asarray([
+                record["nozzle_point_product"] for record in group_records
+            ], dtype=np.float64)
+            closed_path = False
+            if len(positions) >= 4 and np.all(np.isfinite(positions)):
+                segment_lengths = np.linalg.norm(
+                    np.diff(positions, axis=0), axis=1
+                )
+                positive_segments = segment_lengths[segment_lengths > 1e-12]
+                if positive_segments.size:
+                    median_spacing = float(np.median(positive_segments))
+                    path_length = float(np.sum(segment_lengths))
+                    endpoint_gap = float(np.linalg.norm(
+                        positions[-1] - positions[0]
+                    ))
+                    closed_path = (
+                        endpoint_gap <= max(median_spacing * 1.5, 1e-9)
+                        and endpoint_gap <= max(path_length * 0.10, 1e-9)
+                    )
+
+            output_group_id += 1
+            previous_pass_endpoint = None
+            for repeat_index in range(repeat_count):
+                if closed_path or repeat_index % 2 == 0:
+                    pass_records = group_records
+                else:
+                    pass_records = list(reversed(group_records))
+
+                # Do not write the same reversal/closure endpoint twice.
+                if previous_pass_endpoint is not None and pass_records:
+                    first_position = np.asarray(
+                        pass_records[0]["nozzle_point_product"],
+                        dtype=np.float64,
+                    )
+                    scale = max(
+                        float(np.linalg.norm(previous_pass_endpoint)),
+                        float(np.linalg.norm(first_position)),
+                        1.0,
+                    )
+                    endpoint_tolerance = max(1e-9, scale * 1e-10)
+                    if float(np.linalg.norm(
+                        first_position - previous_pass_endpoint
+                    )) <= endpoint_tolerance:
+                        pass_records = pass_records[1:]
+
+                for record in pass_records:
                     export_sequence.append((record, output_group_id))
+
+                if pass_records:
+                    previous_pass_endpoint = np.asarray(
+                        pass_records[-1]["nozzle_point_product"],
+                        dtype=np.float64,
+                    ).copy()
 
         output_rows = []
         for record_index, (record, output_group_id) in enumerate(export_sequence):
