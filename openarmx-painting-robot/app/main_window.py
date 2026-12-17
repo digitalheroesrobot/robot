@@ -537,13 +537,13 @@ class MainWindow(QMainWindow):
             return matrix
         return _pose_matrix(self.world_robot_settings["product_world"])
 
-    def _get_selected_robot_product_transform(self):
+    def _get_selected_robot_product_transform(self, actor_transform=None):
         """Build Product-CAD -> selected robot-base transform in meters."""
         from ui.world_robot_settings import _pose_matrix
 
         robot_pose = self.world_robot_settings["robots"][self.selected_robot]
         transform_world_robot = _pose_matrix(robot_pose)
-        transform_world_product = self._product_world_transform_m()
+        transform_world_product = self._product_world_transform_m(actor_transform)
         transform_robot_product = (
             np.linalg.inv(transform_world_robot) @ transform_world_product
         )
@@ -560,7 +560,7 @@ class MainWindow(QMainWindow):
         if viewer is None:
             return
         try:
-            transform = self._get_selected_robot_product_transform()
+            transform = self._get_selected_robot_product_transform(actor_transform)
             viewer.set_robot_coordinate_context(self.selected_robot, transform)
         except (KeyError, TypeError, ValueError, np.linalg.LinAlgError, RuntimeError):
             viewer._robot_product_transform = None
