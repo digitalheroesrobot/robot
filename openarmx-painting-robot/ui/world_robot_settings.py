@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 
 DEFAULT_WORLD_ROBOT_SETTINGS = {
+    "selected_robot": "robot1",
     "robots": {
         f"robot{i}": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]}
         for i in range(1, 4)
@@ -66,6 +67,11 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
         try:
             payload = json.loads(config.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
+                selected_robot = str(payload.get("selected_robot", "robot1")).lower()
+                settings["selected_robot"] = (
+                    selected_robot if selected_robot in ("robot1", "robot2", "robot3")
+                    else "robot1"
+                )
                 for robot_name in ("robot1", "robot2", "robot3"):
                     pose = payload.get("robots", {}).get(robot_name, {})
                     if isinstance(pose, dict):
@@ -92,7 +98,12 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
 def save_world_robot_settings(path: str | Path, settings: dict) -> None:
     config = Path(path)
     config.parent.mkdir(parents=True, exist_ok=True)
+    selected_robot = str(settings.get("selected_robot", "robot1")).lower()
     payload = {
+        "selected_robot": (
+            selected_robot if selected_robot in ("robot1", "robot2", "robot3")
+            else "robot1"
+        ),
         "robots": {
             name: {
                 "position": [float(v) for v in settings["robots"][name]["position"]],
@@ -300,7 +311,9 @@ class WorldRobotSettingsDialog(QDialog):
                 field.setText(f"TRANSFORM ERROR: {exc}")
 
     def _save(self):
+        selected_robot = self.settings.get("selected_robot", "robot1")
         self.settings = {
+            "selected_robot": selected_robot,
             "robots": {
                 f"robot{i}": self._read_pose(("robot", f"robot{i}"))
                 for i in range(1, 4)
