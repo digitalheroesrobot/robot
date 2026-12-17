@@ -1632,13 +1632,10 @@ class ProductViewer(QWidget):
             filename += ".csv"
 
         try:
-            # Convert the complete exported route into the Robot1 base frame
-            # using the same Coordinate_Transform implementation as reachability.
-            product_transform = self.get_product_transform()
-            rotation = Rotation.from_matrix(product_transform[:3, :3])
-            position_robot1_m = product_transform[:3, 3] * (mm_factor * 0.001)
-            rpy_robot1_deg = rotation.as_euler("xyz", degrees=True)
-
+            # Convert every CAD-frame pose using the authoritative physical
+            # Robot1-base observation of the product origin from reachability/Config.py.
+            # Do not derive this transform from the viewport actor: viewport World
+            # placement is a display transform, not the physical Robot1 base pose.
             reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
             transform_script = reachability_dir / "Coordinate_Transform.py"
             if not transform_script.is_file():
@@ -1679,8 +1676,8 @@ class ProductViewer(QWidget):
                     transform_module.coordinate_transform(
                         input_path,
                         transformed_path,
-                        position_robot1_m,
-                        rpy_robot1_deg,
+                        transform_module.DEFAULT_POSITION,
+                        transform_module.DEFAULT_RPY_DEG,
                     )
                     with transformed_path.open(
                         "r", newline="", encoding="utf-8-sig"
@@ -1765,16 +1762,18 @@ class ProductViewer(QWidget):
             return False
 
         standoff = float(self._interactive_spray_standoff)
+        # This actor transform is used only to place the recovered CAD-frame
+        # poses into the current viewport. It is not the physical Robot1 pose.
         transform = np.asarray(self._interactive_spray_transform, dtype=np.float64)
         product_rotation = self._interactive_product_rotation_matrix(
             transform[:3, :3]
         )
         scale_to_m = mm_factor * 0.001
-        robot1_translation_m = transform[:3, 3] * scale_to_m
 
         # Imported CSV poses are expressed in openarmx_body_link0.
-        # Build the exact Product-CAD -> Robot1-base transform used by
-        # reachability and CSV export, then invert it for viewport display.
+        # Use the same fixed physical Product-CAD -> Robot1-base transform
+        # as reachability and export, then map the recovered CAD pose into
+        # the current viewport with the actor transform above.
         reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
         transform_script = reachability_dir / "Coordinate_Transform.py"
         if not transform_script.is_file():
@@ -1804,11 +1803,9 @@ class ProductViewer(QWidget):
             if sys.path and sys.path[0] == reachability_path:
                 sys.path.pop(0)
 
-        rpy_robot1_deg = Rotation.from_matrix(product_rotation).as_euler(
-            "xyz", degrees=True
-        )
         T_BT = transform_module.make_transform(
-            robot1_translation_m, rpy_robot1_deg
+            np.asarray(transform_module.DEFAULT_POSITION, dtype=np.float64),
+            np.asarray(transform_module.DEFAULT_RPY_DEG, dtype=np.float64),
         )
         parsed = []
         try:
