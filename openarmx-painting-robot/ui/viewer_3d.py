@@ -7636,6 +7636,25 @@ class ProductViewer(QWidget):
         )
         if not self._interactive_hole_circle_mode:
             self._interactive_cancel_hole_circle_gesture()
+            self._interactive_hole_entry_point_world = None
+            self._interactive_hole_entry_axis_world = None
+            if (
+                getattr(self, "_interactive_spray_active", False)
+                and getattr(self, "_interactive_spray_mode", None) == "spray"
+            ):
+                self._update_interaction_mode_indicators("paint")
+                interactor = self.plotter.iren.interactor
+                x, y = interactor.GetEventPosition()
+                pose = self._interactive_pick_surface_pose(x, y)
+                if pose is not None:
+                    self._interactive_update_cursor(pose)
+                else:
+                    self._interactive_spray_latest_pose = None
+                    self._interactive_update_surface_angle_indicator(None)
+                    self.plotter.render()
+            else:
+                self._update_interaction_mode_indicators("camera")
+                self.plotter.render()
             return False
 
         # H mode always resolves the detected bore axis, even when the
@@ -10385,10 +10404,17 @@ class ProductViewer(QWidget):
         if watched is interactor_widget and event.type() == QEvent.Type.KeyPress:
             if (
                 event.key() == Qt.Key.Key_H
-                and self._interactive_spray_active
-                and self._interactive_spray_mode == "spray"
                 and not event.isAutoRepeat()
+                and (
+                    self._interactive_hole_circle_mode
+                    or (
+                        self._interactive_spray_active
+                        and self._interactive_spray_mode == "spray"
+                    )
+                )
             ):
+                # H always exits an already active hole mode, even after
+                # route drawing has stopped or the spray session has ended.
                 self.set_hole_circle_mode(not self._interactive_hole_circle_mode)
                 return True
         if (
