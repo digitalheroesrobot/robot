@@ -2424,10 +2424,10 @@ class ProductViewer(QWidget):
                 float(self._interactive_spray_sampling_spacing) * 3.0, 4.0
             )
 
-            def add_pose_axes(quaternions, color):
+            def add_pose_axes(positions, quaternions, color):
                 origins = []
                 vectors = []
-                for point, quaternion in zip(corrected_positions, quaternions):
+                for point, quaternion in zip(positions, quaternions):
                     local_rotation = self._csv_quaternion_rotation_xyzw(
                         np.asarray(quaternion, dtype=np.float64)
                     )
@@ -2452,11 +2452,13 @@ class ProductViewer(QWidget):
                 self._interactive_spray_route_actors.append(axis_actor)
 
             add_pose_axes(
+                original_positions,
                 [item["_reachability_original_quaternion_product_xyzw"]
                  for item in corrected_records],
                 "#FFB000",
             )
             add_pose_axes(
+                corrected_positions,
                 [item["quaternion_product_xyzw"] for item in corrected_records],
                 "#00E5FF",
             )
