@@ -10255,16 +10255,16 @@ class ProductViewer(QWidget):
                     self._interactive_spray_angle_dragging = False
                     self._interactive_spray_angle_last_position = None
                     self._interactive_spray_angle_anchor_pose = None
-                    self._interactive_rebuild_pending_control_groups()
-                    self._optimize_interactive_recorded_path()
+                    self._interactive_commit_pending_control_groups()
+                    self._optimize_interactive_recorded_path(refresh_actor=False)
                 return
             if self._interactive_spray_point_drag_state is not None:
                 if bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
                     self._interactive_update_selected_point_drag(interactor)
                 else:
                     self._interactive_spray_point_drag_state = None
-                    self._interactive_rebuild_pending_control_groups()
-                    self._optimize_interactive_recorded_path()
+                    self._interactive_commit_pending_control_groups()
+                    self._optimize_interactive_recorded_path(refresh_actor=False)
                 return
         if (
             not self._interactive_spray_active
