@@ -429,6 +429,7 @@ class MainWindow(QMainWindow):
         self.selected_robot = self.world_robot_settings.get(
             "selected_robot", "robot1"
         )
+        self._pending_world_product_transform_m = None
 
         self.coating_process_config_path = (
             self.project_root / "config" / "coating_process.json"
@@ -553,6 +554,20 @@ class MainWindow(QMainWindow):
         ):
             raise ValueError("Selected robot product transform is invalid.")
         return transform_robot_product
+
+    def _apply_pending_world_product_transform(self):
+        """Apply a saved World-frame product pose after the CAD unit becomes known."""
+        pending = self._pending_world_product_transform_m
+        if pending is None or getattr(self.viewer, "_pose_actor", None) is None:
+            return False
+        if not self._source_unit_ready():
+            return False
+        transform = np.asarray(pending, dtype=np.float64).copy()
+        transform[:3, 3] /= MM_PER_UNIT[self.coordinate_unit] * 0.001
+        self._pending_world_product_transform_m = None
+        self.viewer.restore_product_transform(transform)
+        self._save_product_transform(transform)
+        return True
 
     def _refresh_selected_robot_pose_display(self, actor_transform=None):
         """Refresh the 3D pose readout from the active Robot Settings frame."""
@@ -2768,6 +2783,7 @@ class MainWindow(QMainWindow):
         self.viewer.set_display_unit(
             self._get_display_unit()
         )
+        self._apply_pending_world_product_transform()
         self._refresh_selected_robot_pose_display()
 
     def _display_length_factor(self):
@@ -2830,17 +2846,8 @@ class MainWindow(QMainWindow):
             product_pose = self.world_robot_settings["product_world"]
             from ui.world_robot_settings import _pose_matrix
             product_transform_m = _pose_matrix(product_pose)
-            if getattr(self.viewer, "_pose_actor", None) is not None:
-                if not self._source_unit_ready():
-                    raise RuntimeError(
-                        "Select the product coordinate unit before applying a World-frame pose in meters."
-                    )
-                product_transform = product_transform_m.copy()
-                product_transform[:3, 3] /= (
-                    MM_PER_UNIT[self.coordinate_unit] * 0.001
-                )
-                self.viewer.restore_product_transform(product_transform)
-                self._save_product_transform(product_transform)
+            self._pending_world_product_transform_m = product_transform_m.copy()
+            self._apply_pending_world_product_transform()
             self._refresh_selected_robot_pose_display()
             self.status_bar.showMessage(
                 f"WORLD ROBOT SETTINGS SAVED | ACTIVE FRAME: {self.selected_robot.upper()}",
