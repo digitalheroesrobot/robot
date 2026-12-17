@@ -7600,10 +7600,22 @@ class ProductViewer(QWidget):
         if not np.isfinite(axis_length) or axis_length <= 1e-12:
             return None
         axis /= axis_length
-        nozzle_anchor = np.asarray(latest["nozzle_point_world"], dtype=np.float64)
-        entry = np.asarray(entry_value, dtype=np.float64)
-        axial_depth = float(np.dot(nozzle_anchor - entry, axis))
-        plane_center = entry + axial_depth * axis
+        # The insertion plane is captured once when H mode is enabled.
+        # Do not derive it from the live cursor: mouse movement and later
+        # clicks must never change the selected insertion depth.
+        plane_value = getattr(
+            self, "_interactive_hole_route_plane_point_world", None
+        )
+        if plane_value is None:
+            nozzle_anchor = np.asarray(
+                latest["nozzle_point_world"], dtype=np.float64
+            )
+            entry = np.asarray(entry_value, dtype=np.float64)
+            axial_depth = float(np.dot(nozzle_anchor - entry, axis))
+            plane_center = entry + axial_depth * axis
+            self._interactive_hole_route_plane_point_world = plane_center.copy()
+        else:
+            plane_center = np.asarray(plane_value, dtype=np.float64)
         nozzle_point = self._interactive_display_ray_plane_hit(
             int(x), int(y), plane_center, axis
         )
@@ -7635,6 +7647,14 @@ class ProductViewer(QWidget):
             ).copy()
             self._interactive_hole_entry_axis_world = np.asarray(
                 pose["spray_direction_world"], dtype=np.float64
+            ).copy()
+            # Freeze the wheel-selected insertion depth for all H-mode clicks.
+            axis = self._interactive_hole_entry_axis_world
+            entry = self._interactive_hole_entry_point_world
+            nozzle = np.asarray(pose["nozzle_point_world"], dtype=np.float64)
+            depth = float(np.dot(nozzle - entry, axis))
+            self._interactive_hole_route_plane_point_world = (
+                entry + depth * axis
             ).copy()
             self._interactive_update_cursor(pose)
         else:
@@ -7670,6 +7690,7 @@ class ProductViewer(QWidget):
         self._interactive_hole_circle_last_angle = None
         self._interactive_hole_circle_total_angle = 0.0
         self._interactive_hole_circle_raw_angles = []
+        self._interactive_hole_route_plane_point_world = None
         self._interactive_remove_hole_circle_preview()
 
     def _interactive_nearest_hole_candidate(self, point_world):
