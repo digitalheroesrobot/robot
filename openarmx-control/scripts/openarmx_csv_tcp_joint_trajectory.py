@@ -1366,103 +1366,136 @@ class OpenArmXCSVCircle(Node):
         self, first_pose, last_pose, first_q, last_q, full_state,
         label, waypoint_index, rng,
     ):
-        """Find collision-free intermediate IK states along the requested TCP segment.
+        """Find a collision-free IK bridge along one original TCP segment.
 
-        The source CSV is not modified. These are internal spline knots only:
-        their TCP targets are linear-position / SLERP-orientation samples
-        between two consecutive original CSV poses.
+        Intermediate poses are internal spline knots only; the source CSV
+        waypoint list and its exact endpoint poses are never changed.
         """
-        bridge = []
-        current_q = dict(first_q)
         intermediate_count = 5
+        beam = [{
+            "q": dict(first_q),
+            "bridge": [],
+            "cost": 0.0,
+        }]
+
+        q0 = (
+            first_pose.orientation.x, first_pose.orientation.y,
+            first_pose.orientation.z, first_pose.orientation.w,
+        )
+        q1 = (
+            last_pose.orientation.x, last_pose.orientation.y,
+            last_pose.orientation.z, last_pose.orientation.w,
+        )
 
         for step in range(1, intermediate_count + 1):
             fraction = step / float(intermediate_count + 1)
             target = Pose()
-            target.position.x = (
-                first_pose.position.x +
-                fraction * (last_pose.position.x - first_pose.position.x)
+            target.position.x = first_pose.position.x + fraction * (
+                last_pose.position.x - first_pose.position.x
             )
-            target.position.y = (
-                first_pose.position.y +
-                fraction * (last_pose.position.y - first_pose.position.y)
+            target.position.y = first_pose.position.y + fraction * (
+                last_pose.position.y - first_pose.position.y
             )
-            target.position.z = (
-                first_pose.position.z +
-                fraction * (last_pose.position.z - first_pose.position.z)
-            )
-            q0 = (
-                first_pose.orientation.x, first_pose.orientation.y,
-                first_pose.orientation.z, first_pose.orientation.w,
-            )
-            q1 = (
-                last_pose.orientation.x, last_pose.orientation.y,
-                last_pose.orientation.z, last_pose.orientation.w,
+            target.position.z = first_pose.position.z + fraction * (
+                last_pose.position.z - first_pose.position.z
             )
             q_interp = self._slerp_quaternion(q0, q1, fraction)
             target.orientation.x, target.orientation.y = q_interp[0], q_interp[1]
             target.orientation.z, target.orientation.w = q_interp[2], q_interp[3]
 
-            blended_seed = {
-                name: current_q[name] +
-                      fraction * (last_q[name] - current_q[name])
-                for name in self.expected_joint_names
-            }
-            seed_parents = [
-                {"q": current_q, "cost": 0.0, "parent": -1},
-                {"q": last_q, "cost": 0.0, "parent": -1},
-                {"q": blended_seed, "cost": 0.0, "parent": -1},
-            ]
-            seeds, _ = self._ik_seed_candidates(seed_parents, 8, rng)
-            seeds.insert(0, blended_seed)
-            seeds.insert(0, dict(current_q))
-            seeds.insert(0, dict(last_q))
-
-            diagnostics = {
-                "service_timeout": 0, "empty_response": 0,
-                "incomplete_joint_state": 0, "non_finite_joint_state": 0,
-                "joint_limit_rejection": 0, "ik_success": 0,
-                "joint_limit_rejection_details": [],
-            }
-            viable = []
-            seen = set()
-            for seed in seeds:
-                solution = self._request_waypoint_ik(
-                    target, seed, full_state, label, diagnostics
-                )
-                if solution is None:
-                    continue
-                signature = tuple(
-                    round(solution[name], 5)
+            expanded = []
+            for node in beam:
+                current_q = node["q"]
+                blended_seed = {
+                    name: current_q[name] + fraction * (
+                        last_q[name] - current_q[name]
+                    )
                     for name in self.expected_joint_names
-                )
-                if signature in seen:
-                    continue
-                seen.add(signature)
-                valid, detail = self._check_joint_transition_collision(
-                    current_q, solution, full_state, label, waypoint_index
-                )
-                if valid:
-                    viable.append(solution)
+                }
+                seed_parents = [
+                    {"q": current_q, "cost": 0.0, "parent": -1},
+                    {"q": last_q, "cost": 0.0, "parent": -1},
+                    {"q": blended_seed, "cost": 0.0, "parent": -1},
+                ]
+                seeds, _ = self._ik_seed_candidates(seed_parents, 8, rng)
+                seeds.insert(0, blended_seed)
+                seeds.insert(0, dict(current_q))
+                seeds.insert(0, dict(last_q))
 
-            if not viable:
+                diagnostics = {
+                    "service_timeout": 0, "empty_response": 0,
+                    "incomplete_joint_state": 0, "non_finite_joint_state": 0,
+                    "joint_limit_rejection": 0, "ik_success": 0,
+                    "joint_limit_rejection_details": [],
+                }
+                seen_solutions = set()
+                viable = []
+                for seed in seeds:
+                    solution = self._request_waypoint_ik(
+                        target, seed, full_state, label, diagnostics
+                    )
+                    if solution is None:
+                        continue
+                    signature = tuple(
+                        round(solution[name], 5)
+                        for name in self.expected_joint_names
+                    )
+                    if signature in seen_solutions:
+                        continue
+                    seen_solutions.add(signature)
+                    valid, _detail = self._check_joint_transition_collision(
+                        current_q, solution, full_state, label, waypoint_index
+                    )
+                    if valid:
+                        viable.append(solution)
+
+                viable.sort(
+                    key=lambda q: self._joint_transition_cost(current_q, q)
+                )
+                for solution in viable[:2]:
+                    step_cost = self._joint_transition_cost(current_q, solution)
+                    expanded.append({
+                        "q": solution,
+                        "bridge": node["bridge"] + [solution],
+                        "cost": node["cost"] + step_cost,
+                    })
+
+            if not expanded:
                 return None, (
                     f"TCP bridge sample {step}/{intermediate_count} "
                     f"(fraction={fraction:.2f}) has no collision-free IK connection"
                 )
 
-            viable.sort(
-                key=lambda q: self._joint_transition_cost(current_q, q)
-            )
-            current_q = viable[0]
-            bridge.append(current_q)
+            expanded.sort(key=lambda item: item["cost"])
+            beam, seen = [], set()
+            for item in expanded:
+                signature = tuple(
+                    round(item["q"][name], 5)
+                    for name in self.expected_joint_names
+                )
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                beam.append(item)
+                if len(beam) >= 2:
+                    break
 
-        final_valid, final_detail = self._check_joint_transition_collision(
-            current_q, last_q, full_state, label, waypoint_index
-        )
-        if not final_valid:
-            return None, f"TCP bridge final connection collided: {final_detail}"
-        return bridge, None
+        completed = []
+        for node in beam:
+            valid, detail = self._check_joint_transition_collision(
+                node["q"], last_q, full_state, label, waypoint_index
+            )
+            if valid:
+                completed.append(node)
+            elif len(completed) == 0:
+                last_failure = detail
+        if not completed:
+            return None, (
+                "TCP bridge final connection collided: "
+                + locals().get("last_failure", "no collision-free endpoint edge")
+            )
+        completed.sort(key=lambda item: item["cost"])
+        return completed[0]["bridge"], None
 
     def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
