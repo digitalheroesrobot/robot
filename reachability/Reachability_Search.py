@@ -1031,7 +1031,13 @@ class SequentialPathBuilder(Node):
         # Stable waypoint index: use original CSV row index.
         # This is important when resuming after skipped targets.
         global_waypoint = 0
-        stop_requested = False
+        stop_requested = bool(
+            self.args.stop_file and os.path.exists(self.args.stop_file)
+        )
+        if stop_requested:
+            self.get_logger().warning(
+                "Stop requested before the first waypoint; saving the initial checkpoint."
+            )
 
         for group_id in group_order:
             if stop_requested:
