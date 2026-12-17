@@ -1480,12 +1480,21 @@ class OpenArmXCSVCircle(Node):
         if not waypoints:
             self._emit_status("PLAN_FAIL", f"{label}: no TCP waypoints.")
             return None
+        original_velocity_scale = self.velocity_scale
+        original_acceleration_scale = self.acceleration_scale
         try:
             planning_state = start_state
             if planning_state is None and use_measured_start_state:
                 planning_state = self.build_measured_start_state()
                 if planning_state is None:
                     raise RuntimeError("Measured planning start state unavailable.")
+            if use_measured_start_state or recovery_scaling:
+                self.velocity_scale = min(original_velocity_scale, 0.30)
+                self.acceleration_scale = min(original_acceleration_scale, 0.10)
+                self.get_logger().info(
+                    f"{label}: recovery scaling velocity={self.velocity_scale:.2f}, "
+                    f"acceleration={self.acceleration_scale:.2f}."
+                )
             poses = [self.copy_pose(p) for p in waypoints]
             start_pose = self._get_tcp_fk(planning_state or RobotState(), f"{label} start FK")
             removed = 0
@@ -1503,6 +1512,9 @@ class OpenArmXCSVCircle(Node):
             self._emit_status("PLAN_FAIL", f"{label}: {error}")
             self.get_logger().error(f"{label}: IK joint-spline planning failed: {error}")
             return None
+        finally:
+            self.velocity_scale = original_velocity_scale
+            self.acceleration_scale = original_acceleration_scale
 
     # ------------------------------------------------------------------
     # Execution
