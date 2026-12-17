@@ -235,6 +235,8 @@ class WorldRobotSettingsDialog(QDialog):
         footer = QHBoxLayout()
         footer.addStretch(1)
         cancel = QPushButton("✕  CANCEL")
+        cancel.setAutoDefault(False)
+        cancel.setDefault(False)
         cancel.clicked.connect(self.reject)
         save = QPushButton("✓  SAVE")
         save.setObjectName("SaveButton")
