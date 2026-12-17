@@ -10042,6 +10042,17 @@ class ProductViewer(QWidget):
                 if direction_length <= 1e-12:
                     return
                 spray_direction /= direction_length
+                first_standoff = float(np.linalg.norm(
+                    np.asarray(first_raw["surface_point_world"], dtype=np.float64)
+                    - np.asarray(first_raw["nozzle_point_world"], dtype=np.float64)
+                ))
+                second_standoff = float(np.linalg.norm(
+                    np.asarray(second_raw["surface_point_world"], dtype=np.float64)
+                    - np.asarray(second_raw["nozzle_point_world"], dtype=np.float64)
+                ))
+                standoff = (
+                    first_standoff * (1.0 - t) + second_standoff * t
+                )
 
                 projected = self._interactive_project_smoothed_surface_point(
                     curve_point
@@ -10071,6 +10082,7 @@ class ProductViewer(QWidget):
                         ),
                         "surface_normal_world": normal.copy(),
                         "spray_direction_world": spray_direction.copy(),
+                        "standoff": standoff,
                         "cell_id": cell_id,
                         "paintable": True,
                         "timestamp": timestamp,
@@ -10087,6 +10099,7 @@ class ProductViewer(QWidget):
                 dense.append({
                     **projected,
                     "spray_direction_world": spray_direction.copy(),
+                    "standoff": standoff,
                     "timestamp": timestamp,
                     "is_hole_bridge": False,
                 })
@@ -10225,9 +10238,13 @@ class ProductViewer(QWidget):
                 if sample_direction_length <= 1e-12:
                     continue
                 sample_direction /= sample_direction_length
-                nozzle = surface_point - sample_direction * float(
-                    self._interactive_spray_standoff
+                sample_standoff = (
+                    float(first.get("standoff", self._interactive_spray_standoff))
+                    * (1.0 - fraction)
+                    + float(second.get("standoff", self._interactive_spray_standoff))
+                    * fraction
                 )
+                nozzle = surface_point - sample_direction * sample_standoff
                 timestamp = (
                     float(first["timestamp"]) * (1.0 - fraction)
                     + float(second["timestamp"]) * fraction
