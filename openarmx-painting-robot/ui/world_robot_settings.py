@@ -259,7 +259,7 @@ class WorldRobotSettingsDialog(QDialog):
             label.setAlignment(Qt.AlignCenter)
             label.setObjectName("UnitNote")
             spin = QDoubleSpinBox()
-            spin.setDecimals(6 if column < 3 else 3)
+            spin.setDecimals(4 if column < 3 else 3)
             spin.setRange(-10000.0 if column < 3 else -36000.0,
                           10000.0 if column < 3 else 36000.0)
             spin.setSingleStep(0.01 if column < 3 else 1.0)
