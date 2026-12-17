@@ -23,9 +23,12 @@ def generate_launch_description():
     xacro_file = os.path.join(
         description_share, "urdf", "robot", "v10.urdf.xacro"
     )
+    config_share = os.path.join(moveit_share, "config")
     srdf_file = os.path.join(
-        moveit_share, "config", "openarmx_bimanual.srdf"
+        config_share, "openarmx_bimanual.srdf"
     )
+    kinematics_file = os.path.join(config_share, "kinematics.yaml")
+    joint_limits_file = os.path.join(config_share, "joint_limits.yaml")
 
     # Build the Robot1 model: body + left V10 arm, with no ros2_control or
     # hardware plugin. The right arm and gripper motor are not part of this
@@ -54,6 +57,8 @@ def generate_launch_description():
             package_name="openarmx_bimanual_moveit_config",
         )
         .robot_description_semantic(file_path=srdf_file)
+        .robot_description_kinematics(file_path=kinematics_file)
+        .joint_limits(file_path=joint_limits_file)
         .to_moveit_configs()
     )
     moveit_parameters = moveit_config.to_dict()
