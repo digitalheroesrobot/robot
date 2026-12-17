@@ -795,7 +795,7 @@ def main():
                         help="IK request timeout in seconds (does not override the KDL internal setting)")
     parser.add_argument("--limit-margin-deg", type=float, default=1.0,
                         help="Minimum safety margin from joint limits")
-    parser.add_argument("--max-joint-step-deg", type=float, default=25.0,
+    parser.add_argument("--max-joint-step-deg", type=float, default=360.0,
                         help="Maximum per-joint change between adjacent optimized waypoints")
     parser.add_argument("--elbow-joint", default=ELBOW_JOINT,
                         choices=JOINT_NAMES, help="Joint used for elbow-posture continuity weighting")
@@ -812,7 +812,7 @@ def main():
         args.ik_timeout <= 0
         or args.limit_margin_deg < 0
         or args.elbow_weight < 0
-        or not 0 < args.max_joint_step_deg <= 180
+        or not 0 < args.max_joint_step_deg <= 360
     ):
         parser.error(
             "timeout must be positive; limit margin and elbow weight must be non-negative; "
