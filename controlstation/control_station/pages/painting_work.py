@@ -143,7 +143,7 @@ class PaintingWorkPage(QFrame):
     PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
-    PAINT_SCRIPT = "openarmx_csv_tcp_joint_trajectory.py"
+    PAINT_SCRIPT = "openarmx_csv_tcp_path.py"
     TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_trajectory_visibility")
     TCP_TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_tcp_trajectory_visibility")
 
