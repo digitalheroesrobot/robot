@@ -1362,6 +1362,109 @@ class OpenArmXCSVCircle(Node):
 
         return True, None
 
+    def _find_collision_free_tcp_bridge(
+        self, first_pose, last_pose, first_q, last_q, full_state,
+        label, waypoint_index, rng,
+    ):
+        """Find collision-free intermediate IK states along the requested TCP segment.
+
+        The source CSV is not modified. These are internal spline knots only:
+        their TCP targets are linear-position / SLERP-orientation samples
+        between two consecutive original CSV poses.
+        """
+        bridge = []
+        current_q = dict(first_q)
+        current_pose = self.copy_pose(first_pose)
+        intermediate_count = 9
+
+        for step in range(1, intermediate_count + 1):
+            fraction = step / float(intermediate_count + 1)
+            target = Pose()
+            target.position.x = (
+                first_pose.position.x +
+                fraction * (last_pose.position.x - first_pose.position.x)
+            )
+            target.position.y = (
+                first_pose.position.y +
+                fraction * (last_pose.position.y - first_pose.position.y)
+            )
+            target.position.z = (
+                first_pose.position.z +
+                fraction * (last_pose.position.z - first_pose.position.z)
+            )
+            q0 = (
+                first_pose.orientation.x, first_pose.orientation.y,
+                first_pose.orientation.z, first_pose.orientation.w,
+            )
+            q1 = (
+                last_pose.orientation.x, last_pose.orientation.y,
+                last_pose.orientation.z, last_pose.orientation.w,
+            )
+            q_interp = self._slerp_quaternion(q0, q1, fraction)
+            target.orientation.x, target.orientation.y = q_interp[0], q_interp[1]
+            target.orientation.z, target.orientation.w = q_interp[2], q_interp[3]
+
+            blended_seed = {
+                name: current_q[name] +
+                      fraction * (last_q[name] - current_q[name])
+                for name in self.expected_joint_names
+            }
+            seed_parents = [
+                {"q": current_q, "cost": 0.0, "parent": -1},
+                {"q": last_q, "cost": 0.0, "parent": -1},
+                {"q": blended_seed, "cost": 0.0, "parent": -1},
+            ]
+            seeds, _ = self._ik_seed_candidates(seed_parents, 12, rng)
+            seeds.insert(0, blended_seed)
+            seeds.insert(0, dict(current_q))
+            seeds.insert(0, dict(last_q))
+
+            diagnostics = {
+                "service_timeout": 0, "empty_response": 0,
+                "incomplete_joint_state": 0, "non_finite_joint_state": 0,
+                "joint_limit_rejection": 0, "ik_success": 0,
+                "joint_limit_rejection_details": [],
+            }
+            viable = []
+            seen = set()
+            for seed in seeds:
+                solution = self._request_waypoint_ik(
+                    target, seed, full_state, label, diagnostics
+                )
+                if solution is None:
+                    continue
+                signature = tuple(
+                    round(solution[name], 5)
+                    for name in self.expected_joint_names
+                )
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                valid, detail = self._check_joint_transition_collision(
+                    current_q, solution, full_state, label, waypoint_index
+                )
+                if valid:
+                    viable.append(solution)
+
+            if not viable:
+                return None, (
+                    f"TCP bridge sample {step}/{intermediate_count} "
+                    f"(fraction={fraction:.2f}) has no collision-free IK connection"
+                )
+
+            viable.sort(
+                key=lambda q: self._joint_transition_cost(current_q, q)
+            )
+            current_q = viable[0]
+            bridge.append(current_q)
+
+        final_valid, final_detail = self._check_joint_transition_collision(
+            current_q, last_q, full_state, label, waypoint_index
+        )
+        if not final_valid:
+            return None, f"TCP bridge final connection collided: {final_detail}"
+        return bridge, None
+
     def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
@@ -1440,19 +1543,48 @@ class OpenArmXCSVCircle(Node):
                             parent["q"], solution, full_state, label, wi + 1
                         )
                     edge_valid, edge_detail = edge_cache[edge_key]
+                    connection = []
                     if not edge_valid:
-                        edge_rejections += 1
-                        if len(failure_examples) < 3:
-                            failure_examples.append(
-                                f"waypoint {wi+1}: {edge_detail}"
+                        # A blocked straight joint interpolation does not mean
+                        # the Cartesian TCP segment is impossible. Search a
+                        # collision-free IK bridge along that same TCP segment.
+                        previous_pose = (
+                            waypoints[wi - 1] if wi > 0
+                            else self._get_tcp_fk(
+                                start_state or RobotState(),
+                                f"{label} bridge start FK"
                             )
-                        continue
+                        )
+                        if previous_pose is None:
+                            bridge, bridge_error = None, "cannot obtain preceding TCP pose"
+                        else:
+                            bridge, bridge_error = self._find_collision_free_tcp_bridge(
+                                previous_pose, pose, parent["q"], solution,
+                                full_state, label, wi + 1, rng,
+                            )
+                        if bridge is None:
+                            edge_rejections += 1
+                            if len(failure_examples) < 3:
+                                failure_examples.append(
+                                    f"waypoint {wi+1}: {edge_detail}; {bridge_error}"
+                                )
+                            continue
+                        connection = bridge
+                        self.get_logger().info(
+                            f"{label}: found collision-free Cartesian/IK bridge "
+                            f"for TCP waypoint {wi+1} using {len(connection)} internal knots."
+                        )
 
                     transition = self._joint_transition_cost(parent["q"], solution)
+                    bridge_cost = sum(
+                        self._joint_transition_cost(a, b)
+                        for a, b in zip([parent["q"]] + connection, connection)
+                    )
                     candidates.append({
                         "q": solution,
-                        "cost": parent["cost"] + transition,
+                        "cost": parent["cost"] + transition + bridge_cost,
                         "parent": parent_index,
+                        "connection": connection,
                     })
                     accepted_from_solution += 1
                     # Keep several viable histories for each endpoint, while
@@ -1493,7 +1625,10 @@ class OpenArmXCSVCircle(Node):
                 selected.append(item)
                 selected_index = item["parent"]
             selected.reverse()
-            path = [start_q] + [item["q"] for item in selected]
+            path = [start_q]
+            for item in selected:
+                path.extend(item.get("connection", []))
+                path.append(item["q"])
             signature = tuple(
                 round(q[n], 5) for q in path for n in self.expected_joint_names
             )
