@@ -64,6 +64,29 @@ from vtkmodules.vtkRenderingCore import vtkCellPicker, vtkPointPicker
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleUser
 
 
+def _load_coordinate_transform_module(reachability_dir, module_name):
+    """Load the shared Robot1 coordinate-transform implementation safely."""
+    reachability_dir = Path(reachability_dir).expanduser().resolve()
+    transform_script = reachability_dir / "Coordinate_Transform.py"
+    if not transform_script.is_file():
+        raise FileNotFoundError(
+            f"Coordinate_Transform.py was not found: {transform_script}"
+        )
+
+    search_path = str(reachability_dir)
+    sys.path.insert(0, search_path)
+    try:
+        spec = importlib.util.spec_from_file_location(module_name, transform_script)
+        if spec is None or spec.loader is None:
+            raise ImportError("Could not load Coordinate_Transform.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if sys.path and sys.path[0] == search_path:
+            sys.path.pop(0)
+
+
 def _build_spray_footprint_overlay(
     mesh,
     nozzle_points,
@@ -1637,55 +1660,38 @@ class ProductViewer(QWidget):
             # Do not derive this transform from the viewport actor: viewport World
             # placement is a display transform, not the physical Robot1 base pose.
             reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
-            transform_script = reachability_dir / "Coordinate_Transform.py"
-            if not transform_script.is_file():
-                raise FileNotFoundError(
-                    f"Coordinate_Transform.py was not found: {transform_script}"
-                )
+            transform_module = _load_coordinate_transform_module(
+                reachability_dir, "openarmx_coordinate_transform"
+            )
 
-            # Load the existing transform module without duplicating its math.
-            reachability_path = str(reachability_dir)
-            sys.path.insert(0, reachability_path)
-            try:
-                spec = importlib.util.spec_from_file_location(
-                    "openarmx_coordinate_transform", transform_script
-                )
-                if spec is None or spec.loader is None:
-                    raise ImportError("Could not load Coordinate_Transform.py")
-                transform_module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(transform_module)
-
-                with tempfile.TemporaryDirectory(
-                    prefix="openarmx_robot1_csv_export_"
-                ) as temp_dir:
-                    input_path = Path(temp_dir) / "product_frame.csv"
-                    transformed_path = Path(temp_dir) / "robot1_base_frame.csv"
-                    with input_path.open(
-                        "w", newline="", encoding="utf-8"
-                    ) as stream:
-                        writer = csv.DictWriter(
-                            stream,
-                            fieldnames=[
-                                "t", "x", "y", "z",
-                                "qx", "qy", "qz", "qw", "group_id",
-                            ],
-                        )
-                        writer.writeheader()
-                        writer.writerows(output_rows)
-
-                    transform_module.coordinate_transform(
-                        input_path,
-                        transformed_path,
-                        transform_module.DEFAULT_POSITION,
-                        transform_module.DEFAULT_RPY_DEG,
+            with tempfile.TemporaryDirectory(
+                prefix="openarmx_robot1_csv_export_"
+            ) as temp_dir:
+                input_path = Path(temp_dir) / "product_frame.csv"
+                transformed_path = Path(temp_dir) / "robot1_base_frame.csv"
+                with input_path.open(
+                    "w", newline="", encoding="utf-8"
+                ) as stream:
+                    writer = csv.DictWriter(
+                        stream,
+                        fieldnames=[
+                            "t", "x", "y", "z",
+                            "qx", "qy", "qz", "qw", "group_id",
+                        ],
                     )
-                    with transformed_path.open(
-                        "r", newline="", encoding="utf-8-sig"
-                    ) as stream:
-                        output_rows = list(csv.DictReader(stream))
-            finally:
-                if sys.path and sys.path[0] == reachability_path:
-                    sys.path.pop(0)
+                    writer.writeheader()
+                    writer.writerows(output_rows)
+
+                transform_module.coordinate_transform(
+                    input_path,
+                    transformed_path,
+                    transform_module.DEFAULT_POSITION,
+                    transform_module.DEFAULT_RPY_DEG,
+                )
+                with transformed_path.open(
+                    "r", newline="", encoding="utf-8-sig"
+                ) as stream:
+                    output_rows = list(csv.DictReader(stream))
 
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
@@ -1775,33 +1781,16 @@ class ProductViewer(QWidget):
         # as reachability and export, then map the recovered CAD pose into
         # the current viewport with the actor transform above.
         reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
-        transform_script = reachability_dir / "Coordinate_Transform.py"
-        if not transform_script.is_file():
-            QMessageBox.critical(
-                self, "Import trajectory",
-                f"Coordinate_Transform.py was not found: {transform_script}"
-            )
-            return False
-
-        reachability_path = str(reachability_dir)
-        sys.path.insert(0, reachability_path)
         try:
-            spec = importlib.util.spec_from_file_location(
-                "openarmx_coordinate_transform_import", transform_script
+            transform_module = _load_coordinate_transform_module(
+                reachability_dir, "openarmx_coordinate_transform_import"
             )
-            if spec is None or spec.loader is None:
-                raise ImportError("Could not load Coordinate_Transform.py")
-            transform_module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(transform_module)
         except (ImportError, OSError, RuntimeError) as exc:
             QMessageBox.critical(
                 self, "Import trajectory",
                 f"Could not load coordinate transform:\n{exc}"
             )
             return False
-        finally:
-            if sys.path and sys.path[0] == reachability_path:
-                sys.path.pop(0)
 
         T_BT = transform_module.make_transform(
             np.asarray(transform_module.DEFAULT_POSITION, dtype=np.float64),
