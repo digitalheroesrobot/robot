@@ -1168,15 +1168,9 @@ class OpenArmXCSVCircle(Node):
         return state
 
     def _ik_seed_candidates(self, parents, count, rng):
-        offsets = (
-            (0,0,0,0),(.20,0,0,0),(-.20,0,0,0),(.40,0,0,0),(-.40,0,0,0),
-            (0,.20,0,0),(0,-.20,0,0),(0,0,.20,0),(0,0,-.20,0),
-            (0,0,0,.20),(0,0,0,-.20)
-        )
-        # The path beam may retain up to 12 distinct IK solutions at the
-        # preceding TCP waypoint. Try every distinct predecessor solution as
-        # an exact seed before spending attempts on perturbations; this is
-        # especially important near joint-limit/workspace boundaries.
+        # Keep distinct predecessor configurations as exact seeds first.
+        # Then diversify every one of the seven joints, rather than repeatedly
+        # perturbing only joints 4-7. Perturbations are bounded by joint limits.
         unique_parents, seen = [], set()
         for parent in parents:
             signature = tuple(round(parent["q"][n], 5) for n in self.expected_joint_names)
@@ -1188,29 +1182,28 @@ class OpenArmXCSVCircle(Node):
                 break
         if not unique_parents:
             raise RuntimeError("Cannot generate IK seeds: no predecessor joint states.")
+
         seeds, parent_ids = [], []
-        round_index = 0
-        while len(seeds) < count and round_index < len(offsets):
-            for pi, parent in enumerate(unique_parents):
-                if len(seeds) >= count:
-                    break
-                seed = dict(parent["q"])
-                off = offsets[round_index]
-                for ji, delta in zip((6,5,4,3), off):
-                    name = self.expected_joint_names[ji]
-                    lo, hi = self._joint_position_limits[name]
-                    seed[name] = min(hi, max(lo, seed[name] + delta))
-                seeds.append(seed)
-                parent_ids.append(pi)
-            round_index += 1
+        for pi, parent in enumerate(unique_parents):
+            if len(seeds) >= count:
+                break
+            seeds.append(dict(parent["q"]))
+            parent_ids.append(pi)
+
+        # Use deterministic, full-dimensional perturbations around each
+        # predecessor. Alternate small and broad neighborhoods to explore
+        # nearby solver basins without changing the requested TCP pose.
+        perturbation_round = 0
         while len(seeds) < count:
-            pi = len(seeds) % len(unique_parents)
+            pi = perturbation_round % len(unique_parents)
             seed = dict(unique_parents[pi]["q"])
+            radius = 0.15 if (perturbation_round // len(unique_parents)) % 2 == 0 else 0.35
             for name in self.expected_joint_names:
                 lo, hi = self._joint_position_limits[name]
-                seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-.35,.35)))
+                seed[name] = min(hi, max(lo, seed[name] + rng.uniform(-radius, radius)))
             seeds.append(seed)
             parent_ids.append(pi)
+            perturbation_round += 1
         return seeds, parent_ids
 
     def _request_waypoint_ik(
@@ -1231,9 +1224,9 @@ class OpenArmXCSVCircle(Node):
             self.collision_checking_enabled
             if avoid_collisions is None else bool(avoid_collisions)
         )
-        ik.timeout = Duration(seconds=.35).to_msg()
+        ik.timeout = Duration(seconds=.75).to_msg()
         future = self.ik_client.call_async(req)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
         if not future.done():
             diagnostics['service_timeout'] += 1
             return None
@@ -1548,7 +1541,7 @@ class OpenArmXCSVCircle(Node):
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
-            seeds, _ = self._ik_seed_candidates(parents, 16, rng)
+            seeds, _ = self._ik_seed_candidates(parents, 64, rng)
             solutions = []
             ik_diagnostics = {
                 'service_timeout': 0, 'empty_response': 0,
