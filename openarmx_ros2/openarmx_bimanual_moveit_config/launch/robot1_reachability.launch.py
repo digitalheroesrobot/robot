@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Standalone, hardware-free MoveIt runtime for Robot1 left-arm reachability.
 
-Reachability input poses are expressed in openarmx_body_link0. The URDF root
-frame named "world" is a separate ROS frame connected to the robot body by a
-fixed transform; it must not be used as the Robot1 base coordinate frame.
+Reachability input poses are expressed in openarmx_body_link0. The URDF also
+contains a distinct frame ID named "world". In this default single-robot
+model, world -> openarmx_body_link0 is an identity fixed transform, so their
+coordinates coincide; keep the explicit body-link frame to avoid ambiguity.
 """
 
 import os
