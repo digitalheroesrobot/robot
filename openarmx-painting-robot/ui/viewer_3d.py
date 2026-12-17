@@ -2477,9 +2477,13 @@ class ProductViewer(QWidget):
                         shaft_resolution=6,
                         tip_resolution=8,
                     )
+                    # PyVista expects a scalar-array name for per-point
+                    # glyph scaling. Passing a NumPy array directly can trigger
+                    # an ambiguous truth-value check inside the glyph pipeline.
+                    arrow_data["marker_radius"] = endpoint_radii
                     endpoint_arrows = arrow_data.glyph(
                         orient="route_direction",
-                        scale=endpoint_radii,
+                        scale="marker_radius",
                         factor=1.0,
                         geom=endpoint_arrow,
                     )
