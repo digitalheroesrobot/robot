@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Phase 1: validate IK-selected joint-space paths through the existing MoveIt ExecuteTrajectory action.
-# Phase 2 (later): TCP-speed time parameterization and direct controller JointTrajectory streaming.
+# Current: IK-selected joint-space paths with an FK-sampled TCP linear-speed ceiling,
+# executed through the existing MoveIt ExecuteTrajectory action.
+# Later: direct controller JointTrajectory streaming.
 
 import argparse
 import copy
@@ -49,10 +50,10 @@ class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
     The original PySide6 monitoring, verification, and stop workflow
-    is preserved. ExecuteTrajectory is intentionally retained only as the
-    first-stage simulation/algorithm validation backend. It is not the final
-    hardware command path; direct JointTrajectory controller streaming and
-    TCP-speed time parameterization are a later phase.
+    is preserved. A common FK-sampled TCP linear-speed ceiling is applied
+    to approach, group-transition, and within-group trajectories. ExecuteTrajectory
+    remains the current simulation/algorithm validation backend; direct
+    JointTrajectory controller streaming is a later phase.
     """
 
     def __init__(
