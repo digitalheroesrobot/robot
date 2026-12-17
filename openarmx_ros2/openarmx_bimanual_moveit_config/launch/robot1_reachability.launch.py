@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Standalone, hardware-free MoveIt runtime for Robot1 left-arm reachability.
+
+Reachability input poses are expressed in openarmx_body_link0. The URDF root
+frame named "world" is a separate ROS frame connected to the robot body by a
+fixed transform; it must not be used as the Robot1 base coordinate frame.
+"""
+
+import os
+
+import xacro
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch_ros.actions import Node
+from moveit_configs_utils import MoveItConfigsBuilder
+
+
+def generate_launch_description():
+    description_share = get_package_share_directory("openarmx_description")
+    moveit_share = get_package_share_directory(
+        "openarmx_bimanual_moveit_config"
+    )
+    xacro_file = os.path.join(
+        description_share, "urdf", "robot", "v10.urdf.xacro"
+    )
+    srdf_file = os.path.join(
+        moveit_share, "config", "openarmx_bimanual.srdf"
+    )
+
+    # Build the Robot1 model: body + left V10 arm, with no ros2_control or
+    # hardware plugin. The right arm and gripper motor are not part of this
+    # reachability-only model.
+    robot_description = xacro.process_file(
+        xacro_file,
+        mappings={
+            "arm_type": "v10",
+            "body_type": "v10",
+            "bimanual": "true",
+            "ros2_control": "false",
+            "hand": "true",
+            "ee_type": "openarmx_hand",
+            "no_prefix": "false",
+            "parent": "world",
+            "xyz": "0 0 0",
+            "rpy": "0 0 0",
+            "left_arm_base_xyz": "0.0 0.031 0.735",
+            "left_arm_base_rpy": "-1.5708 0 0",
+        },
+    ).toxml()
+
+    moveit_config = (
+        MoveItConfigsBuilder(
+            "openarmx_bimanual",
+            package_name="openarmx_bimanual_moveit_config",
+        )
+        .robot_description_semantic(file_path=srdf_file)
+        .to_moveit_configs()
+    )
+    moveit_parameters = moveit_config.to_dict()
+    moveit_parameters["robot_description"] = robot_description
+
+    # Publish a complete zero-valued joint state for planning. This node does
+    # not connect to CAN, start controllers, enable motors, or execute motion.
+    joint_state_publisher = Node(
+        package="joint_state_publisher",
+        executable="joint_state_publisher",
+        name="robot1_reachability_joint_state_publisher",
+        output="screen",
+        parameters=[{
+            "robot_description": robot_description,
+            "rate": 30.0,
+        }],
+    )
+
+    robot_state_publisher = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        name="robot1_reachability_robot_state_publisher",
+        output="screen",
+        parameters=[{
+            "robot_description": robot_description,
+            "publish_frequency": 30.0,
+        }],
+    )
+
+    move_group = Node(
+        package="moveit_ros_move_group",
+        executable="move_group",
+        name="move_group",
+        output="screen",
+        parameters=[
+            moveit_parameters,
+            {"use_sim_time": False},
+        ],
+    )
+
+    return LaunchDescription([
+        joint_state_publisher,
+        robot_state_publisher,
+        move_group,
+    ])
