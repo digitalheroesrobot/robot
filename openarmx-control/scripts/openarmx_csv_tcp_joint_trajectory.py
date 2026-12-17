@@ -768,10 +768,103 @@ class OpenArmXCSVCircle(Node):
     # ------------------------------------------------------------------
 
     def compute_pose_goal_plan(self, target_pose, label, start_state=None):
-        """Plan a single TCP target with the same IK/joint-spline backend."""
-        return self.compute_cartesian_path(
-            [target_pose], f'{label} IK joint-space', start_state=start_state
-        )
+        """Plan one TCP pose goal with MoveIt's MoveGroup planner only."""
+        self.get_logger().info(f'Planning TCP pose goal with MoveGroup: {label}')
+
+        if not self.move_group_client.wait_for_server(timeout_sec=10.0):
+            self._emit_status('PLAN_FAIL', f'{label}: /move_action server unavailable.')
+            self.get_logger().error('/move_action server is unavailable.')
+            return None
+
+        goal = MoveGroup.Goal()
+        goal.request.group_name = self.group_name
+        goal.request.num_planning_attempts = self.planning_attempts
+        goal.request.allowed_planning_time = self.planning_time
+        goal.request.max_velocity_scaling_factor = self.velocity_scale
+        goal.request.max_acceleration_scaling_factor = self.acceleration_scale
+
+        if start_state is not None:
+            goal.request.start_state = copy.deepcopy(start_state)
+        else:
+            goal.request.start_state = RobotState()
+            goal.request.start_state.is_diff = True
+
+        constraints = Constraints()
+
+        position_constraint = PositionConstraint()
+        position_constraint.header.frame_id = self.base_frame
+        position_constraint.link_name = self.tcp_link
+        position_constraint.weight = 1.0
+
+        sphere = SolidPrimitive()
+        sphere.type = SolidPrimitive.SPHERE
+        sphere.dimensions = [self.approach_position_tolerance]
+
+        sphere_pose = Pose()
+        sphere_pose.position.x = target_pose.position.x
+        sphere_pose.position.y = target_pose.position.y
+        sphere_pose.position.z = target_pose.position.z
+        sphere_pose.orientation.w = 1.0
+
+        volume = BoundingVolume()
+        volume.primitives.append(sphere)
+        volume.primitive_poses.append(sphere_pose)
+        position_constraint.constraint_region = volume
+        constraints.position_constraints.append(position_constraint)
+
+        orientation_constraint = OrientationConstraint()
+        orientation_constraint.header.frame_id = self.base_frame
+        orientation_constraint.link_name = self.tcp_link
+        orientation_constraint.orientation = target_pose.orientation
+        orientation_constraint.absolute_x_axis_tolerance = self.approach_orientation_tolerance
+        orientation_constraint.absolute_y_axis_tolerance = self.approach_orientation_tolerance
+        orientation_constraint.absolute_z_axis_tolerance = self.approach_orientation_tolerance
+        orientation_constraint.weight = 1.0
+        constraints.orientation_constraints.append(orientation_constraint)
+
+        goal.request.goal_constraints.append(constraints)
+        goal.planning_options.plan_only = True
+        goal.planning_options.look_around = False
+        goal.planning_options.replan = False
+
+        send_future = self.move_group_client.send_goal_async(goal)
+        rclpy.spin_until_future_complete(self, send_future, timeout_sec=30.0)
+        if not send_future.done():
+            self._emit_status('PLAN_FAIL', f'{label}: MoveGroup goal submission timed out (30s).')
+            return None
+
+        goal_handle = send_future.result()
+        if goal_handle is None or not goal_handle.accepted:
+            self._emit_status('PLAN_FAIL', f'{label}: MoveGroup goal was rejected.')
+            return None
+
+        result_future = goal_handle.get_result_async()
+        rclpy.spin_until_future_complete(self, result_future, timeout_sec=60.0)
+        if not result_future.done():
+            self._emit_status('PLAN_FAIL', f'{label}: MoveGroup planning timed out (60s).')
+            return None
+
+        wrapped_result = result_future.result()
+        if wrapped_result is None or wrapped_result.result is None:
+            self._emit_status('PLAN_FAIL', f'{label}: MoveGroup returned an empty result.')
+            return None
+
+        moveit_result = wrapped_result.result
+        if moveit_result.error_code.val != 1:
+            self._emit_status(
+                'PLAN_FAIL',
+                f'{label}: MoveGroup planning failed with error_code={moveit_result.error_code.val}.'
+            )
+            self.get_logger().error(
+                f'{label}: MoveGroup planning failed; error={moveit_result.error_code.val}'
+            )
+            return None
+
+        trajectory = moveit_result.planned_trajectory
+        if not self.validate_trajectory(trajectory, label):
+            self._emit_status('PLAN_FAIL', f'{label}: MoveGroup trajectory validation failed.')
+            return None
+        return trajectory
     def tcp_poses_match(self, first, second):
         dx = first.position.x - second.position.x
         dy = first.position.y - second.position.y
@@ -1674,8 +1767,8 @@ class OpenArmXCSVCircle(Node):
                         f'{group_id} -> {next_group_id}: boundary poses match; no transition motion is required.'
                     )
                 else:
-                    transition_trajectory = self.compute_cartesian_path(
-                        [next_start], transition_label, start_state=predicted_state
+                    transition_trajectory = self.compute_pose_goal_plan(
+                        next_start, transition_label, start_state=predicted_state
                     )
                     if transition_trajectory is None:
                         self._emit_status('JOB_PREFLIGHT_FAILED', f'{transition_label} planning failed. No motion was issued.')
