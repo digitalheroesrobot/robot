@@ -9230,6 +9230,18 @@ class ProductViewer(QWidget):
             record["surface_normal_product"] = local["surface_normal"].copy()
             record["spray_direction_product"] = local["spray_direction"].copy()
             record["quaternion_product_xyzw"] = local["quaternion_xyzw"].copy()
+            if (
+                bool(record.get("_is_control_point", False))
+                and record.get("_control_group_id") is not None
+                and int(record["_control_group_id"]) in getattr(
+                    self, "_interactive_route_control_groups", {}
+                )
+            ):
+                pending = getattr(
+                    self, "_interactive_pending_control_group_ids", set()
+                )
+                pending.add(int(record["_control_group_id"]))
+                self._interactive_pending_control_group_ids = pending
         primary_index = self._interactive_selected_spray_point_index
         if primary_index not in valid_updates:
             primary_index = min(valid_updates)
