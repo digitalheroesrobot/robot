@@ -249,6 +249,41 @@ def analyze_interactive_trajectory(
                 f"{len(records)} input points."
             )
 
+        last_checkpoint = None
+        if report_rows:
+            last_row = report_rows[-1]
+            last_checkpoint = {
+                "row_index": int(last_row["row_index"]),
+                "group_id": str(last_row["group_id"]),
+                "t": str(last_row["t"]),
+                "result": str(last_row["result"]),
+                "original_position_robot_m": [
+                    float(last_row["original_x"]),
+                    float(last_row["original_y"]),
+                    float(last_row["original_z"]),
+                ],
+                "selected_position_robot_m": (
+                    [
+                        float(last_row["selected_x"]),
+                        float(last_row["selected_y"]),
+                        float(last_row["selected_z"]),
+                    ]
+                    if str(last_row.get("result", "")).upper() == "PASS"
+                    else None
+                ),
+                "selected_quaternion_xyzw": (
+                    [
+                        float(last_row["selected_qx"]),
+                        float(last_row["selected_qy"]),
+                        float(last_row["selected_qz"]),
+                        float(last_row["selected_qw"]),
+                    ]
+                    if str(last_row.get("result", "")).upper() == "PASS"
+                    else None
+                ),
+                "path_status": str(last_row.get("path_status", "")),
+            }
+
         inverse_transform = np.eye(4, dtype=np.float64)
         inverse_transform[:3, :3] = rotation.T
         inverse_transform[:3, 3] = -rotation.T @ position_robot_m
@@ -328,6 +363,7 @@ def analyze_interactive_trajectory(
             "processed_count": len(results),
             "unprocessed_count": len(records) - len(results),
             "stopped": stopped,
+            "last_checkpoint": last_checkpoint,
             "pass_count": sum(item["status"] == "PASS" for item in results),
             "fail_count": sum(item["status"] == "FAIL" for item in results),
             "corrected_count": sum(item["corrected"] for item in results),
