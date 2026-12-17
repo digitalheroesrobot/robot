@@ -2636,8 +2636,7 @@ class ProductViewer(QWidget):
             raise ValueError(
                 "Reachability result count exceeds the current recorded route."
             )
-        partial = len(results) < len(records)
-        if partial and not bool(analysis.get("stopped", False)):
+        if len(results) < len(records) and not bool(analysis.get("stopped", False)):
             raise ValueError(
                 "An incomplete reachability result was received without a stop request."
             )
