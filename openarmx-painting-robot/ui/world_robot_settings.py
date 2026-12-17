@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 DEFAULT_WORLD_ROBOT_SETTINGS = {
     "selected_robot": "robot1",
+    "product_world_configured": False,
     "robots": {
         f"robot{i}": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]}
         for i in range(1, 4)
@@ -72,6 +73,9 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
                     selected_robot if selected_robot in ("robot1", "robot2", "robot3")
                     else "robot1"
                 )
+                settings["product_world_configured"] = bool(
+                    payload.get("product_world_configured", "product_world" in payload)
+                )
                 for robot_name in ("robot1", "robot2", "robot3"):
                     pose = payload.get("robots", {}).get(robot_name, {})
                     if isinstance(pose, dict):
@@ -103,6 +107,9 @@ def save_world_robot_settings(path: str | Path, settings: dict) -> None:
         "selected_robot": (
             selected_robot if selected_robot in ("robot1", "robot2", "robot3")
             else "robot1"
+        ),
+        "product_world_configured": bool(
+            settings.get("product_world_configured", False)
         ),
         "robots": {
             name: {
@@ -312,8 +319,12 @@ class WorldRobotSettingsDialog(QDialog):
 
     def _save(self):
         selected_robot = self.settings.get("selected_robot", "robot1")
+        product_world_configured = bool(
+            self.settings.get("product_world_configured", False)
+        )
         self.settings = {
             "selected_robot": selected_robot,
+            "product_world_configured": product_world_configured,
             "robots": {
                 f"robot{i}": self._read_pose(("robot", f"robot{i}"))
                 for i in range(1, 4)
