@@ -46,7 +46,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 class OpenArmXCSVCircle(Node):
     """Phase-1 CSV TCP executor using IK-selected joint waypoints and joint splines.
 
-    The original PySide6 monitoring, verification, recovery, and stop workflow
+    The original PySide6 monitoring, verification, and stop workflow
     is preserved. ExecuteTrajectory is intentionally retained only as the
     first-stage simulation/algorithm validation backend. It is not the final
     hardware command path; direct JointTrajectory controller streaming and
@@ -521,7 +521,7 @@ class OpenArmXCSVCircle(Node):
         )
         self._last_stationary_diagnostics = diagnostics
         self.get_logger().error(
-            'Recovery blocked by stationary-state check: '
+            'Planning blocked by stationary-state check: '
             + json.dumps(diagnostics, sort_keys=True)
         )
         return None
