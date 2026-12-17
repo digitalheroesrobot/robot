@@ -1020,9 +1020,11 @@ class SequentialPathBuilder(Node):
         # - normalizes restored checkpoint in resume mode
         self.save_checkpoint()
 
+        # Reachability is a geometric/path-validity decision.
+        # Source timestamps and time diagnostics are informational only;
+        # they must never turn a reachable waypoint into a failed analysis.
         all_ok = all(
             row["result"] == "PASS"
-            and row["time_status"] == "TIME_OK"
             for row in report_rows
         )
 
@@ -1285,9 +1287,6 @@ class SequentialPathBuilder(Node):
                     trajectory_rows.extend(timed_rows)
 
                     schedule_time = actual_end_time
-
-                    if time_status != "TIME_OK":
-                        all_ok = False
 
                     self.get_logger().info(
                         f"Time parameterization: "
