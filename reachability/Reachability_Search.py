@@ -331,7 +331,8 @@ def candidate_poses(
     position_step,
     max_candidates,
     orientation_step_deg=15.0,
-    stage1_only=False
+    stage1_only=False,
+    stage2_orientation_step_deg=None
 ):
     """
     1단계:
@@ -431,7 +432,13 @@ def candidate_poses(
 
     stage2 = []
     stage2_angles = [0.0]
-    stage2_step_deg = 30.0
+    stage2_step_deg = (
+        float(stage2_orientation_step_deg)
+        if stage2_orientation_step_deg is not None
+        else angle_step
+    )
+    if stage2_step_deg <= 0.0:
+        raise ValueError("stage2_orientation_step_deg must be greater than zero")
     stage2_steps = int(math.floor(angle_range / stage2_step_deg))
     for i in range(1, stage2_steps + 1):
         angle = math.radians(i * stage2_step_deg)
@@ -1462,7 +1469,8 @@ class SequentialPathBuilder(Node):
                 self.args.position_step,
                 self.args.max_candidates,
                 self.args.orientation_step_deg,
-                stage1_only=False
+                stage1_only=False,
+                stage2_orientation_step_deg=30.0
             )
             self._conveyor_candidates.append(stage1 + stage2)
         coverage = {}
@@ -2228,7 +2236,12 @@ class SequentialPathBuilder(Node):
                     self.args.orientation_limit_deg,
                     self.args.position_step,
                     self.args.max_candidates,
-                    self.args.orientation_step_deg
+                    self.args.orientation_step_deg,
+                    stage2_orientation_step_deg=(
+                        30.0
+                        if getattr(self.args, "conveyor_scan_file", "")
+                        else None
+                    )
                 )
 
                 # =============================================
