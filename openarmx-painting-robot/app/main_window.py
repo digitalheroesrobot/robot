@@ -4763,6 +4763,10 @@ class MainWindow(QMainWindow):
             self._append_reachability_log(
                 "[PROCESS COMPLETE] Applying reachability results to the 3D route."
             )
+            if result.get("conveyor_mode", False):
+                # Flush the last queued point observations before the final
+                # route status overlay is rebuilt.
+                self.viewer._flush_conveyor_reachability_preview()
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
             self._reachability_input_snapshot = None
