@@ -35,6 +35,7 @@ import math
 import os
 import sys
 import time
+import uuid
 
 import tempfile
 from dataclasses import dataclass
@@ -1030,41 +1031,40 @@ class SequentialPathBuilder(Node):
         self.marker_pub.publish(arr)
 
 
-    def _capture_conveyor_collision_object(self):
-        """Capture the current pump collision object so X scans can move and restore it."""
+    def _capture_conveyor_collision_object(self, object_id):
+        """Capture only the uniquely named collision object created by this analysis."""
         request = GetPlanningScene.Request()
         request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
         scene = self.call(
             self.get_scene, request, timeout=self.args.service_timeout
         )
         for collision_object in scene.scene.world.collision_objects:
-            if collision_object.id == "pump_collision":
+            if collision_object.id == object_id:
                 if not collision_object.mesh_poses:
                     raise RuntimeError(
-                        "pump_collision exists but has no mesh pose to translate."
+                        f"Analysis collision object {object_id} has no mesh pose."
                     )
                 if collision_object.header.frame_id not in ("world", ""):
                     raise RuntimeError(
-                        "pump_collision must be expressed in the World frame for conveyor X scanning."
+                        f"Analysis collision object {object_id} is not in the World frame."
                     )
                 return copy.deepcopy(collision_object)
         raise RuntimeError(
-            "pump_collision is missing from the Robot1 MoveIt planning scene. "
-            "Conveyor reachability cannot be collision-checked safely."
+            f"Robot1 analysis collision object was not registered: {object_id}"
         )
 
-    def _register_conveyor_collision_object(self):
-        """Register the active product STL in Robot1's MoveIt scene when absent."""
+    def _register_conveyor_collision_object(self, object_id):
+        """Register the fixed pump_A analysis mesh under a private per-run ID."""
         config_path = self.args.conveyor_collision_config
         if not config_path:
             raise RuntimeError(
-                "pump_collision is missing and no active product STL was supplied."
+                "The fixed pump_A.STL analysis mesh configuration is missing."
             )
         try:
             import trimesh
         except ImportError as error:
             raise RuntimeError(
-                "trimesh is required to register the active product collision mesh."
+                "trimesh is required to register the conveyor analysis collision mesh."
             ) from error
 
         with open(config_path, "r", encoding="utf-8") as stream:
@@ -1073,10 +1073,10 @@ class SequentialPathBuilder(Node):
         mesh_scale = float(config.get("mesh_scale", 0.001))
         if not os.path.isfile(mesh_path):
             raise FileNotFoundError(
-                f"Robot1 conveyor collision STL does not exist: {mesh_path}"
+                f"Robot1 conveyor analysis STL does not exist: {mesh_path}"
             )
         if not math.isfinite(mesh_scale) or mesh_scale <= 0.0:
-            raise ValueError("Invalid conveyor collision mesh scale.")
+            raise ValueError("Invalid conveyor analysis mesh scale.")
 
         position = [float(value) for value in config["position_world_m"]]
         quaternion = [float(value) for value in config["quaternion_world_xyzw"]]
@@ -1085,7 +1085,7 @@ class SequentialPathBuilder(Node):
             or len(quaternion) != 4
             or not all(math.isfinite(value) for value in position + quaternion)
         ):
-            raise ValueError("Invalid World pose in conveyor collision configuration.")
+            raise ValueError("Invalid World pose in conveyor analysis collision configuration.")
         quaternion_norm = math.sqrt(sum(value * value for value in quaternion))
         if quaternion_norm <= 1e-12:
             raise ValueError("Invalid zero-length product quaternion.")
@@ -1093,7 +1093,7 @@ class SequentialPathBuilder(Node):
 
         mesh = trimesh.load(mesh_path, force="mesh", process=True)
         if not isinstance(mesh, trimesh.Trimesh) or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
-            raise ValueError(f"Could not load collision geometry from {mesh_path}.")
+            raise ValueError(f"Could not load analysis collision geometry from {mesh_path}.")
 
         collision_mesh = Mesh()
         for vertex in mesh.vertices:
@@ -1109,7 +1109,7 @@ class SequentialPathBuilder(Node):
 
         collision_object = CollisionObject()
         collision_object.header.frame_id = "world"
-        collision_object.id = "pump_collision"
+        collision_object.id = object_id
         collision_object.meshes.append(collision_mesh)
         pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = position
@@ -1133,18 +1133,21 @@ class SequentialPathBuilder(Node):
             self.apply_scene, request, timeout=self.args.service_timeout
         )
         if not response.success:
-            raise RuntimeError("MoveIt rejected registration of the Robot1 pump_collision mesh.")
+            raise RuntimeError(
+                f"MoveIt rejected registration of analysis collision object {object_id}."
+            )
 
         self.get_logger().info(
-            "Registered the active product STL as pump_collision in the Robot1 MoveIt scene."
+            f"Registered analysis-only collision object {object_id} "
+            f"from fixed STL: {mesh_path}"
         )
 
-    def _remove_conveyor_collision_object(self):
-        """Remove only the temporary collision object created by this analysis."""
+    def _remove_conveyor_collision_object(self, object_id):
+        """Remove only the uniquely named object created by this analysis."""
         if not self.apply_scene.wait_for_service(timeout_sec=self.args.service_timeout):
-            raise RuntimeError("Robot1 /apply_planning_scene service is unavailable for cleanup.")
+            raise RuntimeError("Robot1 /apply_planning_scene service is unavailable for analysis cleanup.")
         collision_object = CollisionObject()
-        collision_object.id = "pump_collision"
+        collision_object.id = object_id
         collision_object.operation = CollisionObject.REMOVE
         scene_diff = PlanningScene()
         scene_diff.is_diff = True
@@ -1155,16 +1158,18 @@ class SequentialPathBuilder(Node):
             self.apply_scene, request, timeout=self.args.service_timeout
         )
         if not response.success:
-            raise RuntimeError("MoveIt rejected cleanup of the temporary pump_collision object.")
+            raise RuntimeError(
+                f"MoveIt rejected cleanup of analysis collision object {object_id}."
+            )
         self.get_logger().info(
-            "Removed the temporary pump_collision object created for conveyor analysis."
+            f"Removed analysis-only collision object {object_id}."
         )
 
     def _set_conveyor_collision_x(self, world_x_delta_m):
-        """Move only the pump collision mesh along World X, preserving its pose otherwise."""
+        """Move only this run's private analysis mesh along World X."""
         original = getattr(self, "_conveyor_collision_original", None)
         if original is None:
-            raise RuntimeError("The original pump collision object was not captured.")
+            raise RuntimeError("The analysis collision object was not captured.")
         if not self.apply_scene.wait_for_service(timeout_sec=5.0):
             raise RuntimeError("Robot1 /apply_planning_scene service is unavailable.")
 
@@ -1188,29 +1193,29 @@ class SequentialPathBuilder(Node):
         )
         if not response.success:
             raise RuntimeError(
-                f"MoveIt rejected pump_collision World-X update "
+                f"MoveIt rejected analysis mesh World-X update "
                 f"(delta={float(world_x_delta_m):.6f} m)."
             )
         self._conveyor_collision_moved = True
 
     def run_conveyor(self, targets):
-        """Move the planning-scene product mesh with every scanned World-X pose."""
+        """Run conveyor analysis with a separate, temporary pump_A collision mesh."""
+        self._conveyor_collision_id = (
+            f"robot1_conveyor_analysis_{uuid.uuid4().hex}"
+        )
         self._conveyor_collision_original = None
         self._conveyor_collision_moved = False
         self._conveyor_collision_created = False
         try:
-            try:
-                self._conveyor_collision_original = self._capture_conveyor_collision_object()
-            except RuntimeError as error:
-                if (
-                    "pump_collision is missing from the Robot1 MoveIt planning scene"
-                    not in str(error)
-                    or not self.args.conveyor_collision_config
-                ):
-                    raise
-                self._register_conveyor_collision_object()
-                self._conveyor_collision_created = True
-                self._conveyor_collision_original = self._capture_conveyor_collision_object()
+            self._register_conveyor_collision_object(
+                self._conveyor_collision_id
+            )
+            self._conveyor_collision_created = True
+            self._conveyor_collision_original = (
+                self._capture_conveyor_collision_object(
+                    self._conveyor_collision_id
+                )
+            )
             return self._run_conveyor_scan_and_validate(targets)
         finally:
             try:
@@ -1219,11 +1224,14 @@ class SequentialPathBuilder(Node):
             finally:
                 try:
                     if self._conveyor_collision_created:
-                        self._remove_conveyor_collision_object()
+                        self._remove_conveyor_collision_object(
+                            self._conveyor_collision_id
+                        )
                 finally:
                     self._conveyor_collision_original = None
                     self._conveyor_collision_moved = False
                     self._conveyor_collision_created = False
+                    self._conveyor_collision_id = None
 
     def _scan_conveyor_position(
         self, targets, scan_position, initial_state, target_indices=None
