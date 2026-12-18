@@ -1524,6 +1524,8 @@ class SequentialPathBuilder(Node):
         coarse_scan_count = 0
         first_probe_results = {}
         direction_scores = {}
+        last_improving_x = {}
+        refinement_intervals = {}
         probe_remaining = set(remaining)
 
         # Equal-distance probes provide a fair comparison. A direction's
@@ -1552,6 +1554,8 @@ class SequentialPathBuilder(Node):
             newly_covered = set(result[result_x])
             first_probe_results[direction] = newly_covered
             direction_scores[direction] = len(center_passed | newly_covered)
+            if newly_covered:
+                last_improving_x[direction] = x_value
             coarse_scan_count += 1
             self.get_logger().info(
                 f"DIRECTION PROBE X={result_x:.3f} m "
@@ -1616,6 +1620,7 @@ class SequentialPathBuilder(Node):
                 coarse_scan_count += 1
                 result_x = next(iter(result))
                 newly_covered = set(result[result_x])
+                remaining_before_scan = set(remaining)
                 remaining.difference_update(newly_covered)
                 self.get_logger().info(
                     f"COARSE X={result_x:.3f} m "
@@ -1640,8 +1645,17 @@ class SequentialPathBuilder(Node):
                             "backward_coverage": direction_scores.get(-1, len(center_passed)),
                         }, stream)
 
-                if not newly_covered:
+                if newly_covered:
+                    last_improving_x[direction] = result_x
+                else:
                     stopped_directions.add(direction)
+                    previous_improvement_x = last_improving_x.get(direction)
+                    if previous_improvement_x is not None:
+                        refinement_intervals[direction] = (
+                            float(previous_improvement_x),
+                            float(result_x),
+                            remaining_before_scan,
+                        )
                     self.get_logger().info(
                         f"Coarse scan stopped toward "
                         f"{'increasing' if direction > 0 else 'decreasing'} X "
@@ -1655,69 +1669,48 @@ class SequentialPathBuilder(Node):
                 + ", ".join(str(index + 1) for index in sorted(remaining)[:20])
             )
 
-        # Refine only intervals where the coarse coverage changes, and only
-        # the affected waypoint indices. This does not repeat the full route scan.
-        coarse_sorted = sorted(coverage)
+        # After a 5 mm step stops producing new reachable points, backtrack
+        # from the last improving X toward the previous known position in 1 mm
+        # increments. Only points still unresolved at the stopping boundary are
+        # checked; already solved points are never repeated.
         fine_by_x = {}
         coarse_config = {
             round(float(item["x_world_m"]), 9): item
             for item in coarse_positions
         }
-        for left, right in zip(coarse_sorted, coarse_sorted[1:]):
-            left_set = set(coverage[left])
-            right_set = set(coverage[right])
-            tested_at_both = (
-                tested_indices_by_x.get(left, set())
-                & tested_indices_by_x.get(right, set())
-            )
-            # Compare PASS/FAIL only for the same original points actually
-            # tested at both endpoints; cached/skipped points are not failures.
-            affected = left_set.symmetric_difference(right_set) & tested_at_both
-
-            # Also inspect the first 5 mm around the selected start for points
-            # that fail at both coarse endpoints. A narrow reachable window can
-            # exist between two failed 5 mm samples; refine only the unresolved
-            # subset, never the already-cached route points.
-            if (
-                math.isclose(left, start_x, abs_tol=1e-9)
-                or math.isclose(right, start_x, abs_tol=1e-9)
-            ):
-                affected.update(
-                    tested_at_both - (left_set | right_set)
-                )
-            if not affected:
+        for direction, (last_x, stop_x, unresolved_at_stop) in refinement_intervals.items():
+            if not unresolved_at_stop:
                 continue
-            steps = int(math.floor((right - left) / 0.001))
+            span = abs(stop_x - last_x)
+            steps = int(round(span / 0.001))
             if steps <= 1:
                 continue
-            left_cfg = coarse_config.get(round(left, 9))
-            right_cfg = coarse_config.get(round(right, 9))
-            if left_cfg is None or right_cfg is None:
+            last_cfg = coarse_config.get(round(last_x, 9))
+            stop_cfg = coarse_config.get(round(stop_x, 9))
+            if last_cfg is None or stop_cfg is None:
                 continue
-            left_delta = [float(value) for value in left_cfg["delta_robot_m"]]
-            right_delta = [float(value) for value in right_cfg["delta_robot_m"]]
+            last_delta = np.asarray(last_cfg["delta_robot_m"], dtype=np.float64)
+            stop_delta = np.asarray(stop_cfg["delta_robot_m"], dtype=np.float64)
             for step in range(1, steps):
-                x_value = round(left + step * 0.001, 9)
-                if x_value in coverage:
-                    continue
-                ratio = (x_value - left) / (right - left)
-                delta = [
-                    a + (b - a) * ratio
-                    for a, b in zip(left_delta, right_delta)
-                ]
-                entry = fine_by_x.setdefault(x_value, {
+                # Reverse the stopped search direction, moving back toward the
+                # last known improving X one millimeter at a time.
+                x_value = round(last_x - direction * step * 0.001, 9)
+                ratio = (x_value - last_x) / (stop_x - last_x)
+                delta = (
+                    last_delta + (stop_delta - last_delta) * ratio
+                ).tolist()
+                fine_by_x[x_value] = {
                     "x_world_m": x_value,
                     "delta_robot_m": delta,
-                    "direction": 1 if x_value > start_x else -1,
-                    "target_indices": set(),
-                })
-                entry["target_indices"].update(affected)
+                    "direction": -direction,
+                    "target_indices": set(unresolved_at_stop),
+                }
 
         fine_positions = sorted(
             fine_by_x.values(),
             key=lambda item: (
+                0 if int(item["direction"]) < 0 else 1,
                 abs(float(item["x_world_m"]) - start_x),
-                0 if float(item["x_world_m"]) > start_x else 1,
             )
         )
         for item in fine_positions:
@@ -1725,8 +1718,8 @@ class SequentialPathBuilder(Node):
 
         if fine_positions:
             self.get_logger().info(
-                f"Refining {len(fine_positions)} X positions at 1 mm for "
-                f"coverage-boundary waypoint subsets only."
+                f"Backtracking {len(fine_positions)} X positions at 1 mm "
+                "from the last improving position; checking unresolved points only."
             )
             for fine_index, scan_position in enumerate(fine_positions, start=1):
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
@@ -1734,30 +1727,37 @@ class SequentialPathBuilder(Node):
                     self._conveyor_start_state = None
                     self._conveyor_stage1_candidates = None
                     return False
+                fine_indices = sorted(
+                    set(scan_position["target_indices"]) & remaining
+                )
+                if not fine_indices:
+                    continue
                 self._set_conveyor_collision_x(
                     float(scan_position["x_world_m"]) - start_x
                 )
                 result = self._scan_conveyor_position(
                     targets, scan_position, initial_state,
-                    target_indices=scan_position["target_indices"]
+                    target_indices=fine_indices
                 )
                 coverage.update(result)
-                remember_tested(result, scan_position["target_indices"])
+                remember_tested(result, fine_indices)
                 fine_x = next(iter(result))
+                newly_covered = set(result[fine_x])
+                remaining.difference_update(newly_covered)
                 self.get_logger().info(
-                    f"REFINE X={fine_x:.3f} m: "
-                    f"{len(result[fine_x])}/{len(scan_position['target_indices'])} "
-                    f"boundary points solved."
+                    f"BACKTRACK X={fine_x:.3f} m: "
+                    f"{len(newly_covered)}/{len(fine_indices)} unresolved points solved; "
+                    f"{len(remaining)} remain."
                 )
                 if self.args.conveyor_progress_file:
                     with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
                         json.dump({
-                            "phase": "REFINE",
+                            "phase": "BACKTRACK",
                             "completed": fine_index,
                             "total": len(fine_positions),
                             "x_world_m": fine_x,
-                            "covered_points": len(result[fine_x]),
-                            "scanned_points": len(scan_position["target_indices"]),
+                            "covered_points": len(newly_covered),
+                            "scanned_points": len(fine_indices),
                             "total_points": len(targets),
                             "remaining_points": len(remaining),
                             "direction": int(scan_position["direction"]),
