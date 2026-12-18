@@ -1066,9 +1066,13 @@ class SequentialPathBuilder(Node):
                 req,
                 timeout=10.0
             )
-            limits = {}
             if len(response.values) != len(LEFT_JOINTS):
-                response.values = []
+                self.joint_acceleration_limits = None
+                self.get_logger().warning(
+                    "MoveIt returned an incomplete acceleration-limit parameter set."
+                )
+                return
+            limits = {}
             for joint, value in zip(LEFT_JOINTS, response.values):
                 if value.type == ParameterType.PARAMETER_INTEGER:
                     limit = float(value.integer_value)
