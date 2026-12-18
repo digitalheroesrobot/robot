@@ -511,7 +511,7 @@ class SequentialPathBuilder(Node):
         self.args = args
         self.performance_metrics = {
             name: {"calls": 0, "total_s": 0.0, "max_s": 0.0}
-            for name in ("ik_service", "planning_service", "collision_service", "other_service")
+            for name in ("ik_service", "planning_service", "cartesian_service", "collision_service", "other_service")
         }
         self.path_validation_metrics = {
             "calls": 0,
@@ -987,6 +987,17 @@ class SequentialPathBuilder(Node):
                     abs(a - b)
                     for a, b in zip(previous, target)
                 )
+                if (
+                    self.args.global_optimizer
+                    and max_delta > math.radians(
+                        self.args.max_waypoint_joint_delta_deg
+                    ) + 1e-9
+                ):
+                    return (
+                        False,
+                        states_checked,
+                        "JOINT_STEP_LIMIT_EXCEEDED"
+                    )
                 nsteps = max(
                     1,
                     int(math.ceil(
@@ -1330,7 +1341,7 @@ class SequentialPathBuilder(Node):
                         waypoint_times,
                         max_joint_step_rad=max_joint_step,
                         velocity_limits=None,
-                        acceleration_limits=acceleration_limits,
+                        acceleration_limits=None,
                         minimum_dt=0.01,
                         max_results=5,
                     )
@@ -1354,9 +1365,9 @@ class SequentialPathBuilder(Node):
                 trial_state = copy.deepcopy(group_start_state)
                 trial_selection = {}
                 path_valid = True
-                for target, candidate in zip(
+                for waypoint_offset, (target, candidate) in enumerate(zip(
                     targets_in_group, path_result.candidates
-                ):
+                )):
                     goal_state = set_left_positions(
                         trial_state, candidate.joint_positions
                     )
@@ -1367,15 +1378,21 @@ class SequentialPathBuilder(Node):
                         )
                         path_valid = False
                         break
-                    target_pose = pose_for(
-                        target,
-                        candidate.payload["xyz"],
-                        candidate.payload["quat"],
-                        self.args.frame
-                    ).pose
-                    trajectory, plan_status = self.plan_cartesian_segment(
-                        trial_state, target_pose
-                    )
+                    if waypoint_offset == 0:
+                        # The initial approach is a transit move, not a painting stroke.
+                        trajectory, plan_status = self.plan_segment(
+                            trial_state, goal_state
+                        )
+                    else:
+                        target_pose = pose_for(
+                            target,
+                            candidate.payload["xyz"],
+                            candidate.payload["quat"],
+                            self.args.frame
+                        ).pose
+                        trajectory, plan_status = self.plan_cartesian_segment(
+                            trial_state, target_pose
+                        )
                     if trajectory is None:
                         path_failures.append(
                             f"waypoint={target.row_index}:{plan_status}"
@@ -1399,7 +1416,7 @@ class SequentialPathBuilder(Node):
                             abs(a - b)
                             for a, b in zip(previous_waypoint, actual_final)
                         )
-                        if actual_delta > max_joint_step + 1e-9:
+                        if waypoint_offset > 0 and actual_delta > max_joint_step + 1e-9:
                             path_ok = False
                             path_status = (
                                 f"WAYPOINT_JOINT_STEP_{math.degrees(actual_delta):.2f}_DEG"
@@ -2997,6 +3014,7 @@ def main():
         or args.global_max_ik_candidates < 2
         or args.global_max_seeds < 1
         or args.max_waypoint_joint_delta_deg <= 0
+        or args.global_cartesian_step <= 0
     ):
 
         raise ValueError(
