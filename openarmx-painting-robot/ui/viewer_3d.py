@@ -10695,11 +10695,16 @@ class ProductViewer(QWidget):
                 line_actors[1:]
             )
 
-    def _interactive_project_smoothed_surface_point(self, point_world):
+    def _interactive_project_smoothed_surface_point(
+        self, point_world, inverse_transform=None, normal_inverse_transpose=None
+    ):
         """Project a smoothed world-space curve point back onto the CAD surface."""
         if self._interactive_spray_surface is None or self.current_mesh is None:
             return None
-        inverse = np.linalg.inv(self._interactive_spray_transform)
+        inverse = (
+            np.linalg.inv(self._interactive_spray_transform)
+            if inverse_transform is None else inverse_transform
+        )
         point_local = (inverse @ np.append(
             np.asarray(point_world, dtype=np.float64), 1.0
         ))[:3]
@@ -10730,11 +10735,15 @@ class ProductViewer(QWidget):
         normal_local = self._interactive_stable_planar_normal_local(
             cell_id, closest_local, np.asarray(normal_source[cell_id], dtype=np.float64)
         )
-        transform = self._actor_matrix_array()
-        try:
-            normal_world = np.linalg.inv(transform[:3, :3]).T @ normal_local
-        except np.linalg.LinAlgError:
-            return None
+        if normal_inverse_transpose is None:
+            transform = self._actor_matrix_array()
+            try:
+                normal_inverse_transpose = np.linalg.inv(
+                    transform[:3, :3]
+                ).T
+            except np.linalg.LinAlgError:
+                return None
+        normal_world = normal_inverse_transpose @ normal_local
         normal_length = float(np.linalg.norm(normal_world))
         if not np.isfinite(normal_length) or normal_length <= 1e-12:
             return None
@@ -10916,6 +10925,13 @@ class ProductViewer(QWidget):
 
         dense = []
         hole_tolerance = max(spacing * 0.02, 1e-5)
+        projection_inverse = np.linalg.inv(self._interactive_spray_transform)
+        try:
+            normal_inverse_transpose = np.linalg.inv(
+                self._actor_matrix_array()[:3, :3]
+            ).T
+        except np.linalg.LinAlgError:
+            return 0
         for raw_segment_index, raw_segment in enumerate(raw_segments):
             if raw_segment_index:
                 dense.append(None)  # Explicit excluded-region boundary.
@@ -10923,6 +10939,9 @@ class ProductViewer(QWidget):
                 np.asarray(item["surface_point_world"], dtype=np.float64)
                 for item in raw_segment
             ]
+            original_control_array = np.asarray(
+                original_control, dtype=np.float64
+            )
             circle_fit = self._interactive_fit_closed_circle(
                 original_control, spacing
             )
@@ -10933,8 +10952,9 @@ class ProductViewer(QWidget):
                 # geometric circle before projection back onto the CAD.
                 circle_metadata = []
                 for circle_point in control:
-                    nearest_index = int(np.argmin(np.linalg.norm(
-                        np.asarray(original_control) - circle_point, axis=1
+                    offsets = original_control_array - circle_point
+                    nearest_index = int(np.argmin(np.einsum(
+                        "ij,ij->i", offsets, offsets
                     )))
                     circle_metadata.append(raw_segment[nearest_index])
                 curve_kind = "FITTED_CLOSED_CIRCLE"
@@ -10996,7 +11016,11 @@ class ProductViewer(QWidget):
                 )
                 projected = (
                     None if hole_route
-                    else self._interactive_project_smoothed_surface_point(curve_point)
+                    else self._interactive_project_smoothed_surface_point(
+                        curve_point,
+                        inverse_transform=projection_inverse,
+                        normal_inverse_transpose=normal_inverse_transpose,
+                    )
                 )
 
                 # A geometric hole is classified by distance before checking
@@ -11160,11 +11184,13 @@ class ProductViewer(QWidget):
                     raw_point = np.asarray(
                         raw_pose["surface_point_world"], dtype=np.float64
                     )
-                    nearest_index = int(np.argmin(np.linalg.norm(
-                        points - raw_point[None, :], axis=1
-                    )))
-                    nearest_error = float(np.linalg.norm(
-                        points[nearest_index] - raw_point
+                    offsets = points - raw_point[None, :]
+                    squared_distances = np.einsum(
+                        "ij,ij->i", offsets, offsets
+                    )
+                    nearest_index = int(np.argmin(squared_distances))
+                    nearest_error = math.sqrt(float(
+                        squared_distances[nearest_index]
                     ))
                     if nearest_error <= max(spacing * 0.35, 1e-5):
                         control_distances[int(control_index)] = float(
@@ -11174,6 +11200,10 @@ class ProductViewer(QWidget):
                 distances = np.asarray(sorted({
                     round(float(value), 10) for value in sample_distances
                 }), dtype=np.float64)
+                control_index_by_distance = {
+                    round(float(distance), 7): int(index)
+                    for index, distance in control_distances.items()
+                }
 
             if len(run) == 1:
                 pairs = [(run[0], run[0], 0.0, 0.0)]
@@ -11237,11 +11267,9 @@ class ProductViewer(QWidget):
                 cell_id = int(
                     first["cell_id"] if fraction < 0.5 else second["cell_id"]
                 )
-                control_point_index = None
-                for candidate_index, candidate_distance in control_distances.items():
-                    if abs(float(candidate_distance) - sample_distance) <= 1e-7:
-                        control_point_index = int(candidate_index)
-                        break
+                control_point_index = control_index_by_distance.get(
+                    round(float(sample_distance), 7)
+                )
                 sample_pose = {
                     "surface_point_world": surface_point,
                     "surface_normal_world": normal,
