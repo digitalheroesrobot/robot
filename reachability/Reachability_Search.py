@@ -1035,15 +1035,11 @@ class SequentialPathBuilder(Node):
                 target.x + delta[0], target.y + delta[1], target.z + delta[2],
                 target.qx, target.qy, target.qz, target.qw, target.group_id
             )
-            stage1, _ = candidate_poses(
-                shifted,
-                self.args.radius,
-                self.args.orientation_limit_deg,
-                self.args.position_step,
-                self.args.max_candidates,
-                self.args.orientation_step_deg
-            )
-            for candidate_index, (x, y, z, quaternion, label) in enumerate(stage1, start=1):
+            stage1 = self._conveyor_stage1_candidates[index]
+            for candidate_index, (base_x, base_y, base_z, quaternion, label) in enumerate(stage1, start=1):
+                x = base_x + delta[0]
+                y = base_y + delta[1]
+                z = base_z + delta[2]
                 solution, ik_status = self.solve_ik(
                     initial_state, shifted, (x, y, z), quaternion
                 )
@@ -1124,6 +1120,17 @@ class SequentialPathBuilder(Node):
         start_x = float(scan_config["current_x_m"])
         initial_state = self.current_state()
         self._conveyor_start_state = copy.deepcopy(initial_state)
+        self._conveyor_stage1_candidates = [
+            candidate_poses(
+                target,
+                self.args.radius,
+                self.args.orientation_limit_deg,
+                self.args.position_step,
+                self.args.max_candidates,
+                self.args.orientation_step_deg
+            )[0]
+            for target in targets
+        ]
         coverage = {}
         self.get_logger().info(
             f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
@@ -1381,6 +1388,7 @@ class SequentialPathBuilder(Node):
             targets, coverage, assignment, segment_results, stopped=stopped
         )
         self._conveyor_start_state = None
+        self._conveyor_stage1_candidates = None
         return all(row.get("result") == "PASS" for row in ordered_rows)
 
     def _write_conveyor_result(self, targets, coverage, assignment, segments, stopped):
