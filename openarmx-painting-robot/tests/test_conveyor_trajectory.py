@@ -33,6 +33,13 @@ class ConveyorTrajectoryTests(unittest.TestCase):
         )
         self.assertEqual(values[0]["x_world_m"], 0.59)
 
+    def test_scan_always_includes_exact_physical_endpoints(self):
+        values = generate_x_positions(0.583, 0.57, 0.61, 0.005)
+        positions = {item["x_world_m"] for item in values}
+        self.assertIn(0.57, positions)
+        self.assertIn(0.61, positions)
+        self.assertEqual(values[0], {"x_world_m": 0.583, "direction": 0})
+
     def test_refines_intervals_when_coverage_changes(self):
         coarse = [0.0, 0.005, 0.010]
         coverage = {0.0: {0}, 0.005: {0, 1}, 0.010: {1}}
