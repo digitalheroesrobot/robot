@@ -1669,8 +1669,14 @@ class ProductViewer(QWidget):
                 failed_source_groups.add(int(
                     record.get("group_id", int(record.get("stroke_id", 0)) + 1)
                 ))
+                split_before_next = True
                 continue
-            records.append(record)
+            export_record = dict(record)
+            export_record["_export_split_before"] = bool(
+                locals().get("split_before_next", False)
+            )
+            split_before_next = False
+            records.append(export_record)
 
         if not records:
             QMessageBox.warning(
@@ -1706,6 +1712,7 @@ class ProductViewer(QWidget):
             if (
                 current_group_records is None
                 or source_group_id != current_source_group_id
+                or bool(record.get("_export_split_before", False))
             ):
                 current_group_records = []
                 grouped_records.append((source_group_id, current_group_records))
