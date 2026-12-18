@@ -1304,20 +1304,94 @@ class SequentialPathBuilder(Node):
                     selected_by_group[group_id] = None
                     continue
 
-            best_path = paths[0]
-            selected_by_group[group_id] = {
-                target.row_index: candidate.payload
-                for target, candidate in zip(targets_in_group, best_path.candidates)
-            }
-            group_start_state = best_path.candidates[-1].payload["solution"]
+            accepted_group_path = None
+            accepted_final_state = None
+            accepted_path_cost = None
+            path_failures = []
+            # Validate complete candidate paths in cost order. A path is only
+            # selected when every adjacent segment can be planned and collision
+            # checked from the actual preceding trajectory endpoint.
+            for path_index, path_result in enumerate(paths, start=1):
+                trial_state = copy.deepcopy(group_start_state)
+                trial_selection = {}
+                path_valid = True
+                for target, candidate in zip(
+                    targets_in_group, path_result.candidates
+                ):
+                    goal_state = set_left_positions(
+                        trial_state, candidate.joint_positions
+                    )
+                    valid_goal, _ = self.state_valid(goal_state)
+                    if not valid_goal:
+                        path_failures.append(
+                            f"waypoint={target.row_index}:GOAL_COLLISION"
+                        )
+                        path_valid = False
+                        break
+                    trajectory, plan_status = self.plan_segment(
+                        trial_state, goal_state
+                    )
+                    if trajectory is None:
+                        path_failures.append(
+                            f"waypoint={target.row_index}:{plan_status}"
+                        )
+                        path_valid = False
+                        break
+                    path_ok, checked, path_status = self.validate_trajectory(
+                        trial_state, trajectory
+                    )
+                    if not path_ok:
+                        path_failures.append(
+                            f"waypoint={target.row_index}:{path_status}"
+                        )
+                        path_valid = False
+                        break
+                    payload = dict(candidate.payload)
+                    payload["trajectory"] = trajectory
+                    payload["validated_states"] = checked
+                    payload["path_status"] = path_status
+                    trial_selection[target.row_index] = payload
+
+                    joint_names = list(
+                        trajectory.joint_trajectory.joint_names
+                    )
+                    final_point = trajectory.joint_trajectory.points[-1]
+                    final_positions = [
+                        float(final_point.positions[joint_names.index(joint)])
+                        for joint in LEFT_JOINTS
+                    ]
+                    trial_state = set_left_positions(
+                        trial_state, final_positions
+                    )
+                if path_valid:
+                    accepted_group_path = trial_selection
+                    accepted_final_state = trial_state
+                    accepted_path_cost = path_result
+                    self.get_logger().info(
+                        f"GLOBAL_OPTIMIZER: complete path validated for "
+                        f"group={group_id}, alternative={path_index}"
+                    )
+                    break
+
+            if accepted_group_path is None:
+                selected_by_group[group_id] = None
+                self.get_logger().error(
+                    f"GLOBAL_OPTIMIZER: no candidate path passed full "
+                    f"MoveIt segment planning and collision validation for "
+                    f"group={group_id}; failures={path_failures[:8]}"
+                )
+                continue
+
+            selected_by_group[group_id] = accepted_group_path
+            group_start_state = accepted_final_state
             self.get_logger().info(
                 f"GLOBAL_OPTIMIZER: selected group={group_id}, "
-                f"waypoints={len(best_path.candidates)}, "
+                f"waypoints={len(accepted_group_path)}, "
                 f"candidate_paths={len(paths)}, "
-                f"total_cost={best_path.total_cost:.6f}, "
-                f"joint_motion_cost={best_path.joint_motion_cost:.6f}, "
-                f"acceleration_cost={best_path.acceleration_cost:.6f}, "
-                f"correction_cost={best_path.correction_cost:.6f}"
+                f"total_cost={accepted_path_cost.total_cost:.6f}, "
+                f"joint_motion_cost={accepted_path_cost.joint_motion_cost:.6f}, "
+                f"acceleration_cost={accepted_path_cost.acceleration_cost:.6f}, "
+                f"correction_cost={accepted_path_cost.correction_cost:.6f}"
             )
         return selected_by_group
 
@@ -1627,47 +1701,47 @@ class SequentialPathBuilder(Node):
                         # 3. 목표 관절 상태 충돌검사
                         # -------------------------------------
 
-                        valid_goal, _ = self.state_valid(
-                            goal_state
-                        )
+                        if global_candidate is not None:
+                            valid_goal = True
+                        else:
+                            valid_goal, _ = self.state_valid(goal_state)
 
                         if not valid_goal:
-
-                            last_status = (
-                                "GOAL_STATE_IN_COLLISION"
-                            )
-
+                            last_status = "GOAL_STATE_IN_COLLISION"
                             continue
 
                         # -------------------------------------
-                        # 4. 현재 상태에서 목표 상태까지 계획
+                        # 4. Use the globally selected and prevalidated
+                        #    segment, or plan the legacy sequential segment.
                         # -------------------------------------
 
-                        trajectory, plan_status = (
-                            self.plan_segment(
-                                current,
-                                goal_state
+                        if global_candidate is not None:
+                            trajectory = global_candidate["trajectory"]
+                            plan_status = "GLOBAL_PLAN_OK"
+                        else:
+                            trajectory, plan_status = self.plan_segment(
+                                current, goal_state
                             )
-                        )
 
                         if trajectory is None:
-
                             last_status = plan_status
                             continue
 
                         # -------------------------------------
-                        # 5. 계획된 경로의 중간 상태 충돌검사
+                        # 5. Reuse global validation or validate the
+                        #    legacy segment here.
                         # -------------------------------------
 
-                        path_ok, checked, path_status = (
-                            self.validate_trajectory(
-                                current,
-                                trajectory
+                        if global_candidate is not None:
+                            path_ok = True
+                            checked = global_candidate["validated_states"]
+                            path_status = global_candidate["path_status"]
+                        else:
+                            path_ok, checked, path_status = (
+                                self.validate_trajectory(current, trajectory)
                             )
-                        )
 
                         if not path_ok:
-
                             last_status = path_status
                             continue
 
