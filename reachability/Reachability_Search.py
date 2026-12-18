@@ -1157,9 +1157,11 @@ class SequentialPathBuilder(Node):
 
         completed = scan_positions(coarse_positions, "COARSE")
         if not completed:
-            return self._write_conveyor_result(
+            result = self._write_conveyor_result(
                 targets, {}, [], [], stopped=True
             )
+            self._conveyor_start_state = None
+            return result
 
         coarse_sorted = sorted(coverage)
         fine_positions = []
@@ -1195,9 +1197,11 @@ class SequentialPathBuilder(Node):
             )
             completed = scan_positions(fine_positions, "REFINE")
             if not completed:
-                return self._write_conveyor_result(
+                result = self._write_conveyor_result(
                     targets, coverage, [], [], stopped=True
                 )
+                self._conveyor_start_state = None
+                return result
 
         coverage_sets = {
             x: set(rows.keys()) for x, rows in coverage.items()
@@ -1228,6 +1232,7 @@ class SequentialPathBuilder(Node):
                     "reason": str(exc),
                 }], stopped=False
             )
+            self._conveyor_start_state = None
             return False
 
         # Merge adjacent points assigned to the same X and original stroke.
@@ -1251,6 +1256,7 @@ class SequentialPathBuilder(Node):
         final_rows = {}
         final_trajectory_rows = []
         segment_results = []
+        last_verified_x = float("-inf")
         try:
             pending_segments = list(segments)
             segment_number = 0
@@ -1262,7 +1268,8 @@ class SequentialPathBuilder(Node):
                 candidates = sorted(
                     (
                         x for x, indices in coverage_sets.items()
-                        if all(index in indices for index in range(first, last + 1))
+                        if x >= last_verified_x - 1e-9
+                        and all(index in indices for index in range(first, last + 1))
                     ),
                     key=lambda x: (abs(x - start_x), x)
                 )
@@ -1296,6 +1303,7 @@ class SequentialPathBuilder(Node):
                                 row["conveyor_segment"] = segment_number
                                 final_rows[int(row["row_index"])] = row
                             final_trajectory_rows.extend(self.trajectory_rows)
+                            last_verified_x = candidate_x
                             if self.trajectory_rows:
                                 final_joint_row = self.trajectory_rows[-1]
                                 self._conveyor_start_state = set_left_positions(
