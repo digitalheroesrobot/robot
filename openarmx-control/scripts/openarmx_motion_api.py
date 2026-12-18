@@ -198,7 +198,10 @@ def _execute(node, robot_id, object_id):
     node._current_group_waypoints = []
     node._current_group_start_wp = 0
 
-    for item in queue:
+    queue_index = 0
+    while queue_index < len(queue):
+        item = queue[queue_index]
+        queue_index += 1
         kind = item["kind"]
         if kind == "approach":
             if not node.execute_trajectory(item["trajectory"], item["label"]):
@@ -208,9 +211,35 @@ def _execute(node, robot_id, object_id):
                 item["target_pose"], "Initial TCP approach",
                 measurement_event="PAINTING_START",
             ):
-                _emit(node, "EXEC_FAIL",
-                      "Initial approach endpoint verification failed; queued plan was not altered.")
-                return False
+                _emit(node, "RECOVERY_TRIGGERED",
+                      "Initial approach missed its target; recovering from measured TCP and joint state.")
+                if not node.recover_single_pose(item["target_pose"], "Initial TCP approach"):
+                    _emit(node, "ROBOT_STOP", "Initial approach recovery failed.")
+                    return False
+                if not node.verify_pose(
+                    item["target_pose"], "Initial TCP approach after recovery",
+                    measurement_event="PAINTING_START",
+                ):
+                    _emit(node, "ROBOT_STOP",
+                          "Initial approach remained outside verification tolerance after recovery.")
+                    return False
+                measured_state = node.build_measured_start_state()
+                if measured_state is None:
+                    _emit(node, "ROBOT_STOP",
+                          "Fresh measured joint state is unavailable after recovery.")
+                    return False
+                _emit(node, "RECOVERY_REPLAN_START",
+                      "Replanning all remaining groups and transitions from measured post-recovery state.")
+                rebuilt_queue = node._preplan_groups_from_state(
+                    stored["group_items"], measured_state
+                )
+                if rebuilt_queue is None:
+                    _emit(node, "ROBOT_STOP", "Post-recovery full-job replanning failed.")
+                    return False
+                queue = queue[:queue_index] + rebuilt_queue
+                stored["queue"] = queue
+                _emit(node, "RECOVERY_REPLAN_COMPLETED",
+                      "Remaining groups and transitions were replanned from measured post-recovery state.")
             continue
 
         if kind == "group_start":
