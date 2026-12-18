@@ -270,11 +270,11 @@ def analyze_interactive_trajectory(
             if return_code not in (0, 2):
                 raise RuntimeError(
                     f"Robot1 conveyor reachability process failed "
-                    f"(exit code {return_code}).\\n{output_text[-12000:]}"
+                    f"(exit code {return_code}).\n{output_text[-12000:]}"
                 )
             if not conveyor_result_json.is_file():
                 raise RuntimeError(
-                    "Conveyor analysis finished without a coverage result.\\n"
+                    "Conveyor analysis finished without a coverage result.\n"
                     + output_text[-12000:]
                 )
             with conveyor_result_json.open("r", encoding="utf-8") as stream:
