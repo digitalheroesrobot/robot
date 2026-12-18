@@ -233,6 +233,22 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(node.graph_stroke(types.SimpleNamespace(joints=[0.,0.]),self.make_stroke()))
         self.assertEqual(node.last_failure_reason,"IK_LADDER_BUDGET_EXCEEDED")
 
+    def test_standoff_record_preserves_original_and_marks_corrected(self):
+        node=self.make_node()
+        t=self.make_stroke()[0]
+        t.t="0.00"
+        shifted=types.SimpleNamespace(**vars(t))
+        shifted.z+=.03
+        node.append_trajectory=lambda *a:None
+        node.report_rows=[];node.reachability_rows=[];node.selected_points=[];node.processed_indices=set()
+        method="STANDOFF_AXIAL_IK_CARTESIAN_COMPLETE"
+        node.record_stroke([t],("end",[],[0.],method,[shifted]),method)
+        row=node.report_rows[0]
+        self.assertAlmostEqual(row["original_z"],t.z)
+        self.assertAlmostEqual(row["selected_z"],shifted.z)
+        self.assertIn("standoff_advance_30.000mm",row["candidate"])
+        self.assertEqual(node.reachability_rows[0]["candidate_id"],2)
+
     def test_full_path_needs_final_collision_validation(self):
         node = self.make_node()
         node.get_logger = lambda: types.SimpleNamespace(info=lambda msg: None)

@@ -4657,6 +4657,7 @@ class MainWindow(QMainWindow):
             str(reachability_dir),
             robot_product_transform=robot_product_transform,
             robot_name=robot_name,
+            working_distance_mm=float(self.sprayer_profile["standoff_mm"]),
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
         )

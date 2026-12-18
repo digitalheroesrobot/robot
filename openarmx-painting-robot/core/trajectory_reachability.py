@@ -45,6 +45,19 @@ def _normalized_quaternion(value) -> np.ndarray:
     return quaternion / norm
 
 
+def _max_standoff_advance_m(record, point, quaternion, scale_to_m, working_distance_mm):
+    """Conservative available distance along the original spray centerline."""
+    if working_distance_mm is None:
+        return 0.0
+    surface = np.asarray(record.get("surface_point_product"), dtype=np.float64)
+    if surface.shape != (3,) or not np.all(np.isfinite(surface)):
+        return 0.0
+    axis = Rotation.from_quat(quaternion).as_matrix()[:, 2]
+    actual_axial_m = float(np.dot(surface - point, axis)) * scale_to_m
+    nominal_m = working_distance_mm / 1000.0
+    return max(0.0, min(0.4 * nominal_m, actual_axial_m - 0.6 * nominal_m))
+
+
 def analyze_interactive_trajectory(
     records,
     product_transform,
@@ -54,6 +67,7 @@ def analyze_interactive_trajectory(
     robot_name="robot1",
     progress_callback=None,
     stop_event=None,
+    working_distance_mm=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -61,6 +75,10 @@ def analyze_interactive_trajectory(
         raise ValueError("At least two recorded trajectory points are required.")
 
     scale_to_m = _unit_scale_to_meters(source_unit)
+    if working_distance_mm is not None:
+        working_distance_mm = float(working_distance_mm)
+        if not np.isfinite(working_distance_mm) or working_distance_mm <= 0:
+            raise ValueError("Sprayer working distance must be finite and positive.")
     transform = np.asarray(product_transform, dtype=np.float64)
     if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
         raise ValueError("The current product transform must be a finite 4x4 matrix.")
@@ -144,6 +162,12 @@ def analyze_interactive_trajectory(
             group_id = int(record.get("group_id", int(record.get("stroke_id", 0)) + 1))
             if group_id < 1:
                 raise ValueError(f"Trajectory point {index + 1} has an invalid group ID.")
+            # The picked surface point is preserved even after reachability
+            # corrections. Limit additional forward travel by both the
+            # configured distance and the remaining recorded axial distance.
+            max_advance = _max_standoff_advance_m(
+                record, point, quaternion, scale_to_m, working_distance_mm
+            )
             input_rows.append({
                 "t": f"{float(record.get('t_product_s', index * 0.01)):.9f}",
                 "x": f"{point[0] * scale_to_m:.12f}",
@@ -155,9 +179,11 @@ def analyze_interactive_trajectory(
                 "qw": f"{quaternion[3]:.12f}",
                 "group_id": str(group_id),
                 "stroke_id": str(record.get("stroke_id", group_id)),
+                "working_distance_mm": "" if working_distance_mm is None else f"{working_distance_mm:.9f}",
+                "max_standoff_advance_m": f"{max_advance:.12f}",
             })
 
-        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id", "stroke_id"]
+        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id", "stroke_id", "working_distance_mm", "max_standoff_advance_m"]
         with input_csv.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()

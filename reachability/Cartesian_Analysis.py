@@ -8,6 +8,7 @@ introduced: painting surface targets and standoff remain unchanged.
 An axial IK candidate generator uses the live robot URDF to solve the free
 roll directly, before trying the slower discrete ROS IK ladder.
 """
+import argparse
 import copy
 import csv
 import math
@@ -309,6 +310,61 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.note_failure("NO_VALIDATED_AXIAL_PATH")
         return None
 
+    def standoff_stroke(self, start, targets):
+        """Try coherent axial advance only within every point's recorded budget."""
+        from Standoff_Search import offset_candidates, shifted_targets, probe_indices
+        bounds = getattr(self, "standoff_bounds", {})
+        limit = min((bounds.get(t.row_index, 0.0) for t in targets), default=0.0)
+        if limit <= 1e-8 or self.axial_model is None:
+            self.get_logger().info("Standoff fallback unavailable: no positive common distance budget or no axial model")
+            return None
+        self.get_logger().info(f"Standoff fallback: maximum common advance={limit*1000:.3f}mm; minimum working distance=60%")
+        began = time.monotonic()
+        model = self.axial_model
+        from scipy.spatial.transform import Rotation
+        import numpy as np
+        # Extra deterministic seeds prevent the sparse screening heuristic
+        # from confusing a seed-specific IK failure with lack of a solution.
+        seeds = list(model.seeds(left_positions(start), 32))
+        seeds += list(np.random.default_rng(4).uniform(model.lower, model.upper, size=(18,len(LEFT_JOINTS))))
+        for offset in offset_candidates(limit):
+            self.check_stop()
+            if time.monotonic()-began > 25.0:
+                self.note_failure("STANDOFF_SEARCH_BUDGET_EXCEEDED")
+                break
+            shifted = shifted_targets(targets, offset)
+            # Sparse geometric probes are only a search heuristic. They
+            # never establish reachability; full candidate and MoveIt checks do.
+            feasible = True
+            previous = None
+            for i in probe_indices(len(shifted)):
+                self.check_stop()
+                t = shifted[i]
+                p = np.array([t.x,t.y,t.z])
+                r = Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()
+                sol = None
+                for seed in ([previous] if previous is not None else []) + seeds:
+                    self.check_stop()
+                    sol = model.solve(p,r,seed)
+                    if sol is not None and abs(sol[1]) <= self.args.orientation_limit_deg + 1e-6:
+                        previous = sol[0]
+                        break
+                    sol = None
+                if sol is None:
+                    self.get_logger().info(f"Standoff probe {offset*1000:.3f}mm: no solution at CSV row {t.row_index}")
+                    feasible = False
+                    break
+            if not feasible:
+                continue
+            self.get_logger().info(f"Standoff advance {offset*1000:.3f}mm: testing full stroke")
+            result = self.axial_stroke(start, shifted)
+            if result is not None:
+                method = ("STANDOFF_AXIAL_GRAPH_SAMPLED_COMPLETE" if len(result)>3
+                          else "STANDOFF_AXIAL_IK_CARTESIAN_COMPLETE")
+                return (*result[:3], method, shifted)
+        self.note_failure("NO_VALIDATED_STANDOFF_PATH")
+        return None
+
     def preview_trajectory(self, joint_samples, intervals):
         """Velocity-bounded preview timestamps only; NOT controller timing."""
         from moveit_msgs.msg import RobotTrajectory
@@ -476,16 +532,21 @@ class CartesianAnalysis(SequentialPathBuilder):
         rolls = result[2] if result else [None] * len(targets)
         if result:
             self.append_trajectory(result[1])
-        for target, roll in zip(targets, rolls):
+        selected_targets = result[4] if result and len(result)>4 else targets
+        for target, selected, roll in zip(targets, selected_targets, rolls):
             ok = roll is not None
-            xyz, q = pose_with_roll(target, roll if ok else 0.0)
-            label = ("original" if abs(roll) < 1e-8 else f"tcp_z_rotation_{roll:.1f}") if ok else ""
+            xyz, q = pose_with_roll(selected if ok else target, roll if ok else 0.0)
+            displacement = math.dist((target.x,target.y,target.z),xyz)
+            corrected = ok and (displacement > 1e-8 or abs(roll)>1e-8)
+            label = (("original" if not corrected else
+                      f"standoff_advance_{displacement*1000:.3f}mm_tcp_z_rotation_{roll:.1f}"
+                      if displacement>1e-8 else f"tcp_z_rotation_{roll:.1f}") if ok else "")
             row = dict(row_index=target.row_index, t=target.t, group_id=target.group_id,
                        original_x=target.x, original_y=target.y, original_z=target.z,
                        candidate=label, result="PASS" if ok else "FAIL",
                        ik_status="PASS" if ok else "STROKE_NOT_SOLVED",
                        path_status=method, requested_arrival_time=target.t,
-                       time_status=("ANALYSIS_ONLY_VELOCITY_TIMING" if method == "AXIAL_GRAPH_SAMPLED_COMPLETE"
+                       time_status=("ANALYSIS_ONLY_VELOCITY_TIMING" if method.endswith("GRAPH_SAMPLED_COMPLETE")
                                     else "MOVEIT_TIMING_NOT_PAINT_SPEED") if ok else "NOT_PLANNED")
             if ok:
                 row.update(zip(("selected_x","selected_y","selected_z","selected_qx",
@@ -495,7 +556,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.reachability_rows.append(dict(t=target.t, x=xyz[0], y=xyz[1], z=xyz[2],
                                           qx=q[0], qy=q[1], qz=q[2], qw=q[3],
                                           group_id=target.group_id,
-                                          candidate_id=1 if ok and abs(roll)<1e-8 else 2 if ok else 3))
+                                          candidate_id=1 if ok and not corrected else 2 if ok else 3))
             self.processed_indices.add(target.row_index)
 
     def run_strokes(self, strokes):
@@ -525,7 +586,12 @@ class CartesianAnalysis(SequentialPathBuilder):
                     result = self.axial_stroke(current, targets)
                     method = (result[3] if result and len(result) > 3 else "AXIAL_IK_CARTESIAN_COMPLETE")
                 if not result:
-                    self.get_logger().info("Axial IK failed; screening IK-ladder hypotheses")
+                    self.get_logger().info("Exact-position axial IK failed; checking configured standoff budget")
+                    result = self.standoff_stroke(current, targets)
+                    if result:
+                        method = result[3]
+                if not result:
+                    self.get_logger().info("Standoff unavailable or failed; screening IK-ladder hypotheses")
                     result = self.graph_stroke(current, targets)
                     method = "DESCARTES_LADDER_COMPLETE" if result else "NO_COMPLETE_STROKE_PATH"
                 self.check_stop()
@@ -546,20 +612,40 @@ class CartesianAnalysis(SequentialPathBuilder):
         return all_ok
 
 
+def analysis_args():
+    # Keep the legacy Reachability_Search parser untouched. A standalone user
+    # may explicitly supply the original nominal distance for a plain CSV.
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--working-distance-mm", type=float, default=None)
+    extra, remaining = parser.parse_known_args()
+    old = sys.argv
+    try:
+        sys.argv = [old[0], *remaining]
+        args = parse_args()
+    finally:
+        sys.argv = old
+    args.working_distance_mm = extra.working_distance_mm
+    return args
+
+
 def main():
-    args = parse_args()
+    from Standoff_Search import distance_bounds
+    args = analysis_args()
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
     targets = load_targets(args.input_csv)
     if not targets:
         raise ValueError("No TCP targets")
     with open(args.input_csv, newline="", encoding="utf-8-sig") as stream:
-        stroke_ids = [row.get("stroke_id", row["group_id"]) for row in csv.DictReader(stream)]
+        rows = list(csv.DictReader(stream))
+        stroke_ids = [row.get("stroke_id", row["group_id"]) for row in rows]
+    bounds = distance_bounds(rows, args.working_distance_mm)
     strokes = split_strokes(targets, stroke_ids)
     rclpy.init()
     node = None
     try:
         node = CartesianAnalysis(args)
+        node.standoff_bounds = bounds
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:
