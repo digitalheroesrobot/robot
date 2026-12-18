@@ -523,6 +523,16 @@ class ProductViewer(QWidget):
         self._interactive_spray_path_actor = None
         self._interactive_spray_route_actors = []
         self._interactive_spray_points_actor = None
+        self._conveyor_reachability_preview_records_m = None
+        self._conveyor_reachability_preview_world_transform_m = None
+        self._conveyor_reachability_preview_scale_to_m = 1.0
+        self._conveyor_reachability_preview_observations = {}
+        self._conveyor_reachability_preview_actors = []
+        self._conveyor_reachability_preview_timer = QTimer(self)
+        self._conveyor_reachability_preview_timer.setInterval(120)
+        self._conveyor_reachability_preview_timer.timeout.connect(
+            self._flush_conveyor_reachability_preview
+        )
         self._interactive_spray_point_picker = vtkPointPicker()
         # VTK tolerance is a fraction of the viewport diagonal; keep the
         # broad-phase search small and apply a strict pixel-distance check below.
@@ -2380,6 +2390,147 @@ class ProductViewer(QWidget):
             "records": records[start:],
         })
         return ranges
+
+    def clear_conveyor_reachability_preview(self):
+        """Remove only the temporary live conveyor-analysis point overlay."""
+        timer = getattr(self, "_conveyor_reachability_preview_timer", None)
+        if timer is not None:
+            timer.stop()
+        for actor in getattr(self, "_conveyor_reachability_preview_actors", []):
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._conveyor_reachability_preview_actors = []
+        self._conveyor_reachability_preview_records_m = None
+        self._conveyor_reachability_preview_world_transform_m = None
+        self._conveyor_reachability_preview_observations = {}
+        if getattr(self, "plotter", None) is not None:
+            self.plotter.render()
+
+    def begin_conveyor_reachability_preview(
+        self, records, world_product_transform_m, scale_to_m
+    ):
+        """Prepare a live overlay whose points follow each tested World-X pose."""
+        self.clear_conveyor_reachability_preview()
+        scale_to_m = float(scale_to_m)
+        if not np.isfinite(scale_to_m) or scale_to_m <= 0.0:
+            raise ValueError("Conveyor preview requires a positive CAD-to-meter scale.")
+        transform = np.asarray(world_product_transform_m, dtype=np.float64)
+        if (
+            transform.shape != (4, 4)
+            or not np.all(np.isfinite(transform))
+            or not np.allclose(transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8)
+        ):
+            raise ValueError("Conveyor preview received an invalid World product pose.")
+        points_m = []
+        for index, record in enumerate(records):
+            point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
+            if point.shape != (3,) or not np.all(np.isfinite(point)):
+                raise ValueError(
+                    f"Conveyor preview route point {index + 1} has an invalid position."
+                )
+            points_m.append(point * scale_to_m)
+        self._conveyor_reachability_preview_records_m = np.asarray(
+            points_m, dtype=np.float64
+        )
+        self._conveyor_reachability_preview_world_transform_m = transform.copy()
+        self._conveyor_reachability_preview_scale_to_m = scale_to_m
+
+    def update_conveyor_reachability_preview(self, event):
+        """Accumulate one PASS/FAIL observation at the exact tested World X."""
+        records = self._conveyor_reachability_preview_records_m
+        if records is None or not isinstance(event, dict):
+            return
+        try:
+            index = int(event["index"])
+            x_world_m = float(event["x_world_m"])
+            status = str(event["status"]).upper()
+        except (KeyError, TypeError, ValueError):
+            return
+        if (
+            index < 0 or index >= len(records)
+            or not np.isfinite(x_world_m)
+            or status not in ("PASS", "FAIL")
+        ):
+            return
+        key = (index, round(x_world_m, 9))
+        self._conveyor_reachability_preview_observations[key] = {
+            "index": index,
+            "x_world_m": x_world_m,
+            "status": status,
+        }
+        timer = self._conveyor_reachability_preview_timer
+        if not timer.isActive():
+            timer.start()
+
+    def _flush_conveyor_reachability_preview(self):
+        """Render batched search observations without rebuilding the editable route."""
+        observations = list(
+            self._conveyor_reachability_preview_observations.values()
+        )
+        transform = self._conveyor_reachability_preview_world_transform_m
+        records = self._conveyor_reachability_preview_records_m
+        if not observations or transform is None or records is None:
+            self._conveyor_reachability_preview_timer.stop()
+            return
+
+        for actor in self._conveyor_reachability_preview_actors:
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._conveyor_reachability_preview_actors = []
+
+        rotation = transform[:3, :3]
+        base_translation = transform[:3, 3].copy()
+        scale_to_m = self._conveyor_reachability_preview_scale_to_m
+        grouped = {"PASS": [], "FAIL": []}
+        for observation in observations:
+            point_m = (
+                rotation @ records[observation["index"]]
+                + np.array([
+                    observation["x_world_m"],
+                    base_translation[1],
+                    base_translation[2],
+                ], dtype=np.float64)
+            )
+            grouped[observation["status"]].append(point_m / scale_to_m)
+
+        for status, color, point_size in (
+            ("PASS", "#00E676", 15.0),
+            ("FAIL", "#FF3D5A", 11.0),
+        ):
+            points = np.asarray(grouped[status], dtype=np.float64).reshape(-1, 3)
+            if not len(points):
+                continue
+            data = pv.PolyData(points)
+            data.verts = np.column_stack((
+                np.ones(len(points), dtype=np.int64),
+                np.arange(len(points), dtype=np.int64),
+            )).ravel()
+            actor = self.plotter.add_mesh(
+                data,
+                color=color,
+                point_size=point_size,
+                render_points_as_spheres=True,
+                lighting=False,
+                pickable=False,
+            )
+            self._conveyor_reachability_preview_actors.append(actor)
+
+        pass_count = len(grouped["PASS"])
+        fail_count = len(grouped["FAIL"])
+        legend = self.plotter.add_text(
+            f"CONVEYOR SEARCH | PASS: {pass_count} | FAIL: {fail_count} "
+            f"| TESTED: {pass_count + fail_count}",
+            position="upper_left",
+            font_size=9,
+            color="#FFFFFF",
+            name="conveyor_reachability_preview_legend",
+        )
+        self._conveyor_reachability_preview_actors.append(legend)
+        self.plotter.render()
 
     def _refresh_interactive_recorded_path_actor(self):
         # Remove the legacy consolidated route actor explicitly. Older route
