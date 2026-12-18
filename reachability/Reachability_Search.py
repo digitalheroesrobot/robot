@@ -1164,11 +1164,12 @@ class SequentialPathBuilder(Node):
 
         completed = scan_positions(coarse_positions, "COARSE")
         if not completed:
-            result = self._write_conveyor_result(
+            self._write_conveyor_result(
                 targets, {}, [], [], stopped=True
             )
             self._conveyor_start_state = None
-            return result
+            self._conveyor_stage1_candidates = None
+            return False
 
         coarse_sorted = sorted(coverage)
         fine_positions = []
@@ -1204,11 +1205,12 @@ class SequentialPathBuilder(Node):
             )
             completed = scan_positions(fine_positions, "REFINE")
             if not completed:
-                result = self._write_conveyor_result(
+                self._write_conveyor_result(
                     targets, coverage, [], [], stopped=True
                 )
                 self._conveyor_start_state = None
-                return result
+                self._conveyor_stage1_candidates = None
+                return False
 
         coverage_sets = {
             x: set(rows.keys()) for x, rows in coverage.items()
@@ -1240,6 +1242,7 @@ class SequentialPathBuilder(Node):
                 }], stopped=False
             )
             self._conveyor_start_state = None
+            self._conveyor_stage1_candidates = None
             return False
 
         # Merge adjacent points assigned to the same X and original stroke.
