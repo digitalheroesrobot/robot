@@ -330,7 +330,8 @@ def candidate_poses(
     angle_deg,
     position_step,
     max_candidates,
-    orientation_step_deg=15.0
+    orientation_step_deg=15.0,
+    stage1_only=False
 ):
     """
     1단계:
@@ -420,6 +421,9 @@ def candidate_poses(
         stage1.append(
             make_pose(original_xyz, phi, label)
         )
+
+    if stage1_only:
+        return stage1, []
 
     # -------------------------------------------------
     # 2단계 후보: 기존 XYZ 위치 탐색 + 자세 회전
@@ -1445,7 +1449,8 @@ class SequentialPathBuilder(Node):
                 self.args.orientation_limit_deg,
                 self.args.position_step,
                 self.args.max_candidates,
-                self.args.orientation_step_deg
+                self.args.orientation_step_deg,
+                stage1_only=True
             )[0]
             for target in targets
         ]
