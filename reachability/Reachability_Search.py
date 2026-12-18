@@ -1770,7 +1770,12 @@ class SequentialPathBuilder(Node):
                 for repair_x in sorted(scan_configs):
                     if repair_x < start_x - 1e-9:
                         continue
-                    if blocked_index in tested_indices_by_x.get(repair_x, set()):
+                    # Only revisit positions where a real scan already ran.
+                    # scan_configs also contains the full unvisited 0-5.1 m
+                    # grid, which must never trigger a new full-range repair.
+                    if repair_x not in tested_indices_by_x:
+                        continue
+                    if blocked_index in tested_indices_by_x[repair_x]:
                         continue
                     scan_cfg = scan_configs[repair_x]
                     self._set_conveyor_collision_x(repair_x - start_x)
