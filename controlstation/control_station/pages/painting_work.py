@@ -4927,6 +4927,9 @@ class PaintingWorkPage(QFrame):
                 self._conveyor_sequence = None
                 self._conveyor_sequence_active_attribute = None
                 self._conveyor_sequence_waiting_for_pose = False
+                self._hybrid_running = False
+                self._hybrid_queue.clear()
+                self._hybrid_config = None
                 self._conveyor_mode_active = False
                 self.product_tracking_mode_combo.setEnabled(not self._closing)
                 self._refresh_controls()
@@ -4957,6 +4960,9 @@ class PaintingWorkPage(QFrame):
             self._conveyor_sequence = None
             self._conveyor_sequence_active_attribute = None
             self._conveyor_sequence_waiting_for_pose = False
+            self._hybrid_running = False
+            self._hybrid_queue.clear()
+            self._hybrid_config = None
             self._conveyor_mode_active = False
             self.product_tracking_mode_combo.setEnabled(not self._closing)
             self._refresh_controls()
