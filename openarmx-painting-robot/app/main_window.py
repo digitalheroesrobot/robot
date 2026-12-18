@@ -281,7 +281,7 @@ def get_display_volume_factor(source_unit, display_unit):
 class OperationWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
-    progress = Signal(str)
+    progress = Signal(object)
 
     def __init__(self, operation, *args, **kwargs):
         super().__init__()
@@ -4586,7 +4586,10 @@ class MainWindow(QMainWindow):
 
         try:
             product_transform = self.viewer.get_product_transform().copy()
-            robot_product_transform = self._get_selected_robot_product_transform()
+            # The viewport actor intentionally keeps zero translation. The
+            # configured World pose is authoritative for conveyor-X analysis.
+            world_product_transform = self._product_world_transform_m(product_transform)
+            robot_product_transform = self._get_selected_robot_product_transform(product_transform)
             robot_name = self.selected_robot
             reachability_dir = self.project_root.parent / "reachability"
             if not (reachability_dir / "Main.py").is_file():
@@ -4610,10 +4613,33 @@ class MainWindow(QMainWindow):
             for record in records
         ]
         self._reachability_transform_snapshot = product_transform.copy()
+        self._reachability_world_transform_snapshot = world_product_transform.copy()
         self._reachability_robot_transform_snapshot = robot_product_transform.copy()
         self._reachability_robot_name_snapshot = robot_name
 
         self._reachability_stop_event = threading.Event()
+        try:
+            self.viewer.clear_conveyor_reachability_preview()
+            if robot_name == "robot1":
+                scale_to_m = {
+                    "mm": 0.001,
+                    "cm": 0.01,
+                    "m": 1.0,
+                    "in": 0.0254,
+                    "ft": 0.3048,
+                }.get(str(self.coordinate_unit).strip().lower())
+                if scale_to_m is None:
+                    raise ValueError(
+                        "A supported CAD unit is required for the live conveyor preview."
+                    )
+                self.viewer.begin_conveyor_reachability_preview(
+                    records, world_product_transform, scale_to_m
+                )
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "Conveyor reachability preview", str(exc)
+            )
+            return
         self.analyse_trajectory_button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
@@ -4656,11 +4682,12 @@ class MainWindow(QMainWindow):
             self.coordinate_unit,
             str(reachability_dir),
             robot_product_transform=robot_product_transform,
+            world_product_transform=world_product_transform,
             robot_name=robot_name,
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
         )
-        self._worker.progress.connect(self._append_reachability_log)
+        self._worker.progress.connect(self._on_reachability_progress)
         self._worker.succeeded.connect(
             self._on_interactive_reachability_complete
         )
@@ -4704,10 +4731,17 @@ class MainWindow(QMainWindow):
                         f"Trajectory point {index + 1} changed during analysis. "
                         "Run the analysis again on the current route."
                     )
-            if not np.allclose(
-                self.viewer.get_product_transform(),
-                self._reachability_transform_snapshot,
-                atol=1e-9,
+            if (
+                not np.allclose(
+                    self.viewer.get_product_transform(),
+                    self._reachability_transform_snapshot,
+                    atol=1e-9,
+                )
+                or not np.allclose(
+                    self._product_world_transform_m(),
+                    self._reachability_world_transform_snapshot,
+                    atol=1e-9,
+                )
             ):
                 raise RuntimeError(
                     "The product pose changed while reachability analysis was running. "
@@ -4729,20 +4763,43 @@ class MainWindow(QMainWindow):
             self._append_reachability_log(
                 "[PROCESS COMPLETE] Applying reachability results to the 3D route."
             )
+            if result.get("conveyor_mode", False):
+                # Flush the last queued point observations before the final
+                # route status overlay is rebuilt.
+                self.viewer._flush_conveyor_reachability_preview()
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_world_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(True)
             robot_name = str(result.get("robot_name", self.selected_robot)).upper()
-            self.status_bar.showMessage(
-                f"{robot_name} LEFT ARM ANALYSIS COMPLETE  |  "
-                f"REACHABLE: {summary['pass_count']}  |  "
-                f"CORRECTED: {summary['corrected_count']}  |  "
-                f"UNREACHABLE: {summary['fail_count']}"
-            )
+            if result.get("conveyor_mode", False):
+                coverage_status = (
+                    "FULL ROUTE COVERED"
+                    if result.get("conveyor_coverage_complete", False)
+                    else "FULL ROUTE NOT YET COVERED"
+                )
+                segment_count = len(result.get("conveyor_segments", []))
+                start_x = result.get("conveyor_start_x_m")
+                start_text = (
+                    f"START X: {float(start_x):.3f} m  |  "
+                    if start_x is not None else ""
+                )
+                self.status_bar.showMessage(
+                    f"ROBOT1 CONVEYOR ANALYSIS  |  {coverage_status}  |  "
+                    f"{start_text}SEGMENTS: {segment_count}  |  "
+                    f"PASS: {summary['pass_count']}  |  FAIL: {summary['fail_count']}"
+                )
+            else:
+                self.status_bar.showMessage(
+                    f"{robot_name} LEFT ARM ANALYSIS COMPLETE  |  "
+                    f"REACHABLE: {summary['pass_count']}  |  "
+                    f"CORRECTED: {summary['corrected_count']}  |  "
+                    f"UNREACHABLE: {summary['fail_count']}"
+                )
             if result.get("stopped", False):
                 self.status_bar.showMessage(
                     f"{robot_name} ANALYSIS STOPPED AT CHECKPOINT  |  "
@@ -4801,12 +4858,56 @@ class MainWindow(QMainWindow):
                     f"Corrected: {summary['corrected_count']}\n"
                     f"Unreachable (black): {summary['fail_count']}\n\n"
                     "Original reachable points were preserved. Corrected points "
-                    "were returned to the product coordinate frame.",
+                    "were returned to the product coordinate frame."
+                    + (
+                        (
+                            "\n\nSelected conveyor start: "
+                            + f"{float(result['conveyor_start_x_m']):.3f} m"
+                            if result.get("conveyor_start_x_m") is not None
+                            else "\n\nNo complete conveyor start position was selected."
+                        )
+                        + "\nVerified segments:"
+                        + (
+                            "\n" + "\n".join(
+                                f"  Points {int(segment.get('start_index', segment.get('first_index', 0))) + 1}-"
+                                f"{int(segment.get('end_index', segment.get('last_index', segment.get('start_index', 0)))) + 1} at "
+                                f"X={segment.get('x_world_m', 'not assigned')} m"
+                                for segment in result.get("conveyor_segments", [])
+                                if segment.get("result") == "PASS"
+                            )
+                            if any(
+                                segment.get("result") == "PASS"
+                                for segment in result.get("conveyor_segments", [])
+                            ) else " none"
+                        )
+                        + "\nUnresolved segments:"
+                        + (
+                            "\n" + "\n".join(
+                                f"  Points {int(segment.get('start_index', segment.get('first_index', 0))) + 1}-"
+                                f"{int(segment.get('end_index', segment.get('last_index', segment.get('start_index', 0)))) + 1} at "
+                                f"X={segment.get('x_world_m', 'not assigned')} m"
+                                for segment in result.get("conveyor_segments", [])
+                                if segment.get("result") != "PASS"
+                            )
+                            if any(
+                                segment.get("result") != "PASS"
+                                for segment in result.get("conveyor_segments", [])
+                            ) else " none"
+                        )
+                        + (
+                            "\nFull original route is covered by continuous, collision-checked segments."
+                            if result.get("conveyor_coverage_complete", False)
+                            else "\nSome original points still lack a verified forward-order segment."
+                        )
+                        if result.get("conveyor_mode", False)
+                        else ""
+                    ),
                 )
         except Exception as exc:
             traceback.print_exc()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_world_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(False)
@@ -4829,6 +4930,20 @@ class MainWindow(QMainWindow):
             "STOP REQUESTED — WAITING FOR THE CURRENT WAYPOINT CHECKPOINT"
         )
 
+    def _on_reachability_progress(self, message):
+        if (
+            isinstance(message, dict)
+            and message.get("type") == "conveyor_preview"
+        ):
+            try:
+                self.viewer.update_conveyor_reachability_preview(message)
+            except Exception as exc:
+                self._append_reachability_log(
+                    "[WARNING] 3D conveyor preview update failed: " + str(exc)
+                )
+            return
+        self._append_reachability_log(message)
+
     def _append_reachability_log(self, message):
         view = getattr(self, "_reachability_log_view", None)
         if view is not None:
@@ -4840,6 +4955,7 @@ class MainWindow(QMainWindow):
         self._append_reachability_log("[FAILED] " + str(error_message))
         self._reachability_input_snapshot = None
         self._reachability_transform_snapshot = None
+        self._reachability_world_transform_snapshot = None
         self._reachability_robot_transform_snapshot = None
         self._reachability_robot_name_snapshot = None
         self._finish_operation_ui(False)

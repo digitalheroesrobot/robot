@@ -523,6 +523,16 @@ class ProductViewer(QWidget):
         self._interactive_spray_path_actor = None
         self._interactive_spray_route_actors = []
         self._interactive_spray_points_actor = None
+        self._conveyor_reachability_preview_records_m = None
+        self._conveyor_reachability_preview_world_transform_m = None
+        self._conveyor_reachability_preview_scale_to_m = 1.0
+        self._conveyor_reachability_preview_observations = {}
+        self._conveyor_reachability_preview_actors = []
+        self._conveyor_reachability_preview_timer = QTimer(self)
+        self._conveyor_reachability_preview_timer.setInterval(120)
+        self._conveyor_reachability_preview_timer.timeout.connect(
+            self._flush_conveyor_reachability_preview
+        )
         self._interactive_spray_point_picker = vtkPointPicker()
         # VTK tolerance is a fraction of the viewport diagonal; keep the
         # broad-phase search small and apply a strict pixel-distance check below.
@@ -1631,10 +1641,47 @@ class ProductViewer(QWidget):
         column is retained for compatibility; simulation playback derives
         its own timing from spatial distance and configured painting speed.
         """
-        records = list(getattr(self, "_interactive_spray_records", []))
-        if not records:
+        source_records = list(getattr(self, "_interactive_spray_records", []))
+        if not source_records:
             QMessageBox.warning(
                 self, "Export trajectory", "There are no recorded spray points to export."
+            )
+            return False
+
+        # Export only points that failed neither point-level reachability nor
+        # continuous trajectory interpolation. Unanalyzed points are retained.
+        records = []
+        excluded_count = 0
+        failed_source_groups = set()
+        split_before_next = False
+        for record in source_records:
+            reachability_status = str(
+                record.get("_reachability_status", "")
+            ).strip().upper()
+            interpolation_status = str(
+                record.get("_trajectory_interpolation_status", "")
+            ).strip().upper()
+            failed = (
+                reachability_status == "UNREACHABLE"
+                or interpolation_status == "FAIL"
+            )
+            if failed:
+                excluded_count += 1
+                failed_source_groups.add(int(
+                    record.get("group_id", int(record.get("stroke_id", 0)) + 1)
+                ))
+                split_before_next = True
+                continue
+            export_record = dict(record)
+            export_record["_export_split_before"] = split_before_next
+            split_before_next = False
+            records.append(export_record)
+
+        if not records:
+            QMessageBox.warning(
+                self,
+                "Export trajectory",
+                "There are no exportable points after excluding failed reachability/interpolation points.",
             )
             return False
 
@@ -1651,16 +1698,29 @@ class ProductViewer(QWidget):
         # original direction; open paths alternate forward and reverse passes.
         # A source group keeps one CSV group_id across all passes so no
         # artificial SPRAY-OFF transfer is inserted at a reversal point.
-        grouped_records = {}
+        # Split a source stroke at every excluded point. This prevents the
+        # exported route from drawing a new continuous segment across a failed
+        # interpolation waypoint.
+        grouped_records = []
+        current_source_group_id = None
+        current_group_records = None
         for record in records:
             source_group_id = int(
                 record.get("group_id", int(record.get("stroke_id", 0)) + 1)
             )
-            grouped_records.setdefault(source_group_id, []).append(record)
+            if (
+                current_group_records is None
+                or source_group_id != current_source_group_id
+                or bool(record.get("_export_split_before", False))
+            ):
+                current_group_records = []
+                grouped_records.append((source_group_id, current_group_records))
+            current_group_records.append(record)
+            current_source_group_id = source_group_id
 
         export_sequence = []
         output_group_id = 0
-        for source_group_id, group_records in grouped_records.items():
+        for source_group_id, group_records in grouped_records:
             repeat_count = max(
                 1, min(99, int(group_records[0].get("_repeat_count", 1)))
             )
@@ -1668,7 +1728,11 @@ class ProductViewer(QWidget):
                 record["nozzle_point_product"] for record in group_records
             ], dtype=np.float64)
             closed_path = False
-            if len(positions) >= 4 and np.all(np.isfinite(positions)):
+            if (
+                source_group_id not in failed_source_groups
+                and len(positions) >= 4
+                and np.all(np.isfinite(positions))
+            ):
                 segment_lengths = np.linalg.norm(
                     np.diff(positions, axis=0), axis=1
                 )
@@ -1842,17 +1906,22 @@ class ProductViewer(QWidget):
             float(output_rows[-1]["t"]) if output_rows else 0.0,
             0.0,
         )
+        exclusion_note = (
+            f" · {excluded_count:,} failed points excluded"
+            if excluded_count else ""
+        )
         self.recorded_path_status_label.setText(
-            f"CSV EXPORTED · {len(output_rows):,} spray points · {recorded_duration:.2f} s"
+            f"CSV EXPORTED · {len(output_rows):,} spray points{exclusion_note} · {recorded_duration:.2f} s"
         )
         QMessageBox.information(
             self,
             "Export trajectory",
             f"Exported {len(output_rows):,} spray points in "
             f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
+            f"Excluded failed points: {excluded_count:,}.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
-            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
+            "Failed-point gaps are exported as separate execution groups; no extra spray points were generated.",
         )
         return True
 
@@ -2381,6 +2450,148 @@ class ProductViewer(QWidget):
         })
         return ranges
 
+    def clear_conveyor_reachability_preview(self):
+        """Remove only the temporary live conveyor-analysis point overlay."""
+        timer = getattr(self, "_conveyor_reachability_preview_timer", None)
+        if timer is not None:
+            timer.stop()
+        for actor in getattr(self, "_conveyor_reachability_preview_actors", []):
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._conveyor_reachability_preview_actors = []
+        self._conveyor_reachability_preview_records_m = None
+        self._conveyor_reachability_preview_world_transform_m = None
+        self._conveyor_reachability_preview_observations = {}
+        if getattr(self, "plotter", None) is not None:
+            self.plotter.render()
+
+    def begin_conveyor_reachability_preview(
+        self, records, world_product_transform_m, scale_to_m
+    ):
+        """Prepare a live overlay whose points follow each tested World-X pose."""
+        self.clear_conveyor_reachability_preview()
+        scale_to_m = float(scale_to_m)
+        if not np.isfinite(scale_to_m) or scale_to_m <= 0.0:
+            raise ValueError("Conveyor preview requires a positive CAD-to-meter scale.")
+        transform = np.asarray(world_product_transform_m, dtype=np.float64)
+        if (
+            transform.shape != (4, 4)
+            or not np.all(np.isfinite(transform))
+            or not np.allclose(transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8)
+        ):
+            raise ValueError("Conveyor preview received an invalid World product pose.")
+        points_m = []
+        for index, record in enumerate(records):
+            point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
+            if point.shape != (3,) or not np.all(np.isfinite(point)):
+                raise ValueError(
+                    f"Conveyor preview route point {index + 1} has an invalid position."
+                )
+            points_m.append(point * scale_to_m)
+        self._conveyor_reachability_preview_records_m = np.asarray(
+            points_m, dtype=np.float64
+        )
+        self._conveyor_reachability_preview_world_transform_m = transform.copy()
+        self._conveyor_reachability_preview_scale_to_m = scale_to_m
+
+    def update_conveyor_reachability_preview(self, event):
+        """Accumulate one PASS/FAIL observation at the exact tested World X."""
+        records = self._conveyor_reachability_preview_records_m
+        if records is None or not isinstance(event, dict):
+            return
+        try:
+            index = int(event["index"])
+            x_world_m = float(event["x_world_m"])
+            status = str(event["status"]).upper()
+        except (KeyError, TypeError, ValueError):
+            return
+        if (
+            index < 0 or index >= len(records)
+            or not np.isfinite(x_world_m)
+            or status not in ("PASS", "FAIL")
+        ):
+            return
+        key = (index, round(x_world_m, 9))
+        self._conveyor_reachability_preview_observations[key] = {
+            "index": index,
+            "x_world_m": x_world_m,
+            "status": status,
+        }
+        timer = self._conveyor_reachability_preview_timer
+        if not timer.isActive():
+            timer.start()
+
+    def _flush_conveyor_reachability_preview(self):
+        """Render batched search observations without rebuilding the editable route."""
+        observations = list(
+            self._conveyor_reachability_preview_observations.values()
+        )
+        transform = self._conveyor_reachability_preview_world_transform_m
+        records = self._conveyor_reachability_preview_records_m
+        if not observations or transform is None or records is None:
+            self._conveyor_reachability_preview_timer.stop()
+            return
+
+        for actor in self._conveyor_reachability_preview_actors:
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._conveyor_reachability_preview_actors = []
+
+        rotation = transform[:3, :3]
+        start_world_x = float(transform[0, 3])
+        scale_to_m = self._conveyor_reachability_preview_scale_to_m
+        grouped = {"PASS": [], "FAIL": []}
+        for observation in observations:
+            # The CAD model remains centered in its viewport frame. Express
+            # each scan pose as a World-X displacement from the selected start
+            # pose so the markers stay aligned with the displayed product.
+            world_x_delta_m = observation["x_world_m"] - start_world_x
+            point_m = (
+                rotation @ records[observation["index"]]
+                + np.array([world_x_delta_m, 0.0, 0.0], dtype=np.float64)
+            )
+            grouped[observation["status"]].append(point_m / scale_to_m)
+
+        for status, color, point_size in (
+            ("PASS", "#00E676", 15.0),
+            ("FAIL", "#FF3D5A", 11.0),
+        ):
+            points = np.asarray(grouped[status], dtype=np.float64).reshape(-1, 3)
+            if not len(points):
+                continue
+            data = pv.PolyData(points)
+            data.verts = np.column_stack((
+                np.ones(len(points), dtype=np.int64),
+                np.arange(len(points), dtype=np.int64),
+            )).ravel()
+            actor = self.plotter.add_mesh(
+                data,
+                color=color,
+                point_size=point_size,
+                render_points_as_spheres=True,
+                lighting=False,
+                pickable=False,
+            )
+            self._conveyor_reachability_preview_actors.append(actor)
+
+        pass_count = len(grouped["PASS"])
+        fail_count = len(grouped["FAIL"])
+        legend = self.plotter.add_text(
+            f"CONVEYOR SEARCH | IK PASS: {pass_count} | FAIL AT TESTED X: {fail_count} "
+            f"| SAMPLES: {pass_count + fail_count}",
+            position="upper_left",
+            font_size=9,
+            color="#FFFFFF",
+            name="conveyor_reachability_preview_legend",
+        )
+        self._conveyor_reachability_preview_actors.append(legend)
+        self.plotter.render()
+        self._conveyor_reachability_preview_timer.stop()
+
     def _refresh_interactive_recorded_path_actor(self):
         # Remove the legacy consolidated route actor explicitly. Older route
         # renderers stored this red line outside _interactive_spray_route_actors,
@@ -2820,7 +3031,15 @@ class ProductViewer(QWidget):
                 record["quaternion_product_xyzw"], dtype=np.float64
             ).copy()
 
+            if bool(analysis.get("conveyor_mode", False)):
+                record["_conveyor_x_world_m"] = result.get("conveyor_x_world_m")
+                record["_conveyor_segment"] = result.get("conveyor_segment")
+
             status = str(result.get("status", "")).upper()
+            interpolation_status = str(
+                result.get("interpolation_status", status)
+            ).strip().upper()
+            record["_trajectory_interpolation_status"] = interpolation_status
             if status == "FAIL":
                 record["_reachability_status"] = "UNREACHABLE"
                 continue
@@ -2870,6 +3089,7 @@ class ProductViewer(QWidget):
         # They must never be colored as unreachable merely because analysis stopped.
         for record in records[len(results):]:
             record["_reachability_status"] = "NOT_ANALYZED"
+            record["_trajectory_interpolation_status"] = "NOT_ANALYZED"
 
         self._reachability_analysis_summary = {
             "input_count": int(analysis.get("input_count", len(records))),
@@ -2879,6 +3099,13 @@ class ProductViewer(QWidget):
             "pass_count": int(analysis.get("pass_count", 0)),
             "fail_count": int(analysis.get("fail_count", 0)),
             "corrected_count": int(analysis.get("corrected_count", 0)),
+            "conveyor_mode": bool(analysis.get("conveyor_mode", False)),
+            "conveyor_coverage_complete": bool(
+                analysis.get("conveyor_coverage_complete", False)
+            ),
+            "conveyor_start_x_m": analysis.get("conveyor_start_x_m"),
+            "conveyor_segments": list(analysis.get("conveyor_segments", [])),
+            "conveyor_assignment": list(analysis.get("conveyor_assignment", [])),
         }
         self._refresh_interactive_recorded_path_actor()
         return dict(self._reachability_analysis_summary)
