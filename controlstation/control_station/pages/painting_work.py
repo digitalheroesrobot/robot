@@ -1666,18 +1666,20 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(action_separator)
 
         hybrid_control_row = QHBoxLayout()
+        hybrid_control_row.setContentsMargins(0, 0, 0, 0)
+        hybrid_control_row.setSpacing(4)
         self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
-        self.hybrid_start_button.setMinimumHeight(42)
+        self.hybrid_start_button.setFixedHeight(28)
         self.hybrid_start_button.clicked.connect(self.start_conveyor_painting)
         hybrid_control_row.addWidget(self.hybrid_start_button)
 
         self.hybrid_stop_button = self._bind_translation(QPushButton(), "STOP")
-        self.hybrid_stop_button.setMinimumHeight(42)
+        self.hybrid_stop_button.setFixedHeight(28)
         self.hybrid_stop_button.clicked.connect(self.stop_conveyor)
         hybrid_control_row.addWidget(self.hybrid_stop_button)
 
         self.hybrid_reset_button = self._bind_translation(QPushButton(), "RESET")
-        self.hybrid_reset_button.setMinimumHeight(42)
+        self.hybrid_reset_button.setFixedHeight(28)
         self.hybrid_reset_button.clicked.connect(self.reset_hybrid_conveyor)
         hybrid_control_row.addWidget(self.hybrid_reset_button)
         panel.layout.addLayout(hybrid_control_row)
