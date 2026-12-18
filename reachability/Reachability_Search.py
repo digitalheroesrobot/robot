@@ -323,16 +323,16 @@ def candidate_poses(
     angle_deg,
     position_step,
     max_candidates,
-    orientation_step_deg=15.0
+    orientation_step_deg=15.0,
+    stage1_vertical_step=0.0,
+    stage1_vertical_limit=0.0,
+    stage1_only=False
 ):
     """
-    1단계:
-        위치를 고정하고 TCP local Z축 방향을 유지하면서
-        TCP local Z축 주위로 자세를 회전하여 탐색한다.
+    Stage 1 searches TCP local-Z rotation at the original position, then
+    optional vertical offsets along the robot-base Z axis.
 
-    2단계:
-        1단계에서 해를 찾지 못한 경우 사용할
-        기존 XYZ 위치 오프셋 + TCP local Z축 회전 후보를 생성한다.
+    Stage 2 retains the legacy bounded XYZ correction search unless disabled.
     """
 
     base_q = (
@@ -396,26 +396,52 @@ def candidate_poses(
         )
 
     # -------------------------------------------------
-    # 1단계 후보: 위치 고정, TCP Z축 방향 유지
+    # Stage 1: original position, then vertical base-Z offsets.
+    # The original pose is always tested first. Positive/negative
+    # offsets are interleaved so the nearest alternatives are tested first.
     # -------------------------------------------------
+
+    vertical_offsets = [0.0]
+    vertical_step = float(stage1_vertical_step)
+    vertical_limit = abs(float(stage1_vertical_limit))
+    if vertical_step > 0.0 and vertical_limit > 0.0:
+        vertical_steps = int(math.floor(
+            vertical_limit / vertical_step + 1e-9
+        ))
+        for step_index in range(1, vertical_steps + 1):
+            offset = step_index * vertical_step
+            vertical_offsets.extend((offset, -offset))
 
     stage1 = []
-
-    for phi in spin_angles:
-        if abs(phi) < 1e-9:
-            label = "original"
-        else:
-            label = (
-                f"fixed_position_tcp_z_rotation_"
-                f"{math.degrees(phi):.1f}"
-            )
-
-        stage1.append(
-            make_pose(original_xyz, phi, label)
+    for dz in vertical_offsets:
+        xyz = (
+            original_xyz[0],
+            original_xyz[1],
+            original_xyz[2] + dz,
         )
+        for phi in spin_angles:
+            if abs(dz) < 1e-9 and abs(phi) < 1e-9:
+                label = "original"
+            elif abs(dz) < 1e-9:
+                label = (
+                    f"fixed_position_tcp_z_rotation_"
+                    f"{math.degrees(phi):.1f}"
+                )
+            else:
+                direction = "up" if dz > 0.0 else "down"
+                label = (
+                    f"stage1_vertical_{direction}_{abs(dz):.3f}_"
+                    f"tcp_z_rotation_{math.degrees(phi):.1f}"
+                )
+            stage1.append(make_pose(xyz, phi, label))
+
+    # In Control Station analysis mode, Stage 1 is the complete search.
+    # Return before constructing the expensive 3D Stage-2 offset grid.
+    if stage1_only:
+        return stage1, []
 
     # -------------------------------------------------
-    # 2단계 후보: 기존 XYZ 위치 탐색 + 자세 회전
+    # Stage 2 candidates: legacy XYZ position correction + rotation.
     # -------------------------------------------------
 
     stage2 = []
@@ -886,7 +912,8 @@ class SequentialPathBuilder(Node):
     def validate_trajectory(
         self,
         start_state,
-        trajectory
+        trajectory,
+        goal_state=None
     ):
         validation_started = time.perf_counter()
         states_checked = 0
@@ -915,6 +942,9 @@ class SequentialPathBuilder(Node):
                 for n in LEFT_JOINTS
             ]
             previous = left_positions(start_state)
+            validated_goal_positions = (
+                left_positions(goal_state) if goal_state is not None else None
+            )
 
             # Reuse one private RobotState and its joint-name index map.
             # The previous implementation deep-copied the complete RobotState
@@ -930,11 +960,22 @@ class SequentialPathBuilder(Node):
                 for name in LEFT_JOINTS
             ]
 
-            for point in jt.points:
+            point_count = len(jt.points)
+            for point_index, point in enumerate(jt.points):
                 target = [
                     point.positions[index]
                     for index in indices
                 ]
+                final_goal_already_valid = (
+                    validated_goal_positions is not None
+                    and point_index == point_count - 1
+                    and all(
+                        abs(value - goal_value) <= 1e-9
+                        for value, goal_value in zip(
+                            target, validated_goal_positions
+                        )
+                    )
+                )
 
                 max_delta = max(
                     abs(a - b)
@@ -950,6 +991,11 @@ class SequentialPathBuilder(Node):
                 )
 
                 for step in range(1, nsteps + 1):
+                    # The exact final goal was already checked with
+                    # /check_state_validity before planning. Skip only that
+                    # duplicate endpoint; retain every interpolated sample.
+                    if final_goal_already_valid and step == nsteps:
+                        continue
                     alpha = step / nsteps
                     for joint_index, start_value, end_value in zip(
                         left_state_indices, previous, target
@@ -1168,7 +1214,10 @@ class SequentialPathBuilder(Node):
                     self.args.orientation_limit_deg,
                     self.args.position_step,
                     self.args.max_candidates,
-                    self.args.orientation_step_deg
+                    self.args.orientation_step_deg,
+                    self.args.stage1_vertical_step,
+                    self.args.stage1_vertical_limit,
+                    self.args.stage1_only,
                 )
 
                 # =============================================
@@ -1177,9 +1226,12 @@ class SequentialPathBuilder(Node):
                 # =============================================
 
                 search_stages = [
-                    ("STAGE1_TCP_Z_ROTATION", stage1),
-                    ("STAGE2_POSITION_AND_ROTATION", stage2)
+                    ("STAGE1_TCP_Z_ROTATION_AND_VERTICAL", stage1)
                 ]
+                if not self.args.stage1_only:
+                    search_stages.append(
+                        ("STAGE2_POSITION_AND_ROTATION", stage2)
+                    )
 
                 candidate_index = 0
 
@@ -1228,22 +1280,14 @@ class SequentialPathBuilder(Node):
                         # 2. IK 결과를 현재 상태에 반영
                         # -------------------------------------
 
-                        goal_state = copy.deepcopy(
-                            current
-                        )
-
-                        solmap = state_joint_map(
-                            solution
-                        )
+                        solmap = state_joint_map(solution)
 
                         try:
-
+                            # set_left_positions already makes one private copy.
+                            # Avoid the previous redundant double deepcopy.
                             goal_state = set_left_positions(
-                                goal_state,
-                                [
-                                    solmap[n]
-                                    for n in LEFT_JOINTS
-                                ]
+                                current,
+                                [solmap[n] for n in LEFT_JOINTS]
                             )
 
                         except KeyError:
@@ -1293,7 +1337,8 @@ class SequentialPathBuilder(Node):
                         path_ok, checked, path_status = (
                             self.validate_trajectory(
                                 current,
-                                trajectory
+                                trajectory,
+                                goal_state
                             )
                         )
 
@@ -2290,6 +2335,24 @@ def parse_args():
     )
 
     p.add_argument(
+        "--stage1-only",
+        action="store_true",
+        help="Disable Stage 2 position correction and use only Stage 1 candidates"
+    )
+    p.add_argument(
+        "--stage1-vertical-step",
+        type=float,
+        default=0.0,
+        help="Vertical TCP search increment in robot-base Z, meters"
+    )
+    p.add_argument(
+        "--stage1-vertical-limit",
+        type=float,
+        default=0.0,
+        help="Maximum absolute Stage 1 vertical TCP offset, meters"
+    )
+
+    p.add_argument(
         "--ik-timeout",
         type=float,
         default=0.20
@@ -2396,13 +2459,20 @@ def main():
         or args.position_step <= 0
         or args.max_candidates < 1
         or args.checkpoint_every < 1
+        or args.stage1_vertical_step < 0.0
+        or args.stage1_vertical_limit < 0.0
+        or (
+            args.stage1_vertical_limit > 0.0
+            and args.stage1_vertical_step <= 0.0
+        )
     ):
 
         raise ValueError(
             "radius must be >= 0, "
             "position-step > 0, "
             "max-candidates >= 1, "
-            "checkpoint-every >= 1"
+            "checkpoint-every >= 1, "
+            "stage1 vertical step/limit must be valid"
         )
     targets = load_targets(
         args.input_csv
