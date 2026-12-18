@@ -1641,10 +1641,42 @@ class ProductViewer(QWidget):
         column is retained for compatibility; simulation playback derives
         its own timing from spatial distance and configured painting speed.
         """
-        records = list(getattr(self, "_interactive_spray_records", []))
-        if not records:
+        source_records = list(getattr(self, "_interactive_spray_records", []))
+        if not source_records:
             QMessageBox.warning(
                 self, "Export trajectory", "There are no recorded spray points to export."
+            )
+            return False
+
+        # Export only points that failed neither point-level reachability nor
+        # continuous trajectory interpolation. Unanalyzed points are retained.
+        records = []
+        excluded_count = 0
+        failed_source_groups = set()
+        for record in source_records:
+            reachability_status = str(
+                record.get("_reachability_status", "")
+            ).strip().upper()
+            interpolation_status = str(
+                record.get("_trajectory_interpolation_status", "")
+            ).strip().upper()
+            failed = (
+                reachability_status == "UNREACHABLE"
+                or interpolation_status == "FAIL"
+            )
+            if failed:
+                excluded_count += 1
+                failed_source_groups.add(int(
+                    record.get("group_id", int(record.get("stroke_id", 0)) + 1)
+                ))
+                continue
+            records.append(record)
+
+        if not records:
+            QMessageBox.warning(
+                self,
+                "Export trajectory",
+                "There are no exportable points after excluding failed reachability/interpolation points.",
             )
             return False
 
@@ -1661,16 +1693,28 @@ class ProductViewer(QWidget):
         # original direction; open paths alternate forward and reverse passes.
         # A source group keeps one CSV group_id across all passes so no
         # artificial SPRAY-OFF transfer is inserted at a reversal point.
-        grouped_records = {}
+        # Split a source stroke at every excluded point. This prevents the
+        # exported route from drawing a new continuous segment across a failed
+        # interpolation waypoint.
+        grouped_records = []
+        current_source_group_id = None
+        current_group_records = None
         for record in records:
             source_group_id = int(
                 record.get("group_id", int(record.get("stroke_id", 0)) + 1)
             )
-            grouped_records.setdefault(source_group_id, []).append(record)
+            if (
+                current_group_records is None
+                or source_group_id != current_source_group_id
+            ):
+                current_group_records = []
+                grouped_records.append((source_group_id, current_group_records))
+            current_group_records.append(record)
+            current_source_group_id = source_group_id
 
         export_sequence = []
         output_group_id = 0
-        for source_group_id, group_records in grouped_records.items():
+        for source_group_id, group_records in grouped_records:
             repeat_count = max(
                 1, min(99, int(group_records[0].get("_repeat_count", 1)))
             )
@@ -1678,7 +1722,11 @@ class ProductViewer(QWidget):
                 record["nozzle_point_product"] for record in group_records
             ], dtype=np.float64)
             closed_path = False
-            if len(positions) >= 4 and np.all(np.isfinite(positions)):
+            if (
+                source_group_id not in failed_source_groups
+                and len(positions) >= 4
+                and np.all(np.isfinite(positions))
+            ):
                 segment_lengths = np.linalg.norm(
                     np.diff(positions, axis=0), axis=1
                 )
@@ -1852,17 +1900,22 @@ class ProductViewer(QWidget):
             float(output_rows[-1]["t"]) if output_rows else 0.0,
             0.0,
         )
+        exclusion_note = (
+            f" · {excluded_count:,} failed points excluded"
+            if excluded_count else ""
+        )
         self.recorded_path_status_label.setText(
-            f"CSV EXPORTED · {len(output_rows):,} spray points · {recorded_duration:.2f} s"
+            f"CSV EXPORTED · {len(output_rows):,} spray points{exclusion_note} · {recorded_duration:.2f} s"
         )
         QMessageBox.information(
             self,
             "Export trajectory",
             f"Exported {len(output_rows):,} spray points in "
             f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
+            f"Excluded failed points: {excluded_count:,}.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
-            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
+            "Failed-point gaps are exported as separate execution groups; no extra spray points were generated.",
         )
         return True
 
@@ -2977,6 +3030,10 @@ class ProductViewer(QWidget):
                 record["_conveyor_segment"] = result.get("conveyor_segment")
 
             status = str(result.get("status", "")).upper()
+            interpolation_status = str(
+                result.get("interpolation_status", status)
+            ).strip().upper()
+            record["_trajectory_interpolation_status"] = interpolation_status
             if status == "FAIL":
                 record["_reachability_status"] = "UNREACHABLE"
                 continue
@@ -3026,6 +3083,7 @@ class ProductViewer(QWidget):
         # They must never be colored as unreachable merely because analysis stopped.
         for record in records[len(results):]:
             record["_reachability_status"] = "NOT_ANALYZED"
+            record["_trajectory_interpolation_status"] = "NOT_ANALYZED"
 
         self._reachability_analysis_summary = {
             "input_count": int(analysis.get("input_count", len(records))),
