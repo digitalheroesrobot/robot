@@ -4737,12 +4737,25 @@ class MainWindow(QMainWindow):
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(True)
             robot_name = str(result.get("robot_name", self.selected_robot)).upper()
-            self.status_bar.showMessage(
-                f"{robot_name} LEFT ARM ANALYSIS COMPLETE  |  "
-                f"REACHABLE: {summary['pass_count']}  |  "
-                f"CORRECTED: {summary['corrected_count']}  |  "
-                f"UNREACHABLE: {summary['fail_count']}"
-            )
+            if result.get("conveyor_mode", False):
+                coverage_status = (
+                    "FULL ROUTE COVERED"
+                    if result.get("conveyor_coverage_complete", False)
+                    else "FULL ROUTE NOT YET COVERED"
+                )
+                segment_count = len(result.get("conveyor_segments", []))
+                self.status_bar.showMessage(
+                    f"ROBOT1 CONVEYOR ANALYSIS  |  {coverage_status}  |  "
+                    f"SEGMENTS: {segment_count}  |  "
+                    f"PASS: {summary['pass_count']}  |  FAIL: {summary['fail_count']}"
+                )
+            else:
+                self.status_bar.showMessage(
+                    f"{robot_name} LEFT ARM ANALYSIS COMPLETE  |  "
+                    f"REACHABLE: {summary['pass_count']}  |  "
+                    f"CORRECTED: {summary['corrected_count']}  |  "
+                    f"UNREACHABLE: {summary['fail_count']}"
+                )
             if result.get("stopped", False):
                 self.status_bar.showMessage(
                     f"{robot_name} ANALYSIS STOPPED AT CHECKPOINT  |  "
@@ -4801,7 +4814,17 @@ class MainWindow(QMainWindow):
                     f"Corrected: {summary['corrected_count']}\n"
                     f"Unreachable (black): {summary['fail_count']}\n\n"
                     "Original reachable points were preserved. Corrected points "
-                    "were returned to the product coordinate frame.",
+                    "were returned to the product coordinate frame."
+                    + (
+                        "\\n\\nConveyor X coverage: "
+                        + (
+                            "the complete original route has continuous, collision-checked segments."
+                            if result.get("conveyor_coverage_complete", False)
+                            else "some original points still lack a verified forward-order segment."
+                        )
+                        if result.get("conveyor_mode", False)
+                        else ""
+                    ),
                 )
         except Exception as exc:
             traceback.print_exc()
