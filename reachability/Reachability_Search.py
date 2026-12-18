@@ -60,6 +60,7 @@ from moveit_msgs.srv import (
     GetPositionIK,
     GetStateValidity,
     GetMotionPlan,
+    GetCartesianPath,
 )
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -538,6 +539,11 @@ class SequentialPathBuilder(Node):
             "/plan_kinematic_path"
         )
 
+        self.compute_cartesian_path = self.create_client(
+            GetCartesianPath,
+            "/compute_cartesian_path"
+        )
+
         # Remote parameter client for MoveIt move_group
         self.move_group_param_client = self.create_client(
             GetParameters,
@@ -555,6 +561,7 @@ class SequentialPathBuilder(Node):
             ("/compute_ik", self.compute_ik),
             ("/check_state_validity", self.check_validity),
             ("/plan_kinematic_path", self.plan),
+            ("/compute_cartesian_path", self.compute_cartesian_path),
         ]:
 
             self.get_logger().info(
@@ -656,6 +663,7 @@ class SequentialPathBuilder(Node):
         labels = {
             "ik_service": "IK service",
             "planning_service": "Motion planning service",
+            "cartesian_service": "Cartesian path service",
             "collision_service": "Collision-check service",
             "other_service": "Other ROS services",
         }
@@ -690,6 +698,8 @@ class SequentialPathBuilder(Node):
             metric_name = "ik_service"
         elif client is self.plan:
             metric_name = "planning_service"
+        elif client is self.compute_cartesian_path:
+            metric_name = "cartesian_service"
         elif client is self.check_validity:
             metric_name = "collision_service"
         else:
@@ -890,6 +900,35 @@ class SequentialPathBuilder(Node):
             )
 
         return result.trajectory, "PLAN_OK"
+
+    def plan_cartesian_segment(self, start_state, target_pose):
+        """Plan the painting segment in Cartesian space, not with a free RRT path."""
+        request = GetCartesianPath.Request()
+        request.header.frame_id = self.args.frame
+        request.header.stamp = self.get_clock().now().to_msg()
+        request.start_state = copy.deepcopy(start_state)
+        request.group_name = GROUP_NAME
+        request.link_name = TCP_LINK
+        request.waypoints = [target_pose]
+        request.max_step = float(self.args.global_cartesian_step)
+        request.jump_threshold = 0.0
+        request.avoid_collisions = True
+        request.path_constraints = Constraints()
+
+        response = self.call(
+            self.compute_cartesian_path,
+            request,
+            timeout=self.args.plan_timeout
+        )
+        fraction = float(response.fraction)
+        if fraction < 0.999999:
+            return None, f"CARTESIAN_FRACTION_{fraction:.6f}"
+        trajectory = response.solution
+        if not trajectory.joint_trajectory.points:
+            return None, "CARTESIAN_EMPTY_TRAJECTORY"
+        if response.error_code.val != 1:
+            return None, f"CARTESIAN_ERROR_{response.error_code.val}"
+        return trajectory, "CARTESIAN_OK"
 
     def validate_trajectory(
         self,
@@ -1328,8 +1367,14 @@ class SequentialPathBuilder(Node):
                         )
                         path_valid = False
                         break
-                    trajectory, plan_status = self.plan_segment(
-                        trial_state, goal_state
+                    target_pose = pose_for(
+                        target,
+                        candidate.payload["xyz"],
+                        candidate.payload["quat"],
+                        self.args.frame
+                    ).pose
+                    trajectory, plan_status = self.plan_cartesian_segment(
+                        trial_state, target_pose
                     )
                     if trajectory is None:
                         path_failures.append(
@@ -1340,6 +1385,25 @@ class SequentialPathBuilder(Node):
                     path_ok, checked, path_status = self.validate_trajectory(
                         trial_state, trajectory
                     )
+                    if path_ok:
+                        joint_names = list(
+                            trajectory.joint_trajectory.joint_names
+                        )
+                        final_point = trajectory.joint_trajectory.points[-1]
+                        actual_final = [
+                            float(final_point.positions[joint_names.index(joint)])
+                            for joint in LEFT_JOINTS
+                        ]
+                        previous_waypoint = left_positions(trial_state)
+                        actual_delta = max(
+                            abs(a - b)
+                            for a, b in zip(previous_waypoint, actual_final)
+                        )
+                        if actual_delta > max_joint_step + 1e-9:
+                            path_ok = False
+                            path_status = (
+                                f"WAYPOINT_JOINT_STEP_{math.degrees(actual_delta):.2f}_DEG"
+                            )
                     if not path_ok:
                         path_failures.append(
                             f"waypoint={target.row_index}:{path_status}"
@@ -2910,6 +2974,12 @@ def parse_args():
         type=float,
         default=30.0,
         help="Hard per-joint delta limit between adjacent painting waypoints"
+    )
+    p.add_argument(
+        "--global-cartesian-step",
+        type=float,
+        default=0.005,
+        help="Maximum Cartesian interpolation step in meters for painting segments"
     )
 
     return p.parse_args()
