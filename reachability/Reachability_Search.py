@@ -2698,8 +2698,9 @@ class SequentialPathBuilder(Node):
 
         minimum_durations = []
         previous_positions = previous
+        previous_planner_time = 0.0
 
-        for positions in path_positions:
+        for point, positions in zip(jt.points, path_positions):
 
             required_dt = 0.0
 
@@ -2714,8 +2715,16 @@ class SequentialPathBuilder(Node):
                     delta / effective_limits[i]
                 )
 
-            minimum_durations.append(required_dt)
+            planner_time = (
+                float(point.time_from_start.sec)
+                + float(point.time_from_start.nanosec) * 1e-9
+            )
+            planner_dt = max(0.0, planner_time - previous_planner_time)
+            # Preserve MoveIt's acceleration-aware timing as a lower bound,
+            # while also enforcing this analyzer's individual velocity limits.
+            minimum_durations.append(max(required_dt, planner_dt))
 
+            previous_planner_time = planner_time
             previous_positions = positions
 
         # Enforce acceleration limits with a conservative global time scale.
