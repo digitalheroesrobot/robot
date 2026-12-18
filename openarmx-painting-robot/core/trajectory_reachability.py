@@ -437,12 +437,24 @@ def analyze_interactive_trajectory(
                     orientation_changed = abs(float(np.dot(
                         selected_robot_quaternion, original_robot_quaternion
                     ))) < 1.0 - 1e-7
+                    original_product_position_m = (
+                        np.asarray(record["nozzle_point_product"], dtype=np.float64)
+                        * scale_to_m
+                    )
+                    position_changed = (
+                        float(np.linalg.norm(
+                            product_position_m - original_product_position_m
+                        )) > 1e-6
+                    )
                     result.update({
                         "product_position_source_units": (
                             product_position_m / scale_to_m
                         ).tolist(),
                         "product_quaternion_xyzw": product_quaternion.tolist(),
-                        "corrected": bool(orientation_changed),
+                        # Conveyor X compensation can change position while
+                        # preserving orientation. Apply either kind of pose
+                        # correction to the displayed product-frame waypoint.
+                        "corrected": bool(position_changed or orientation_changed),
                     })
                 results.append(result)
 
