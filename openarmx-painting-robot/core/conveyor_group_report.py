@@ -84,7 +84,7 @@ def build_group_report(records, static_results, preview, reference_x_m, world_x_
     for record in records:
         gid=_group_id(record); record_ids.append(gid)
         row=rows.setdefault(gid,dict(group_id=gid,total=0,static_pass=0,static_corrected=0,
-            static_x_m=None,start_x_m=None,end_x_m=None,planned=0,corrected=0,status="NOT PLANNED"))
+            static_x_m=None,start_x_m=None,end_x_m=None,planned=0,corrected=0,status="NOT PLANNED",replay=None))
         row["total"]+=1
     for result in static_results:
         i=int(result["index"])
@@ -125,7 +125,14 @@ def build_group_report(records, static_results, preview, reference_x_m, world_x_
             row["start_x_m"]=float(xs[0])
         row["end_x_m"]=float(xs[-1])
         row["status"]="KINEMATIC PREVIEW" if row["planned"]==row["total"] else "PARTIAL PREVIEW"
+        if group.get("preflight"):
+            row["replay"]=group["preflight"]
+            row["status"]="STATIC REPLAY CHECK PASSED" if group["preflight"].get("passed") else group["preflight"]["reason"]
 
+    for attempt in preview.get("replay_preflight_attempts",[]):
+        row=rows.get(str(attempt.get("group_id")))
+        if row is not None and not (row["replay"] or {}).get("passed"):
+            row["replay"]=attempt
     for failure in preview.get("failures") or []:
         gid=str(failure[0])
         if gid in rows:

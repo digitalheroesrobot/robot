@@ -179,6 +179,10 @@ def analyze_interactive_trajectory(
     if np.linalg.det(rotation) <= 0.0:
         raise ValueError("Selected robot product transform must have a proper rotation.")
     position_robot_m = transform_robot_product[:3, 3].copy()
+    if timing_metadata:
+        # Private metadata, not an exported CSV column.
+        timing_fields += ("replay_product_transform",)
+        timing_metadata["replay_product_transform"] = json.dumps(transform_robot_product.tolist())
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
 
@@ -509,6 +513,11 @@ def write_conveyor_preview_csv(path, preview, robot_name):
     if (not preview or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
             or preview.get("failures") or not preview.get("analysis_only")):
         raise ValueError("Incomplete conveyor preview cannot be exported")
+    if preview.get("replay_preflight_required") and (
+            preview.get("replay_preflight_status") != "STATIC_SCENE_PASSED"
+            or not all(group.get("preflight", {}).get("passed") is True
+                       for group in preview.get("groups", []))):
+        raise ValueError("Full Cartesian replay preflight did not pass; export blocked")
     fields = ["t","x","y","z","qx","qy","qz","qw","group_id"]
     entry_x = float(preview["entry_world_x_m"])
     speed = float(preview["conveyor_speed_mm_s"])

@@ -119,6 +119,83 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(node.request.link_name,"tcp")
         self.assertEqual(end.joints,[0.1,0.1])
 
+    def test_replay_resolution_is_stricter_without_changing_static_fast_path(self):
+        node=self.make_node()
+        start=types.SimpleNamespace(joints=[0.,0.],is_diff=False)
+        poses=[("t",(0,0,0),(0,0,0,1))]
+        self.assertIsNotNone(node.cartesian_path(start,poses,max_step=.001))
+        self.assertEqual(node.request.max_step,.001)
+        self.assertTrue(node.request.avoid_collisions)
+        self.assertIsNotNone(node.cartesian_path(start,poses))
+        self.assertEqual(node.request.max_step,.005)
+
+    def replay_fixture(self,duration=.1,fraction=1.,point=(.1,.1)):
+        import numpy as np
+        node=self.make_node(fraction=fraction,point=point)
+        original=node.call
+        def call(*a,**k):
+            result=original(*a,**k)
+            result.solution.joint_trajectory.points[0].time_from_start=types.SimpleNamespace(
+                sec=int(duration),nanosec=int((duration-int(duration))*1e9))
+            return result
+        node.call=call
+        node.conveyor_settings=(.15,.005)
+        node.state_valid=lambda state:(True,None)
+        node.approach_goal=lambda start,goal,target:(goal,[])
+        node.validate_selected=lambda segments:True
+        model=types.SimpleNamespace(lower=np.array([-1.,-1.]),upper=np.array([1.,1.]))
+        target=self.make_stroke()[:2]
+        candidate=types.SimpleNamespace(group_id="1",world_x_m=[.94,.946],start_s=1.,
+            times_s=[1.,1.2],joints=[[.1,.1],[.1,.1]],targets=target)
+        state=types.SimpleNamespace(joints=[0.,0.],is_diff=False)
+        return node, model, candidate, state
+
+    def test_current_scene_requires_real_product_mesh_at_matching_pose(self):
+        import numpy as np
+        cls=self.module.CartesianAnalysis
+        position=types.SimpleNamespace(x=.1,y=.2,z=.3)
+        rotation=types.SimpleNamespace(x=0.,y=0.,z=0.,w=1.)
+        obj=types.SimpleNamespace(id="pump_collision",meshes=[object()],
+            header=types.SimpleNamespace(frame_id="base"),
+            mesh_poses=[types.SimpleNamespace(position=position,orientation=rotation)])
+        scene=types.SimpleNamespace(world=types.SimpleNamespace(collision_objects=[obj]))
+        expected=np.eye(4);expected[:3,3]=[.1,.2,.3]
+        np.testing.assert_allclose(cls.replay_product_pose(scene,expected,"base"),expected)
+        position.x+=.005
+        with self.assertRaisesRegex(ValueError,"POSE_MISMATCH"):
+            cls.replay_product_pose(scene,expected,"base")
+        scene.world.collision_objects=[]
+        with self.assertRaisesRegex(ValueError,"NOT_REGISTERED"):
+            cls.replay_product_pose(scene,expected,"base")
+
+    def test_static_replay_requires_complete_cartesian_fraction(self):
+        node,model,candidate,state=self.replay_fixture(fraction=.2083)
+        result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["reason"],"REPLAY_CARTESIAN_INCOMPLETE")
+        self.assertIn("0.208300",result["cartesian_detail"])
+
+    def test_static_replay_rejects_duration_beyond_conveyor_window(self):
+        node,model,candidate,state=self.replay_fixture(duration=.3)
+        result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["reason"],"REPLAY_PAINT_EXCEEDS_WINDOW")
+
+    def test_static_replay_rejects_near_limit_even_with_complete_fraction(self):
+        node,model,candidate,state=self.replay_fixture(point=(.999,.1))
+        # Make the approach end close enough to avoid the jump guard.
+        candidate.joints[0]=[.99,.1]
+        result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["reason"],"REPLAY_JOINT_LIMIT_RESERVE")
+
+    def test_static_replay_success_only_claims_current_scene(self):
+        node,model,candidate,state=self.replay_fixture()
+        result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
+        self.assertTrue(result["passed"])
+        self.assertTrue(result["static_scene_only"])
+        self.assertEqual(result["reason"],"STATIC_REPLAY_PREFLIGHT_PASSED")
+
     def test_cartesian_scaling_fields_accept_integer_cli_defaults(self):
         node = self.make_node()
         node.args.velocity_scaling = 1

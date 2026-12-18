@@ -619,7 +619,8 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_conveyor_export_requested", False):
             return self.viewer._export_interactive_trajectory_csv()
         state = getattr(self, "_conveyor_export_state", None)
-        if not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW":
+        if (not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW"
+                or state["preview"].get("replay_preflight_status") != "STATIC_SCENE_PASSED"):
             QMessageBox.warning(self, "Export conveyor CSV",
                 "No complete moving schedule is available. Resolve the failed groups and run Analyse Trajectory again. No partial CSV was exported.")
             return
@@ -649,7 +650,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,"Conveyor CSV exported",
                 f"Exported {state['preview']['input_count']} scheduled waypoints in ascending product World X.\n"
                 "Original nine-column CSV preserved. Keep the matching .analysis.json with the CSV and use OPEN CONVEYOR PREVIEW.\n"
-                "Kinematic preview only: moving-product collision checks and spray-off transfers are not validated.")
+                "Current-scene full Cartesian replay check passed. Kinematic preview only: moving-product collision checks and controller time synchronization are not validated.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Export conveyor CSV",str(exc))
 
@@ -660,6 +661,7 @@ class MainWindow(QMainWindow):
         dialog.resize(1060,440)
         layout=QVBoxLayout(dialog)
         complete=bool(preview and preview.get("status")=="TIMED_KINEMATIC_PREVIEW"
+                      and preview.get("replay_preflight_status")=="STATIC_SCENE_PASSED"
                       and not preview.get("failures"))
         planned=sum(row["planned"] for row in rows)
         total=sum(row["total"] for row in rows)
@@ -671,12 +673,12 @@ class MainWindow(QMainWindow):
         heading.setWordWrap(True)
         heading.setStyleSheet("font-weight: 800;")
         layout.addWidget(heading)
-        note=QLabel(f"Static reference World X: {reference_x_m:.6f} m. Moving planned counts are numerical "
-                    "kinematic results, not collision-validated PASS results. Corrections exclude ordinary conveyor translation.")
+        note=QLabel(f"Static reference World X: {reference_x_m:.6f} m. Replay preflight checks the exact exported poses at 1 mm resolution in the current MoveIt scene. "
+                    "Moving-product collisions and controller timestamp synchronization are NOT validated. Corrections exclude ordinary conveyor translation.")
         note.setWordWrap(True)
         layout.addWidget(note)
         headers=["Group","Start World X (m)","End World X (m)","Moving planned / total",
-                 "Moving corrected","Static PASS / total","Status"]
+                 "Moving corrected","Static PASS / total","Replay preflight / timing (s)","Status"]
         table=QTableWidget(len(rows),len(headers),dialog)
         table.setHorizontalHeaderLabels(headers)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -684,8 +686,14 @@ class MainWindow(QMainWindow):
         for i,row in enumerate(rows):
             start="—" if row["start_x_m"] is None else f"{row['start_x_m']:.6f}"
             end="—" if row["end_x_m"] is None else f"{row['end_x_m']:.6f}"
+            replay=row.get("replay") or {}
+            def timing(actual,scheduled):
+                return (f"{replay[actual]:.3f}/{replay[scheduled]:.3f}"
+                        if actual in replay and scheduled in replay else "—")
+            replay_text=(f"{replay.get('reason','NOT CHECKED')} | Paint {timing('moveit_paint_s','scheduled_paint_s')} | "
+                         f"Transfer {timing('moveit_transfer_s','scheduled_transfer_s')}")
             values=[row["group_id"],start,end,f"{row['planned']}/{row['total']}",
-                str(row["corrected"]),f"{row['static_pass']}/{row['total']}",row["status"]]
+                str(row["corrected"]),f"{row['static_pass']}/{row['total']}",replay_text,row["status"]]
             for j,value in enumerate(values):
                 table.setItem(i,j,QTableWidgetItem(value))
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -4939,6 +4947,7 @@ class MainWindow(QMainWindow):
                         "source_unit": self.coordinate_unit,
                     }}
                     if (not result.get("stopped") and preview["status"] == "TIMED_KINEMATIC_PREVIEW"
+                            and preview.get("replay_preflight_status") == "STATIC_SCENE_PASSED"
                             and not preview.get("failures")):
                         self._conveyor_export_state = {
                             "preview": preview, "robot": result["robot_name"], "mesh": self.current_mesh,
