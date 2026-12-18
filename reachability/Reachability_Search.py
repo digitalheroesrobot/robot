@@ -1061,10 +1061,25 @@ class SequentialPathBuilder(Node):
             self.get_scene, request,
             timeout=min(float(self.args.service_timeout), 5.0)
         )
-        stale_ids = [
-            item.id for item in response.scene.world.collision_objects
-            if str(item.id).startswith("robot1_conveyor_analysis_")
-        ]
+        stale_ids = []
+        for item in response.scene.world.collision_objects:
+            object_id = str(item.id)
+            if not object_id.startswith("robot1_conveyor_analysis_"):
+                continue
+            parts = object_id.split("_")
+            owner_pid = None
+            if len(parts) >= 5 and parts[3].isdigit():
+                owner_pid = int(parts[3])
+            if owner_pid is not None:
+                try:
+                    os.kill(owner_pid, 0)
+                    continue
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # The owner is alive but belongs to another user.
+                    continue
+            stale_ids.append(object_id)
         if not stale_ids:
             return
         if not self.apply_scene.wait_for_service(timeout_sec=2.0):
@@ -1245,7 +1260,7 @@ class SequentialPathBuilder(Node):
         # that was terminated before its finally block could run.
         self._remove_stale_conveyor_collision_objects()
         self._conveyor_collision_id = (
-            f"robot1_conveyor_analysis_{uuid.uuid4().hex}"
+            f"robot1_conveyor_analysis_{os.getpid()}_{uuid.uuid4().hex}"
         )
         self._conveyor_collision_original = None
         self._conveyor_collision_moved = False
