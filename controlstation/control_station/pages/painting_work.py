@@ -1680,22 +1680,17 @@ class PaintingWorkPage(QFrame):
         hybrid_control_row.addWidget(self.hybrid_reset_button)
         panel.layout.addLayout(hybrid_control_row)
 
-        action_grid = QGridLayout()
-        action_grid.setContentsMargins(0, 0, 0, 0)
-        action_grid.setHorizontalSpacing(6)
-        action_grid.setVerticalSpacing(5)
-
         self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
         self.paint_button.setMinimumHeight(48)
         self.paint_button.clicked.connect(self.start_conveyor_painting)
-        action_grid.addWidget(self.paint_button, 0, 0, 1, 2)
+        panel.add_widget(self.paint_button)
 
         self.stop_conveyor_button = self._bind_translation(
             QPushButton(), "STOP CONVEYOR"
         )
         self.stop_conveyor_button.setMinimumHeight(48)
         self.stop_conveyor_button.clicked.connect(self.stop_conveyor)
-        action_grid.addWidget(self.stop_conveyor_button, 1, 0, 1, 2)
+        panel.add_widget(self.stop_conveyor_button)
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
@@ -1705,7 +1700,7 @@ class PaintingWorkPage(QFrame):
             translate("Execute the loaded source CSV without MegaPose pose transformation.")
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
-        action_grid.addWidget(self.original_csv_button, 2, 0)
+        panel.add_widget(self.original_csv_button)
 
         self.robot2_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 2"
@@ -1715,7 +1710,7 @@ class PaintingWorkPage(QFrame):
             translate("Execute Robot 2 original CSV independently of Robot 1.")
         )
         self.robot2_original_csv_button.clicked.connect(self.run_original_csv2)
-        action_grid.addWidget(self.robot2_original_csv_button, 2, 1)
+        panel.add_widget(self.robot2_original_csv_button)
 
         self.robot2_stop_paint_button = self._bind_translation(
             QPushButton(), "STOP PAINTING 2"
@@ -1724,14 +1719,14 @@ class PaintingWorkPage(QFrame):
         self.robot2_stop_paint_button.clicked.connect(
             lambda: self._request_stop("robot2_painting_process")
         )
-        action_grid.addWidget(self.robot2_stop_paint_button, 3, 0)
+        panel.add_widget(self.robot2_stop_paint_button)
 
         self.robot2_home_button = self._bind_translation(
             QPushButton(), "⌂ RETURN TO HOME 2"
         )
         self.robot2_home_button.setMinimumHeight(44)
         self.robot2_home_button.clicked.connect(self.return_to_home2)
-        action_grid.addWidget(self.robot2_home_button, 3, 1)
+        panel.add_widget(self.robot2_home_button)
 
         self.robot3_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 3"
@@ -1741,7 +1736,7 @@ class PaintingWorkPage(QFrame):
             translate("Execute Robot 3 original CSV independently of Robot 1.")
         )
         self.robot3_original_csv_button.clicked.connect(self.run_original_csv3)
-        action_grid.addWidget(self.robot3_original_csv_button, 4, 0)
+        panel.add_widget(self.robot3_original_csv_button)
 
         self.robot3_stop_paint_button = self._bind_translation(
             QPushButton(), "STOP PAINTING 3"
@@ -1750,26 +1745,25 @@ class PaintingWorkPage(QFrame):
         self.robot3_stop_paint_button.clicked.connect(
             lambda: self._request_stop("robot3_painting_process")
         )
-        action_grid.addWidget(self.robot3_stop_paint_button, 5, 0)
+        panel.add_widget(self.robot3_stop_paint_button)
 
         self.robot3_home_button = self._bind_translation(
             QPushButton(), "⌂ RETURN TO HOME 3"
         )
         self.robot3_home_button.setMinimumHeight(44)
         self.robot3_home_button.clicked.connect(self.return_to_home3)
-        action_grid.addWidget(self.robot3_home_button, 5, 1)
+        panel.add_widget(self.robot3_home_button)
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
         self.stop_paint_button.setMinimumHeight(52)
         self.stop_paint_button.clicked.connect(self.stop_painting)
-        action_grid.addWidget(self.stop_paint_button, 6, 0)
+        panel.add_widget(self.stop_paint_button)
 
         self.home_button = self._bind_translation(QPushButton(), "⌂ RETURN TO HOME")
         self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
-        action_grid.addWidget(self.home_button, 6, 1)
+        panel.add_widget(self.home_button)
 
-        panel.layout.addLayout(action_grid)
         panel.layout.addStretch(1)
         self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
         self.right_sidebar_scroll.setMinimumWidth(320)
