@@ -397,7 +397,7 @@ def analyze_interactive_trajectory(
                     ),
                     "conveyor_segment": row.get("conveyor_segment"),
                 }
-                if status == "PASS":
+                if report_status == "PASS":
                     x_world = float(row["conveyor_x_world_m"])
                     delta_robot = rotation_robot_world @ np.array(
                         [x_world - float(world_transform[0, 3]), 0.0, 0.0],
