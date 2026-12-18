@@ -1844,6 +1844,10 @@ class SequentialPathBuilder(Node):
             self.processed_indices = set()
             self._write_conveyor_result(
                 targets, coverage, [], [{
+                    "segment": 0,
+                    "start_index": 0,
+                    "end_index": max(0, len(targets) - 1),
+                    "x_world_m": None,
                     "result": "FAIL",
                     "reason": str(exc),
                 }], stopped=False
