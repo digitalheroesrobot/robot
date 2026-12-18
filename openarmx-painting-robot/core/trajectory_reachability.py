@@ -57,6 +57,7 @@ def analyze_interactive_trajectory(
     robot_name="robot1",
     progress_callback=None,
     stop_event=None,
+    collision_mesh_path=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -131,6 +132,7 @@ def analyze_interactive_trajectory(
         conveyor_scan_file = work / "conveyor_x_scan.json"
         conveyor_result_json = work / "conveyor_coverage_result.json"
         conveyor_progress_file = work / "conveyor_progress.json"
+        conveyor_collision_config = work / "conveyor_collision.json"
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
@@ -166,6 +168,24 @@ def analyze_interactive_trajectory(
 
         conveyor_mode = robot_name == "robot1"
         if conveyor_mode:
+            if collision_mesh_path is None:
+                raise ValueError(
+                    "Robot1 conveyor analysis requires the currently loaded product STL "
+                    "to register its MoveIt collision mesh."
+                )
+            collision_mesh = Path(collision_mesh_path).expanduser().resolve()
+            if not collision_mesh.is_file():
+                raise FileNotFoundError(
+                    f"Robot1 conveyor collision STL was not found: {collision_mesh}"
+                )
+            world_quaternion = Rotation.from_matrix(transform[:3, :3]).as_quat()
+            with conveyor_collision_config.open("w", encoding="utf-8") as stream:
+                json.dump({
+                    "mesh_path": str(collision_mesh),
+                    "position_world_m": transform[:3, 3].astype(float).tolist(),
+                    "quaternion_world_xyzw": world_quaternion.astype(float).tolist(),
+                    "mesh_scale": 0.001,
+                }, stream)
             current_world_x = float(transform[0, 3])
             x_positions = generate_x_positions(
                 current_world_x,
@@ -219,6 +239,7 @@ def analyze_interactive_trajectory(
                 "--conveyor-scan-file", str(conveyor_scan_file),
                 "--conveyor-result-json", str(conveyor_result_json),
                 "--conveyor-progress-file", str(conveyor_progress_file),
+                "--conveyor-collision-config", str(conveyor_collision_config),
             ])
         process = subprocess.Popen(
             command,
