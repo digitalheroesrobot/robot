@@ -1067,6 +1067,8 @@ class SequentialPathBuilder(Node):
                 timeout=10.0
             )
             limits = {}
+            if len(response.values) != len(LEFT_JOINTS):
+                response.values = []
             for joint, value in zip(LEFT_JOINTS, response.values):
                 if value.type == ParameterType.PARAMETER_INTEGER:
                     limit = float(value.integer_value)
