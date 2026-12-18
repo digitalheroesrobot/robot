@@ -1260,68 +1260,150 @@ class SequentialPathBuilder(Node):
                     "direction": 0,
                 }, stream)
 
-        stopped_directions = set()
-        coarse_scan_count = 0
-        for scan_position in coarse_positions:
-            x_value = float(scan_position["x_world_m"])
+        # Probe both directions at the same 5 mm distance before committing
+        # to a search direction. Compare total route coverage (including points
+        # already solved at the selected X), not just the newly solved subset.
+        direction_positions = {1: [], -1: []}
+        for item in coarse_positions:
+            x_value = float(item["x_world_m"])
             if math.isclose(x_value, start_x, abs_tol=1e-9):
                 continue
+            direction = int(item.get(
+                "direction", 1 if x_value > start_x else -1
+            ))
+            if direction in direction_positions:
+                direction_positions[direction].append(item)
+        for direction in (1, -1):
+            direction_positions[direction].sort(
+                key=lambda item: abs(float(item["x_world_m"]) - start_x)
+            )
+
+        stopped_directions = set()
+        coarse_scan_count = 0
+        first_probe_results = {}
+        direction_scores = {}
+        probe_remaining = set(remaining)
+
+        # Equal-distance probes provide a fair comparison. A direction's
+        # score is the number of distinct original points covered at its
+        # first 5 mm sample plus the points already covered at the center.
+        for direction in (1, -1):
+            positions = direction_positions[direction]
+            if not positions or not probe_remaining:
+                direction_scores[direction] = len(center_passed)
+                continue
+            scan_position = positions[0]
+            x_value = float(scan_position["x_world_m"])
             if self.args.stop_file and os.path.exists(self.args.stop_file):
                 self._write_conveyor_result(targets, coverage, [], [], stopped=True)
                 self._conveyor_start_state = None
                 self._conveyor_stage1_candidates = None
                 return False
-            if not remaining:
-                self.get_logger().info(
-                    "All original trajectory points have an IK and goal-collision solution; "
-                    "remaining coarse X scans are skipped."
-                )
-                break
-            direction = int(scan_position.get(
-                "direction", 1 if x_value > start_x else -1
-            ))
-            if direction in stopped_directions:
-                continue
-
             self._set_conveyor_collision_x(x_value - start_x)
-            scan_indices = sorted(remaining)
             result = self._scan_conveyor_position(
                 targets, scan_position, initial_state,
-                target_indices=scan_indices
+                target_indices=sorted(probe_remaining)
             )
             coverage.update(result)
-            coarse_scan_count += 1
             result_x = next(iter(result))
             newly_covered = set(result[result_x])
-            remaining.difference_update(newly_covered)
+            first_probe_results[direction] = newly_covered
+            direction_scores[direction] = len(center_passed | newly_covered)
+            coarse_scan_count += 1
             self.get_logger().info(
-                f"COARSE X={result_x:.3f} m ({'+' if direction > 0 else '-'}): "
-                f"{len(newly_covered)}/{len(scan_indices)} unresolved points solved; "
-                f"{len(remaining)} remain."
+                f"DIRECTION PROBE X={result_x:.3f} m "
+                f"({'+' if direction > 0 else '-'}): "
+                f"{direction_scores[direction]}/{len(targets)} total points covered "
+                f"({len(newly_covered)} newly solved)."
             )
-            if self.args.conveyor_progress_file:
-                with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
-                    json.dump({
-                        "phase": "COARSE",
-                        "completed": coarse_scan_count,
-                        "total": max(0, len(coarse_positions) - 1),
-                        "x_world_m": result_x,
-                        "covered_points": len(newly_covered),
-                        "scanned_points": len(scan_indices),
-                        "total_points": len(targets),
-                        "remaining_points": len(remaining),
-                        "direction": direction,
-                    }, stream)
-
-            # Stop this side only when no still-unresolved waypoint can be
-            # solved at this X. The opposite side continues independently.
             if not newly_covered:
                 stopped_directions.add(direction)
                 self.get_logger().info(
-                    f"Coarse scan stopped toward "
-                    f"{'increasing' if direction > 0 else 'decreasing'} X "
-                    f"at {result_x:.3f} m: no remaining failed point is reachable."
+                    f"No unresolved point is reachable at the first "
+                    f"{'positive' if direction > 0 else 'negative'} X probe."
                 )
+
+        # Prefer the direction that covers more of the complete route.
+        # On an exact tie, choose +X deterministically because conveyor
+        # execution itself is forward-only.
+        preferred_direction = max(
+            (1, -1),
+            key=lambda direction: (
+                direction_scores.get(direction, len(center_passed)),
+                direction,
+            ),
+        )
+        search_order = [preferred_direction, -preferred_direction]
+        self.get_logger().info(
+            f"Direction selected: "
+            f"{'FORWARD (+X)' if preferred_direction > 0 else 'BACKWARD (-X)'} "
+            f"first; forward={direction_scores.get(1, len(center_passed))}/"
+            f"{len(targets)}, backward={direction_scores.get(-1, len(center_passed))}/"
+            f"{len(targets)}."
+        )
+
+        # Both first probes have now been measured. Preserve every discovered
+        # candidate and remove their newly solved points from the unresolved set.
+        for solved in first_probe_results.values():
+            remaining.difference_update(solved)
+
+        # Search the better direction outward first, then use the other side
+        # only for points that remain unresolved. Do not alternate blindly.
+        for direction in search_order:
+            if direction in stopped_directions or not remaining:
+                continue
+            positions = direction_positions[direction][1:]
+            for scan_position in positions:
+                x_value = float(scan_position["x_world_m"])
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    self._write_conveyor_result(targets, coverage, [], [], stopped=True)
+                    self._conveyor_start_state = None
+                    self._conveyor_stage1_candidates = None
+                    return False
+                if not remaining:
+                    break
+                self._set_conveyor_collision_x(x_value - start_x)
+                scan_indices = sorted(remaining)
+                result = self._scan_conveyor_position(
+                    targets, scan_position, initial_state,
+                    target_indices=scan_indices
+                )
+                coverage.update(result)
+                coarse_scan_count += 1
+                result_x = next(iter(result))
+                newly_covered = set(result[result_x])
+                remaining.difference_update(newly_covered)
+                self.get_logger().info(
+                    f"COARSE X={result_x:.3f} m "
+                    f"({'+' if direction > 0 else '-'}): "
+                    f"{len(newly_covered)}/{len(scan_indices)} unresolved points solved; "
+                    f"{len(remaining)} remain."
+                )
+                if self.args.conveyor_progress_file:
+                    with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
+                        json.dump({
+                            "phase": "COARSE",
+                            "completed": coarse_scan_count,
+                            "total": max(0, len(coarse_positions) - 1),
+                            "x_world_m": result_x,
+                            "covered_points": len(newly_covered),
+                            "scanned_points": len(scan_indices),
+                            "total_points": len(targets),
+                            "remaining_points": len(remaining),
+                            "direction": direction,
+                            "preferred_direction": preferred_direction,
+                            "forward_coverage": direction_scores.get(1, len(center_passed)),
+                            "backward_coverage": direction_scores.get(-1, len(center_passed)),
+                        }, stream)
+
+                if not newly_covered:
+                    stopped_directions.add(direction)
+                    self.get_logger().info(
+                        f"Coarse scan stopped toward "
+                        f"{'increasing' if direction > 0 else 'decreasing'} X "
+                        f"at {result_x:.3f} m: no remaining failed point is reachable."
+                    )
+                    break
 
         if remaining:
             self.get_logger().warning(
