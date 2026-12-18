@@ -933,7 +933,8 @@ class SequentialPathBuilder(Node):
     def validate_trajectory(
         self,
         start_state,
-        trajectory
+        trajectory,
+        enforce_joint_step=False
     ):
         validation_started = time.perf_counter()
         states_checked = 0
@@ -988,7 +989,7 @@ class SequentialPathBuilder(Node):
                     for a, b in zip(previous, target)
                 )
                 if (
-                    self.args.global_optimizer
+                    enforce_joint_step
                     and max_delta > math.radians(
                         self.args.max_waypoint_joint_delta_deg
                     ) + 1e-9
@@ -1400,7 +1401,9 @@ class SequentialPathBuilder(Node):
                         path_valid = False
                         break
                     path_ok, checked, path_status = self.validate_trajectory(
-                        trial_state, trajectory
+                        trial_state,
+                        trajectory,
+                        enforce_joint_step=(waypoint_offset > 0),
                     )
                     if path_ok:
                         joint_names = list(
