@@ -4903,6 +4903,7 @@ class MainWindow(QMainWindow):
             traceback.print_exc()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_world_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(False)
