@@ -389,6 +389,9 @@ def analyze_interactive_trajectory(
                     "status": status,
                     "candidate": row.get("candidate", ""),
                     "path_status": row.get("path_status", ""),
+                    # Keep continuous interpolation validation separate from
+                    # point-level IK coverage used by the 3D reachability map.
+                    "interpolation_status": report_status,
                     "corrected": False,
                     "conveyor_x_world_m": (
                         float(row["conveyor_x_world_m"])
