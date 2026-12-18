@@ -353,6 +353,12 @@ def analyze_interactive_trajectory(
                 )
 
             rotation_robot_world = rotation @ transform[:3, :3].T
+            # Conveyor point reachability is distinct from final continuous
+            # segment validation. Preserve the sampled IK/goal-collision
+            # coverage for 3D coloring even when a complete segment later fails.
+            reachable_indices = set()
+            for covered_indices in conveyor_data.get("coverage", {}).values():
+                reachable_indices.update(int(value) for value in covered_indices)
             results = []
             for index, record in enumerate(records):
                 row = next(
@@ -366,13 +372,17 @@ def analyze_interactive_trajectory(
                     raise RuntimeError(
                         f"Conveyor report is missing original route point {index + 1}."
                     )
-                status = str(row.get("result", "FAIL")).strip().upper()
-                if status == "NOT_ANALYZED" and stopped:
+                report_status = str(row.get("result", "FAIL")).strip().upper()
+                if report_status == "NOT_ANALYZED" and stopped:
                     break
-                if status not in ("PASS", "FAIL"):
+                if report_status not in ("PASS", "FAIL"):
                     raise RuntimeError(
-                        f"Unexpected conveyor result at point {index + 1}: {status!r}"
+                        f"Unexpected conveyor result at point {index + 1}: {report_status!r}"
                     )
+                # Green/red point markers show whether the waypoint was found
+                # at any sampled conveyor X. Segment path failures remain in
+                # path_status and must not erase successful point-level coverage.
+                status = "PASS" if index in reachable_indices else "FAIL"
                 result = {
                     "index": index,
                     "group_id": int(row.get("group_id", record.get("group_id", 1))),
