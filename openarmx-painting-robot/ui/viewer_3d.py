@@ -6608,7 +6608,7 @@ class ProductViewer(QWidget):
             return True
 
     def _interactive_hole_spray_plume_touches_wall(
-        self, nozzle_world, spray_direction_world
+        self, nozzle_world, spray_direction_world, inverse_transform=None
     ):
         """Return True when the spray cone intersects a bore sidewall."""
         surface = self._interactive_spray_surface
@@ -6625,7 +6625,10 @@ class ProductViewer(QWidget):
             half_angle = math.radians(
                 max(float(self._interactive_spray_cone_angle_deg), 1.0) * 0.5
             )
-            inverse = np.linalg.inv(self._interactive_spray_transform)
+            inverse = (
+                np.linalg.inv(self._interactive_spray_transform)
+                if inverse_transform is None else inverse_transform
+            )
             nozzle_local = (
                 inverse @ np.append(np.asarray(nozzle_world, dtype=np.float64), 1.0)
             )[:3]
@@ -6696,7 +6699,7 @@ class ProductViewer(QWidget):
             return True
 
     def _interactive_spray_footprint_touches_excluded_face(
-        self, nozzle_world, spray_direction_world
+        self, nozzle_world, spray_direction_world, inverse_transform=None
     ):
         """Return True when any sampled cone ray lands on an excluded face."""
         if (
@@ -6707,7 +6710,10 @@ class ProductViewer(QWidget):
         ):
             return False
 
-        inverse = np.linalg.inv(self._interactive_spray_transform)
+        inverse = (
+            np.linalg.inv(self._interactive_spray_transform)
+            if inverse_transform is None else inverse_transform
+        )
         nozzle_local = (
             inverse @ np.append(
                 np.asarray(nozzle_world, dtype=np.float64), 1.0
@@ -11296,8 +11302,10 @@ class ProductViewer(QWidget):
 
                 # Recheck the complete sprayer envelope at the final, smoothed
                 # sample locations. A collision breaks the stroke continuity.
+                # Collision validation needs geometry only; do not create
+                # temporary viewport actors for every 1 mm route sample.
                 gun_actors, gun_polydata = self._interactive_build_gun_visual(
-                    nozzle, direction
+                    nozzle, direction, render=False
                 )
                 collision = self._interactive_check_gun_collision(gun_polydata)
                 for actor in gun_actors:
@@ -11309,13 +11317,13 @@ class ProductViewer(QWidget):
                 footprint_excluded = (
                     False if sample_pose["_hole_route"]
                     else self._interactive_spray_footprint_touches_excluded_face(
-                        nozzle, direction
+                        nozzle, direction, inverse_transform=projection_inverse
                     )
                 )
                 hole_plume_collision = bool(
                     sample_pose["_hole_route"]
                     and self._interactive_hole_spray_plume_touches_wall(
-                        nozzle, direction
+                        nozzle, direction, inverse_transform=projection_inverse
                     )
                 )
                 self._interactive_spray_surface_excluded = bool(
