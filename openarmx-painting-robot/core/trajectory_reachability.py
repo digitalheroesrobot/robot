@@ -392,8 +392,10 @@ def analyze_interactive_trajectory(
                 "conveyor_segments": conveyor_data.get("segments", []),
                 "conveyor_assignment": conveyor_data.get("assignment", []),
                 "conveyor_start_x_m": (
-                    float(conveyor_data["assignment"][0])
-                    if conveyor_data.get("assignment") else None
+                    float(conveyor_data["segments"][0]["x_world_m"])
+                    if conveyor_data.get("segments")
+                    and conveyor_data["segments"][0].get("result") == "PASS"
+                    else None
                 ),
             }
 
