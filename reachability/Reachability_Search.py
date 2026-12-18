@@ -1344,7 +1344,9 @@ class SequentialPathBuilder(Node):
                 expanded_layers = []
                 previous_candidates = []
                 for target in targets_in_group:
-                    seed_states = [group_start_state]
+                    seed_states = self.global_initial_seed_states(
+                        group_start_state
+                    )
                     if previous_candidates:
                         seed_states = [
                             candidate.payload["solution"]
@@ -1613,6 +1615,7 @@ class SequentialPathBuilder(Node):
             groups[target.group_id].append(target)
 
         global_candidates_by_group = None
+        global_failed_groups = set()
         if self.args.global_optimizer and not self.args.resume:
             global_candidates_by_group = self.prepare_global_candidate_paths(
                 groups, group_order, initial_state
@@ -1744,7 +1747,10 @@ class SequentialPathBuilder(Node):
 
                 global_candidate = None
                 if global_candidates_by_group is not None:
-                    group_path = global_candidates_by_group.get(group_id)
+                    group_path = (
+                        None if group_id in global_failed_groups
+                        else global_candidates_by_group.get(group_id)
+                    )
                     if group_path is not None:
                         global_candidate = group_path.get(target.row_index)
                     if global_candidate is not None:
@@ -2074,6 +2080,8 @@ class SequentialPathBuilder(Node):
                 else:
 
                     all_ok = False
+                    if global_candidates_by_group is not None:
+                        global_failed_groups.add(group_id)
 
                     report_rows.append({
 
