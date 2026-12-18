@@ -106,6 +106,27 @@ class ConveyorTests(unittest.TestCase):
         self.assertTrue(group.preflight["passed"])
         self.assertGreater(group.world_x_m[0],attempts[0])
 
+    def test_retry_distinct_exported_orientation_at_same_x(self):
+        class BranchModel(Model):
+            def seeds(self,current,count):
+                return [np.array([.095]),np.array([.4])]
+            def solve(self,p,r,seed):
+                if p[0]<.1:
+                    return None
+                branch=seed[0]>.3
+                return np.array([p[0]+(.3 if branch else 0.)]), 45. if branch else 0.,0.,0.
+        attempts=[]
+        def validator(group,*args):
+            attempts.append((group.world_x_m[0],group.rolls))
+            return dict(passed=group.rolls[0]==45.,reason="REPLAY_CARTESIAN_INCOMPLETE")
+        group,status=search_group(BranchModel(),self.targets,self.context,[.095],.4,
+            .15,.005,[10.],candidate_validator=validator,**self.options)
+        self.assertIsNotNone(group)
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(attempts[0][0],attempts[1][0])
+        self.assertEqual(group.row_indices,[1,2])
+        self.assertEqual(group.rolls,[45.,45.])
+
     def test_transfer_overrun_prioritizes_later_5mm_grid_without_deleting_candidates(self):
         from Conveyor_Search import prioritize_transfer_window
         offsets=[.005,.01,.020,.015]

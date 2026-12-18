@@ -141,9 +141,10 @@ class BackendTests(unittest.TestCase):
         node.call=call
         node.conveyor_settings=(.15,.005)
         node.state_valid=lambda state:(True,None)
-        node.approach_goal=lambda start,goal,target:(goal,[])
+        node.replay_pose_approach=lambda start,pose,recovery=False:(types.SimpleNamespace(joints=[.1,.1]),[])
         node.validate_selected=lambda segments:True
-        model=types.SimpleNamespace(lower=np.array([-1.,-1.]),upper=np.array([1.,1.]))
+        model=types.SimpleNamespace(lower=np.array([-1.,-1.]),upper=np.array([1.,1.]),
+                                    fk=lambda q:(np.array([9.,0.,0.]),np.eye(3),None,None))
         target=self.make_stroke()[:2]
         candidate=types.SimpleNamespace(group_id="1",world_x_m=[.94,.946],start_s=1.,
             times_s=[1.,1.2],joints=[[.1,.1],[.1,.1]],targets=target)
@@ -168,6 +169,44 @@ class BackendTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"NOT_REGISTERED"):
             cls.replay_product_pose(scene,expected,"base")
 
+    def test_scene_frame_chain_resolves_rotation_and_translation(self):
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+        ns=types.SimpleNamespace
+        def vec(v): return ns(x=v[0],y=v[1],z=v[2])
+        def quat(q): return ns(x=q[0],y=q[1],z=q[2],w=q[3])
+        r=Rotation.from_euler("z",90,degrees=True)
+        obj=ns(id="pump_collision",meshes=[object()],header=ns(frame_id="world"),
+               mesh_poses=[ns(position=vec([1.,0.,0.]),orientation=quat([0.,0.,0.,1.]))])
+        def tf(parent,child,p,q):
+            return ns(header=ns(frame_id=parent),child_frame_id=child,
+                      transform=ns(translation=vec(p),rotation=quat(q)))
+        scene=ns(world=ns(collision_objects=[obj]),fixed_frame_transforms=[
+            tf("base","intermediate",[.1,.2,.3],r.as_quat()),
+            tf("world","intermediate",[-.2,0.,0.],[0.,0.,0.,1.])])
+        expected=np.eye(4);expected[:3,:3]=r.as_matrix();expected[:3,3]=[.1,1.4,.3]
+        np.testing.assert_allclose(self.module.CartesianAnalysis.replay_product_pose(scene,expected,"base"),expected,atol=1e-12)
+        scene.fixed_frame_transforms=[]
+        with self.assertRaisesRegex(ValueError,"FRAME_MISMATCH"):
+            self.module.CartesianAnalysis.replay_product_pose(scene,expected,"base")
+
+    def test_replay_uses_pose_approach_and_skips_satisfied_leading_pose(self):
+        import numpy as np
+        node,model,candidate,state=self.replay_fixture()
+        called=[]
+        def approach(start,pose,recovery=False):
+            called.append(pose)
+            return types.SimpleNamespace(joints=[.1,.1]),[]
+        node.replay_pose_approach=approach
+        node.approach_goal=lambda *a: self.fail("Hidden joint goal is not controller behavior")
+        model.fk=lambda q:(np.array([0.,0.,.5]),np.eye(3),None,None)
+        result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
+        self.assertTrue(result["passed"])
+        self.assertEqual(len(called),1)
+        self.assertEqual(result["already_satisfied_leading_poses"],1)
+        self.assertEqual(len(node.request.waypoints),1)
+        self.assertEqual(len(candidate.targets),2)
+
     def test_static_replay_requires_complete_cartesian_fraction(self):
         node,model,candidate,state=self.replay_fixture(fraction=.2083)
         result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
@@ -185,6 +224,7 @@ class BackendTests(unittest.TestCase):
         node,model,candidate,state=self.replay_fixture(point=(.999,.1))
         # Make the approach end close enough to avoid the jump guard.
         candidate.joints[0]=[.99,.1]
+        node.replay_pose_approach=lambda *a,**k:(types.SimpleNamespace(joints=[.99,.1]),[])
         result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
         self.assertFalse(result["passed"])
         self.assertEqual(result["reason"],"REPLAY_JOINT_LIMIT_RESERVE")

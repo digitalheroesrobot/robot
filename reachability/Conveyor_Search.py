@@ -151,11 +151,14 @@ def launch_offsets(lo, hi, earliest_s, travel_m=MAX_SEARCH_TRAVEL_M):
         yield hi
 
 
-def _kinematic_candidate(model, targets, rel_s, seed, velocity, roll_limit,
+def _kinematic_candidates(model, targets, rel_s, seed, velocity, roll_limit,
                          jump_limit, stop, deadline, seed_count):
     p = np.array([[t.x,t.y,t.z] for t in targets])
     rotations = Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
     seeds = list(model.seeds(seed, seed_count))
+    hints=getattr(model,"stroke_seed_hints",{}).get(targets[0].row_index)
+    if hints is not None:
+        seeds=[np.clip(q,model.lower,model.upper) for q in hints]+seeds
     def solve(i, q):
         stop()
         if time.monotonic() >= deadline:
@@ -167,6 +170,7 @@ def _kinematic_candidate(model, targets, rel_s, seed, velocity, roll_limit,
             return None
         return result
 
+    emitted=[]
     # Preserve waypoint order in the output; reverse IK propagation is only
     # another numerical seed strategy, never reverse conveyor motion.
     for reverse in (False, True):
@@ -200,8 +204,15 @@ def _kinematic_candidate(model, targets, rel_s, seed, velocity, roll_limit,
                 if time.monotonic() >= deadline:
                     raise TimeoutError("candidate budget")
             if model.checked_samples(targets, path, stop=checked_stop) is not None:
-                return path
-    return None
+                # Only distinct exported TCP rolls can influence the legacy
+                # pose-only controller; another hidden joint branch cannot.
+                rolls=np.asarray([v[1] for v in path])
+                if any(np.max(np.abs((rolls-r+180.)%360.-180.))<2. for r in emitted):
+                    continue
+                emitted.append(rolls)
+                paused=time.monotonic()
+                yield path
+                deadline+=time.monotonic()-paused
 
 
 def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
@@ -285,42 +296,44 @@ def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
         times = start_s + rel
         shifted = shifted_group(targets, times, context.direction)
         try:
-            path = _kinematic_candidate(model, shifted, rel, seed, velocity,
+            paths = _kinematic_candidates(model, shifted, rel, seed, velocity,
                                         roll_limit, jump_limit, stop,
                                         min(deadline, time.monotonic()+candidate_budget_s),
                                         seed_count)
+            import itertools
+            for path in itertools.islice(paths, 2 if candidate_validator else 1):
+                if time.monotonic() >= deadline:
+                    break
+                # At least the joint-rate lower bound is needed for the spray-off
+                # transfer. A real collision-aware approach/retreat must still be planned.
+                transfer_min_s = float(np.max(np.abs(path[0][0]-seed)/velocity))
+                if start_s + 1e-9 < earliest_s + transfer_min_s:
+                    continue
+                # Axial roll remains the existing permissible freedom. Export the
+                # actual selected quaternion instead of incorrectly writing nominal roll.
+                selected = []
+                for target, sol in zip(shifted, path):
+                    r = Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
+                    q = (r * Rotation.from_rotvec([0.,0.,math.radians(sol[1])])).as_quat()
+                    selected.append(replace(target, qx=float(q[0]), qy=float(q[1]),
+                                            qz=float(q[2]), qw=float(q[3])))
+                candidate = GroupCandidate(str(targets[0].group_id), [t.row_index for t in targets],
+                                      start_s, times.tolist(),
+                                      (context.current_x+SPEED_M_S*times).tolist(),
+                                      selected, [s[0].tolist() for s in path],
+                                      [float(s[1]) for s in path])
+                if candidate_validator is not None:
+                    candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
+                    if not candidate.preflight.get("passed"):
+                        preflight_failure = candidate.preflight["reason"]
+                        if candidate.preflight.get("stop_search"):
+                            return None, preflight_failure
+                        prioritize_transfer_window(pending,candidate.preflight)
+                        continue
+                return candidate, "KINEMATIC_PREVIEW_ONLY"
         except TimeoutError:
             timed_out = True
             continue
-        if path is None:
-            continue
-        # At least the joint-rate lower bound is needed for the spray-off
-        # transfer. A real collision-aware approach/retreat must still be planned.
-        transfer_min_s = float(np.max(np.abs(path[0][0]-seed)/velocity))
-        if start_s + 1e-9 < earliest_s + transfer_min_s:
-            continue
-        # Axial roll remains the existing permissible freedom. Export the
-        # actual selected quaternion instead of incorrectly writing nominal roll.
-        selected = []
-        for target, sol in zip(shifted, path):
-            r = Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
-            q = (r * Rotation.from_rotvec([0.,0.,math.radians(sol[1])])).as_quat()
-            selected.append(replace(target, qx=float(q[0]), qy=float(q[1]),
-                                    qz=float(q[2]), qw=float(q[3])))
-        candidate = GroupCandidate(str(targets[0].group_id), [t.row_index for t in targets],
-                              start_s, times.tolist(),
-                              (context.current_x+SPEED_M_S*times).tolist(),
-                              selected, [s[0].tolist() for s in path],
-                              [float(s[1]) for s in path])
-        if candidate_validator is not None:
-            candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
-            if not candidate.preflight.get("passed"):
-                preflight_failure = candidate.preflight["reason"]
-                if candidate.preflight.get("stop_search"):
-                    return None, preflight_failure
-                prioritize_transfer_window(pending,candidate.preflight)
-                continue
-        return candidate, "KINEMATIC_PREVIEW_ONLY"
     return None, (preflight_failure or ("CANDIDATE_SEARCH_BUDGET_EXCEEDED" if timed_out else
                   "NO_TIMED_IK_CANDIDATE_FOUND" if attempted else
                   "NO_FORWARD_WINDOW_BEFORE_SEARCH_HORIZON"))
@@ -432,7 +445,7 @@ def search_alternative_group(model, targets, context, seed, earliest_s, paint_sp
                              seed_count=12, stop=lambda:None,
                              max_travel_m=MAX_SEARCH_TRAVEL_M, preferred_only=False, candidate_validator=None):
     """Try bounded surface-preserving replacement only after exact search fails."""
-    from Waypoint_Alternatives import replacement_geometry_interval, alternative_candidate
+    from Waypoint_Alternatives import replacement_geometry_interval, alternative_candidates
     if not targets:
         raise ValueError("Empty spray group")
     exhausted=replay_search_exhausted(candidate_validator,targets[0].group_id)
@@ -470,31 +483,33 @@ def search_alternative_group(model, targets, context, seed, earliest_s, paint_sp
         times=start_s+rel
         shifted=shifted_group(targets,times,context.direction)
         try:
-            result=alternative_candidate(model,shifted,rel,seed,velocity,constraints,
+            import itertools
+            results=alternative_candidates(model,shifted,rel,seed,velocity,constraints,
                     roll_limit,jump_limit,stop,min(deadline,time.monotonic()+candidate_budget_s),
                     seed_count)
+            for result in itertools.islice(results,2 if candidate_validator else 1):
+                if time.monotonic()>=deadline:
+                    break
+                selected,audit=result
+                transfer_min=float(np.max(np.abs(selected[0][1]-seed)/velocity))
+                if start_s+1e-9 < earliest_s+transfer_min:
+                    continue
+                candidate = GroupCandidate(str(targets[0].group_id),[t.row_index for t in targets],
+                        start_s,times.tolist(),(context.current_x+SPEED_M_S*times).tolist(),
+                        [v[0] for v in selected],[v[1].tolist() for v in selected],
+                        [a["roll_deg"] for a in audit],audit)
+                if candidate_validator is not None:
+                    candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
+                    if not candidate.preflight.get("passed"):
+                        preflight_failure = candidate.preflight["reason"]
+                        if candidate.preflight.get("stop_search"):
+                            return None, preflight_failure
+                        prioritize_transfer_window(pending,candidate.preflight)
+                        continue
+                return candidate,"ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
         except TimeoutError:
             timed_out=True
             continue
-        if result is None:
-            continue
-        selected,audit=result
-        transfer_min=float(np.max(np.abs(selected[0][1]-seed)/velocity))
-        if start_s+1e-9 < earliest_s+transfer_min:
-            continue
-        candidate = GroupCandidate(str(targets[0].group_id),[t.row_index for t in targets],
-                start_s,times.tolist(),(context.current_x+SPEED_M_S*times).tolist(),
-                [v[0] for v in selected],[v[1].tolist() for v in selected],
-                [a["roll_deg"] for a in audit],audit)
-        if candidate_validator is not None:
-            candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
-            if not candidate.preflight.get("passed"):
-                preflight_failure = candidate.preflight["reason"]
-                if candidate.preflight.get("stop_search"):
-                    return None, preflight_failure
-                prioritize_transfer_window(pending,candidate.preflight)
-                continue
-        return candidate,"ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
     return None,(preflight_failure or ("ALTERNATIVE_CANDIDATE_BUDGET_EXCEEDED" if timed_out else
                  "NO_TIMED_ALTERNATIVE_FOUND" if offsets else
                  "NO_FORWARD_ALTERNATIVE_WINDOW"))

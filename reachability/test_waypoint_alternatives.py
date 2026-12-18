@@ -96,6 +96,27 @@ class ReplacementTests(unittest.TestCase):
         self.assertIs(got,candidate)
         self.assertTrue(alt.call_args.kwargs["preferred_only"])
 
+    def test_rejected_surface_replacement_retries_at_same_x(self):
+        from Conveyor_Search import search_alternative_group
+        targets=[Target(1,.1),Target(2,.11)]
+        ctx=WorldXContext(.59,(1.,0.,0.))
+        attempts=[]
+        def alternatives(model,shifted,*args):
+            for roll in (0.,45.):
+                q=Rotation.from_euler("z",roll,degrees=True).as_quat()
+                yield [(replace(t,qz=q[2],qw=q[3]),np.array([.1]),.05,0.,0.)
+                       for t in shifted],[{"roll_deg":roll} for t in shifted]
+        def validator(candidate,*args):
+            attempts.append(candidate.world_x_m[0])
+            return dict(passed=candidate.rolls[0]==45.,reason="REPLAY_CARTESIAN_INCOMPLETE")
+        with patch("Waypoint_Alternatives.replacement_geometry_interval",return_value=(0.,.02)), \
+             patch("Waypoint_Alternatives.alternative_candidates",side_effect=alternatives):
+            group,status=search_alternative_group(Model(),targets,ctx,[.1],0.,.15,.005,[1.],
+                {1:object(),2:object()},candidate_validator=validator)
+        self.assertEqual(attempts,[.59,.59])
+        self.assertEqual(group.row_indices,[1,2])
+        self.assertEqual(group.rolls,[45.,45.])
+
     def test_batch_import_remaps_ids_and_preserves_hole_flag(self):
         m=load_core("trajectory_csv_import")
         with TemporaryDirectory() as tmp:
