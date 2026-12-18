@@ -1665,7 +1665,7 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
-        hybrid_control_layout = QVBoxLayout()
+        hybrid_control_layout = QHBoxLayout()
         hybrid_control_layout.setContentsMargins(0, 0, 0, 0)
         hybrid_control_layout.setSpacing(5)
         self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
