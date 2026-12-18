@@ -1183,7 +1183,7 @@ class SequentialPathBuilder(Node):
                                 break
                         if len(candidates) >= max_nodes:
                             break
-                    if len(candidates) >= 2:
+                    if len(candidates) >= max_nodes:
                         break
                     expanded = True
 
