@@ -1278,6 +1278,7 @@ class SequentialPathBuilder(Node):
         )
         self._conveyor_collision_original = None
         self._conveyor_collision_moved = False
+        self._conveyor_last_accepted_group_id = None
         # Mark cleanup as required before ADD: the service can apply the scene
         # diff and then time out before returning its response.
         self._conveyor_collision_created = True
@@ -1318,6 +1319,7 @@ class SequentialPathBuilder(Node):
                 self._conveyor_collision_moved = False
                 self._conveyor_collision_created = False
                 self._conveyor_collision_id = None
+                self._conveyor_last_accepted_group_id = None
 
     def _scan_conveyor_position(
         self, targets, scan_position, initial_state, target_indices=None
@@ -1478,7 +1480,9 @@ class SequentialPathBuilder(Node):
 
         self.get_logger().info(
             f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
-            f"{len(targets)} original route points. Testing the selected X first."
+            f"{len(targets)} original route points. Testing the selected X first. "
+            "TCP correction radius=10 mm; Stage 1 rotation step=15 deg; "
+            "Stage 2 rotation step=30 deg; maximum same-stroke joint step=30 deg."
         )
 
         center_positions = [
@@ -2128,7 +2132,7 @@ class SequentialPathBuilder(Node):
                 for row in reversed(report_rows)
                 if row.get("result") == "PASS"
             ),
-            None,
+            getattr(self, "_conveyor_last_accepted_group_id", None),
         )
 
         # Save immediately:
@@ -2201,8 +2205,20 @@ class SequentialPathBuilder(Node):
                 connection_from = (
                     last_accepted_waypoint
                 )
+                conveyor_joint_limit_active = (
+                    bool(getattr(self.args, "conveyor_scan_file", ""))
+                    and (
+                        last_accepted_group_id is None
+                        or str(last_accepted_group_id) == str(group_id)
+                    )
+                )
+                current_joint_positions = (
+                    left_positions(current)
+                    if conveyor_joint_limit_active
+                    else None
+                )
 
-                                # =============================================
+                # =============================================
                 # 후보점 생성: 1단계와 2단계로 분리
                 # =============================================
 
@@ -2303,18 +2319,13 @@ class SequentialPathBuilder(Node):
 
                         # Enforce the conveyor painting-path joint-step limit
                         # before spending time on collision and motion-planning services.
-                        if (
-                            getattr(self.args, "conveyor_scan_file", "")
-                            and (
-                                last_accepted_group_id is None
-                                or str(last_accepted_group_id) == str(group_id)
-                            )
-                        ):
+                        if current_joint_positions is not None:
+                            goal_joint_positions = left_positions(goal_state)
                             joint_delta_deg = math.degrees(max(
                                 abs(a - b)
                                 for a, b in zip(
-                                    left_positions(current),
-                                    left_positions(goal_state),
+                                    current_joint_positions,
+                                    goal_joint_positions,
                                 )
                             ))
                             if (
@@ -2536,6 +2547,7 @@ class SequentialPathBuilder(Node):
                         global_waypoint
                     )
                     last_accepted_group_id = str(group_id)
+                    self._conveyor_last_accepted_group_id = str(group_id)
 
                     self.get_logger().info(
                         f"group={group_id} "
