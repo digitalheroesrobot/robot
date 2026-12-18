@@ -275,7 +275,7 @@ def analyze_interactive_trajectory(
         output_text = ""
 
         def dispatch_process_line(raw_line):
-            line = str(raw_line).rstrip("\\r\\n")
+            line = str(raw_line).rstrip(chr(13) + chr(10))
             if line.startswith("CONVEYOR_PREVIEW "):
                 try:
                     event = json.loads(line[len("CONVEYOR_PREVIEW "):])
