@@ -1665,20 +1665,27 @@ class PaintingWorkPage(QFrame):
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
 
+        hybrid_button_row = QFrame()
+        hybrid_button_layout = QHBoxLayout(hybrid_button_row)
+        hybrid_button_layout.setContentsMargins(0, 0, 0, 0)
+        hybrid_button_layout.setSpacing(6)
+
         self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
         self.hybrid_start_button.setMinimumHeight(48)
         self.hybrid_start_button.clicked.connect(self.start_conveyor_painting)
-        panel.add_widget(self.hybrid_start_button)
+        hybrid_button_layout.addWidget(self.hybrid_start_button, 1)
 
         self.hybrid_stop_button = self._bind_translation(QPushButton(), "STOP")
         self.hybrid_stop_button.setMinimumHeight(48)
         self.hybrid_stop_button.clicked.connect(self.stop_conveyor)
-        panel.add_widget(self.hybrid_stop_button)
+        hybrid_button_layout.addWidget(self.hybrid_stop_button, 1)
 
         self.hybrid_reset_button = self._bind_translation(QPushButton(), "RESET")
         self.hybrid_reset_button.setMinimumHeight(48)
         self.hybrid_reset_button.clicked.connect(self.reset_hybrid_conveyor)
-        panel.add_widget(self.hybrid_reset_button)
+        hybrid_button_layout.addWidget(self.hybrid_reset_button, 1)
+
+        panel.add_widget(hybrid_button_row)
 
         self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
         self.paint_button.setMinimumHeight(48)
