@@ -38,6 +38,13 @@ import time
 import tempfile
 from dataclasses import dataclass
 
+from trajectory_global_optimizer import (
+    IKCandidate,
+    NoContinuousPathError,
+    optimize_candidate_layers,
+    select_parent_seeds,
+)
+
 import rclpy
 from rclpy.node import Node
 from rclpy.duration import Duration
@@ -564,6 +571,7 @@ class SequentialPathBuilder(Node):
         # Load individual velocity limits after
         # MoveIt services become available.
         self.load_joint_velocity_limits()
+        self.load_joint_acceleration_limits()
 
     def load_joint_velocity_limits(self):
 
@@ -977,6 +985,351 @@ class SequentialPathBuilder(Node):
             self.path_validation_metrics["total_s"] += elapsed
             self.path_validation_metrics["states_checked"] += states_checked
 
+    def load_joint_acceleration_limits(self):
+        param_names = [
+            "robot_description_planning.joint_limits."
+            + joint + ".max_acceleration"
+            for joint in LEFT_JOINTS
+        ]
+        req = GetParameters.Request()
+        req.names = param_names
+        try:
+            response = self.call(
+                self.move_group_param_client,
+                req,
+                timeout=10.0
+            )
+            limits = {}
+            for joint, value in zip(LEFT_JOINTS, response.values):
+                if value.type == ParameterType.PARAMETER_INTEGER:
+                    limit = float(value.integer_value)
+                elif value.type == ParameterType.PARAMETER_DOUBLE:
+                    limit = float(value.double_value)
+                else:
+                    limits = {}
+                    break
+                if not math.isfinite(limit) or limit <= 0.0:
+                    limits = {}
+                    break
+                limits[joint] = limit
+            self.joint_acceleration_limits = limits or None
+            if self.joint_acceleration_limits:
+                self.get_logger().info(
+                    "Loaded acceleration limits for all seven left-arm joints."
+                )
+            else:
+                self.get_logger().warning(
+                    "MoveIt acceleration limits are incomplete; "
+                    "global DP will optimize acceleration but will not apply "
+                    "an unverified hard acceleration bound."
+                )
+        except Exception as exc:
+            self.joint_acceleration_limits = None
+            self.get_logger().warning(
+                f"Could not load MoveIt acceleration limits: {exc}"
+            )
+
+    def global_candidate_poses(self, target, expanded=False):
+        base_q = (target.qx, target.qy, target.qz, target.qw)
+        base_xyz = (target.x, target.y, target.z)
+        poses = [(base_xyz, base_q, "original", 0.0, 0.0)]
+
+        # Search only the robot-base vertical axis, within the established
+        # 10 mm TCP correction bound. The first pass is deliberately compact.
+        vertical_offsets = [0.005, -0.005]
+        spin_angles = [45.0, -45.0, 90.0, -90.0]
+        if expanded:
+            vertical_offsets.extend([0.010, -0.010])
+            spin_angles.extend([135.0, -135.0, 180.0, -180.0])
+
+        for offset in vertical_offsets:
+            xyz = (base_xyz[0], base_xyz[1], base_xyz[2] + offset)
+            poses.append((
+                xyz, base_q, f"base_z_{offset:+.3f}m",
+                abs(offset), 0.0
+            ))
+
+        for angle_deg in spin_angles:
+            angle = math.radians(angle_deg)
+            delta_q = (
+                0.0, 0.0,
+                math.sin(angle / 2.0),
+                math.cos(angle / 2.0)
+            )
+            quat = normalize_quaternion(*quaternion_multiply(base_q, delta_q))
+            poses.append((
+                base_xyz, quat,
+                f"tcp_local_z_{angle_deg:+.0f}deg",
+                0.0, abs(angle)
+            ))
+
+        if expanded:
+            # Combined offsets and rotations are reserved for recovery passes.
+            for offset in (0.005, -0.005, 0.010, -0.010):
+                xyz = (base_xyz[0], base_xyz[1], base_xyz[2] + offset)
+                for angle_deg in (45.0, -45.0, 90.0, -90.0):
+                    angle = math.radians(angle_deg)
+                    delta_q = (
+                        0.0, 0.0,
+                        math.sin(angle / 2.0),
+                        math.cos(angle / 2.0)
+                    )
+                    quat = normalize_quaternion(
+                        *quaternion_multiply(base_q, delta_q)
+                    )
+                    poses.append((
+                        xyz, quat,
+                        f"base_z_{offset:+.3f}m_tcp_local_z_{angle_deg:+.0f}deg",
+                        abs(offset), abs(angle)
+                    ))
+        return poses
+
+    def prepare_global_candidate_paths(self, groups, group_order, initial_state):
+        """Collect multi-start IK candidates and optimize each complete stroke."""
+        selected_by_group = {}
+        group_start_state = copy.deepcopy(initial_state)
+        max_nodes = int(self.args.global_max_ik_candidates)
+        max_seeds = int(self.args.global_max_seeds)
+        max_joint_step = math.radians(
+            float(self.args.max_waypoint_joint_delta_deg)
+        )
+        acceleration_limits = None
+        if self.joint_acceleration_limits:
+            acceleration_limits = [
+                self.joint_acceleration_limits[joint]
+                * self.args.acceleration_scaling
+                for joint in LEFT_JOINTS
+            ]
+
+        for group_id in group_order:
+            targets_in_group = groups[group_id]
+            self.get_logger().info(
+                f"GLOBAL_OPTIMIZER: collecting IK candidate layers "
+                f"for group={group_id}, waypoints={len(targets_in_group)}"
+            )
+            layers = []
+            previous_candidates = []
+            for waypoint_offset, target in enumerate(targets_in_group):
+                seed_states = [group_start_state]
+                if previous_candidates:
+                    seed_candidates = select_parent_seeds(
+                        previous_candidates,
+                        max_seeds=max_seeds
+                    )
+                    seed_states = [
+                        candidate.payload["solution"]
+                        for candidate in seed_candidates
+                    ]
+
+                candidates = []
+                expanded = False
+                for pass_index in range(2):
+                    poses = self.global_candidate_poses(
+                        target,
+                        expanded=(pass_index == 1)
+                    )
+                    for seed_state in seed_states:
+                        for xyz, quat, label, correction_m, angle_rad in poses:
+                            solution, status = self.solve_ik(
+                                seed_state, target, xyz, quat
+                            )
+                            if solution is None:
+                                continue
+                            try:
+                                positions = tuple(left_positions(solution))
+                            except Exception:
+                                continue
+
+                            duplicate = any(
+                                max(
+                                    abs(a - b)
+                                    for a, b in zip(
+                                        positions,
+                                        existing.joint_positions
+                                    )
+                                ) < 0.04
+                                and existing.payload["xyz"] == xyz
+                                and all(
+                                    abs(a - b) < 1e-5
+                                    for a, b in zip(
+                                        existing.payload["quat"], quat
+                                    )
+                                )
+                                for existing in candidates
+                            )
+                            if duplicate:
+                                continue
+
+                            valid, _ = self.state_valid(solution)
+                            if not valid:
+                                continue
+
+                            payload = {
+                                "solution": solution,
+                                "xyz": xyz,
+                                "quat": quat,
+                                "label": label,
+                                "ik_status": status,
+                            }
+                            candidates.append(IKCandidate(
+                                waypoint_index=target.row_index,
+                                joint_positions=positions,
+                                payload=payload,
+                                correction_m=correction_m,
+                                orientation_change_rad=angle_rad,
+                                label=label,
+                            ))
+                            if len(candidates) >= max_nodes:
+                                break
+                        if len(candidates) >= max_nodes:
+                            break
+                    if len(candidates) >= 2:
+                        break
+                    expanded = True
+
+                if not candidates:
+                    self.get_logger().error(
+                        f"GLOBAL_OPTIMIZER: no valid IK candidates at "
+                        f"group={group_id}, waypoint={target.row_index}"
+                    )
+                    layers.append([])
+                    previous_candidates = []
+                    continue
+
+                layers.append(candidates)
+                previous_candidates = candidates
+                self.get_logger().info(
+                    f"GLOBAL_OPTIMIZER: group={group_id}, "
+                    f"waypoint={target.row_index}, "
+                    f"IK candidates={len(candidates)}"
+                )
+
+            if any(not layer for layer in layers):
+                selected_by_group[group_id] = None
+                continue
+
+            waypoint_times = []
+            for target in targets_in_group:
+                try:
+                    waypoint_times.append(float(target.t))
+                except (TypeError, ValueError):
+                    waypoint_times.append(
+                        (waypoint_times[-1] + 0.01) if waypoint_times else 0.0
+                    )
+
+            velocity_limits = [
+                self.joint_velocity_limits[joint]
+                * self.args.velocity_scaling
+                for joint in LEFT_JOINTS
+            ]
+            try:
+                paths = optimize_candidate_layers(
+                    layers,
+                    waypoint_times,
+                    max_joint_step_rad=max_joint_step,
+                    velocity_limits=None,
+                    acceleration_limits=acceleration_limits,
+                    minimum_dt=0.01,
+                    max_results=5,
+                )
+            except NoContinuousPathError as exc:
+                self.get_logger().warning(
+                    f"GLOBAL_OPTIMIZER: first candidate graph has no "
+                    f"continuous path for group={group_id}: {exc}. "
+                    "Retrying with expanded candidate generation."
+                )
+                # Rebuild the graph with a wider pose set and more parent seeds.
+                expanded_layers = []
+                previous_candidates = []
+                for target in targets_in_group:
+                    seed_states = [group_start_state]
+                    if previous_candidates:
+                        seed_states = [
+                            candidate.payload["solution"]
+                            for candidate in select_parent_seeds(
+                                previous_candidates,
+                                max_seeds=max_seeds + 1,
+                                minimum_joint_separation_rad=0.08,
+                            )
+                        ]
+                    candidates = []
+                    for seed_state in seed_states:
+                        for xyz, quat, label, correction_m, angle_rad in (
+                            self.global_candidate_poses(target, expanded=True)
+                        ):
+                            solution, status = self.solve_ik(
+                                seed_state, target, xyz, quat
+                            )
+                            if solution is None:
+                                continue
+                            positions = tuple(left_positions(solution))
+                            if any(
+                                max(abs(a - b) for a, b in zip(
+                                    positions, existing.joint_positions
+                                )) < 0.04
+                                and existing.payload["xyz"] == xyz
+                                for existing in candidates
+                            ):
+                                continue
+                            valid, _ = self.state_valid(solution)
+                            if not valid:
+                                continue
+                            candidates.append(IKCandidate(
+                                target.row_index,
+                                positions,
+                                payload={
+                                    "solution": solution,
+                                    "xyz": xyz,
+                                    "quat": quat,
+                                    "label": label,
+                                    "ik_status": status,
+                                },
+                                correction_m=correction_m,
+                                orientation_change_rad=angle_rad,
+                                label=label,
+                            ))
+                            if len(candidates) >= max_nodes * 2:
+                                break
+                        if len(candidates) >= max_nodes * 2:
+                            break
+                    expanded_layers.append(candidates)
+                    previous_candidates = candidates
+                try:
+                    paths = optimize_candidate_layers(
+                        expanded_layers,
+                        waypoint_times,
+                        max_joint_step_rad=max_joint_step,
+                        velocity_limits=None,
+                        acceleration_limits=acceleration_limits,
+                        minimum_dt=0.01,
+                        max_results=5,
+                    )
+                    layers = expanded_layers
+                except NoContinuousPathError as expanded_exc:
+                    self.get_logger().error(
+                        f"GLOBAL_OPTIMIZER: no continuous path for group="
+                        f"{group_id} after expanded search: {expanded_exc}"
+                    )
+                    selected_by_group[group_id] = None
+                    continue
+
+            best_path = paths[0]
+            selected_by_group[group_id] = {
+                target.row_index: candidate.payload
+                for target, candidate in zip(targets_in_group, best_path.candidates)
+            }
+            group_start_state = best_path.candidates[-1].payload["solution"]
+            self.get_logger().info(
+                f"GLOBAL_OPTIMIZER: selected group={group_id}, "
+                f"waypoints={len(best_path.candidates)}, "
+                f"candidate_paths={len(paths)}, "
+                f"total_cost={best_path.total_cost:.6f}, "
+                f"joint_motion_cost={best_path.joint_motion_cost:.6f}, "
+                f"acceleration_cost={best_path.acceleration_cost:.6f}, "
+                f"correction_cost={best_path.correction_cost:.6f}"
+            )
+        return selected_by_group
+
     def make_markers(self, selected_points):
 
         arr = MarkerArray()
@@ -1037,6 +1390,12 @@ class SequentialPathBuilder(Node):
                 group_order.append(target.group_id)
 
             groups[target.group_id].append(target)
+
+        global_candidates_by_group = None
+        if self.args.global_optimizer and not self.args.resume:
+            global_candidates_by_group = self.prepare_global_candidate_paths(
+                groups, group_order, initial_state
+            )
 
         # -------------------------------------------------
         # Initialize or restore checkpoint
@@ -1162,14 +1521,29 @@ class SequentialPathBuilder(Node):
                 # 후보점 생성: 1단계와 2단계로 분리
                 # =============================================
 
-                stage1, stage2 = candidate_poses(
-                    target,
-                    self.args.radius,
-                    self.args.orientation_limit_deg,
-                    self.args.position_step,
-                    self.args.max_candidates,
-                    self.args.orientation_step_deg
-                )
+                global_candidate = None
+                if global_candidates_by_group is not None:
+                    group_path = global_candidates_by_group.get(group_id)
+                    if group_path is not None:
+                        global_candidate = group_path.get(target.row_index)
+                    if global_candidate is not None:
+                        x, y, z = global_candidate["xyz"]
+                        q = global_candidate["quat"]
+                        stage1 = [(
+                            x, y, z, q, global_candidate["label"]
+                        )]
+                        stage2 = []
+                    else:
+                        stage1, stage2 = [], []
+                else:
+                    stage1, stage2 = candidate_poses(
+                        target,
+                        self.args.radius,
+                        self.args.orientation_limit_deg,
+                        self.args.position_step,
+                        self.args.max_candidates,
+                        self.args.orientation_step_deg
+                    )
 
                 # =============================================
                 # 1단계: 위치 고정 + TCP local Z축 회전
@@ -1212,12 +1586,16 @@ class SequentialPathBuilder(Node):
                         # 1. IK 계산
                         # -------------------------------------
 
-                        solution, ik_status = self.solve_ik(
-                            current,
-                            target,
-                            (x, y, z),
-                            q
-                        )
+                        if global_candidate is not None:
+                            solution = global_candidate["solution"]
+                            ik_status = "GLOBAL_IK_CANDIDATE"
+                        else:
+                            solution, ik_status = self.solve_ik(
+                                current,
+                                target,
+                                (x, y, z),
+                                q
+                            )
 
                         if solution is None:
 
@@ -2383,6 +2761,29 @@ def parse_args():
         default="",
         help="Stop after the current waypoint and save a consistent checkpoint"
     )
+    p.add_argument(
+        "--global-optimizer",
+        action="store_true",
+        help="Use multi-solution IK candidate layers and global joint-path optimization"
+    )
+    p.add_argument(
+        "--global-max-ik-candidates",
+        type=int,
+        default=8,
+        help="Maximum distinct IK candidates retained per waypoint"
+    )
+    p.add_argument(
+        "--global-max-seeds",
+        type=int,
+        default=2,
+        help="Maximum diverse previous-waypoint IK solutions used as seeds"
+    )
+    p.add_argument(
+        "--max-waypoint-joint-delta-deg",
+        type=float,
+        default=30.0,
+        help="Hard per-joint delta limit between adjacent painting waypoints"
+    )
 
     return p.parse_args()
 
@@ -2396,6 +2797,9 @@ def main():
         or args.position_step <= 0
         or args.max_candidates < 1
         or args.checkpoint_every < 1
+        or args.global_max_ik_candidates < 2
+        or args.global_max_seeds < 1
+        or args.max_waypoint_joint_delta_deg <= 0
     ):
 
         raise ValueError(
