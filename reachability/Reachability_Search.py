@@ -1185,6 +1185,29 @@ class SequentialPathBuilder(Node):
                     ))
         return poses
 
+    @staticmethod
+    def is_closed_loop_targets(targets, position_tolerance=0.001, orientation_tolerance_deg=2.0):
+        if len(targets) < 3:
+            return False
+        first = targets[0]
+        last = targets[-1]
+        position_delta = math.sqrt(
+            (first.x - last.x) ** 2
+            + (first.y - last.y) ** 2
+            + (first.z - last.z) ** 2
+        )
+        if position_delta > position_tolerance:
+            return False
+        dot = abs(
+            first.qx * last.qx
+            + first.qy * last.qy
+            + first.qz * last.qz
+            + first.qw * last.qw
+        )
+        dot = max(-1.0, min(1.0, dot))
+        orientation_delta = 2.0 * math.acos(dot)
+        return orientation_delta <= math.radians(orientation_tolerance_deg)
+
     def prepare_global_candidate_paths(self, groups, group_order, initial_state):
         """Collect multi-start IK candidates and optimize each complete stroke."""
         selected_by_group = {}
@@ -1200,6 +1223,7 @@ class SequentialPathBuilder(Node):
 
         for group_id in group_order:
             targets_in_group = groups[group_id]
+            closed_loop = self.is_closed_loop_targets(targets_in_group)
             self.get_logger().info(
                 f"GLOBAL_OPTIMIZER: collecting IK candidate layers "
                 f"for group={group_id}, waypoints={len(targets_in_group)}"
@@ -1336,7 +1360,7 @@ class SequentialPathBuilder(Node):
                     velocity_limits=None,
                     acceleration_limits=None,
                     minimum_dt=0.01,
-                    max_results=5,
+                    max_results=(20 if closed_loop else 5),
                 )
             except NoContinuousPathError as exc:
                 self.get_logger().warning(
@@ -1422,7 +1446,7 @@ class SequentialPathBuilder(Node):
                         velocity_limits=None,
                         acceleration_limits=None,
                         minimum_dt=0.01,
-                        max_results=5,
+                        max_results=(20 if closed_loop else 5),
                     )
                     layers = expanded_layers
                 except NoContinuousPathError as expanded_exc:
@@ -1525,6 +1549,30 @@ class SequentialPathBuilder(Node):
                     trial_state = set_left_positions(
                         trial_state, final_positions
                     )
+                if path_valid and closed_loop:
+                    first_trajectory = trial_selection[
+                        targets_in_group[0].row_index
+                    ]["trajectory"]
+                    first_names = list(
+                        first_trajectory.joint_trajectory.joint_names
+                    )
+                    first_final = first_trajectory.joint_trajectory.points[-1]
+                    first_positions = [
+                        float(first_final.positions[first_names.index(joint)])
+                        for joint in LEFT_JOINTS
+                    ]
+                    closure_delta = max(
+                        abs(a - b)
+                        for a, b in zip(
+                            first_positions, left_positions(trial_state)
+                        )
+                    )
+                    if closure_delta > max_joint_step + 1e-9:
+                        path_valid = False
+                        path_failures.append(
+                            f"CLOSED_LOOP_JOINT_GAP_{math.degrees(closure_delta):.2f}_DEG"
+                        )
+
                 if path_valid:
                     accepted_group_path = trial_selection
                     accepted_final_state = trial_state
