@@ -426,22 +426,31 @@ def candidate_poses(
         return stage1, []
 
     # -------------------------------------------------
-    # 2단계 후보: 기존 XYZ 위치 탐색 + 자세 회전
+    # 2단계 후보: 최대 10 mm 위치 보정 + 30-degree TCP rotation steps
     # -------------------------------------------------
 
     stage2 = []
+    stage2_angles = [0.0]
+    stage2_step_deg = 30.0
+    stage2_steps = int(math.floor(angle_range / stage2_step_deg))
+    for i in range(1, stage2_steps + 1):
+        angle = math.radians(i * stage2_step_deg)
+        stage2_angles.extend((angle, -angle))
+    if stage2_steps * stage2_step_deg < angle_range - 1e-9:
+        boundary = math.radians(angle_range)
+        stage2_angles.extend((boundary, -boundary))
 
     steps = max(
         1,
         int(math.floor(radius / position_step))
     )
 
-    # Only the nearest offsets needed to fill the bounded candidate budget
-    # can contribute to Stage 2. Avoid sorting and storing the full 3D grid
-    # for every waypoint (the default grid contains thousands of offsets).
+    # Bound candidate generation before materializing the 3D offset grid.
+    # Stage 2 uses a coarser angular step than Stage 1 to keep fallback IK
+    # calls bounded while still covering the full configured orientation range.
     offset_limit = max(
         1,
-        int(math.ceil(max(0, int(max_candidates)) / len(spin_angles)))
+        int(math.ceil(max(0, int(max_candidates)) / len(stage2_angles)))
     )
 
     def offset_candidates():
@@ -485,7 +494,7 @@ def candidate_poses(
             target.z + dz
         )
 
-        for phi in spin_angles:
+        for phi in stage2_angles:
             if len(stage2) >= max(0, int(max_candidates)):
                 break
 
@@ -1333,8 +1342,8 @@ class SequentialPathBuilder(Node):
                 target.x + delta[0], target.y + delta[1], target.z + delta[2],
                 target.qx, target.qy, target.qz, target.qw, target.group_id
             )
-            stage1 = self._conveyor_stage1_candidates[index]
-            for candidate_index, (base_x, base_y, base_z, quaternion, label) in enumerate(stage1, start=1):
+            candidates = self._conveyor_candidates[index]
+            for candidate_index, (base_x, base_y, base_z, quaternion, label) in enumerate(candidates, start=1):
                 x = base_x + delta[0]
                 y = base_y + delta[1]
                 z = base_z + delta[2]
@@ -1442,18 +1451,18 @@ class SequentialPathBuilder(Node):
         initial_state = self.current_state()
         self._conveyor_start_state = copy.deepcopy(initial_state)
         self._conveyor_last_accepted_waypoint = None
-        self._conveyor_stage1_candidates = [
-            candidate_poses(
+        self._conveyor_candidates = []
+        for target in targets:
+            stage1, stage2 = candidate_poses(
                 target,
                 self.args.radius,
                 self.args.orientation_limit_deg,
                 self.args.position_step,
                 self.args.max_candidates,
                 self.args.orientation_step_deg,
-                stage1_only=True
-            )[0]
-            for target in targets
-        ]
+                stage1_only=False
+            )
+            self._conveyor_candidates.append(stage1 + stage2)
         coverage = {}
         # Record every tested waypoint, including failures. Coverage alone
         # stores PASS results and is not sufficient to infer scan boundaries.
@@ -1547,7 +1556,7 @@ class SequentialPathBuilder(Node):
             if self.args.stop_file and os.path.exists(self.args.stop_file):
                 self._write_conveyor_result(targets, coverage, [], [], stopped=True)
                 self._conveyor_start_state = None
-                self._conveyor_stage1_candidates = None
+                self._conveyor_candidates = None
                 return False
             self._set_conveyor_collision_x(x_value - start_x)
             result = self._scan_conveyor_position(
@@ -1611,7 +1620,7 @@ class SequentialPathBuilder(Node):
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
                     self._write_conveyor_result(targets, coverage, [], [], stopped=True)
                     self._conveyor_start_state = None
-                    self._conveyor_stage1_candidates = None
+                    self._conveyor_candidates = None
                     return False
                 if not remaining:
                     break
@@ -1732,7 +1741,7 @@ class SequentialPathBuilder(Node):
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
                     self._write_conveyor_result(targets, coverage, [], [], stopped=True)
                     self._conveyor_start_state = None
-                    self._conveyor_stage1_candidates = None
+                    self._conveyor_candidates = None
                     return False
                 fine_indices = sorted(
                     set(scan_position["target_indices"]) & remaining
@@ -1860,7 +1869,7 @@ class SequentialPathBuilder(Node):
                 }], stopped=False
             )
             self._conveyor_start_state = None
-            self._conveyor_stage1_candidates = None
+            self._conveyor_candidates = None
             return False
 
         # Merge adjacent points assigned to the same X and original stroke.
@@ -2013,7 +2022,7 @@ class SequentialPathBuilder(Node):
         )
         self._conveyor_start_state = None
         self._conveyor_last_accepted_waypoint = None
-        self._conveyor_stage1_candidates = None
+        self._conveyor_candidates = None
         return all(row.get("result") == "PASS" for row in ordered_rows)
 
     def _write_conveyor_result(self, targets, coverage, assignment, segments, stopped):
@@ -2113,6 +2122,14 @@ class SequentialPathBuilder(Node):
             self.reachability_rows = self.load_reachability_csv()
             
         self.completed_since_checkpoint = 0
+        last_accepted_group_id = next(
+            (
+                str(row.get("group_id"))
+                for row in reversed(report_rows)
+                if row.get("result") == "PASS"
+            ),
+            None,
+        )
 
         # Save immediately:
         # - clears old outputs in fresh mode
@@ -2283,6 +2300,33 @@ class SequentialPathBuilder(Node):
                             )
 
                             continue
+
+                        # Enforce the conveyor painting-path joint-step limit
+                        # before spending time on collision and motion-planning services.
+                        if (
+                            getattr(self.args, "conveyor_scan_file", "")
+                            and (
+                                last_accepted_group_id is None
+                                or str(last_accepted_group_id) == str(group_id)
+                            )
+                        ):
+                            joint_delta_deg = math.degrees(max(
+                                abs(a - b)
+                                for a, b in zip(
+                                    left_positions(current),
+                                    left_positions(goal_state),
+                                )
+                            ))
+                            if (
+                                joint_delta_deg
+                                > float(self.args.max_waypoint_joint_delta_deg) + 1e-9
+                            ):
+                                last_status = (
+                                    "JOINT_STEP_LIMIT_EXCEEDED:"
+                                    f"{joint_delta_deg:.2f}deg>"
+                                    f"{float(self.args.max_waypoint_joint_delta_deg):.2f}deg"
+                                )
+                                continue
 
                         # -------------------------------------
                         # 3. 목표 관절 상태 충돌검사
@@ -2491,6 +2535,7 @@ class SequentialPathBuilder(Node):
                     last_accepted_waypoint = (
                         global_waypoint
                     )
+                    last_accepted_group_id = str(group_id)
 
                     self.get_logger().info(
                         f"group={group_id} "
@@ -3365,6 +3410,12 @@ def parse_args():
         type=float,
         default=1.0
     )
+    p.add_argument(
+        "--max-waypoint-joint-delta-deg",
+        type=float,
+        default=30.0,
+        help="Maximum per-joint change between consecutive accepted painting waypoints"
+    )
 
     p.add_argument(
         "--velocity-scaling",
@@ -3436,13 +3487,15 @@ def main():
         or args.position_step <= 0
         or args.max_candidates < 1
         or args.checkpoint_every < 1
+        or args.max_waypoint_joint_delta_deg <= 0
     ):
 
         raise ValueError(
             "radius must be >= 0, "
             "position-step > 0, "
             "max-candidates >= 1, "
-            "checkpoint-every >= 1"
+            "checkpoint-every >= 1, "
+            "max-waypoint-joint-delta-deg > 0"
         )
     targets = load_targets(
         args.input_csv
