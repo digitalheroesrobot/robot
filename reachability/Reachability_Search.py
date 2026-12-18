@@ -1099,14 +1099,24 @@ class SequentialPathBuilder(Node):
                 self._conveyor_collision_original = None
                 self._conveyor_collision_moved = False
 
-    def _scan_conveyor_position(self, targets, scan_position, initial_state):
-        """Classify each original waypoint at one fixed World-X product offset."""
+    def _scan_conveyor_position(
+        self, targets, scan_position, initial_state, target_indices=None
+    ):
+        """Check only the requested original waypoint indices at one World-X pose."""
         delta = [float(value) for value in scan_position["delta_robot_m"]]
         if len(delta) != 3 or not all(math.isfinite(value) for value in delta):
             raise ValueError("Invalid Robot-base conveyor displacement.")
+        indices = (
+            range(len(targets))
+            if target_indices is None
+            else sorted(set(int(index) for index in target_indices))
+        )
         coverage = {}
         chosen = {}
-        for index, target in enumerate(targets):
+        for index in indices:
+            if index < 0 or index >= len(targets):
+                raise IndexError(f"Invalid conveyor target index: {index}")
+            target = targets[index]
             shifted = Target(
                 target.row_index, target.t,
                 target.x + delta[0], target.y + delta[1], target.z + delta[2],
@@ -1117,7 +1127,7 @@ class SequentialPathBuilder(Node):
                 x = base_x + delta[0]
                 y = base_y + delta[1]
                 z = base_z + delta[2]
-                solution, ik_status = self.solve_ik(
+                solution, _ = self.solve_ik(
                     initial_state, shifted, (x, y, z), quaternion
                 )
                 if solution is None:
@@ -1188,7 +1198,7 @@ class SequentialPathBuilder(Node):
         return assignment
 
     def _run_conveyor_scan_and_validate(self, targets):
-        """Scan World-X offsets, refine coverage boundaries, and validate assigned segments."""
+        """Scan the selected X first, then search only unresolved waypoints."""
         with open(self.args.conveyor_scan_file, "r", encoding="utf-8") as stream:
             scan_config = json.load(stream)
         coarse_positions = scan_config.get("positions", [])
@@ -1212,112 +1222,201 @@ class SequentialPathBuilder(Node):
         coverage = {}
         self.get_logger().info(
             f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
-            f"{len(targets)} original route points."
+            f"{len(targets)} original route points. Testing the selected X first."
         )
 
-        def scan_positions(items, label):
-            stopped_directions = set()
-            for scan_index, scan_position in enumerate(items, start=1):
-                if self.args.stop_file and os.path.exists(self.args.stop_file):
-                    return False
-                direction = int(scan_position.get(
-                    "direction",
-                    1 if float(scan_position["x_world_m"]) > start_x else
-                    -1 if float(scan_position["x_world_m"]) < start_x else 0
-                ))
-                if direction in stopped_directions:
-                    continue
-                self._set_conveyor_collision_x(
-                    float(scan_position["x_world_m"]) - start_x
-                )
-                result = self._scan_conveyor_position(
-                    targets, scan_position, initial_state
-                )
-                coverage.update(result)
-                x_value = next(iter(result))
-                covered_count = len(result[x_value])
+        center_positions = [
+            item for item in coarse_positions
+            if int(item.get("direction", 0)) == 0
+            or math.isclose(float(item["x_world_m"]), start_x, abs_tol=1e-9)
+        ]
+        if not center_positions:
+            raise ValueError("Conveyor scan is missing the selected starting X.")
+        center_position = center_positions[0]
+        self._set_conveyor_collision_x(0.0)
+        center_result = self._scan_conveyor_position(
+            targets, center_position, initial_state,
+            target_indices=range(len(targets))
+        )
+        coverage.update(center_result)
+        center_x = next(iter(center_result))
+        center_passed = set(center_result[center_x])
+        remaining = set(range(len(targets))) - center_passed
+        self.get_logger().info(
+            f"INITIAL X={center_x:.3f} m: {len(center_passed)}/{len(targets)} "
+            f"points pass IK and goal collision; {len(remaining)} require X search."
+        )
+
+        if self.args.conveyor_progress_file:
+            with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
+                json.dump({
+                    "phase": "INITIAL",
+                    "completed": 1,
+                    "total": len(coarse_positions),
+                    "x_world_m": center_x,
+                    "covered_points": len(center_passed),
+                    "total_points": len(targets),
+                    "remaining_points": len(remaining),
+                    "direction": 0,
+                }, stream)
+
+        stopped_directions = set()
+        coarse_scan_count = 0
+        for scan_position in coarse_positions:
+            x_value = float(scan_position["x_world_m"])
+            if math.isclose(x_value, start_x, abs_tol=1e-9):
+                continue
+            if self.args.stop_file and os.path.exists(self.args.stop_file):
+                self._write_conveyor_result(targets, coverage, [], [], stopped=True)
+                self._conveyor_start_state = None
+                self._conveyor_stage1_candidates = None
+                return False
+            if not remaining:
                 self.get_logger().info(
-                    f"{label} X={x_value:.3f} m: "
-                    f"{covered_count}/{len(targets)} points pass IK and goal collision."
+                    "All original trajectory points have an IK and goal-collision solution; "
+                    "remaining coarse X scans are skipped."
                 )
-                if self.args.conveyor_progress_file:
-                    with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
-                        json.dump({
-                            "phase": label,
-                            "completed": scan_index,
-                            "total": len(items),
-                            "x_world_m": x_value,
-                            "covered_points": covered_count,
-                            "total_points": len(targets),
-                            "direction": direction,
-                        }, stream)
-                # The selected starting X is known to be reachable. Moving
-                # farther away from Robot1, stop only that search direction
-                # at the first X where no original route point has a solution.
-                if direction and covered_count == 0:
-                    stopped_directions.add(direction)
-                    self.get_logger().info(
-                        f"{label} scan stopped toward "
-                        f"{'increasing' if direction > 0 else 'decreasing'} X "
-                        f"at {x_value:.3f} m: no trajectory point is reachable."
-                    )
-            return True
+                break
+            direction = int(scan_position.get(
+                "direction", 1 if x_value > start_x else -1
+            ))
+            if direction in stopped_directions:
+                continue
 
-        completed = scan_positions(coarse_positions, "COARSE")
-        if not completed:
-            self._write_conveyor_result(
-                targets, {}, [], [], stopped=True
+            self._set_conveyor_collision_x(x_value - start_x)
+            scan_indices = sorted(remaining)
+            result = self._scan_conveyor_position(
+                targets, scan_position, initial_state,
+                target_indices=scan_indices
             )
-            self._conveyor_start_state = None
-            self._conveyor_stage1_candidates = None
-            return False
+            coverage.update(result)
+            coarse_scan_count += 1
+            result_x = next(iter(result))
+            newly_covered = set(result[result_x])
+            remaining.difference_update(newly_covered)
+            self.get_logger().info(
+                f"COARSE X={result_x:.3f} m ({'+' if direction > 0 else '-'}): "
+                f"{len(newly_covered)}/{len(scan_indices)} unresolved points solved; "
+                f"{len(remaining)} remain."
+            )
+            if self.args.conveyor_progress_file:
+                with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
+                    json.dump({
+                        "phase": "COARSE",
+                        "completed": coarse_scan_count,
+                        "total": max(0, len(coarse_positions) - 1),
+                        "x_world_m": result_x,
+                        "covered_points": len(newly_covered),
+                        "scanned_points": len(scan_indices),
+                        "total_points": len(targets),
+                        "remaining_points": len(remaining),
+                        "direction": direction,
+                    }, stream)
 
+            # Stop this side only when no still-unresolved waypoint can be
+            # solved at this X. The opposite side continues independently.
+            if not newly_covered:
+                stopped_directions.add(direction)
+                self.get_logger().info(
+                    f"Coarse scan stopped toward "
+                    f"{'increasing' if direction > 0 else 'decreasing'} X "
+                    f"at {result_x:.3f} m: no remaining failed point is reachable."
+                )
+
+        if remaining:
+            self.get_logger().warning(
+                f"Coarse scan ended with {len(remaining)} unresolved trajectory points: "
+                + ", ".join(str(index + 1) for index in sorted(remaining)[:20])
+            )
+
+        # Refine only intervals where the coarse coverage changes, and only
+        # the affected waypoint indices. This does not repeat the full route scan.
         coarse_sorted = sorted(coverage)
-        fine_positions = []
+        fine_by_x = {}
+        coarse_config = {
+            round(float(item["x_world_m"]), 9): item
+            for item in coarse_positions
+        }
         for left, right in zip(coarse_sorted, coarse_sorted[1:]):
             left_set = set(coverage[left])
             right_set = set(coverage[right])
-            if left_set == right_set:
+            affected = left_set.symmetric_difference(right_set)
+            if not affected:
                 continue
             steps = int(math.floor((right - left) / 0.001))
+            if steps <= 1:
+                continue
+            left_cfg = coarse_config.get(round(left, 9))
+            right_cfg = coarse_config.get(round(right, 9))
+            if left_cfg is None or right_cfg is None:
+                continue
+            left_delta = [float(value) for value in left_cfg["delta_robot_m"]]
+            right_delta = [float(value) for value in right_cfg["delta_robot_m"]]
             for step in range(1, steps):
                 x_value = round(left + step * 0.001, 9)
                 if x_value in coverage:
                     continue
-                left_cfg = next(item for item in coarse_positions
-                                if math.isclose(float(item["x_world_m"]), left, abs_tol=1e-8))
-                right_cfg = next(item for item in coarse_positions
-                                 if math.isclose(float(item["x_world_m"]), right, abs_tol=1e-8))
                 ratio = (x_value - left) / (right - left)
-                left_delta = [float(value) for value in left_cfg["delta_robot_m"]]
-                right_delta = [float(value) for value in right_cfg["delta_robot_m"]]
                 delta = [
                     a + (b - a) * ratio
                     for a, b in zip(left_delta, right_delta)
                 ]
-                fine_positions.append({
+                entry = fine_by_x.setdefault(x_value, {
                     "x_world_m": x_value,
                     "delta_robot_m": delta,
                     "direction": 1 if x_value > start_x else -1,
+                    "target_indices": set(),
                 })
-        # Refine outward from the selected, already-reachable X and stop each
-        # side at its first zero-coverage sample, just like the coarse scan.
-        fine_positions.sort(key=lambda item: (
-            abs(float(item["x_world_m"]) - start_x),
-            0 if float(item["x_world_m"]) > start_x else 1,
-        ))
+                entry["target_indices"].update(affected)
+
+        fine_positions = sorted(
+            fine_by_x.values(),
+            key=lambda item: (
+                abs(float(item["x_world_m"]) - start_x),
+                0 if float(item["x_world_m"]) > start_x else 1,
+            )
+        )
+        for item in fine_positions:
+            item["target_indices"] = sorted(item["target_indices"])
+
         if fine_positions:
             self.get_logger().info(
-                f"Refining {len(fine_positions)} X positions at 1 mm near coverage boundaries."
+                f"Refining {len(fine_positions)} X positions at 1 mm for "
+                f"coverage-boundary waypoint subsets only."
             )
-            completed = scan_positions(fine_positions, "REFINE")
-            if not completed:
-                self._write_conveyor_result(
-                    targets, coverage, [], [], stopped=True
+            for fine_index, scan_position in enumerate(fine_positions, start=1):
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    self._write_conveyor_result(targets, coverage, [], [], stopped=True)
+                    self._conveyor_start_state = None
+                    self._conveyor_stage1_candidates = None
+                    return False
+                self._set_conveyor_collision_x(
+                    float(scan_position["x_world_m"]) - start_x
                 )
-                self._conveyor_start_state = None
-                self._conveyor_stage1_candidates = None
-                return False
+                result = self._scan_conveyor_position(
+                    targets, scan_position, initial_state,
+                    target_indices=scan_position["target_indices"]
+                )
+                coverage.update(result)
+                fine_x = next(iter(result))
+                self.get_logger().info(
+                    f"REFINE X={fine_x:.3f} m: "
+                    f"{len(result[fine_x])}/{len(scan_position['target_indices'])} "
+                    f"boundary points solved."
+                )
+                if self.args.conveyor_progress_file:
+                    with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
+                        json.dump({
+                            "phase": "REFINE",
+                            "completed": fine_index,
+                            "total": len(fine_positions),
+                            "x_world_m": fine_x,
+                            "covered_points": len(result[fine_x]),
+                            "scanned_points": len(scan_position["target_indices"]),
+                            "total_points": len(targets),
+                            "remaining_points": len(remaining),
+                            "direction": int(scan_position["direction"]),
+                        }, stream)
 
         coverage_sets = {
             x: set(rows.keys()) for x, rows in coverage.items()
