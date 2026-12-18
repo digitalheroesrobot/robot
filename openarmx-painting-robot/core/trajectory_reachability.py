@@ -117,6 +117,11 @@ def analyze_interactive_trajectory(
         raise ValueError("Selected robot product transform must have a proper rotation.")
     position_robot_m = transform_robot_product[:3, 3].copy()
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
+    if robot_name == "robot1" and world_product_transform is None:
+        raise ValueError(
+            "Robot1 conveyor analysis requires the configured World product transform; "
+            "the viewport actor transform is not a valid substitute."
+        )
     world_transform = (
         transform.copy()
         if world_product_transform is None
