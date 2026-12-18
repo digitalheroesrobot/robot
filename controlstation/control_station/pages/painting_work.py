@@ -860,7 +860,7 @@ class PaintingWorkPage(QFrame):
         self.hybrid_threshold_spin.setRange(-5.0, 5.0)
         self.hybrid_threshold_spin.setSingleStep(0.01)
         self.hybrid_threshold_spin.setSuffix(" m")
-        self.hybrid_threshold_spin.setMinimumWidth(105)
+        self.hybrid_threshold_spin.setFixedWidth(82)
         self.hybrid_threshold_spin.setKeyboardTracking(False)
         try:
             hybrid_threshold = float(product_settings.value("conveyor/hybrid_entry_x_m", 0.1))
@@ -878,7 +878,7 @@ class PaintingWorkPage(QFrame):
         self.hybrid_speed_spin.setRange(0.1, 30.0)
         self.hybrid_speed_spin.setSingleStep(0.5)
         self.hybrid_speed_spin.setSuffix(" mm/s")
-        self.hybrid_speed_spin.setMinimumWidth(112)
+        self.hybrid_speed_spin.setFixedWidth(90)
         self.hybrid_speed_spin.setKeyboardTracking(False)
         try:
             hybrid_speed = float(product_settings.value("conveyor/hybrid_speed_mm_s", 30.0))
