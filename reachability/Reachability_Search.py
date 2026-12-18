@@ -1353,13 +1353,17 @@ class SequentialPathBuilder(Node):
                 self.args.resume,
             ) = original_paths
 
+        stopped = bool(self.args.stop_file and os.path.exists(self.args.stop_file))
         ordered_rows = [
             final_rows.get(index + 1, {
                 "row_index": index + 1,
                 "t": targets[index].t,
                 "group_id": targets[index].group_id,
-                "result": "FAIL",
-                "path_status": "NOT_COVERED_BY_VERIFIED_SEGMENT",
+                "result": "NOT_ANALYZED" if stopped else "FAIL",
+                "path_status": (
+                    "STOPPED_BEFORE_SEGMENT_VALIDATION"
+                    if stopped else "NOT_COVERED_BY_VERIFIED_SEGMENT"
+                ),
                 "conveyor_x_world_m": "",
                 "conveyor_segment": "",
             })
@@ -1373,7 +1377,6 @@ class SequentialPathBuilder(Node):
         }
         self.reachability_rows = []
         self.save_checkpoint()
-        stopped = bool(self.args.stop_file and os.path.exists(self.args.stop_file))
         self._write_conveyor_result(
             targets, coverage, assignment, segment_results, stopped=stopped
         )
