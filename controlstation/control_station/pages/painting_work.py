@@ -1570,7 +1570,6 @@ class PaintingWorkPage(QFrame):
 
     def _build_right_sidebar(self, root):
         panel = self._bind_panel_translation(HUDPanel("PAINTING TIME"), "PAINTING TIME")
-        panel.layout.setSpacing(5)
 
         # Compact elapsed-time display: icon + full HH:MM:SS value.
         painting_time_frame = QFrame()
@@ -1621,8 +1620,8 @@ class PaintingWorkPage(QFrame):
                 "border-radius:5px; }"
             )
             joint_layout = QVBoxLayout(joint_frame)
-            joint_layout.setContentsMargins(5, 2, 5, 2)
-            joint_layout.setSpacing(1)
+            joint_layout.setContentsMargins(8, 5, 8, 5)
+            joint_layout.setSpacing(4)
 
             torque_row = QHBoxLayout()
             torque_row.setContentsMargins(0, 0, 0, 0)
@@ -1637,7 +1636,7 @@ class PaintingWorkPage(QFrame):
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
             torque_label.setStyleSheet(
-                "color:#D8E2EA; font-size:11px; border:none;"
+                "color:#D8E2EA; font-size:13px; border:none;"
             )
             torque_row.addWidget(name_label)
             torque_row.addStretch(1)
@@ -1648,7 +1647,7 @@ class PaintingWorkPage(QFrame):
             torque_bar.setRange(0, 100)
             torque_bar.setValue(0)
             torque_bar.setTextVisible(False)
-            torque_bar.setFixedHeight(3)
+            torque_bar.setFixedHeight(5)
             torque_bar.setStyleSheet(
                 "QProgressBar { background:#1A2630; border:0; border-radius:2px; }"
                 "QProgressBar::chunk { background:#35BFE8; border-radius:2px; }"
@@ -1668,103 +1667,109 @@ class PaintingWorkPage(QFrame):
 
         hybrid_control_row = QHBoxLayout()
         self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
-        self.hybrid_start_button.setMinimumHeight(32)
+        self.hybrid_start_button.setMinimumHeight(42)
         self.hybrid_start_button.clicked.connect(self.start_conveyor_painting)
         hybrid_control_row.addWidget(self.hybrid_start_button)
         self.hybrid_stop_button = self._bind_translation(QPushButton(), "STOP")
-        self.hybrid_stop_button.setMinimumHeight(32)
+        self.hybrid_stop_button.setMinimumHeight(42)
         self.hybrid_stop_button.clicked.connect(self.stop_conveyor)
         hybrid_control_row.addWidget(self.hybrid_stop_button)
         self.hybrid_reset_button = self._bind_translation(QPushButton(), "RESET")
-        self.hybrid_reset_button.setMinimumHeight(32)
+        self.hybrid_reset_button.setMinimumHeight(42)
         self.hybrid_reset_button.clicked.connect(self.reset_hybrid_conveyor)
         hybrid_control_row.addWidget(self.hybrid_reset_button)
         panel.layout.addLayout(hybrid_control_row)
 
+        action_grid = QGridLayout()
+        action_grid.setContentsMargins(0, 0, 0, 0)
+        action_grid.setHorizontalSpacing(6)
+        action_grid.setVerticalSpacing(5)
+
         self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
-        self.paint_button.setMinimumHeight(34)
+        self.paint_button.setMinimumHeight(48)
         self.paint_button.clicked.connect(self.start_conveyor_painting)
-        panel.add_widget(self.paint_button)
+        action_grid.addWidget(self.paint_button, 0, 0, 1, 2)
 
         self.stop_conveyor_button = self._bind_translation(
             QPushButton(), "STOP CONVEYOR"
         )
-        self.stop_conveyor_button.setMinimumHeight(34)
+        self.stop_conveyor_button.setMinimumHeight(48)
         self.stop_conveyor_button.clicked.connect(self.stop_conveyor)
-        panel.add_widget(self.stop_conveyor_button)
+        action_grid.addWidget(self.stop_conveyor_button, 1, 0, 1, 2)
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
         )
-        self.original_csv_button.setMinimumHeight(34)
+        self.original_csv_button.setMinimumHeight(48)
         self.original_csv_button.setToolTip(
             translate("Execute the loaded source CSV without MegaPose pose transformation.")
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
-        panel.add_widget(self.original_csv_button)
+        action_grid.addWidget(self.original_csv_button, 2, 0)
 
         self.robot2_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 2"
         )
-        self.robot2_original_csv_button.setMinimumHeight(34)
+        self.robot2_original_csv_button.setMinimumHeight(48)
         self.robot2_original_csv_button.setToolTip(
             translate("Execute Robot 2 original CSV independently of Robot 1.")
         )
         self.robot2_original_csv_button.clicked.connect(self.run_original_csv2)
-        panel.add_widget(self.robot2_original_csv_button)
+        action_grid.addWidget(self.robot2_original_csv_button, 2, 1)
 
         self.robot2_stop_paint_button = self._bind_translation(
             QPushButton(), "STOP PAINTING 2"
         )
-        self.robot2_stop_paint_button.setMinimumHeight(32)
+        self.robot2_stop_paint_button.setMinimumHeight(44)
         self.robot2_stop_paint_button.clicked.connect(
             lambda: self._request_stop("robot2_painting_process")
         )
-        panel.add_widget(self.robot2_stop_paint_button)
+        action_grid.addWidget(self.robot2_stop_paint_button, 3, 0)
 
         self.robot2_home_button = self._bind_translation(
             QPushButton(), "⌂ RETURN TO HOME 2"
         )
-        self.robot2_home_button.setMinimumHeight(32)
+        self.robot2_home_button.setMinimumHeight(44)
         self.robot2_home_button.clicked.connect(self.return_to_home2)
-        panel.add_widget(self.robot2_home_button)
+        action_grid.addWidget(self.robot2_home_button, 3, 1)
 
         self.robot3_original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV 3"
         )
-        self.robot3_original_csv_button.setMinimumHeight(34)
+        self.robot3_original_csv_button.setMinimumHeight(48)
         self.robot3_original_csv_button.setToolTip(
             translate("Execute Robot 3 original CSV independently of Robot 1.")
         )
         self.robot3_original_csv_button.clicked.connect(self.run_original_csv3)
-        panel.add_widget(self.robot3_original_csv_button)
+        action_grid.addWidget(self.robot3_original_csv_button, 4, 0)
 
         self.robot3_stop_paint_button = self._bind_translation(
             QPushButton(), "STOP PAINTING 3"
         )
-        self.robot3_stop_paint_button.setMinimumHeight(32)
+        self.robot3_stop_paint_button.setMinimumHeight(44)
         self.robot3_stop_paint_button.clicked.connect(
             lambda: self._request_stop("robot3_painting_process")
         )
-        panel.add_widget(self.robot3_stop_paint_button)
+        action_grid.addWidget(self.robot3_stop_paint_button, 5, 0)
 
         self.robot3_home_button = self._bind_translation(
             QPushButton(), "⌂ RETURN TO HOME 3"
         )
-        self.robot3_home_button.setMinimumHeight(32)
+        self.robot3_home_button.setMinimumHeight(44)
         self.robot3_home_button.clicked.connect(self.return_to_home3)
-        panel.add_widget(self.robot3_home_button)
+        action_grid.addWidget(self.robot3_home_button, 5, 1)
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
-        self.stop_paint_button.setMinimumHeight(38)
+        self.stop_paint_button.setMinimumHeight(52)
         self.stop_paint_button.clicked.connect(self.stop_painting)
-        panel.add_widget(self.stop_paint_button)
+        action_grid.addWidget(self.stop_paint_button, 6, 0)
 
         self.home_button = self._bind_translation(QPushButton(), "⌂ RETURN TO HOME")
-        self.home_button.setMinimumHeight(38)
+        self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
-        panel.add_widget(self.home_button)
+        action_grid.addWidget(self.home_button, 6, 1)
 
+        panel.layout.addLayout(action_grid)
         panel.layout.addStretch(1)
         self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
         self.right_sidebar_scroll.setMinimumWidth(320)
