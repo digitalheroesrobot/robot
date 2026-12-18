@@ -2820,6 +2820,10 @@ class ProductViewer(QWidget):
                 record["quaternion_product_xyzw"], dtype=np.float64
             ).copy()
 
+            if bool(analysis.get("conveyor_mode", False)):
+                record["_conveyor_x_world_m"] = result.get("conveyor_x_world_m")
+                record["_conveyor_segment"] = result.get("conveyor_segment")
+
             status = str(result.get("status", "")).upper()
             if status == "FAIL":
                 record["_reachability_status"] = "UNREACHABLE"
@@ -2879,6 +2883,13 @@ class ProductViewer(QWidget):
             "pass_count": int(analysis.get("pass_count", 0)),
             "fail_count": int(analysis.get("fail_count", 0)),
             "corrected_count": int(analysis.get("corrected_count", 0)),
+            "conveyor_mode": bool(analysis.get("conveyor_mode", False)),
+            "conveyor_coverage_complete": bool(
+                analysis.get("conveyor_coverage_complete", False)
+            ),
+            "conveyor_start_x_m": analysis.get("conveyor_start_x_m"),
+            "conveyor_segments": list(analysis.get("conveyor_segments", [])),
+            "conveyor_assignment": list(analysis.get("conveyor_assignment", [])),
         }
         self._refresh_interactive_recorded_path_actor()
         return dict(self._reachability_analysis_summary)
