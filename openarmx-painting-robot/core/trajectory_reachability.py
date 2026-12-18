@@ -57,7 +57,6 @@ def analyze_interactive_trajectory(
     robot_name="robot1",
     progress_callback=None,
     stop_event=None,
-    collision_mesh_path=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -168,20 +167,20 @@ def analyze_interactive_trajectory(
 
         conveyor_mode = robot_name == "robot1"
         if conveyor_mode:
-            if collision_mesh_path is None:
-                raise ValueError(
-                    "Robot1 conveyor analysis requires the currently loaded product STL "
-                    "to register its MoveIt collision mesh."
-                )
-            collision_mesh = Path(collision_mesh_path).expanduser().resolve()
+            collision_mesh = (
+                Path(reachability_dir).expanduser().resolve().parent
+                / "pump_paint_sim" / "meshes" / "pump_A.STL"
+            )
             if not collision_mesh.is_file():
                 raise FileNotFoundError(
-                    f"Robot1 conveyor collision STL was not found: {collision_mesh}"
+                    "Required Robot1 conveyor analysis STL was not found: "
+                    f"{collision_mesh}"
                 )
             world_quaternion = Rotation.from_matrix(transform[:3, :3]).as_quat()
             with conveyor_collision_config.open("w", encoding="utf-8") as stream:
                 json.dump({
                     "mesh_path": str(collision_mesh),
+                    "collision_object_id_prefix": "robot1_conveyor_analysis",
                     "position_world_m": transform[:3, 3].astype(float).tolist(),
                     "quaternion_world_xyzw": world_quaternion.astype(float).tolist(),
                     "mesh_scale": 0.001,
