@@ -48,8 +48,8 @@ class OpenArmXCSVCircle(Node):
     """
 
     def __init__(
-        self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
-        tcp_speed=0.05,
+        self, csv_file=None, velocity_scale=0.20, acceleration_scale=0.40,
+        tcp_speed=0.25,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -3873,16 +3873,16 @@ def main(args=None):
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument(
-        '--velocity-scale', type=float, default=1.00,
-        help='Joint velocity limit scaling value (valid range: (0, 1], default: 1.00).',
+        '--velocity-scale', type=float, default=0.20,
+        help='Joint velocity limit scaling value (valid range: (0, 1], default: 0.20).',
     )
     parser.add_argument(
-        '--tcp-speed', type=float, default=0.05,
-        help='Requested TCP translation speed in meters per second (default: 0.05).',
+        '--tcp-speed', type=float, default=0.25,
+        help='Requested TCP translation speed in meters per second (default: 0.25).',
     )
     parser.add_argument(
-        '--acceleration-scale', type=float, default=0.80,
-        help='MoveIt Cartesian acceleration scaling value (default: 0.80).',
+        '--acceleration-scale', type=float, default=0.40,
+        help='MoveIt Cartesian acceleration scaling value (default: 0.40).',
     )
     parser.add_argument(
         '--disable-collision-checking', action='store_true',
