@@ -178,13 +178,15 @@ def analyze_interactive_trajectory(
             # orientation, World Y, or World Z.
             rotation_robot_world = rotation @ transform[:3, :3].T
             scan_positions = []
-            for x_world in x_positions:
+            for scan_point in x_positions:
+                x_world = float(scan_point["x_world_m"])
                 delta_robot = rotation_robot_world @ np.array(
                     [x_world - current_world_x, 0.0, 0.0],
                     dtype=np.float64,
                 )
                 scan_positions.append({
-                    "x_world_m": float(x_world),
+                    "x_world_m": x_world,
+                    "direction": int(scan_point["direction"]),
                     "delta_robot_m": delta_robot.tolist(),
                 })
             with conveyor_scan_file.open("w", encoding="utf-8") as stream:
