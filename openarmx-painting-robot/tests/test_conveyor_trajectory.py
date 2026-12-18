@@ -15,10 +15,23 @@ from core.conveyor_trajectory import (
 
 
 class ConveyorTrajectoryTests(unittest.TestCase):
-    def test_scan_is_bidirectional_and_includes_current_position(self):
-        self.assertIn(0.59, generate_x_positions(0.59, 0.0, 0.8, 0.005))
-        values = generate_x_positions(0.01, 0.0, 0.02, 0.005)
-        self.assertEqual(values, [0.0, 0.005, 0.01, 0.015, 0.02])
+    def test_scan_starts_at_selected_x_and_alternates_directions(self):
+        values = generate_x_positions(0.59, 0.57, 0.61, 0.005)
+        self.assertEqual(
+            values,
+            [
+                {"x_world_m": 0.59, "direction": 0},
+                {"x_world_m": 0.595, "direction": 1},
+                {"x_world_m": 0.585, "direction": -1},
+                {"x_world_m": 0.6, "direction": 1},
+                {"x_world_m": 0.58, "direction": -1},
+                {"x_world_m": 0.605, "direction": 1},
+                {"x_world_m": 0.575, "direction": -1},
+                {"x_world_m": 0.61, "direction": 1},
+                {"x_world_m": 0.57, "direction": -1},
+            ],
+        )
+        self.assertEqual(values[0]["x_world_m"], 0.59)
 
     def test_refines_intervals_when_coverage_changes(self):
         coarse = [0.0, 0.005, 0.010]
