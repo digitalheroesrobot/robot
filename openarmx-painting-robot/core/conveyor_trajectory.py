@@ -59,6 +59,15 @@ def generate_x_positions(
             positions.append({"x_world_m": min(right, max_x_m), "direction": 1})
         if left >= min_x_m - 1e-9:
             positions.append({"x_world_m": max(left, min_x_m), "direction": -1})
+
+    # The 5 mm grid is anchored at the selected X, so an endpoint can fall
+    # between grid samples. Always include the exact physical scan limits.
+    present = {round(float(item["x_world_m"]), 9) for item in positions}
+    for endpoint, direction in ((float(max_x_m), 1), (float(min_x_m), -1)):
+        endpoint = round(endpoint, 9)
+        if endpoint not in present:
+            positions.append({"x_world_m": endpoint, "direction": direction})
+            present.add(endpoint)
     return positions
 
 
