@@ -539,10 +539,12 @@ class SequentialPathBuilder(Node):
             "/plan_kinematic_path"
         )
 
-        self.compute_cartesian_path = self.create_client(
-            GetCartesianPath,
-            "/compute_cartesian_path"
-        )
+        self.compute_cartesian_path = None
+        if self.args.global_optimizer:
+            self.compute_cartesian_path = self.create_client(
+                GetCartesianPath,
+                "/compute_cartesian_path"
+            )
 
         # Remote parameter client for MoveIt move_group
         self.move_group_param_client = self.create_client(
@@ -556,13 +558,18 @@ class SequentialPathBuilder(Node):
             10
         )
 
-        for name, client in [
+        required_services = [
             ("/get_planning_scene", self.get_scene),
             ("/compute_ik", self.compute_ik),
             ("/check_state_validity", self.check_validity),
             ("/plan_kinematic_path", self.plan),
-            ("/compute_cartesian_path", self.compute_cartesian_path),
-        ]:
+        ]
+        if self.compute_cartesian_path is not None:
+            required_services.append(
+                ("/compute_cartesian_path", self.compute_cartesian_path)
+            )
+
+        for name, client in required_services:
 
             self.get_logger().info(
                 f"Waiting for {name}"
@@ -578,7 +585,10 @@ class SequentialPathBuilder(Node):
         # Load individual velocity limits after
         # MoveIt services become available.
         self.load_joint_velocity_limits()
-        self.load_joint_acceleration_limits()
+        if self.args.global_optimizer:
+            self.load_joint_acceleration_limits()
+        else:
+            self.joint_acceleration_limits = None
 
     def load_joint_velocity_limits(self):
 
