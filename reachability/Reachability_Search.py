@@ -1600,6 +1600,18 @@ class SequentialPathBuilder(Node):
             # Compare PASS/FAIL only for the same original points actually
             # tested at both endpoints; cached/skipped points are not failures.
             affected = left_set.symmetric_difference(right_set) & tested_at_both
+
+            # Also inspect the first 5 mm around the selected start for points
+            # that fail at both coarse endpoints. A narrow reachable window can
+            # exist between two failed 5 mm samples; refine only the unresolved
+            # subset, never the already-cached route points.
+            if (
+                math.isclose(left, start_x, abs_tol=1e-9)
+                or math.isclose(right, start_x, abs_tol=1e-9)
+            ):
+                affected.update(
+                    tested_at_both - (left_set | right_set)
+                )
             if not affected:
                 continue
             steps = int(math.floor((right - left) / 0.001))
