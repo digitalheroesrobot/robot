@@ -1965,10 +1965,27 @@ class SequentialPathBuilder(Node):
 
                         accepted = True
 
-                        # Check whether the accepted pose is the original pose.
-                        original_reachable = (
-                            candidate_index == 1
-                        )
+                        # Distinguish an original-pose solution from a corrected candidate.
+                        if global_candidate is not None:
+                            position_unchanged = max(
+                                abs(a - b)
+                                for a, b in zip(
+                                    (x, y, z),
+                                    (target.x, target.y, target.z)
+                                )
+                            ) < 1e-6
+                            orientation_dot = abs(sum(
+                                a * b for a, b in zip(
+                                    q,
+                                    (target.qx, target.qy, target.qz, target.qw)
+                                )
+                            ))
+                            original_reachable = (
+                                position_unchanged
+                                and orientation_dot > 1.0 - 1e-7
+                            )
+                        else:
+                            original_reachable = (candidate_index == 1)
 
                         chosen = (
                             x, y, z, q
