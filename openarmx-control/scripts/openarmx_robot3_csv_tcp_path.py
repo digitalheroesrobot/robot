@@ -9,7 +9,10 @@ import os
 import sys
 import time
 import traceback
+import yaml
 from collections import OrderedDict
+
+from ament_index_python.packages import get_package_share_directory
 
 import rclpy
 import tf2_ros
@@ -46,6 +49,7 @@ class OpenArmXCSVCircle(Node):
 
     def __init__(
         self, csv_file=None, velocity_scale=1.00, acceleration_scale=0.80,
+        tcp_speed=0.25,
         verify_position_tolerance_mm=10.0,
         verify_orientation_tolerance_degrees=3.0,
         executed_csv_file=None,
@@ -87,6 +91,12 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
+        self.tcp_speed = float(tcp_speed)
+        self._joint_velocity_limits = None
+        if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
+            raise ValueError(
+                f"tcp_speed must be greater than 0; received {self.tcp_speed}."
+            )
         self.planning_time = 20.0
         self.planning_attempts = 10
 
@@ -1599,6 +1609,18 @@ class OpenArmXCSVCircle(Node):
             )
             self.get_logger().error('/robot3/execute_trajectory server unavailable.')
             return False
+        try:
+            trajectory = self._retime_trajectory_for_tcp_speed(trajectory, label)
+        except Exception as error:
+            self._emit_status(
+                'EXEC_FAIL',
+                f'{label}: TCP/joint time parameterization failed: {error}'
+            )
+            self.get_logger().error(
+                f'{label}: TCP/joint time parameterization failed: {error}'
+            )
+            return False
+
         if not self.validate_trajectory(trajectory, label):
             self._emit_status(
                 'EXEC_FAIL',
@@ -2214,6 +2236,256 @@ class OpenArmXCSVCircle(Node):
             )
             return None
         return response.pose_stamped[0].pose
+
+    def _load_joint_velocity_limits(self):
+        """Load the lower of the configured actuator and MoveIt velocity limits."""
+        if self._joint_velocity_limits is not None:
+            return
+
+        try:
+            moveit_share = get_package_share_directory(
+                "openarmx_bimanual_moveit_config"
+            )
+            description_share = get_package_share_directory("openarmx_description")
+            with open(
+                os.path.join(moveit_share, "config", "joint_limits.yaml"),
+                "r", encoding="utf-8",
+            ) as stream:
+                moveit_data = yaml.safe_load(stream) or {}
+            with open(
+                os.path.join(
+                    description_share, "config", "arm", "v10",
+                    "joint_limits.yaml",
+                ),
+                "r", encoding="utf-8",
+            ) as stream:
+                description_data = yaml.safe_load(stream) or {}
+        except Exception as error:
+            raise RuntimeError(
+                f"Could not load MoveIt/actuator joint velocity limits: {error}"
+            )
+
+        moveit_joints = moveit_data.get("joint_limits", {})
+        velocity_limits = {}
+        for index, name in enumerate(self.expected_joint_names, 1):
+            actuator_entry = (
+                description_data.get("joint" + str(index), {}).get("limit", {})
+            )
+            moveit_entry = moveit_joints.get(name, {})
+            if not moveit_entry.get("has_velocity_limits", False):
+                raise RuntimeError(
+                    f"{name}: MoveIt velocity limit is disabled or missing."
+                )
+            try:
+                actuator_velocity = float(actuator_entry["velocity"])
+                moveit_velocity = float(moveit_entry["max_velocity"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise RuntimeError(
+                    f"{name}: configured velocity limit is invalid: {error}"
+                )
+            if (
+                not math.isfinite(actuator_velocity)
+                or not math.isfinite(moveit_velocity)
+                or actuator_velocity <= 0.0
+                or moveit_velocity <= 0.0
+            ):
+                raise RuntimeError(
+                    f"{name}: configured velocity limits must be finite and positive."
+                )
+            velocity_limits[name] = min(actuator_velocity, moveit_velocity)
+
+        self._joint_velocity_limits = velocity_limits
+        self.get_logger().info(
+            "Joint velocity limits loaded (min actuator/MoveIt): "
+            + "; ".join(
+                f"{name}={velocity_limits[name]:.6f} rad/s"
+                for name in self.expected_joint_names
+            )
+        )
+
+    def _retime_trajectory_for_tcp_speed(self, trajectory, label):
+        """Retimestamp an existing trajectory using TCP speed and joint limits."""
+        jt = trajectory.joint_trajectory
+        if (
+            len(jt.points) < 2
+            or list(jt.joint_names) != self.expected_joint_names
+        ):
+            raise RuntimeError(
+                f"{label}: trajectory needs at least two points and the expected joints."
+            )
+        if (
+            not math.isfinite(self.tcp_speed)
+            or self.tcp_speed <= 0.0
+            or not 0.0 < self.velocity_scale <= 1.0
+            or not 0.0 < self.acceleration_scale <= 1.0
+        ):
+            raise RuntimeError(
+                f"{label}: invalid TCP speed or velocity/acceleration scaling."
+            )
+
+        self._load_joint_velocity_limits()
+
+        joint_state = self._joint_state
+        if (
+            joint_state is None
+            or self._joint_state_received_at is None
+            or time.monotonic() - self._joint_state_received_at > 0.5
+        ):
+            joint_state = self.get_stable_joint_state(timeout_sec=5.0)
+        if joint_state is None:
+            raise RuntimeError(
+                f"{label}: fresh joint state unavailable for TCP FK retiming."
+            )
+
+        full_joint_map = {}
+        if len(joint_state.name) != len(joint_state.position):
+            raise RuntimeError(
+                f"{label}: current joint-state name/position arrays do not match."
+            )
+        for name, value in zip(joint_state.name, joint_state.position):
+            value = float(value)
+            if math.isfinite(value):
+                full_joint_map[name] = value
+        missing = [
+            name for name in self.expected_joint_names
+            if name not in full_joint_map
+        ]
+        if missing:
+            raise RuntimeError(
+                f"{label}: current joint state is missing: " + ", ".join(missing)
+            )
+
+        qrows = []
+        tcp_poses = []
+        for point_index, point in enumerate(jt.points):
+            q = [float(value) for value in point.positions]
+            if (
+                len(q) != len(self.expected_joint_names)
+                or not all(math.isfinite(value) for value in q)
+            ):
+                raise RuntimeError(
+                    f"{label}: invalid joint positions at trajectory point "
+                    f"{point_index + 1}."
+                )
+
+            merged = dict(full_joint_map)
+            merged.update(dict(zip(self.expected_joint_names, q)))
+            state = RobotState()
+            state.joint_state.name = list(merged.keys())
+            state.joint_state.position = [
+                float(merged[name]) for name in state.joint_state.name
+            ]
+            state.is_diff = True
+            pose = self._get_tcp_fk(
+                state,
+                f"{label} TCP-speed FK {point_index + 1}/{len(jt.points)}",
+            )
+            if pose is None:
+                raise RuntimeError(
+                    f"{label}: TCP FK failed at trajectory point {point_index + 1}."
+                )
+            qrows.append(q)
+            tcp_poses.append(pose)
+
+        segment_distances = []
+        for index in range(1, len(tcp_poses)):
+            first = tcp_poses[index - 1].position
+            second = tcp_poses[index].position
+            dx = second.x - first.x
+            dy = second.y - first.y
+            dz = second.z - first.z
+            segment_distances.append(math.sqrt(dx * dx + dy * dy + dz * dz))
+
+        # Each segment must satisfy both the requested TCP translation speed
+        # and every joint's configured velocity limit times velocity_scale.
+        # The longer required duration is selected.
+        times = [0.0]
+        max_joint_velocity_ratio = 0.0
+        for index, distance in enumerate(segment_distances):
+            dt_tcp = distance / self.tcp_speed
+            dt_joint = 0.0
+            for joint_index, name in enumerate(self.expected_joint_names):
+                allowed_velocity = (
+                    self._joint_velocity_limits[name] * self.velocity_scale
+                )
+                dt_joint = max(
+                    dt_joint,
+                    1.55 * abs(
+                        qrows[index + 1][joint_index] - qrows[index][joint_index]
+                    ) / allowed_velocity,
+                )
+            dt_joint /= math.sqrt(self.acceleration_scale)
+            dt = max(dt_tcp, dt_joint, 1e-5)
+
+            for joint_index, name in enumerate(self.expected_joint_names):
+                allowed_velocity = (
+                    self._joint_velocity_limits[name] * self.velocity_scale
+                )
+                segment_velocity = abs(
+                    qrows[index + 1][joint_index] - qrows[index][joint_index]
+                ) / dt
+                max_joint_velocity_ratio = max(
+                    max_joint_velocity_ratio,
+                    segment_velocity / allowed_velocity,
+                )
+            times.append(times[-1] + dt)
+
+        def set_time(point, elapsed):
+            seconds = int(elapsed)
+            nanoseconds = int(round((elapsed - seconds) * 1e9))
+            if nanoseconds >= 1_000_000_000:
+                seconds += 1
+                nanoseconds -= 1_000_000_000
+            point.time_from_start.sec = seconds
+            point.time_from_start.nanosec = nanoseconds
+
+        for index, point in enumerate(jt.points):
+            point.positions = list(qrows[index])
+            left, right = (
+                (0, 1) if index == 0 else
+                (
+                    (len(jt.points) - 2, len(jt.points) - 1)
+                    if index == len(jt.points) - 1
+                    else (index - 1, index + 1)
+                )
+            )
+            span = times[right] - times[left]
+            point.velocities = [
+                (qrows[right][joint_index] - qrows[left][joint_index]) / span
+                for joint_index in range(len(self.expected_joint_names))
+            ]
+            if index in (0, len(jt.points) - 1):
+                point.accelerations = [0.0] * len(self.expected_joint_names)
+            else:
+                dt_left = times[index] - times[index - 1]
+                dt_right = times[index + 1] - times[index]
+                point.accelerations = [
+                    2.0 * (
+                        (
+                            (qrows[index + 1][joint_index] - qrows[index][joint_index])
+                            / dt_right
+                        )
+                        - (
+                            (qrows[index][joint_index] - qrows[index - 1][joint_index])
+                            / dt_left
+                        )
+                    ) / (dt_left + dt_right)
+                    for joint_index in range(len(self.expected_joint_names))
+                ]
+            set_time(point, times[index])
+
+        if not self.validate_trajectory(trajectory, label):
+            raise RuntimeError(f"{label}: TCP/joint-retimed trajectory is invalid.")
+
+        total_distance = sum(segment_distances)
+        self.get_logger().info(
+            f"{label}: TCP/joint timing requested_tcp={self.tcp_speed:.6f} m/s; "
+            f"velocity_scale={self.velocity_scale:.3f}; "
+            f"FK path={total_distance:.4f} m; duration={times[-1]:.3f} s; "
+            f"max joint velocity ratio={max_joint_velocity_ratio:.3f}."
+        )
+        return trajectory
+
 
     @staticmethod
     def _point_to_segment_distance(point, start, end):
@@ -3575,6 +3847,10 @@ def main(args=None):
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument(
+        '--tcp-speed', type=float, default=0.25,
+        help='Requested TCP translation speed in m/s (default: 0.25).',
+    )
+    parser.add_argument(
         '--velocity-scale', type=float, default=1.00,
         help='MoveIt Cartesian velocity scaling value (valid range: (0, 1], default: 1.00).',
     )
@@ -3618,6 +3894,7 @@ def main(args=None):
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
+            tcp_speed=options.tcp_speed,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
