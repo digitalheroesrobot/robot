@@ -867,11 +867,16 @@ class CartesianAnalysis(SequentialPathBuilder):
                      [[p.positions[i] for i in indices] for p in jt.points],dtype=float)
         # Use true URDF bounds, and keep a small numerical reserve on the
         # actual rehearsal path, not just the initial numerical candidate.
-        margin=float(np.min(np.minimum(q-model.lower,model.upper-q)))
+        margins=np.minimum(q-model.lower,model.upper-q)
+        margin=float(np.min(margins))
+        sample,joint=np.unravel_index(np.argmin(margins),margins.shape)
+        report["limiting_joint"]=LEFT_JOINTS[joint]
+        report["limiting_joint_sample"]=int(sample)
+        report["limiting_joint_position_deg"]=math.degrees(float(q[sample,joint]))
         report["actual_minimum_joint_margin_deg"]=math.degrees(margin)
+        report["moveit_paint_s"]=self.replay_duration(trajectory)
         if not math.isfinite(margin) or margin < math.radians(JOINT_RESERVE_DEG)-1e-6:
             return reject("REPLAY_JOINT_LIMIT_RESERVE")
-        report["moveit_paint_s"]=self.replay_duration(trajectory)
         # A shorter MoveIt plan may fit the window, but the existing executor
         # ignores CSV timestamps, so even this does NOT prove timing alignment.
         if report["moveit_paint_s"] > report["scheduled_paint_s"]+1e-6:
@@ -915,15 +920,24 @@ class CartesianAnalysis(SequentialPathBuilder):
                 gid=candidate.group_id
                 if time.monotonic() >= deadline or attempts.get(gid,0) >= 6:
                     return dict(passed=False,reason="REPLAY_PREFLIGHT_BUDGET_EXCEEDED",stop_search=True)
-                attempts[gid]=attempts.get(gid,0)+1
-                try:
-                    result=self.conveyor_replay_preflight(initial_state,self.axial_model,candidate,seed,earliest_s)
-                except (ValueError, RuntimeError, TimeoutError, KeyError) as exc:
-                    result=dict(passed=False,reason="REPLAY_SERVICE_OR_DATA_ERROR",group_id=gid,
-                                start_x_m=candidate.world_x_m[0],end_x_m=candidate.world_x_m[-1],
-                                detail=str(exc),static_scene_only=True)
-                reports.append(result)
-                self.get_logger().info(f"[REPLAY PREFLIGHT] {gid}: {result}")
+                # A full pose-goal plan can choose a different redundant
+                # joint branch on every attempt. Retry once, without altering
+                # the CSV or relaxing the joint reserve, before discarding X.
+                for retry in range(2):
+                    attempts[gid]=attempts.get(gid,0)+1
+                    try:
+                        result=self.conveyor_replay_preflight(initial_state,self.axial_model,candidate,seed,earliest_s)
+                    except (ValueError, RuntimeError, TimeoutError, KeyError) as exc:
+                        result=dict(passed=False,reason="REPLAY_SERVICE_OR_DATA_ERROR",group_id=gid,
+                                    start_x_m=candidate.world_x_m[0],end_x_m=candidate.world_x_m[-1],
+                                    detail=str(exc),static_scene_only=True)
+                    result["pose_goal_attempt"]=retry+1
+                    reports.append(result)
+                    self.get_logger().info(f"[REPLAY PREFLIGHT] {gid}: {result}")
+                    if (result["passed"] or result["reason"] not in
+                            ("REPLAY_JOINT_LIMIT_RESERVE","REPLAY_TRANSFER_FAILED","REPLAY_CARTESIAN_INCOMPLETE")
+                            or attempts[gid]>=6 or time.monotonic()>=deadline):
+                        break
                 if not result["passed"] and attempts[gid]>=6:
                     result["stop_search"]=True
                 return result
@@ -937,6 +951,8 @@ class CartesianAnalysis(SequentialPathBuilder):
             validator.exhausted=exhausted
             model=reserve_joint_margin(self.axial_model)
             model.stroke_seed_hints=getattr(self,"stroke_seed_hints",{})
+            model.surface_corrected_strokes=getattr(self,"surface_corrected_strokes",set())
+            model.moving_search=True
             groups, failures, entry_x, mode = plan_next_valve(
                 model, strokes, self.world_x_context,
                 left_positions(initial_state), *settings, velocity,
@@ -995,6 +1011,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.processed_indices, self.selected_points = set(), []
         self.schedule_time = 0.0
         self.stroke_seed_hints={}
+        self.surface_corrected_strokes=set()
         self.save_checkpoint()
         current = self.current_state()
         initial_state = copy.deepcopy(current)
@@ -1050,6 +1067,10 @@ class CartesianAnalysis(SequentialPathBuilder):
                     # an assumed valid moving-product solution.
                     self.stroke_seed_hints[targets[0].row_index]=[
                         left_positions(result[1][-1][0]),left_positions(result[0])]
+                if method.startswith("SURFACE_ALTERNATIVE"):
+                    # Evidence that an exact static path already failed:
+                    # prioritize fresh surface-preserving IK on moving poses.
+                    self.surface_corrected_strokes.add(targets[0].row_index)
                 context = getattr(self, "world_x_context", None)
                 if context is not None:
                     self.get_logger().info(f"Group {targets[0].group_id}: retained static World X={context.current_x*1000:.3f}mm")

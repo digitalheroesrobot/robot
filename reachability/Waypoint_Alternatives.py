@@ -326,6 +326,10 @@ def alternative_candidates(model, targets, relative_s, seed, velocity, constrain
         hints=getattr(model,"stroke_seed_hints",{}).get(targets[0].row_index)
         if hints is not None:
             seeds=[np.clip(q,model.lower,model.upper) for q in hints]+seeds
+        if getattr(model,"moving_search",False) and targets[0].row_index in getattr(model,"surface_corrected_strokes",set()):
+            # The successful static path may be near a joint boundary at
+            # the new conveyor X. Try the interior seed before that branch.
+            seeds=[np.asarray(model.center,dtype=float)]+seeds
         for q in seeds:
             check()
             sol=solve(index,None,initial_seed=q)

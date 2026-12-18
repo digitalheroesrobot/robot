@@ -235,6 +235,23 @@ def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
         raise ValueError("Invalid timing/search limits")
     if alternative_constraints and any(t.row_index not in alternative_constraints for t in targets):
         alternative_constraints = None
+    # If static exact/roll methods already failed and a surface correction
+    # succeeded, give that geometry a bounded moving trial first. This avoids
+    # spending an entire 30-second pass rediscovering the same dead end.
+    preferred_tried=False
+    if alternative_constraints and targets[0].row_index in getattr(model,"surface_corrected_strokes",set()):
+        began=time.monotonic()
+        candidate,status=search_alternative_group(model,targets,context,seed,earliest_s,
+            paint_speed_m_s,spacing_m,velocity,alternative_constraints,roll_limit=roll_limit,
+            jump_limit=jump_limit,budget_s=min(18.,budget_s*.65),
+            candidate_budget_s=max(4.,candidate_budget_s),seed_count=seed_count,stop=stop,
+            max_travel_m=max_travel_m,candidate_validator=candidate_validator)
+        if candidate is not None:
+            return candidate,status
+        budget_s=max(0.,budget_s-(time.monotonic()-began))
+        preferred_tried=True
+        if budget_s<=0.:
+            return None,status
     interval = exact_geometry_interval(model, targets, rel, context.direction)
     if interval is None:
         if alternative_constraints:
@@ -269,8 +286,8 @@ def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
         return None
     # If the exact geometric window opens later than the preferred launch,
     # try the local corrected window before waiting for the exact one.
-    local_tried = False
-    if offsets and offsets[0] > earliest_s*SPEED_M_S + .005 + 1e-9:
+    local_tried = preferred_tried
+    if not local_tried and offsets and offsets[0] > earliest_s*SPEED_M_S + .005 + 1e-9:
         local_tried = True
         candidate = local_alternative()
         if candidate is not None:

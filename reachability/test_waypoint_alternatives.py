@@ -61,6 +61,20 @@ class ReplacementTests(unittest.TestCase):
         result=alternative_candidate(m,[t],[0.],q,[1.]*4,{1:c},180.,.3,lambda:None,float("inf"),1)
         self.assertTrue(result[1][0]["replaced"])
 
+    def test_static_surface_success_prioritizes_moving_corrections(self):
+        ctx=WorldXContext(.59,(1.,0.,0.))
+        target=Target(1,.1)
+        m=Model()
+        m.surface_corrected_strokes={1}
+        candidate=GroupCandidate("1",[1],0.,[0.],[.59],[target],[[.1]],[0.])
+        with patch("Conveyor_Search.search_alternative_group",return_value=(candidate,"ALT")) as alt, \
+             patch("Conveyor_Search.exact_geometry_interval",side_effect=AssertionError("should reuse static correction first")):
+            got,status=search_group(m,[target],ctx,[.1],0.,.15,.005,[1.],
+                                    alternative_constraints={1:object()})
+        self.assertIs(got,candidate)
+        self.assertEqual(status,"ALT")
+        self.assertLessEqual(alt.call_args.kwargs["budget_s"],18.)
+
     def test_hole_does_not_exempt_surface_rows(self):
         hole={"route_method":"HOLE","working_distance_mm":"75","recorded_standoff_m":"0",
               "max_standoff_advance_m":".1","surface_tool_z_m":"0"}

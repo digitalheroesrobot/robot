@@ -228,6 +228,9 @@ class BackendTests(unittest.TestCase):
         result=node.conveyor_replay_preflight(state,model,candidate,[0.,0.],0.)
         self.assertFalse(result["passed"])
         self.assertEqual(result["reason"],"REPLAY_JOINT_LIMIT_RESERVE")
+        self.assertEqual(result["limiting_joint"],"j1")
+        self.assertEqual(result["limiting_joint_sample"],1)
+        self.assertAlmostEqual(result["moveit_paint_s"],.1)
 
     def test_static_replay_success_only_claims_current_scene(self):
         node,model,candidate,state=self.replay_fixture()
