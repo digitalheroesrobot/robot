@@ -36,6 +36,9 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
 )
 
 from core.step_loader import load_step, convert_step_report_units
@@ -604,6 +607,99 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as exc:
             QMessageBox.critical(self, "Conveyor preview", str(exc))
 
+    def _conveyor_motion_settings_snapshot(self):
+        return (str(self.coordinate_unit), float(self.sprayer_profile["standoff_mm"]),
+                float(self.robot_settings["painting_speed_mm_s"]),
+                float(self.robot_settings["waypoint_spacing_mm"]))
+
+    def _export_analysis_route_csv(self):
+        """Use the latest moving schedule after conveyor analysis; static mode is unchanged."""
+        if self._operation_running:
+            return
+        if not getattr(self, "_conveyor_export_requested", False):
+            return self.viewer._export_interactive_trajectory_csv()
+        state = getattr(self, "_conveyor_export_state", None)
+        if not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW":
+            QMessageBox.warning(self, "Export conveyor CSV",
+                "No complete moving schedule is available. Resolve the failed groups and run Analyse Trajectory again. No partial CSV was exported.")
+            return
+        try:
+            from core.conveyor_group_report import route_signature
+            from ui.world_robot_settings import _pose_matrix
+            robot_world = _pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
+            product_world = self._product_world_transform_m()
+            context = state["preview"]["frame_context"]
+            if (self.current_mesh is not state["mesh"]
+                    or self.selected_robot != state["robot"]
+                    or self._conveyor_motion_settings_snapshot() != state["settings"]
+                    or route_signature(getattr(self.viewer,"_interactive_spray_records",[]) or []) != state["signature"]
+                    or not np.allclose(robot_world,context["world_robot"],atol=1e-8,rtol=0)
+                    or not np.allclose(product_world,context["world_product_reference"],atol=1e-8,rtol=0)):
+                raise ValueError("The route, product pose, robot installation or motion settings changed after analysis. Re-run Analyse Trajectory before exporting.")
+            path, _ = QFileDialog.getSaveFileName(self,
+                "Export timed conveyor CSV (kinematic preview only)",
+                "conveyor_painting_waypoints_preview.csv", "CSV files (*.csv)")
+            if not path:
+                return
+            if not path.lower().endswith(".csv"):
+                path += ".csv"
+            write_conveyor_preview_csv(path,state["preview"],state["robot"])
+            self._append_reachability_log("[CONVEYOR] Exported " + path)
+            self._append_reachability_log("[CONVEYOR] Preview audit: " + path + ".analysis.json")
+            QMessageBox.information(self,"Conveyor CSV exported",
+                f"Exported {state['preview']['input_count']} scheduled waypoints in ascending product World X.\n"
+                "Original nine-column CSV preserved. Keep the matching .analysis.json with the CSV and use OPEN CONVEYOR PREVIEW.\n"
+                "Kinematic preview only: moving-product collision checks and spray-off transfers are not validated.")
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            QMessageBox.critical(self,"Export conveyor CSV",str(exc))
+
+    def _show_conveyor_group_report(self, rows, preview, reference_x_m):
+        """Show both moving kinematic coverage and static collision-checked results."""
+        dialog=QDialog(self)
+        dialog.setWindowTitle("Analyse Trajectory — Conveyor group results")
+        dialog.resize(1060,440)
+        layout=QVBoxLayout(dialog)
+        complete=bool(preview and preview.get("status")=="TIMED_KINEMATIC_PREVIEW"
+                      and not preview.get("failures"))
+        planned=sum(row["planned"] for row in rows)
+        total=sum(row["total"] for row in rows)
+        corrected=sum(row["corrected"] for row in rows)
+        entry_text=(f"Entry World X: {float(preview['entry_world_x_m']):.6f} m | "
+                    if preview and preview.get("entry_world_x_m") is not None else "")
+        heading=QLabel(f"{'COMPLETE KINEMATIC PREVIEW' if complete else 'INCOMPLETE MOVING SCHEDULE'}  |  "
+                       f"{entry_text}+World X 30 mm/s  |  Planned: {planned}/{total}  |  Corrected: {corrected}")
+        heading.setWordWrap(True)
+        heading.setStyleSheet("font-weight: 800;")
+        layout.addWidget(heading)
+        note=QLabel(f"Static reference World X: {reference_x_m:.6f} m. Moving planned counts are numerical "
+                    "kinematic results, not collision-validated PASS results. Corrections exclude ordinary conveyor translation.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        headers=["Group","Start World X (m)","End World X (m)","Moving planned / total",
+                 "Moving corrected","Static PASS / total","Status"]
+        table=QTableWidget(len(rows),len(headers),dialog)
+        table.setHorizontalHeaderLabels(headers)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        for i,row in enumerate(rows):
+            start="—" if row["start_x_m"] is None else f"{row['start_x_m']:.6f}"
+            end="—" if row["end_x_m"] is None else f"{row['end_x_m']:.6f}"
+            values=[row["group_id"],start,end,f"{row['planned']}/{row['total']}",
+                str(row["corrected"]),f"{row['static_pass']}/{row['total']}",row["status"]]
+            for j,value in enumerate(values):
+                table.setItem(i,j,QTableWidgetItem(value))
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(table,1)
+        footer=QLabel("Click EXPORT CSV to save this moving schedule and OPEN CONVEYOR PREVIEW to visualize it."
+                     if complete else "Export is blocked until every group has a complete moving schedule.")
+        footer.setWordWrap(True)
+        layout.addWidget(footer)
+        close=QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+
     def _get_selected_robot_product_transform(self, actor_transform=None):
         """Build Product-CAD -> selected robot-base transform in meters."""
         from ui.world_robot_settings import _pose_matrix
@@ -1119,6 +1215,11 @@ class MainWindow(QMainWindow):
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             csv_buttons.addWidget(button, 1)
         csv_layout.addLayout(csv_buttons)
+        # Keep the same action; after moving analysis export the scheduled
+        # poses rather than the static product-local record.
+        self.viewer.recorded_path_export_button.clicked.disconnect(
+            self.viewer._export_interactive_trajectory_csv)
+        self.viewer.recorded_path_export_button.clicked.connect(self._export_analysis_route_csv)
 
         self.open_conveyor_preview_button = QPushButton("OPEN CONVEYOR PREVIEW")
         self.open_conveyor_preview_button.setToolTip(
@@ -2807,6 +2908,8 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_downstream_results(self):
+        self._conveyor_export_requested = False
+        self._conveyor_export_state = None
         self.current_stage1_result = None
         self.current_report = None
         self.current_stage2_result = None
@@ -4654,6 +4757,18 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
         ) == QMessageBox.Yes
 
+        self._conveyor_export_requested = conveyor_mode
+        self._conveyor_export_state = None
+        if conveyor_mode:
+            from core.conveyor_group_report import unsupported_moving_route, route_signature
+            reason = unsupported_moving_route(records)
+            if reason:
+                QMessageBox.warning(self,"Conveyor analysis",reason)
+                return
+            self._reachability_route_signature = route_signature(records)
+            self._reachability_mesh_snapshot = self.current_mesh
+        self._reachability_motion_snapshot = self._conveyor_motion_settings_snapshot()
+
         self._reachability_input_snapshot = [
             {
                 "nozzle_point_product": np.asarray(
@@ -4790,47 +4905,50 @@ class MainWindow(QMainWindow):
                     "reachability analysis was running. Run the analysis again."
                 )
 
+            if getattr(self,"_conveyor_export_requested",False):
+                from core.conveyor_group_report import route_signature
+                if (self.current_mesh is not self._reachability_mesh_snapshot
+                        or route_signature(current_records) != self._reachability_route_signature
+                        or self._conveyor_motion_settings_snapshot() != self._reachability_motion_snapshot):
+                    raise ValueError("Route, product or motion settings changed during analysis. Re-run Analyse Trajectory.")
+
             self._append_reachability_log(
                 "[PROCESS COMPLETE] Applying reachability results to the 3D route."
             )
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
             preview = result.get("conveyor_preview")
-            if preview:
-                self._append_reachability_log(
-                    "[CONVEYOR] " + preview["status"] + "; " + preview["collision_status"]
-                )
-                if preview["status"] == "TIMED_KINEMATIC_PREVIEW":
-                    QMessageBox.information(
-                        self, "Conveyor waypoint preview",
-                        f"Entry World X: {preview['entry_world_x_m']*1000:.1f} mm\n"
-                        f"Mode: {preview['entry_mode']}\n"
-                        f"Replaced waypoints: {preview.get('replacement_count', 0)}\n"
-                        "Time is measured from that entry position. "
-                        "Moving-product collision and transfers have not been validated. "
-                        "This original-format CSV is for development only; the accompanying .analysis.json contains group positions, timing and pose changes. Use OPEN CONVEYOR PREVIEW to visualize it, not the static importer.")
-                    file_path, _ = QFileDialog.getSaveFileName(
-                        self, "Save timed conveyor waypoint preview (not executable)",
-                        "conveyor_painting_waypoints_preview.csv", "CSV Files (*.csv)")
-                    if file_path:
-                        from ui.world_robot_settings import _pose_matrix
-                        robot_world = _pose_matrix(self.world_robot_settings["robots"][result["robot_name"]])
-                        product_world_reference = robot_world @ self._reachability_robot_transform_snapshot
-                        preview = {**preview, "frame_context": {
-                            "world_robot": robot_world.tolist(),
-                            "world_product_reference": product_world_reference.tolist(),
-                            "source_unit": self.coordinate_unit,
-                        }}
-                        if not file_path.lower().endswith(".csv"):
-                            file_path += ".csv"
-                        write_conveyor_preview_csv(file_path, preview, result["robot_name"])
-                        self._append_reachability_log("[CONVEYOR] Preview audit: " + file_path + ".analysis.json")
-                else:
-                    reasons = "\n".join(
-                        f"Group {item[0]} (rows {item[1]}-{item[2]}): {item[3]}"
-                        for item in preview.get("failures", []))
-                    QMessageBox.warning(self, "Conveyor schedule incomplete",
-                                        "No timed job CSV was exported.\n" + reasons)
+            group_report = None
+            reference_x_m = None
+            if getattr(self,"_conveyor_export_requested",False):
+                from core.conveyor_group_report import build_group_report, route_signature
+                from ui.world_robot_settings import _pose_matrix
+                robot_world = _pose_matrix(self.world_robot_settings["robots"][result["robot_name"]])
+                product_world_reference = robot_world @ self._reachability_robot_transform_snapshot
+                reference_x_m = float(product_world_reference[0,3])
+                if self._conveyor_motion_settings_snapshot() != self._reachability_motion_snapshot:
+                    raise ValueError("Motion settings changed during analysis. Re-run Analyse Trajectory.")
+                group_report = build_group_report(snapshot, result.get("results",[]), preview,
+                    reference_x_m, robot_world[:3,:3].T @ np.array([1.,0.,0.]))
+                if preview:
+                    self._append_reachability_log(
+                        "[CONVEYOR] " + preview["status"] + "; " + preview["collision_status"])
+                    preview = {**preview, "group_report": group_report, "frame_context": {
+                        "world_robot": robot_world.tolist(),
+                        "world_product_reference": product_world_reference.tolist(),
+                        "source_unit": self.coordinate_unit,
+                    }}
+                    if (not result.get("stopped") and preview["status"] == "TIMED_KINEMATIC_PREVIEW"
+                            and not preview.get("failures")):
+                        self._conveyor_export_state = {
+                            "preview": preview, "robot": result["robot_name"], "mesh": self.current_mesh,
+                            "signature": route_signature(current_records),
+                            "settings": self._reachability_motion_snapshot,
+                        }
+                    for row in group_report:
+                        self._append_reachability_log(
+                            f"[CONVEYOR GROUP] {row['group_id']} start/end X={row['start_x_m']}/{row['end_x_m']} m; "
+                            f"planned={row['planned']}/{row['total']}; corrected={row['corrected']}; {row['status']}")
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
@@ -4891,6 +5009,12 @@ class MainWindow(QMainWindow):
                     "Only completed waypoints were classified. Remaining points "
                     "are marked NOT ANALYZED, not unreachable.",
                 )
+            elif group_report is not None:
+                self.status_bar.showMessage(
+                    f"{robot_name} CONVEYOR PREVIEW  |  "
+                    f"PLANNED: {sum(row['planned'] for row in group_report)}/{summary['input_count']}  |  "
+                    "MOVING COLLISIONS NOT VALIDATED")
+                self._show_conveyor_group_report(group_report, preview, reference_x_m)
             else:
                 QMessageBox.information(
                     self,
@@ -4905,6 +5029,7 @@ class MainWindow(QMainWindow):
                 )
         except Exception as exc:
             traceback.print_exc()
+            self._conveyor_export_state = None
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None

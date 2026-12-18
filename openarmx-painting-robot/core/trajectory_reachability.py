@@ -517,7 +517,12 @@ def write_conveyor_preview_csv(path, preview, robot_name):
     rows = []
     previous_time = -1.
     seen = set()
-    for group in preview["groups"]:
+    # Groups have already been scheduled at physical conveyor positions.
+    # Sort by their planned World X (equivalently time), never retime samples.
+    if any(not group.get("world_x_m") for group in preview["groups"]):
+        raise ValueError("Empty conveyor group window")
+    groups = sorted(preview["groups"], key=lambda group: float(group["world_x_m"][0]))
+    for group in groups:
         n = len(group["row_indices"])
         if not n or any(len(group[key]) != n for key in ("times_s","world_x_m","targets")):
             raise ValueError("Incomplete conveyor group")
@@ -553,7 +558,7 @@ def write_conveyor_preview_csv(path, preview, robot_name):
     # Publish the warning/audit before publishing a legacy-schema preview;
     # an invalid JSON payload must never leave an unlabelled CSV behind.
     audit_path = str(path)+".analysis.json"
-    audit_text = json.dumps({**preview, "robot": robot_name,
+    audit_text = json.dumps({**preview, "groups": groups, "robot": robot_name,
         "warning": "OFFLINE PREVIEW ONLY; moving collision and transfers not validated. Do not execute or re-import as a product-local path."},
         indent=2, allow_nan=False)
     with open(audit_path+".tmp", "w", encoding="utf-8") as stream:
