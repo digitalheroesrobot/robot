@@ -912,6 +912,12 @@ class SequentialPathBuilder(Node):
         request.waypoints = [target_pose]
         request.max_step = float(self.args.global_cartesian_step)
         request.jump_threshold = 0.0
+        request.max_velocity_scaling_factor = float(
+            self.args.velocity_scaling
+        )
+        request.max_acceleration_scaling_factor = float(
+            self.args.acceleration_scaling
+        )
         request.avoid_collisions = True
         request.path_constraints = Constraints()
 
