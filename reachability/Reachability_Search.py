@@ -1216,9 +1216,17 @@ class SequentialPathBuilder(Node):
         )
 
         def scan_positions(items, label):
+            stopped_directions = set()
             for scan_index, scan_position in enumerate(items, start=1):
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
                     return False
+                direction = int(scan_position.get(
+                    "direction",
+                    1 if float(scan_position["x_world_m"]) > start_x else
+                    -1 if float(scan_position["x_world_m"]) < start_x else 0
+                ))
+                if direction in stopped_directions:
+                    continue
                 self._set_conveyor_collision_x(
                     float(scan_position["x_world_m"]) - start_x
                 )
@@ -1227,9 +1235,10 @@ class SequentialPathBuilder(Node):
                 )
                 coverage.update(result)
                 x_value = next(iter(result))
+                covered_count = len(result[x_value])
                 self.get_logger().info(
                     f"{label} X={x_value:.3f} m: "
-                    f"{len(result[x_value])}/{len(targets)} points pass IK and goal collision."
+                    f"{covered_count}/{len(targets)} points pass IK and goal collision."
                 )
                 if self.args.conveyor_progress_file:
                     with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
@@ -1238,9 +1247,20 @@ class SequentialPathBuilder(Node):
                             "completed": scan_index,
                             "total": len(items),
                             "x_world_m": x_value,
-                            "covered_points": len(result[x_value]),
+                            "covered_points": covered_count,
                             "total_points": len(targets),
+                            "direction": direction,
                         }, stream)
+                # The selected starting X is known to be reachable. Moving
+                # farther away from Robot1, stop only that search direction
+                # at the first X where no original route point has a solution.
+                if direction and covered_count == 0:
+                    stopped_directions.add(direction)
+                    self.get_logger().info(
+                        f"{label} scan stopped toward "
+                        f"{'increasing' if direction > 0 else 'decreasing'} X "
+                        f"at {x_value:.3f} m: no trajectory point is reachable."
+                    )
             return True
 
         completed = scan_positions(coarse_positions, "COARSE")
@@ -1264,14 +1284,13 @@ class SequentialPathBuilder(Node):
                 x_value = round(left + step * 0.001, 9)
                 if x_value in coverage:
                     continue
-                ratio = (x_value - start_x) / (right - left) if right != left else 0.0
                 left_cfg = next(item for item in coarse_positions
                                 if math.isclose(float(item["x_world_m"]), left, abs_tol=1e-8))
                 right_cfg = next(item for item in coarse_positions
                                  if math.isclose(float(item["x_world_m"]), right, abs_tol=1e-8))
+                ratio = (x_value - left) / (right - left)
                 left_delta = [float(value) for value in left_cfg["delta_robot_m"]]
                 right_delta = [float(value) for value in right_cfg["delta_robot_m"]]
-                ratio = (x_value - left) / (right - left)
                 delta = [
                     a + (b - a) * ratio
                     for a, b in zip(left_delta, right_delta)
@@ -1279,7 +1298,14 @@ class SequentialPathBuilder(Node):
                 fine_positions.append({
                     "x_world_m": x_value,
                     "delta_robot_m": delta,
+                    "direction": 1 if x_value > start_x else -1,
                 })
+        # Refine outward from the selected, already-reachable X and stop each
+        # side at its first zero-coverage sample, just like the coarse scan.
+        fine_positions.sort(key=lambda item: (
+            abs(float(item["x_world_m"]) - start_x),
+            0 if float(item["x_world_m"]) > start_x else 1,
+        ))
         if fine_positions:
             self.get_logger().info(
                 f"Refining {len(fine_positions)} X positions at 1 mm near coverage boundaries."
