@@ -1704,13 +1704,14 @@ class SequentialPathBuilder(Node):
                     "delta_robot_m": delta,
                     "direction": -direction,
                     "target_indices": set(unresolved_at_stop),
+                    "backtrack_order": step,
                 }
 
         fine_positions = sorted(
             fine_by_x.values(),
             key=lambda item: (
                 0 if int(item["direction"]) < 0 else 1,
-                abs(float(item["x_world_m"]) - start_x),
+                int(item["backtrack_order"]),
             )
         )
         for item in fine_positions:
