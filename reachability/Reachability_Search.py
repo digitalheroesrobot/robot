@@ -1123,6 +1123,7 @@ class SequentialPathBuilder(Node):
             raise ValueError("Conveyor scan configuration contains no X positions.")
         start_x = float(scan_config["current_x_m"])
         initial_state = self.current_state()
+        self._conveyor_start_state = copy.deepcopy(initial_state)
         coverage = {}
         self.get_logger().info(
             f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
@@ -1295,6 +1296,12 @@ class SequentialPathBuilder(Node):
                                 row["conveyor_segment"] = segment_number
                                 final_rows[int(row["row_index"])] = row
                             final_trajectory_rows.extend(self.trajectory_rows)
+                            if self.trajectory_rows:
+                                final_joint_row = self.trajectory_rows[-1]
+                                self._conveyor_start_state = set_left_positions(
+                                    initial_state,
+                                    [float(final_joint_row[joint]) for joint in LEFT_JOINTS]
+                                )
                             segment_results.append({
                                 "segment": segment_number,
                                 "start_index": first,
@@ -1362,6 +1369,7 @@ class SequentialPathBuilder(Node):
         self._write_conveyor_result(
             targets, coverage, assignment, segment_results, stopped=stopped
         )
+        self._conveyor_start_state = None
         return all(row.get("result") == "PASS" for row in ordered_rows)
 
     def _write_conveyor_result(self, targets, coverage, assignment, segments, stopped):
@@ -1390,9 +1398,14 @@ class SequentialPathBuilder(Node):
 
     def run(self, targets):
 
-        # Start from the current left-arm robot state.
-        # Get the current MoveIt state.
-        initial_state = self.current_state()
+        # Conveyor mode carries the last verified segment endpoint forward so
+        # every subsequent segment is planned from the preceding segment state.
+        conveyor_start_state = getattr(self, "_conveyor_start_state", None)
+        initial_state = (
+            copy.deepcopy(conveyor_start_state)
+            if conveyor_start_state is not None
+            else self.current_state()
+        )
 
         # Keep first-seen group order and CSV row order.
         groups = {}
