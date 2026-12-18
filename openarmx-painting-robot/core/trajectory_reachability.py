@@ -95,6 +95,8 @@ def analyze_interactive_trajectory(
     world_x_robot_direction=None,
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
+    collision_mesh=None,
+    collision_world_transform=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -283,6 +285,20 @@ def analyze_interactive_trajectory(
             writer.writeheader()
             writer.writerows(input_rows)
 
+        if collision_mesh is not None:
+            from core.product_collision import save_collision_payload,collision_command
+            payload=work/"product_collision.npz"
+            save_collision_payload(payload,collision_mesh,source_unit,
+                                   collision_world_transform,transform_robot_product,base_frame)
+            registered=subprocess.run(collision_command(reachability_dir,payload),
+                                      cwd=str(reachability_dir),text=True,
+                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=50)
+            if progress_callback is not None:
+                for line in registered.stdout.splitlines():
+                    progress_callback(line)
+            if registered.returncode!=0:
+                raise RuntimeError("Product collision registration failed before trajectory analysis:\n"
+                                   +registered.stdout[-12000:])
         command = [
             sys.executable,
             "-u",

@@ -1115,11 +1115,15 @@ def main():
         node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
+        if node.conveyor_settings:
+            # Fail before running any waypoint search on a missing or stale mesh.
+            node.verify_replay_scene()
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:
             node.log_performance_summary()
-            node.save_checkpoint()
+            if hasattr(node,"report_rows"):
+                node.save_checkpoint()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
