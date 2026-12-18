@@ -174,6 +174,11 @@ def analyze_interactive_trajectory(
             "--reachability-csv", str(reachability_csv),
             "--resume", "false",
             "--max-candidates", "80",
+            # Fast analysis mode: Stage 1 only, with +/- 5 mm robot-base Z
+            # offsets up to the existing 10 mm TCP correction bound.
+            "--stage1-only",
+            "--stage1-vertical-step", "0.005",
+            "--stage1-vertical-limit", "0.010",
             "--stop-file", str(stop_file),
         ]
         process = subprocess.Popen(
