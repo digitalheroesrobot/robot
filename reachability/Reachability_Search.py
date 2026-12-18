@@ -1270,67 +1270,67 @@ class SequentialPathBuilder(Node):
                     for xyz, quat, label, correction_m, angle_rad in poses:
                         if ik_attempts >= max_attempts:
                             break
-                            if self.args.stop_file and os.path.exists(self.args.stop_file):
-                                selected_by_group[group_id] = None
-                                self.get_logger().warning(
-                                    "GLOBAL_OPTIMIZER: stop requested during IK candidate generation."
-                                )
-                                return selected_by_group
-                            ik_attempts += 1
-                            solution, status = self.solve_ik(
-                                seed_state, target, xyz, quat
+                        if self.args.stop_file and os.path.exists(self.args.stop_file):
+                            selected_by_group[group_id] = None
+                            self.get_logger().warning(
+                                "GLOBAL_OPTIMIZER: stop requested during IK candidate generation."
                             )
-                            if solution is None:
-                                ik_status_counts[status] = (
-                                    ik_status_counts.get(status, 0) + 1
-                                )
-                                continue
-                            try:
-                                positions = tuple(left_positions(solution))
-                            except Exception:
-                                continue
-
-                            duplicate = any(
-                                max(
-                                    abs(a - b)
-                                    for a, b in zip(
-                                        positions,
-                                        existing.joint_positions
-                                    )
-                                ) < 0.04
-                                and existing.payload["xyz"] == xyz
-                                and all(
-                                    abs(a - b) < 1e-5
-                                    for a, b in zip(
-                                        existing.payload["quat"], quat
-                                    )
-                                )
-                                for existing in candidates
+                            return selected_by_group
+                        ik_attempts += 1
+                        solution, status = self.solve_ik(
+                            seed_state, target, xyz, quat
+                        )
+                        if solution is None:
+                            ik_status_counts[status] = (
+                                ik_status_counts.get(status, 0) + 1
                             )
-                            if duplicate:
-                                continue
+                            continue
+                        try:
+                            positions = tuple(left_positions(solution))
+                        except Exception:
+                            continue
 
-                            valid, _ = self.state_valid(solution)
-                            if not valid:
-                                continue
+                        duplicate = any(
+                            max(
+                                abs(a - b)
+                                for a, b in zip(
+                                    positions,
+                                    existing.joint_positions
+                                )
+                            ) < 0.04
+                            and existing.payload["xyz"] == xyz
+                            and all(
+                                abs(a - b) < 1e-5
+                                for a, b in zip(
+                                    existing.payload["quat"], quat
+                                )
+                            )
+                            for existing in candidates
+                        )
+                        if duplicate:
+                            continue
 
-                            payload = {
-                                "solution": solution,
-                                "xyz": xyz,
-                                "quat": quat,
-                                "label": label,
-                                "ik_status": status,
-                            }
-                            candidates.append(IKCandidate(
-                                waypoint_index=target.row_index,
-                                joint_positions=positions,
-                                payload=payload,
-                                correction_m=correction_m,
-                                orientation_change_rad=angle_rad,
-                                label=label,
-                            ))
-                            if len(candidates) >= max_nodes:
-                                break
+                        valid, _ = self.state_valid(solution)
+                        if not valid:
+                            continue
+
+                        payload = {
+                            "solution": solution,
+                            "xyz": xyz,
+                            "quat": quat,
+                            "label": label,
+                            "ik_status": status,
+                        }
+                        candidates.append(IKCandidate(
+                            waypoint_index=target.row_index,
+                            joint_positions=positions,
+                            payload=payload,
+                            correction_m=correction_m,
+                            orientation_change_rad=angle_rad,
+                            label=label,
+                        ))
+                        if len(candidates) >= max_nodes:
+                            break
                     if len(candidates) >= max_nodes or ik_attempts >= max_attempts:
                         break
                 if not candidates:
