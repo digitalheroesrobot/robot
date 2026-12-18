@@ -4,12 +4,11 @@ import copy
 import json
 import traceback
 import threading
-import tempfile
 
 import numpy as np
 
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer, QProcess
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -476,14 +475,6 @@ class MainWindow(QMainWindow):
         self._operation_running = False
         self._simulation_loading = False
         self._reachability_stop_event = None
-        self._collision_simulation_authorized = None
-        self._collision_process = None
-        self._collision_temp = None
-        self._collision_pending = False
-        self._collision_retries = 0
-        self._collision_timer = QTimer(self)
-        self._collision_timer.setSingleShot(True)
-        self._collision_timer.timeout.connect(self._register_product_collision)
 
         self.patch_inspection = {}
         self.patch_row_widgets = {}
@@ -531,88 +522,6 @@ class MainWindow(QMainWindow):
         # session, together with its last saved World-frame CAD transform.
         QTimer.singleShot(0, self._restore_last_product_session)
 
-    def _queue_product_collision_registration(self):
-        """Coalesce CAD/pose edits; never race a running analysis."""
-        if (self.current_mesh is None or not self._source_unit_ready()
-                or not self.world_robot_settings.get("product_world_configured",False)
-                or self._collision_simulation_authorized is False):
-            return
-        self._collision_pending=True
-        self._collision_retries=0
-        self._collision_timer.start(300)
-
-    def _register_product_collision(self):
-        """Automatically register the current configured valve in an idle RViz session."""
-        if not self._collision_pending or self._collision_process is not None:
-            return
-        if self._operation_running:
-            self._collision_timer.start(500)
-            return
-        if not self._source_unit_ready():
-            return
-        if self._collision_simulation_authorized is None:
-            self._collision_simulation_authorized = QMessageBox.question(
-                self,"Automatic product collision — RViz simulation",
-                "Enable automatic registration of the loaded CAD collision mesh at its "
-                "configured World pose for this idle RViz simulation session? "
-                "Only enable with no physical robot or active painting job connected.",
-                QMessageBox.Yes | QMessageBox.No,QMessageBox.No) == QMessageBox.Yes
-        self._collision_pending=False
-        if not self._collision_simulation_authorized:
-            self.status_bar.showMessage("Automatic simulation collision registration disabled.",10000)
-            return
-        try:
-            from core.product_collision import save_collision_payload,collision_command
-            import importlib.util
-            reach=self.project_root.parent/"reachability"
-            spec=importlib.util.spec_from_file_location("collision_config",reach/"Config.py")
-            config=importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(config)
-            self._collision_temp=tempfile.TemporaryDirectory(prefix="openarmx_product_collision_")
-            payload=Path(self._collision_temp.name)/"product.npz"
-            save_collision_payload(payload,self.current_mesh,self.coordinate_unit,
-                                   self._product_world_transform_m(),
-                                   self._get_selected_robot_product_transform(),config.DEFAULT_FRAME)
-            command=collision_command(reach,payload)
-            proc=QProcess(self)
-            proc.setProcessChannelMode(QProcess.MergedChannels)
-            proc.setWorkingDirectory(str(reach))
-            proc.finished.connect(lambda code,status:self._finish_product_collision(proc,code))
-            proc.errorOccurred.connect(lambda error:self._collision_process_error(proc,error))
-            self._collision_process=proc
-            self.status_bar.showMessage("Registering the configured CAD collision mesh in MoveIt…")
-            proc.start(command[0],command[1:])
-        except Exception as exc:
-            if self._collision_temp is not None:
-                self._collision_temp.cleanup()
-                self._collision_temp=None
-            self.status_bar.showMessage(f"Product collision registration failed: {exc}",15000)
-
-    def _collision_process_error(self,proc,error):
-        if error == QProcess.FailedToStart and self._collision_process is proc:
-            self._finish_product_collision(proc,1,proc.errorString())
-
-    def _finish_product_collision(self,proc,code,extra=""):
-        if self._collision_process is not proc:
-            return
-        output=bytes(proc.readAllStandardOutput()).decode("utf-8",errors="replace").strip()
-        output=output or extra or "No collision registration response"
-        print(output,flush=True)
-        self._collision_process=None
-        proc.deleteLater()
-        if self._collision_temp is not None:
-            self._collision_temp.cleanup()
-            self._collision_temp=None
-        self.status_bar.showMessage(output.splitlines()[-1],15000)
-        # A late-starting simulation gets bounded retries, never a perpetual
-        # publisher that fights another product-tracking process.
-        if code!=0 and "MoveIt service unavailable" in output and self._collision_retries<6:
-            self._collision_retries+=1
-            self._collision_pending=True
-            self._collision_timer.start(3000)
-        elif self._collision_pending:
-            self._collision_timer.start(300)
-
     def _save_product_transform(self, transform):
         """Persist orientation while keeping the configured World position separate from the viewport."""
         from ui.world_robot_settings import _pose_record, save_world_robot_settings
@@ -645,7 +554,6 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, TypeError):
             pass
         self._refresh_selected_robot_pose_display(display_matrix)
-        self._queue_product_collision_registration()
 
     def _product_world_transform_m(self, actor_transform=None):
         """Return the full configured World pose, independent of viewport translation."""
@@ -711,8 +619,7 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_conveyor_export_requested", False):
             return self.viewer._export_interactive_trajectory_csv()
         state = getattr(self, "_conveyor_export_state", None)
-        if (not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW"
-                or state["preview"].get("replay_preflight_status") != "STATIC_SCENE_PASSED"):
+        if not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW":
             QMessageBox.warning(self, "Export conveyor CSV",
                 "No complete moving schedule is available. Resolve the failed groups and run Analyse Trajectory again. No partial CSV was exported.")
             return
@@ -742,7 +649,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,"Conveyor CSV exported",
                 f"Exported {state['preview']['input_count']} scheduled waypoints in ascending product World X.\n"
                 "Original nine-column CSV preserved. Keep the matching .analysis.json with the CSV and use OPEN CONVEYOR PREVIEW.\n"
-                "Current-scene full Cartesian replay check passed. Kinematic preview only: moving-product collision checks and controller time synchronization are not validated.")
+                "Kinematic preview only: moving-product collision checks and spray-off transfers are not validated.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Export conveyor CSV",str(exc))
 
@@ -753,7 +660,6 @@ class MainWindow(QMainWindow):
         dialog.resize(1060,440)
         layout=QVBoxLayout(dialog)
         complete=bool(preview and preview.get("status")=="TIMED_KINEMATIC_PREVIEW"
-                      and preview.get("replay_preflight_status")=="STATIC_SCENE_PASSED"
                       and not preview.get("failures"))
         planned=sum(row["planned"] for row in rows)
         total=sum(row["total"] for row in rows)
@@ -765,12 +671,12 @@ class MainWindow(QMainWindow):
         heading.setWordWrap(True)
         heading.setStyleSheet("font-weight: 800;")
         layout.addWidget(heading)
-        note=QLabel(f"Static reference World X: {reference_x_m:.6f} m. Replay preflight checks the exact exported poses at 1 mm resolution in the current MoveIt scene. "
-                    "Moving-product collisions and controller timestamp synchronization are NOT validated. Corrections exclude ordinary conveyor translation.")
+        note=QLabel(f"Static reference World X: {reference_x_m:.6f} m. Moving planned counts are numerical "
+                    "kinematic results, not collision-validated PASS results. Corrections exclude ordinary conveyor translation.")
         note.setWordWrap(True)
         layout.addWidget(note)
         headers=["Group","Start World X (m)","End World X (m)","Moving planned / total",
-                 "Moving corrected","Static PASS / total","Replay preflight / timing (s)","Status"]
+                 "Moving corrected","Static PASS / total","Status"]
         table=QTableWidget(len(rows),len(headers),dialog)
         table.setHorizontalHeaderLabels(headers)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -778,14 +684,8 @@ class MainWindow(QMainWindow):
         for i,row in enumerate(rows):
             start="—" if row["start_x_m"] is None else f"{row['start_x_m']:.6f}"
             end="—" if row["end_x_m"] is None else f"{row['end_x_m']:.6f}"
-            replay=row.get("replay") or {}
-            def timing(actual,scheduled):
-                return (f"{replay[actual]:.3f}/{replay[scheduled]:.3f}"
-                        if actual in replay and scheduled in replay else "—")
-            replay_text=(f"{replay.get('reason','NOT CHECKED')} | Paint {timing('moveit_paint_s','scheduled_paint_s')} | "
-                         f"Transfer {timing('moveit_transfer_s','scheduled_transfer_s')}")
             values=[row["group_id"],start,end,f"{row['planned']}/{row['total']}",
-                str(row["corrected"]),f"{row['static_pass']}/{row['total']}",replay_text,row["status"]]
+                str(row["corrected"]),f"{row['static_pass']}/{row['total']}",row["status"]]
             for j,value in enumerate(values):
                 table.setItem(i,j,QTableWidgetItem(value))
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -855,7 +755,6 @@ class MainWindow(QMainWindow):
                 self.world_robot_settings_path, self.world_robot_settings
             )
             self._refresh_selected_robot_pose_display()
-            self._queue_product_collision_registration()
             self.status_bar.showMessage(
                 f"ACTIVE ROBOT FRAME: {name.upper()} | PRODUCT POSE UPDATED",
                 7000,
@@ -3088,7 +2987,6 @@ class MainWindow(QMainWindow):
         self._refresh_selected_robot_pose_display()
         self._refresh_workflow_ui()
 
-        self._queue_product_collision_registration()
         self.analysis_summary.setText(
             "COORDINATE UNIT CONFIGURATION UPDATED\n\n"
             f"ACTIVE COORDINATE UNIT: {selected_unit.upper()}\n\n"
@@ -3189,7 +3087,6 @@ class MainWindow(QMainWindow):
             self._pending_world_product_transform_m = product_transform_m.copy()
             self._apply_pending_world_product_transform()
             self._refresh_selected_robot_pose_display()
-            self._queue_product_collision_registration()
             self.status_bar.showMessage(
                 f"WORLD ROBOT SETTINGS SAVED | ACTIVE FRAME: {self.selected_robot.upper()}",
                 10000,
@@ -4369,7 +4266,6 @@ class MainWindow(QMainWindow):
         self.summary_section.setText("STAGE SUMMARY")
         self._refresh_workflow_ui()
 
-        self._queue_product_collision_registration()
         self.status_bar.showMessage(
             f"PRODUCT LOADED  |  "
             f"{self.current_stl_path.name}  |  "
@@ -4815,17 +4711,6 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        if self._collision_process is not None:
-            QMessageBox.information(self,"Product collision","Wait for active collision registration to finish, then run Analyse Trajectory.")
-            return
-        if self._collision_simulation_authorized is None and self._collision_pending:
-            self._register_product_collision()
-            if self._collision_process is not None:
-                QMessageBox.information(self,"Product collision","Registration started. Run Analyse Trajectory after it finishes.")
-                return
-        self._collision_timer.stop()
-        self._collision_pending=False
-
         records = copy.deepcopy(
             getattr(self.viewer, "_interactive_spray_records", []) or []
         )
@@ -4951,9 +4836,6 @@ class MainWindow(QMainWindow):
                                         if conveyor_mode else None),
             conveyor_spacing_mm=(float(self.robot_settings["waypoint_spacing_mm"])
                                  if conveyor_mode else None),
-            collision_mesh=(self.current_mesh if self._collision_simulation_authorized else None),
-            collision_world_transform=world_product,
-
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
         )
@@ -5057,7 +4939,6 @@ class MainWindow(QMainWindow):
                         "source_unit": self.coordinate_unit,
                     }}
                     if (not result.get("stopped") and preview["status"] == "TIMED_KINEMATIC_PREVIEW"
-                            and preview.get("replay_preflight_status") == "STATIC_SCENE_PASSED"
                             and not preview.get("failures")):
                         self._conveyor_export_state = {
                             "preview": preview, "robot": result["robot_name"], "mesh": self.current_mesh,
@@ -6332,11 +6213,6 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def closeEvent(self, event):
-        if self._collision_process is not None:
-            QMessageBox.information(self,"Product collision","Wait until collision registration finishes before closing.")
-            event.ignore()
-            return
-        self._collision_timer.stop()
         if self._worker is not None:
             if self._worker.isRunning():
                 self._worker.wait()

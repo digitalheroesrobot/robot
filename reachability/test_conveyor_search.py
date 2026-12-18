@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from Conveyor_Search import (SPEED_M_S, exact_geometry_interval, launch_offsets,
                              relative_times, schedule_groups, search_group, plan_next_valve,
-                             settings_from_rows, shifted_group, reserve_joint_margin)
+                             settings_from_rows, shifted_group)
 from World_X_Search import WorldXContext
 
 
@@ -86,70 +86,6 @@ class ConveyorTests(unittest.TestCase):
         self.assertAlmostEqual(group.times_s[1]-group.times_s[0],.1)
         self.assertAlmostEqual(group.targets[1].x,.118)
         self.assertAlmostEqual(group.world_x_m[1]-group.world_x_m[0],SPEED_M_S*.1)
-
-    def test_private_joint_reserve_does_not_change_true_model(self):
-        reserved=reserve_joint_margin(self.model,2.)
-        np.testing.assert_allclose(reserved.lower,self.model.lower+math.radians(2.))
-        np.testing.assert_allclose(reserved.upper,self.model.upper-math.radians(2.))
-        np.testing.assert_allclose(self.model.lower,[-1.])
-        np.testing.assert_allclose(self.model.upper,[1.])
-
-    def test_failed_replay_candidate_is_not_a_pass_and_next_x_is_tried(self):
-        attempts=[]
-        def validator(group,seed,earliest,context):
-            attempts.append(group.world_x_m[0])
-            return dict(passed=len(attempts)>1,reason="REPLAY_CARTESIAN_INCOMPLETE")
-        group,status=search_group(self.model,self.targets,self.context,[.095],0.,
-            .15,.005,[1.],candidate_validator=validator,**self.options)
-        self.assertIsNotNone(group)
-        self.assertGreater(len(attempts),1)
-        self.assertTrue(group.preflight["passed"])
-        self.assertGreater(group.world_x_m[0],attempts[0])
-
-    def test_retry_distinct_exported_orientation_at_same_x(self):
-        class BranchModel(Model):
-            def seeds(self,current,count):
-                return [np.array([.095]),np.array([.4])]
-            def solve(self,p,r,seed):
-                if p[0]<.1:
-                    return None
-                branch=seed[0]>.3
-                return np.array([p[0]+(.3 if branch else 0.)]), 45. if branch else 0.,0.,0.
-        attempts=[]
-        def validator(group,*args):
-            attempts.append((group.world_x_m[0],group.rolls))
-            return dict(passed=group.rolls[0]==45.,reason="REPLAY_CARTESIAN_INCOMPLETE")
-        group,status=search_group(BranchModel(),self.targets,self.context,[.095],.4,
-            .15,.005,[10.],candidate_validator=validator,**self.options)
-        self.assertIsNotNone(group)
-        self.assertEqual(len(attempts),2)
-        self.assertEqual(attempts[0][0],attempts[1][0])
-        self.assertEqual(group.row_indices,[1,2])
-        self.assertEqual(group.rolls,[45.,45.])
-
-    def test_transfer_overrun_prioritizes_later_5mm_grid_without_deleting_candidates(self):
-        from Conveyor_Search import prioritize_transfer_window
-        offsets=[.005,.01,.020,.015]
-        prioritize_transfer_window(offsets,{"suggested_start_s":.4})
-        self.assertEqual(offsets,[.015,.005,.01,.020])
-
-    def test_strict_replay_failure_never_exports_partial_job(self):
-        def reject(*args):
-            return dict(passed=False,reason="REPLAY_PAINT_EXCEEDS_WINDOW",stop_search=True)
-        group,status=search_group(self.model,self.targets,self.context,[.095],0.,
-            .15,.005,[1.],candidate_validator=reject,**self.options)
-        self.assertIsNone(group)
-        self.assertEqual(status,"REPLAY_PAINT_EXCEEDS_WINDOW")
-
-    def test_exhausted_preflight_does_not_do_any_solver_work(self):
-        def validator(*args):
-            self.fail("No live replay check should run")
-        validator.exhausted=lambda gid:"REPLAY_PREFLIGHT_BUDGET_EXCEEDED"
-        with patch.object(self.model,"solve",side_effect=AssertionError("unneeded")):
-            group,status=search_group(self.model,self.targets,self.context,[.095],0.,
-                .15,.005,[1.],candidate_validator=validator,**self.options)
-        self.assertIsNone(group)
-        self.assertEqual(status,"REPLAY_PREFLIGHT_BUDGET_EXCEEDED")
 
     def test_velocity_limit_rejects_fast_joint_motion(self):
         group,status=search_group(self.model,self.targets,self.context,[.095],0.,

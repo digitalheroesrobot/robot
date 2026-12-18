@@ -106,7 +106,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             raise ValueError("Non-finite MoveIt joint state")
         return set_left_positions(start, positions)
 
-    def cartesian_path(self, start, targets_and_poses, *, max_step=None, recovery_scaling=False):
+    def cartesian_path(self, start, targets_and_poses):
         self.check_stop()
         request = GetCartesianPath.Request()
         request.header.frame_id = self.args.frame
@@ -117,14 +117,11 @@ class CartesianAnalysis(SequentialPathBuilder):
         request.link_name = TCP_LINK
         request.waypoints = [pose_for(t, xyz, q, self.args.frame).pose
                              for t, xyz, q in targets_and_poses]
-        request.max_step = self.CARTESIAN_STEP_M if max_step is None else float(max_step)
+        request.max_step = self.CARTESIAN_STEP_M
         request.jump_threshold = 0.0  # relative jump filtering can reject smooth unequal steps
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = float(self.args.velocity_scaling)
         request.max_acceleration_scaling_factor = float(self.args.acceleration_scaling)
-        if recovery_scaling:
-            request.max_velocity_scaling_factor = min(request.max_velocity_scaling_factor, .30)
-            request.max_acceleration_scaling_factor = min(request.max_acceleration_scaling_factor, .10)
         # Some Humble message versions also expose absolute jump thresholds.
         if hasattr(request, "revolute_jump_threshold"):
             request.revolute_jump_threshold = self.MAX_CARTESIAN_JUMP_RAD
@@ -634,261 +631,9 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.get_logger().info(f"World X search: {status}; not proof of unreachability")
         return candidate
 
-    @staticmethod
-    def replay_product_pose(scene, expected, frame, lookup=None):
-        """Verify the controller's actual collision mesh is present and aligned."""
-        import numpy as np
-        from scipy.spatial.transform import Rotation
-        objects=[obj for obj in scene.world.collision_objects if obj.id=="pump_collision"]
-        if len(objects)!=1 or not objects[0].meshes or len(objects[0].mesh_poses)!=1:
-            raise ValueError("REPLAY_PRODUCT_COLLISION_NOT_REGISTERED")
-        obj=objects[0]
-        def matrix(pose, legacy=False):
-            xyz=np.array([pose.position.x,pose.position.y,pose.position.z])
-            q=np.array([pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w])
-            if legacy and np.all(xyz==0.) and np.all(q==0.):
-                return np.eye(4)
-            if not np.all(np.isfinite(np.r_[xyz,q])) or not np.isclose(np.linalg.norm(q),1.,atol=1e-5):
-                raise ValueError("REPLAY_INVALID_COLLISION_POSE")
-            result=np.eye(4)
-            result[:3,:3]=Rotation.from_quat(q).as_matrix()
-            result[:3,3]=xyz
-            return result
-        transform=matrix(obj.mesh_poses[0])
-        # MoveIt versions with an object-level pose may store mesh pose relative
-        # to the object. Older Humble messages have no object-level pose.
-        if hasattr(obj,"pose"):
-            transform=matrix(obj.pose,legacy=True)@transform
-        source=obj.header.frame_id.lstrip("/")
-        target=frame.lstrip("/")
-        if source != target:
-            # PlanningScene fixed_frame_transforms carry parent <- child.
-            # Resolve both directions, including nonidentity rotations.
-            graph={}
-            from types import SimpleNamespace
-            for stamped in getattr(scene,"fixed_frame_transforms",[]):
-                parent=stamped.header.frame_id.lstrip("/")
-                child=stamped.child_frame_id.lstrip("/")
-                m=matrix(SimpleNamespace(position=stamped.transform.translation,
-                                         orientation=stamped.transform.rotation))
-                graph.setdefault(child,[]).append((parent,m))
-                graph.setdefault(parent,[]).append((child,np.linalg.inv(m)))
-            pending=[(source,np.eye(4))]
-            seen={source}
-            frame_transform=None
-            while pending:
-                name,m=pending.pop(0)
-                if name==target:
-                    frame_transform=m
-                    break
-                for neighbor,edge in graph.get(name,[]):
-                    if neighbor not in seen:
-                        seen.add(neighbor)
-                        pending.append((neighbor,edge@m))
-            if frame_transform is None and lookup is not None:
-                stamped=lookup(target,source)
-                if stamped is not None:
-                    frame_transform=matrix(SimpleNamespace(position=stamped.transform.translation,
-                                                     orientation=stamped.transform.rotation))
-            if frame_transform is None:
-                raise ValueError(f"REPLAY_PRODUCT_COLLISION_FRAME_MISMATCH: {source!r} -> {target!r} unavailable")
-            transform=frame_transform@transform
-        expected=np.asarray(expected,dtype=float)
-        if (expected.shape!=(4,4) or not np.all(np.isfinite(expected))
-                or np.linalg.norm(transform[:3,3]-expected[:3,3])>.001
-                or (Rotation.from_matrix(transform[:3,:3]).inv()*
-                    Rotation.from_matrix(expected[:3,:3])).magnitude()>math.radians(.1)):
-            raise ValueError(f"REPLAY_PRODUCT_COLLISION_POSE_MISMATCH: in {frame}, actual={transform[:3,3].tolist()}, expected={expected.tolist()}")
-        return transform.tolist()
-
-    def verify_replay_scene(self):
-        from moveit_msgs.msg import PlanningSceneComponents
-        from moveit_msgs.srv import GetPlanningScene
-        request=GetPlanningScene.Request()
-        request.components.components=(PlanningSceneComponents.WORLD_OBJECT_GEOMETRY | PlanningSceneComponents.TRANSFORMS)
-        scene=self.call(self.get_scene,request,timeout=self.args.service_timeout).scene
-        return self.replay_product_pose(scene,self.replay_product_transform,self.args.frame,
-                                        lookup=self.replay_frame_lookup)
-
-    def replay_frame_lookup(self, target, source):
-        """Read TF only when the scene's fixed transforms cannot resolve a frame."""
-        import tf2_ros
-        from rclpy.time import Time
-        buffer=tf2_ros.Buffer()
-        listener=tf2_ros.TransformListener(buffer,self,spin_thread=False)
-        try:
-            deadline=time.monotonic()+1.0
-            while time.monotonic()<deadline:
-                self.check_stop()
-                try:
-                    return buffer.lookup_transform(target,source,Time())
-                except tf2_ros.TransformException:
-                    rclpy.spin_once(self,timeout_sec=.05)
-            return None
-        finally:
-            listener.unregister()
-
-    def replay_pose_approach(self, start, pose, recovery=False):
-        """Plan the same TCP pose goal as tcp_path, not a hidden joint goal."""
-        from moveit_msgs.srv import GetMotionPlan
-        from moveit_msgs.msg import Constraints, PositionConstraint, OrientationConstraint, BoundingVolume
-        from geometry_msgs.msg import Pose
-        from shape_msgs.msg import SolidPrimitive
-        self.check_stop()
-        target,xyz,quat=pose
-        request=GetMotionPlan.Request()
-        mpr=request.motion_plan_request
-        mpr.group_name=GROUP_NAME
-        mpr.start_state=copy.deepcopy(start)
-        mpr.start_state.is_diff=False
-        mpr.num_planning_attempts=10
-        mpr.allowed_planning_time=20.0
-        mpr.max_velocity_scaling_factor=float(self.args.velocity_scaling)
-        mpr.max_acceleration_scaling_factor=float(self.args.acceleration_scaling)
-        if recovery:
-            mpr.max_velocity_scaling_factor=min(mpr.max_velocity_scaling_factor,.30)
-            mpr.max_acceleration_scaling_factor=min(mpr.max_acceleration_scaling_factor,.10)
-        constraints=Constraints()
-        pc=PositionConstraint()
-        pc.header.frame_id=self.args.frame
-        pc.link_name=TCP_LINK
-        pc.weight=1.0
-        sphere=SolidPrimitive()
-        sphere.type=SolidPrimitive.SPHERE
-        sphere.dimensions=[.005]
-        center=Pose()
-        center.position.x,center.position.y,center.position.z=map(float,xyz)
-        center.orientation.w=1.0
-        volume=BoundingVolume()
-        volume.primitives.append(sphere)
-        volume.primitive_poses.append(center)
-        pc.constraint_region=volume
-        constraints.position_constraints.append(pc)
-        oc=OrientationConstraint()
-        oc.header.frame_id=self.args.frame
-        oc.link_name=TCP_LINK
-        oc.orientation.x,oc.orientation.y,oc.orientation.z,oc.orientation.w=map(float,quat)
-        oc.absolute_x_axis_tolerance=oc.absolute_y_axis_tolerance=oc.absolute_z_axis_tolerance=.02
-        oc.weight=1.0
-        constraints.orientation_constraints.append(oc)
-        mpr.goal_constraints.append(constraints)
-        result=self.call(self.plan,request,timeout=max(self.args.plan_timeout,25.)).motion_plan_response
-        self.check_stop()
-        if result.error_code.val!=1 or not result.trajectory.joint_trajectory.points:
-            return None
-        segments=[(start,result.trajectory,target)]
-        if not self.validate_selected(segments):
-            return None
-        return self.end_state(start,result.trajectory),segments
-
-    @staticmethod
-    def replay_duration(trajectory):
-        """Reject malformed MoveIt timing; do not synthesize or speed up motion."""
-        times = [float(p.time_from_start.sec)+float(p.time_from_start.nanosec)*1e-9
-                 for p in trajectory.joint_trajectory.points]
-        if (not times or not all(math.isfinite(t) and t >= 0. for t in times)
-                or any(b <= a for a,b in zip(times,times[1:]))):
-            raise ValueError("Invalid replay trajectory timing")
-        return times[-1]
-
-    def conveyor_replay_preflight(self, initial_state, model, candidate, seed, earliest_s):
-        """Read-only rehearsal of exact exported TCP poses in the CURRENT scene.
-
-        This deliberately does not move the product obstacle, execute anything,
-        or certify a time-dependent collision scene. The legacy controller will
-        replan; the duration check is necessary but not synchronization proof.
-        """
-        import numpy as np
-        from Conveyor_Search import JOINT_RESERVE_DEG
-        report = dict(passed=False, reason="REPLAY_UNVALIDATED",
-                      group_id=candidate.group_id, start_x_m=candidate.world_x_m[0],
-                      end_x_m=candidate.world_x_m[-1], static_scene_only=True,
-                      cartesian_step_mm=1., minimum_joint_reserve_deg=JOINT_RESERVE_DEG,
-                      scheduled_paint_s=candidate.times_s[-1]-candidate.times_s[0],
-                      scheduled_transfer_s=max(0., candidate.start_s-(earliest_s-
-                          self.conveyor_settings[1]/self.conveyor_settings[0] if earliest_s>0 else 0.)))
-        def reject(reason):
-            report["reason"]=reason
-            return report
-        self.check_stop()
-        start=set_left_positions(initial_state, list(seed))
-        goal=set_left_positions(start, candidate.joints[0])
-        valid,_=self.state_valid(goal)
-        if not valid:
-            return reject("REPLAY_START_IN_COLLISION")
-        poses=[(t,(t.x,t.y,t.z),(t.qx,t.qy,t.qz,t.qw)) for t in candidate.targets]
-        # Controller uses a direct Cartesian spray-OFF transition when possible.
-        # Test it at identical resolution before its pose-goal fallback.
-        approach=None
-        if earliest_s>0:
-            transfer=self.cartesian_path(start,poses[:1],max_step=.001,recovery_scaling=True)
-            if transfer is not None:
-                end,traj=transfer
-                segments=[(start,traj,candidate.targets[0])]
-                if self.validate_selected(segments):
-                    approach=(end,segments)
-        if approach is None:
-            approach=self.replay_pose_approach(start,poses[0],recovery=earliest_s>0)
-        if approach is None:
-            return reject("REPLAY_TRANSFER_FAILED")
-        at_start,segments=approach
-        report["moveit_transfer_s"]=sum(self.replay_duration(traj) for _,traj,_ in segments)
-        if report["moveit_transfer_s"] > report["scheduled_transfer_s"]+1e-6:
-            report["suggested_start_s"] = (candidate.start_s - report["scheduled_transfer_s"]
-                                           + report["moveit_transfer_s"])
-            return reject("REPLAY_TRANSFER_EXCEEDS_WINDOW")
-        # Check the complete exact painting path in one request; no recursive
-        # split, partial path, OMPL painting detours or isolated waypoint rescue.
-        # Match the controller's leading-pose elision, but never delete
-        # those rows from the candidate CSV.
-        from scipy.spatial.transform import Rotation
-        p,r,_,_=model.fk(np.asarray(left_positions(at_start),dtype=float))
-        start_rotation=Rotation.from_matrix(r)
-        remaining=list(poses)
-        while remaining:
-            _,xyz,quat=remaining[0]
-            if (np.linalg.norm(p-np.asarray(xyz))>.0005 or
-                    (start_rotation.inv()*Rotation.from_quat(quat)).magnitude()>math.radians(.5)):
-                break
-            remaining.pop(0)
-        report["already_satisfied_leading_poses"]=len(poses)-len(remaining)
-        if not remaining:
-            return reject("REPLAY_NO_CARTESIAN_MOTION")
-        result=self.cartesian_path(at_start,remaining,max_step=.001)
-        report["cartesian_detail"]=self.last_cartesian_detail
-        if result is None:
-            return reject("REPLAY_CARTESIAN_INCOMPLETE")
-        end,trajectory=result
-        if not self.validate_selected([(at_start,trajectory,candidate.targets[-1])]):
-            return reject("REPLAY_INTERPOLATED_COLLISION")
-        jt=trajectory.joint_trajectory
-        indices=[list(jt.joint_names).index(n) for n in LEFT_JOINTS]
-        q=np.asarray([left_positions(at_start)]+
-                     [[p.positions[i] for i in indices] for p in jt.points],dtype=float)
-        # Use true URDF bounds, and keep a small numerical reserve on the
-        # actual rehearsal path, not just the initial numerical candidate.
-        margins=np.minimum(q-model.lower,model.upper-q)
-        margin=float(np.min(margins))
-        sample,joint=np.unravel_index(np.argmin(margins),margins.shape)
-        report["limiting_joint"]=LEFT_JOINTS[joint]
-        report["limiting_joint_sample"]=int(sample)
-        report["limiting_joint_position_deg"]=math.degrees(float(q[sample,joint]))
-        report["actual_minimum_joint_margin_deg"]=math.degrees(margin)
-        report["moveit_paint_s"]=self.replay_duration(trajectory)
-        if not math.isfinite(margin) or margin < math.radians(JOINT_RESERVE_DEG)-1e-6:
-            return reject("REPLAY_JOINT_LIMIT_RESERVE")
-        # A shorter MoveIt plan may fit the window, but the existing executor
-        # ignores CSV timestamps, so even this does NOT prove timing alignment.
-        if report["moveit_paint_s"] > report["scheduled_paint_s"]+1e-6:
-            return reject("REPLAY_PAINT_EXCEEDS_WINDOW")
-        report.update(passed=True,reason="STATIC_REPLAY_PREFLIGHT_PASSED",
-                      end_joints=list(left_positions(end)))
-        return report
-
     def conveyor_preview(self, strokes, initial_state):
         """Separate timed moving-frame waypoint preview; never mark static PASS."""
-        from Conveyor_Search import (plan_next_valve, reserve_joint_margin,
-                                     JOINT_RESERVE_DEG, MOVING_SEARCH_BUDGET_S)
+        from Conveyor_Search import plan_next_valve
         from dataclasses import asdict
         settings = self.conveyor_settings
         self.get_logger().info(
@@ -901,65 +646,16 @@ class CartesianAnalysis(SequentialPathBuilder):
                        waypoint_spacing_mm=settings[1]*1000., input_count=sum(map(len, strokes)),
                        groups=[], failures=[])
         try:
-            payload["replay_preflight_required"] = True
-            payload["replay_scene_product_transform"] = self.verify_replay_scene()
             if self.axial_model is None:
                 self.axial_model = self.load_axial_model()
             velocity = [self.joint_velocity_limits[name] * self.args.velocity_scaling
                         for name in LEFT_JOINTS]
-            # Bound the number of expensive live rehearsals and keep all
-            # retries within one numerical search budget. A ROS service call
-            # already in progress retains its configured timeout.
-            reports = []
-            attempts = {}
-            deadline = time.monotonic()+MOVING_SEARCH_BUDGET_S
-            payload["replay_preflight_required"] = True
-            payload["replay_preflight_attempts"] = reports
-            payload["joint_reserve_deg"] = JOINT_RESERVE_DEG
-            def validator(candidate, seed, earliest_s, context):
-                gid=candidate.group_id
-                if time.monotonic() >= deadline or attempts.get(gid,0) >= 6:
-                    return dict(passed=False,reason="REPLAY_PREFLIGHT_BUDGET_EXCEEDED",stop_search=True)
-                # A full pose-goal plan can choose a different redundant
-                # joint branch on every attempt. Retry once, without altering
-                # the CSV or relaxing the joint reserve, before discarding X.
-                for retry in range(2):
-                    attempts[gid]=attempts.get(gid,0)+1
-                    try:
-                        result=self.conveyor_replay_preflight(initial_state,self.axial_model,candidate,seed,earliest_s)
-                    except (ValueError, RuntimeError, TimeoutError, KeyError) as exc:
-                        result=dict(passed=False,reason="REPLAY_SERVICE_OR_DATA_ERROR",group_id=gid,
-                                    start_x_m=candidate.world_x_m[0],end_x_m=candidate.world_x_m[-1],
-                                    detail=str(exc),static_scene_only=True)
-                    result["pose_goal_attempt"]=retry+1
-                    reports.append(result)
-                    self.get_logger().info(f"[REPLAY PREFLIGHT] {gid}: {result}")
-                    if (result["passed"] or result["reason"] not in
-                            ("REPLAY_JOINT_LIMIT_RESERVE","REPLAY_TRANSFER_FAILED","REPLAY_CARTESIAN_INCOMPLETE")
-                            or attempts[gid]>=6 or time.monotonic()>=deadline):
-                        break
-                if not result["passed"] and attempts[gid]>=6:
-                    result["stop_search"]=True
-                return result
-            def exhausted(gid):
-                if attempts.get(gid,0)>=6:
-                    return next((r["reason"] for r in reversed(reports) if r["group_id"]==gid),
-                                "REPLAY_PREFLIGHT_BUDGET_EXCEEDED")
-                if time.monotonic()>=deadline:
-                    return "REPLAY_PREFLIGHT_BUDGET_EXCEEDED"
-                return None
-            validator.exhausted=exhausted
-            model=reserve_joint_margin(self.axial_model)
-            model.stroke_seed_hints=getattr(self,"stroke_seed_hints",{})
-            model.surface_corrected_strokes=getattr(self,"surface_corrected_strokes",set())
-            model.moving_search=True
             groups, failures, entry_x, mode = plan_next_valve(
-                model, strokes, self.world_x_context,
+                self.axial_model, strokes, self.world_x_context,
                 left_positions(initial_state), *settings, velocity,
                 roll_limit=self.args.orientation_limit_deg,
                 jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
                 alternative_constraints=getattr(self,"alternative_constraints",None),
-                candidate_validator=validator, budget_s=MOVING_SEARCH_BUDGET_S,
                 log=self.get_logger().info)
             payload["entry_world_x_m"] = entry_x
             payload["reference_world_x_m"] = self.world_x_context.current_x
@@ -983,16 +679,8 @@ class CartesianAnalysis(SequentialPathBuilder):
             payload["clock_basis"] = "ORIGINAL_PAINTING_PATH"
             payload["failures"] = failures
             payload["status"] = "INCOMPLETE" if failures else "TIMED_KINEMATIC_PREVIEW"
-            payload["replay_preflight_status"] = ("STATIC_SCENE_PASSED" if not failures
-                and all(g.preflight.get("passed") for g in groups) else "FAILED")
-            payload["execution_timing_status"] = "CONTROLLER_TIMESTAMPS_NOT_VALIDATED"
-            if not failures:
-                self.verify_replay_scene()
-        except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError, AttributeError) as exc:
-            payload["status"] = "INCOMPLETE"
-            payload["replay_preflight_status"] = "FAILED"
-            payload["failures"] = [[str(s[0].group_id), s[0].row_index, s[-1].row_index, str(exc)]
-                                   for s in strokes]
+        except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError) as exc:
+            payload["failures"] = [["all", 1, sum(map(len, strokes)), str(exc)]]
             self.get_logger().warning(f"Conveyor preview unavailable: {exc}")
         # Atomically publish a separate diagnostic artifact, never overwrite the
         # original pose or joint trajectory CSV. A stopped job publishes none.
@@ -1010,8 +698,6 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.report_rows, self.trajectory_rows, self.reachability_rows = [], [], []
         self.processed_indices, self.selected_points = set(), []
         self.schedule_time = 0.0
-        self.stroke_seed_hints={}
-        self.surface_corrected_strokes=set()
         self.save_checkpoint()
         current = self.current_state()
         initial_state = copy.deepcopy(current)
@@ -1061,16 +747,6 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return False
             self.record_stroke(targets, result, method)
             if result:
-                if result[1]:
-                    # The static planner already solved a useful redundant
-                    # branch. Reuse it as a numerical hint only, never as
-                    # an assumed valid moving-product solution.
-                    self.stroke_seed_hints[targets[0].row_index]=[
-                        left_positions(result[1][-1][0]),left_positions(result[0])]
-                if method.startswith("SURFACE_ALTERNATIVE"):
-                    # Evidence that an exact static path already failed:
-                    # prioritize fresh surface-preserving IK on moving poses.
-                    self.surface_corrected_strokes.add(targets[0].row_index)
                 context = getattr(self, "world_x_context", None)
                 if context is not None:
                     self.get_logger().info(f"Group {targets[0].group_id}: retained static World X={context.current_x*1000:.3f}mm")
@@ -1129,22 +805,15 @@ def main():
         node.world_x_context = context_from_rows(rows)
         from Conveyor_Search import settings_from_rows
         node.conveyor_settings = settings_from_rows(rows)
-        if node.conveyor_settings:
-            poses={r.get("replay_product_transform","") for r in rows}
-            node.replay_product_transform=(json.loads(next(iter(poses))) if len(poses)==1 and "" not in poses else None)
         from Waypoint_Alternatives import constraints_from_rows
         node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
-        if node.conveyor_settings:
-            # Fail before running any waypoint search on a missing or stale mesh.
-            node.verify_replay_scene()
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:
             node.log_performance_summary()
-            if hasattr(node,"report_rows"):
-                node.save_checkpoint()
+            node.save_checkpoint()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

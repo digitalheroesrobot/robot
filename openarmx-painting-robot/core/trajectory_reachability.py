@@ -95,8 +95,6 @@ def analyze_interactive_trajectory(
     world_x_robot_direction=None,
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
-    collision_mesh=None,
-    collision_world_transform=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -181,10 +179,6 @@ def analyze_interactive_trajectory(
     if np.linalg.det(rotation) <= 0.0:
         raise ValueError("Selected robot product transform must have a proper rotation.")
     position_robot_m = transform_robot_product[:3, 3].copy()
-    if timing_metadata:
-        # Private metadata, not an exported CSV column.
-        timing_fields += ("replay_product_transform",)
-        timing_metadata["replay_product_transform"] = json.dumps(transform_robot_product.tolist())
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
 
@@ -285,20 +279,6 @@ def analyze_interactive_trajectory(
             writer.writeheader()
             writer.writerows(input_rows)
 
-        if collision_mesh is not None:
-            from core.product_collision import save_collision_payload,collision_command
-            payload=work/"product_collision.npz"
-            save_collision_payload(payload,collision_mesh,source_unit,
-                                   collision_world_transform,transform_robot_product,base_frame)
-            registered=subprocess.run(collision_command(reachability_dir,payload),
-                                      cwd=str(reachability_dir),text=True,
-                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=50)
-            if progress_callback is not None:
-                for line in registered.stdout.splitlines():
-                    progress_callback(line)
-            if registered.returncode!=0:
-                raise RuntimeError("Product collision registration failed before trajectory analysis:\n"
-                                   +registered.stdout[-12000:])
         command = [
             sys.executable,
             "-u",
@@ -529,11 +509,6 @@ def write_conveyor_preview_csv(path, preview, robot_name):
     if (not preview or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
             or preview.get("failures") or not preview.get("analysis_only")):
         raise ValueError("Incomplete conveyor preview cannot be exported")
-    if preview.get("replay_preflight_required") and (
-            preview.get("replay_preflight_status") != "STATIC_SCENE_PASSED"
-            or not all(group.get("preflight", {}).get("passed") is True
-                       for group in preview.get("groups", []))):
-        raise ValueError("Full Cartesian replay preflight did not pass; export blocked")
     fields = ["t","x","y","z","qx","qy","qz","qw","group_id"]
     entry_x = float(preview["entry_world_x_m"])
     speed = float(preview["conveyor_speed_mm_s"])

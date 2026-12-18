@@ -66,22 +66,13 @@ class AxialIK:
         seed = np.clip(seed, self.lower + 1e-9, self.upper - 1e-9)
         direction = orientation[:, 2]
         weight = regularization
-        # scipy normally requests residual and Jacobian at the same iterate.
-        # Reuse the FK/Jacobians without changing any solver tolerance or goal.
-        cached_q, cached_fk = None, None
-        penalty_jac = np.diag(weight/self.span)
-        def evaluate(q):
-            nonlocal cached_q, cached_fk
-            if cached_q is None or not np.array_equal(q, cached_q):
-                cached_q, cached_fk = q.copy(), self.fk(q)
-            return cached_fk
         def residual(q):
-            p, r, _, _ = evaluate(q)
+            p, r, _, _ = self.fk(q)
             return np.r_[p-position, .25*(r[:, 2]-direction),
                          weight*(q-seed)/self.span]
         def jac(q):
-            _, _, jp, ja = evaluate(q)
-            return np.vstack([jp, .25*ja, penalty_jac])
+            _, _, jp, ja = self.fk(q)
+            return np.vstack([jp, .25*ja, np.diag(weight/self.span)])
         result = least_squares(residual, seed, jac=jac, bounds=(self.lower, self.upper),
                                max_nfev=80, ftol=1e-8, xtol=1e-8, gtol=1e-9)
         p, r, _, _ = self.fk(result.x)

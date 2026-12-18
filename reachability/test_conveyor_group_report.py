@@ -84,15 +84,6 @@ class ReportTests(unittest.TestCase):
             self.assertEqual([g["group_id"] for g in audit["groups"]],["1","2"])
             self.assertEqual(len(load_preview(path).groups),2)
 
-    def test_failed_new_preflight_blocks_export_even_if_numerical_status_complete(self):
-        self.preview["replay_preflight_required"]=True
-        self.preview["replay_preflight_status"]="FAILED"
-        with TemporaryDirectory() as tmp:
-            path=Path(tmp)/"preview.csv"
-            with self.assertRaisesRegex(ValueError,"preflight"):
-                write_conveyor_preview_csv(path,self.preview,"robot1")
-            self.assertFalse(path.exists())
-
     def test_reject_overlapping_group_windows(self):
         self.preview["groups"][0]["world_x_m"][0]=1.04
         self.preview["groups"][0]["times_s"][0]=(1.04-.59)/.03

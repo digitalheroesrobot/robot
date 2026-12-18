@@ -279,7 +279,7 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
     return True
 
 
-def alternative_candidates(model, targets, relative_s, seed, velocity, constraints,
+def alternative_candidate(model, targets, relative_s, seed, velocity, constraints,
                           roll_limit, jump_limit, stop, deadline, seed_count=12):
     """Trace continuous, timed replacement poses; try both numerical directions."""
     if any(t.row_index not in constraints for t in targets):
@@ -322,15 +322,7 @@ def alternative_candidates(model, targets, relative_s, seed, velocity, constrain
     endpoints={}
     for index in dict.fromkeys((0,len(targets)-1)):
         initial=[]
-        seeds=list(model.seeds(seed,seed_count))
-        hints=getattr(model,"stroke_seed_hints",{}).get(targets[0].row_index)
-        if hints is not None:
-            seeds=[np.clip(q,model.lower,model.upper) for q in hints]+seeds
-        if getattr(model,"moving_search",False) and targets[0].row_index in getattr(model,"surface_corrected_strokes",set()):
-            # The successful static path may be near a joint boundary at
-            # the new conveyor X. Try the interior seed before that branch.
-            seeds=[np.asarray(model.center,dtype=float)]+seeds
-        for q in seeds:
+        for q in model.seeds(seed,seed_count):
             check()
             sol=solve(index,None,initial_seed=q)
             if sol is not None and not any(np.max(np.abs(sol[1]-x[1]))<.1 for x in initial):
@@ -341,7 +333,6 @@ def alternative_candidates(model, targets, relative_s, seed, velocity, constrain
             return None
         endpoints[index]=initial
 
-    emitted=[]
     for reverse in (False,True):
         indices=list(range(len(targets)))
         if reverse:
@@ -360,19 +351,5 @@ def alternative_candidates(model, targets, relative_s, seed, velocity, constrain
             if reverse:
                 selected.reverse()
             if validate_alternative_path(model,targets,constraints,selected,stop=check):
-                poses=np.array([[v[0].x,v[0].y,v[0].z,v[0].qx,v[0].qy,v[0].qz,v[0].qw] for v in selected])
-                def equivalent(other):
-                    return (np.max(np.abs(poses[:,:3]-other[:,:3]))<.0005 and
-                            np.min(np.abs(np.sum(poses[:,3:]*other[:,3:],axis=1)))>
-                            math.cos(math.radians(1.)))
-                if any(equivalent(other) for other in emitted):
-                    continue
-                emitted.append(poses)
-                paused=time.monotonic()
-                yield selected,[_audit(t,constraints[t.row_index],v) for t,v in zip(targets,selected)]
-                deadline+=time.monotonic()-paused
-
-
-def alternative_candidate(*args,**kwargs):
-    """Compatibility with the existing static planner: first complete path."""
-    return next(alternative_candidates(*args,**kwargs),None)
+                return selected,[_audit(t,constraints[t.row_index],v) for t,v in zip(targets,selected)]
+    return None

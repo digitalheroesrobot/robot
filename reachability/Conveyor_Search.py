@@ -4,7 +4,6 @@ No robot commands or shared planning-scene changes. A numerical candidate is
 never an executable or collision-certified trajectory. All distances in metres.
 """
 from dataclasses import dataclass, replace, field
-import copy
 import math
 import time
 
@@ -17,50 +16,6 @@ SPEED_M_S = .030
 STEP_M = .005
 # A diagnostic search horizon, NOT a statement of the physical conveyor limits.
 MAX_SEARCH_TRAVEL_M = 1.5
-# Planning reserve, NOT a change to the URDF/controller limits.
-JOINT_RESERVE_DEG = 0.5
-MOVING_SEARCH_BUDGET_S = 60.0
-
-
-def reserve_joint_margin(model, degrees=JOINT_RESERVE_DEG):
-    """A private numerical model; the original static planner stays untouched."""
-    margin = math.radians(degrees)
-    if not math.isfinite(margin) or margin < 0:
-        raise ValueError("Invalid joint reserve")
-    result = copy.copy(model)
-    result.lower = np.asarray(model.lower, dtype=float) + margin
-    result.upper = np.asarray(model.upper, dtype=float) - margin
-    if np.any(result.lower >= result.upper):
-        raise ValueError("Joint reserve leaves no valid range")
-    result.center = (result.lower + result.upper)/2
-    result.span = result.upper - result.lower
-    return result
-
-
-def replay_search_exhausted(validator, group_id):
-    """Skip numerical work when no more live replay checks can be made."""
-    fn=getattr(validator, "exhausted", None)
-    return fn(str(group_id)) if fn is not None else None
-
-
-def prioritize_transfer_window(pending, preflight):
-    """Probe the next plausible start after a measured transfer overrun.
-
-    Do not discard earlier offsets: another joint branch may need less time.
-    """
-    required=preflight.get("suggested_start_s")
-    if required is None or not math.isfinite(required):
-        return
-    eligible=[(x,i) for i,x in enumerate(pending) if x+1e-9>=required*SPEED_M_S]
-    if eligible:
-        _,index=min(eligible)
-        pending.insert(0,pending.pop(index))
-
-
-def candidate_end_seed(candidate):
-    # A successful full Cartesian rehearsal may choose a different redundant
-    # endpoint than the numerical IK path. Propagate the actual rehearsal end.
-    return np.asarray(candidate.preflight.get("end_joints", candidate.joints[-1]), dtype=float)
 
 
 @dataclass
@@ -74,7 +29,6 @@ class GroupCandidate:
     joints: list
     rolls: list
     alternatives: list = field(default_factory=list)
-    preflight: dict = field(default_factory=dict)
 
 
 def relative_times(targets, paint_speed_m_s, spacing_m):
@@ -151,14 +105,11 @@ def launch_offsets(lo, hi, earliest_s, travel_m=MAX_SEARCH_TRAVEL_M):
         yield hi
 
 
-def _kinematic_candidates(model, targets, rel_s, seed, velocity, roll_limit,
+def _kinematic_candidate(model, targets, rel_s, seed, velocity, roll_limit,
                          jump_limit, stop, deadline, seed_count):
     p = np.array([[t.x,t.y,t.z] for t in targets])
     rotations = Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
     seeds = list(model.seeds(seed, seed_count))
-    hints=getattr(model,"stroke_seed_hints",{}).get(targets[0].row_index)
-    if hints is not None:
-        seeds=[np.clip(q,model.lower,model.upper) for q in hints]+seeds
     def solve(i, q):
         stop()
         if time.monotonic() >= deadline:
@@ -170,7 +121,6 @@ def _kinematic_candidates(model, targets, rel_s, seed, velocity, roll_limit,
             return None
         return result
 
-    emitted=[]
     # Preserve waypoint order in the output; reverse IK propagation is only
     # another numerical seed strategy, never reverse conveyor motion.
     for reverse in (False, True):
@@ -204,27 +154,15 @@ def _kinematic_candidates(model, targets, rel_s, seed, velocity, roll_limit,
                 if time.monotonic() >= deadline:
                     raise TimeoutError("candidate budget")
             if model.checked_samples(targets, path, stop=checked_stop) is not None:
-                # Only distinct exported TCP rolls can influence the legacy
-                # pose-only controller; another hidden joint branch cannot.
-                rolls=np.asarray([v[1] for v in path])
-                if any(np.max(np.abs((rolls-r+180.)%360.-180.))<2. for r in emitted):
-                    continue
-                emitted.append(rolls)
-                paused=time.monotonic()
-                yield path
-                deadline+=time.monotonic()-paused
+                return path
+    return None
 
 
 def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
                  spacing_m, velocity, *, roll_limit=180., jump_limit=math.radians(15),
                  budget_s=45., candidate_budget_s=3., seed_count=12, stop=lambda:None,
-                 max_travel_m=MAX_SEARCH_TRAVEL_M, alternative_constraints=None, candidate_validator=None):
+                 max_travel_m=MAX_SEARCH_TRAVEL_M, alternative_constraints=None):
     """Search a contiguous group at time-varying poses, not a single static X."""
-    if not targets:
-        raise ValueError("Empty spray group")
-    exhausted=replay_search_exhausted(candidate_validator,targets[0].group_id)
-    if exhausted:
-        return None,exhausted
     rel = relative_times(targets, paint_speed_m_s, spacing_m)
     velocity = np.asarray(velocity, dtype=float)
     seed = np.asarray(seed, dtype=float)
@@ -235,30 +173,13 @@ def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
         raise ValueError("Invalid timing/search limits")
     if alternative_constraints and any(t.row_index not in alternative_constraints for t in targets):
         alternative_constraints = None
-    # If static exact/roll methods already failed and a surface correction
-    # succeeded, give that geometry a bounded moving trial first. This avoids
-    # spending an entire 30-second pass rediscovering the same dead end.
-    preferred_tried=False
-    if alternative_constraints and targets[0].row_index in getattr(model,"surface_corrected_strokes",set()):
-        began=time.monotonic()
-        candidate,status=search_alternative_group(model,targets,context,seed,earliest_s,
-            paint_speed_m_s,spacing_m,velocity,alternative_constraints,roll_limit=roll_limit,
-            jump_limit=jump_limit,budget_s=min(18.,budget_s*.65),
-            candidate_budget_s=max(4.,candidate_budget_s),seed_count=seed_count,stop=stop,
-            max_travel_m=max_travel_m,candidate_validator=candidate_validator)
-        if candidate is not None:
-            return candidate,status
-        budget_s=max(0.,budget_s-(time.monotonic()-began))
-        preferred_tried=True
-        if budget_s<=0.:
-            return None,status
     interval = exact_geometry_interval(model, targets, rel, context.direction)
     if interval is None:
         if alternative_constraints:
             return search_alternative_group(model,targets,context,seed,earliest_s,paint_speed_m_s,
                 spacing_m,velocity,alternative_constraints,roll_limit=roll_limit,jump_limit=jump_limit,
                 budget_s=budget_s,candidate_budget_s=candidate_budget_s,seed_count=seed_count,
-                stop=stop,max_travel_m=max_travel_m,candidate_validator=candidate_validator)
+                stop=stop,max_travel_m=max_travel_m)
         return None, "NO_COMPLETE_GEOMETRIC_WINDOW"
     # Product must remain within the search horizon until the final waypoint.
     end_limit = max_travel_m - SPEED_M_S * rel[-1]
@@ -267,93 +188,74 @@ def search_group(model, targets, context, seed, earliest_s, paint_speed_m_s,
     # Probe the window broadly before spending the whole budget near its edge.
     # Earlier candidates remain preferred in each pass.
     if len(offsets) > 12:
-        coarse = list(dict.fromkeys(offsets[:2] +
-                    [offsets[round((len(offsets)-1)*f)] for f in (.5,.75,.25,.875,.625,.375,.125)] +
-                    offsets[::10]+offsets[-1:]))
+        coarse = list(dict.fromkeys(offsets[:2] + offsets[::10]))
+        if offsets[-1] not in coarse:
+            coarse.append(offsets[-1])
         offsets = coarse + [x for x in offsets if x not in coarse]
     deadline = time.monotonic() + budget_s
     attempted = False
     timed_out = False
-    preflight_failure = None
     def local_alternative():
         if alternative_constraints:
             candidate, _ = search_alternative_group(model,targets,context,seed,earliest_s,
                 paint_speed_m_s,spacing_m,velocity,alternative_constraints,roll_limit=roll_limit,
                 jump_limit=jump_limit,budget_s=min(10.,max(0.,deadline-time.monotonic())),
                 candidate_budget_s=candidate_budget_s,seed_count=seed_count,stop=stop,
-                max_travel_m=max_travel_m,preferred_only=True,candidate_validator=candidate_validator)
+                max_travel_m=max_travel_m,preferred_only=True)
             return candidate
         return None
     # If the exact geometric window opens later than the preferred launch,
     # try the local corrected window before waiting for the exact one.
-    local_tried = preferred_tried
-    if not local_tried and offsets and offsets[0] > earliest_s*SPEED_M_S + .005 + 1e-9:
+    local_tried = False
+    if offsets and offsets[0] > earliest_s*SPEED_M_S + .005 + 1e-9:
         local_tried = True
         candidate = local_alternative()
         if candidate is not None:
             return candidate, "LOCAL_ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
-    pending=list(offsets)
-    offset_index=-1
-    while pending:
-        dx=pending.pop(0)
-        offset_index+=1
+    for offset_index, dx in enumerate(offsets):
         stop()
         if offset_index == 1 and not local_tried:
             local_tried = True
             candidate = local_alternative()
             if candidate is not None:
                 return candidate, "LOCAL_ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
-        exhausted=replay_search_exhausted(candidate_validator,targets[0].group_id)
-        if exhausted:
-            return None,exhausted
         if time.monotonic() >= deadline:
-            return None, preflight_failure or "CONVEYOR_SEARCH_BUDGET_EXCEEDED"
+            return None, "CONVEYOR_SEARCH_BUDGET_EXCEEDED"
         attempted = True
         start_s = dx / SPEED_M_S
         times = start_s + rel
         shifted = shifted_group(targets, times, context.direction)
         try:
-            paths = _kinematic_candidates(model, shifted, rel, seed, velocity,
+            path = _kinematic_candidate(model, shifted, rel, seed, velocity,
                                         roll_limit, jump_limit, stop,
                                         min(deadline, time.monotonic()+candidate_budget_s),
                                         seed_count)
-            import itertools
-            for path in itertools.islice(paths, 2 if candidate_validator else 1):
-                if time.monotonic() >= deadline:
-                    break
-                # At least the joint-rate lower bound is needed for the spray-off
-                # transfer. A real collision-aware approach/retreat must still be planned.
-                transfer_min_s = float(np.max(np.abs(path[0][0]-seed)/velocity))
-                if start_s + 1e-9 < earliest_s + transfer_min_s:
-                    continue
-                # Axial roll remains the existing permissible freedom. Export the
-                # actual selected quaternion instead of incorrectly writing nominal roll.
-                selected = []
-                for target, sol in zip(shifted, path):
-                    r = Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
-                    q = (r * Rotation.from_rotvec([0.,0.,math.radians(sol[1])])).as_quat()
-                    selected.append(replace(target, qx=float(q[0]), qy=float(q[1]),
-                                            qz=float(q[2]), qw=float(q[3])))
-                candidate = GroupCandidate(str(targets[0].group_id), [t.row_index for t in targets],
-                                      start_s, times.tolist(),
-                                      (context.current_x+SPEED_M_S*times).tolist(),
-                                      selected, [s[0].tolist() for s in path],
-                                      [float(s[1]) for s in path])
-                if candidate_validator is not None:
-                    candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
-                    if not candidate.preflight.get("passed"):
-                        preflight_failure = candidate.preflight["reason"]
-                        if candidate.preflight.get("stop_search"):
-                            return None, preflight_failure
-                        prioritize_transfer_window(pending,candidate.preflight)
-                        continue
-                return candidate, "KINEMATIC_PREVIEW_ONLY"
         except TimeoutError:
             timed_out = True
             continue
-    return None, (preflight_failure or ("CANDIDATE_SEARCH_BUDGET_EXCEEDED" if timed_out else
+        if path is None:
+            continue
+        # At least the joint-rate lower bound is needed for the spray-off
+        # transfer. A real collision-aware approach/retreat must still be planned.
+        transfer_min_s = float(np.max(np.abs(path[0][0]-seed)/velocity))
+        if start_s + 1e-9 < earliest_s + transfer_min_s:
+            continue
+        # Axial roll remains the existing permissible freedom. Export the
+        # actual selected quaternion instead of incorrectly writing nominal roll.
+        selected = []
+        for target, sol in zip(shifted, path):
+            r = Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
+            q = (r * Rotation.from_rotvec([0.,0.,math.radians(sol[1])])).as_quat()
+            selected.append(replace(target, qx=float(q[0]), qy=float(q[1]),
+                                    qz=float(q[2]), qw=float(q[3])))
+        return GroupCandidate(str(targets[0].group_id), [t.row_index for t in targets],
+                              start_s, times.tolist(),
+                              (context.current_x+SPEED_M_S*times).tolist(),
+                              selected, [s[0].tolist() for s in path],
+                              [float(s[1]) for s in path]), "KINEMATIC_PREVIEW_ONLY"
+    return None, ("CANDIDATE_SEARCH_BUDGET_EXCEEDED" if timed_out else
                   "NO_TIMED_IK_CANDIDATE_FOUND" if attempted else
-                  "NO_FORWARD_WINDOW_BEFORE_SEARCH_HORIZON"))
+                  "NO_FORWARD_WINDOW_BEFORE_SEARCH_HORIZON")
 
 
 def schedule_groups(model, strokes, context, start_joints, paint_speed_m_s,
@@ -384,7 +286,7 @@ def schedule_groups(model, strokes, context, start_joints, paint_speed_m_s,
             break
         candidates.append(candidate)
         earliest_s = candidate.times_s[-1] + spacing_m / paint_speed_m_s
-        seed = candidate_end_seed(candidate)
+        seed = np.asarray(candidate.joints[-1])
         log(f"Conveyor group {candidate.group_id}: t={candidate.start_s:.3f}..{candidate.times_s[-1]:.3f}s, "
             f"World X={candidate.world_x_m[0]*1000:.1f}..{candidate.world_x_m[-1]*1000:.1f}mm; "
             "kinematic preview only; moving collision/transfer not validated")
@@ -409,7 +311,7 @@ def settings_from_rows(rows):
 
 def plan_next_valve(model, strokes, reference, start_joints, paint_speed_m_s,
                     spacing_m, velocity, *, stop=lambda:None, log=lambda s:None,
-                    alternative_constraints=None, budget_s=MOVING_SEARCH_BUDGET_S, **options):
+                    alternative_constraints=None, **options):
     """Try current X first, then an explicitly hypothetical upstream entry.
 
     Reference X is the pose at which targets were authored. A future valve
@@ -417,21 +319,19 @@ def plan_next_valve(model, strokes, reference, start_joints, paint_speed_m_s,
     The upstream search (250 mm, not a calibrated plant limit) is only an
     offline next-valve hypothesis. The world origin defines X=0 entry.
     """
-    deadline = time.monotonic()+budget_s
-    remaining = lambda: max(0., deadline-time.monotonic())
     groups, failures = schedule_groups(model, strokes, reference, start_joints,
                                         paint_speed_m_s, spacing_m, velocity,
-                                        stop=stop, log=log, alternative_constraints=alternative_constraints, budget_s=min(30.,remaining()), **options)
+                                        stop=stop, log=log, alternative_constraints=alternative_constraints, **options)
     if not failures:
         return groups, failures, reference.current_x, "CURRENT_X"
-    if alternative_constraints and remaining()>0:
+    if alternative_constraints:
         groups, failures = extend_with_alternatives(model,strokes,reference,start_joints,
             paint_speed_m_s,spacing_m,velocity,groups,alternative_constraints,
-            stop=stop,log=log,budget_s=min(20.,remaining()),**options)
+            stop=stop,log=log,**options)
         if not failures:
             return groups, failures, reference.current_x, "CURRENT_X"
     entry_x = max(0., reference.current_x - .250)
-    if entry_x >= reference.current_x - 1e-9 or remaining()<=0:
+    if entry_x >= reference.current_x - 1e-9:
         return groups, failures, reference.current_x, "CURRENT_X"
     delta = (entry_x-reference.current_x)*np.asarray(reference.direction)
     earlier = [[replace(t, x=float(t.x+delta[0]), y=float(t.y+delta[1]),
@@ -440,15 +340,15 @@ def plan_next_valve(model, strokes, reference, start_joints, paint_speed_m_s,
         f"at World X={entry_x*1000:.1f}mm. No backward motion is scheduled.")
     new_groups, new_failures = schedule_groups(
         model, earlier, WorldXContext(entry_x,reference.direction), start_joints,
-        paint_speed_m_s, spacing_m, velocity, stop=stop, log=log, alternative_constraints=alternative_constraints, budget_s=remaining(), **options)
+        paint_speed_m_s, spacing_m, velocity, stop=stop, log=log, alternative_constraints=alternative_constraints, **options)
     if not new_failures:
         return new_groups, new_failures, entry_x, "FUTURE_VALVE_EARLIER_ENTRY"
     # Never merge candidates from different time origins. Current entry
     # remains preferred when both incomplete schedules cover equal groups.
-    if alternative_constraints and remaining()>0:
+    if alternative_constraints:
         new_groups,new_failures=extend_with_alternatives(model,earlier,
             WorldXContext(entry_x,reference.direction),start_joints,paint_speed_m_s,
-            spacing_m,velocity,new_groups,alternative_constraints,stop=stop,log=log,budget_s=remaining(),**options)
+            spacing_m,velocity,new_groups,alternative_constraints,stop=stop,log=log,**options)
         if not new_failures:
             return new_groups,new_failures,entry_x,"FUTURE_VALVE_EARLIER_ENTRY"
     if len(groups)>=len(new_groups):
@@ -460,14 +360,9 @@ def search_alternative_group(model, targets, context, seed, earliest_s, paint_sp
                              spacing_m, velocity, constraints, *, roll_limit=180.,
                              jump_limit=math.radians(15), budget_s=60., candidate_budget_s=5.,
                              seed_count=12, stop=lambda:None,
-                             max_travel_m=MAX_SEARCH_TRAVEL_M, preferred_only=False, candidate_validator=None):
+                             max_travel_m=MAX_SEARCH_TRAVEL_M, preferred_only=False):
     """Try bounded surface-preserving replacement only after exact search fails."""
-    from Waypoint_Alternatives import replacement_geometry_interval, alternative_candidates
-    if not targets:
-        raise ValueError("Empty spray group")
-    exhausted=replay_search_exhausted(candidate_validator,targets[0].group_id)
-    if exhausted:
-        return None,exhausted
+    from Waypoint_Alternatives import replacement_geometry_interval, alternative_candidate
     if any(t.row_index not in constraints for t in targets):
         return None,"ALTERNATIVE_SURFACE_DATA_UNAVAILABLE"
     rel=relative_times(targets,paint_speed_m_s,spacing_m)
@@ -478,58 +373,39 @@ def search_alternative_group(model, targets, context, seed, earliest_s, paint_sp
     if preferred_only:
         offsets=offsets[:2]
     if len(offsets)>12:
-        coarse=list(dict.fromkeys(offsets[:2]+
-                    [offsets[round((len(offsets)-1)*f)] for f in (.5,.75,.25,.875,.625,.375,.125)]+
-                    offsets[::10]+offsets[-1:]))
+        coarse=list(dict.fromkeys(offsets[:2]+offsets[::10]+offsets[-1:]))
         offsets=coarse+[x for x in offsets if x not in coarse]
     deadline=time.monotonic()+budget_s
     timed_out=False
-    preflight_failure=None
     velocity=np.asarray(velocity,dtype=float)
     seed=np.asarray(seed,dtype=float)
-    pending=list(offsets)
-    while pending:
-        dx=pending.pop(0)
+    for dx in offsets:
         stop()
-        exhausted=replay_search_exhausted(candidate_validator,targets[0].group_id)
-        if exhausted:
-            return None,exhausted
         if time.monotonic()>=deadline:
-            return None,preflight_failure or "ALTERNATIVE_SEARCH_BUDGET_EXCEEDED"
+            return None,"ALTERNATIVE_SEARCH_BUDGET_EXCEEDED"
         start_s=dx/SPEED_M_S
         times=start_s+rel
         shifted=shifted_group(targets,times,context.direction)
         try:
-            import itertools
-            results=alternative_candidates(model,shifted,rel,seed,velocity,constraints,
+            result=alternative_candidate(model,shifted,rel,seed,velocity,constraints,
                     roll_limit,jump_limit,stop,min(deadline,time.monotonic()+candidate_budget_s),
                     seed_count)
-            for result in itertools.islice(results,2 if candidate_validator else 1):
-                if time.monotonic()>=deadline:
-                    break
-                selected,audit=result
-                transfer_min=float(np.max(np.abs(selected[0][1]-seed)/velocity))
-                if start_s+1e-9 < earliest_s+transfer_min:
-                    continue
-                candidate = GroupCandidate(str(targets[0].group_id),[t.row_index for t in targets],
-                        start_s,times.tolist(),(context.current_x+SPEED_M_S*times).tolist(),
-                        [v[0] for v in selected],[v[1].tolist() for v in selected],
-                        [a["roll_deg"] for a in audit],audit)
-                if candidate_validator is not None:
-                    candidate.preflight = candidate_validator(candidate, seed, earliest_s, context)
-                    if not candidate.preflight.get("passed"):
-                        preflight_failure = candidate.preflight["reason"]
-                        if candidate.preflight.get("stop_search"):
-                            return None, preflight_failure
-                        prioritize_transfer_window(pending,candidate.preflight)
-                        continue
-                return candidate,"ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
         except TimeoutError:
             timed_out=True
             continue
-    return None,(preflight_failure or ("ALTERNATIVE_CANDIDATE_BUDGET_EXCEEDED" if timed_out else
+        if result is None:
+            continue
+        selected,audit=result
+        transfer_min=float(np.max(np.abs(selected[0][1]-seed)/velocity))
+        if start_s+1e-9 < earliest_s+transfer_min:
+            continue
+        return GroupCandidate(str(targets[0].group_id),[t.row_index for t in targets],
+                start_s,times.tolist(),(context.current_x+SPEED_M_S*times).tolist(),
+                [v[0] for v in selected],[v[1].tolist() for v in selected],
+                [a["roll_deg"] for a in audit],audit),"ALTERNATIVE_KINEMATIC_PREVIEW_ONLY"
+    return None,("ALTERNATIVE_CANDIDATE_BUDGET_EXCEEDED" if timed_out else
                  "NO_TIMED_ALTERNATIVE_FOUND" if offsets else
-                 "NO_FORWARD_ALTERNATIVE_WINDOW"))
+                 "NO_FORWARD_ALTERNATIVE_WINDOW")
 
 
 def extend_with_alternatives(model, strokes, context, start_joints, paint_speed_m_s,
@@ -540,7 +416,7 @@ def extend_with_alternatives(model, strokes, context, start_joints, paint_speed_
     began=time.monotonic()
     groups=list(prefix)
     earliest=(groups[-1].times_s[-1]+spacing_m/paint_speed_m_s) if groups else 0.
-    seed=candidate_end_seed(groups[-1]) if groups else np.asarray(start_joints,dtype=float)
+    seed=np.array(groups[-1].joints[-1] if groups else start_joints,dtype=float)
     start_index=len(groups)
     for i in range(start_index,len(strokes)):
         stop()
@@ -565,7 +441,7 @@ def extend_with_alternatives(model, strokes, context, start_joints, paint_speed_
                 failure(s,"NOT_PLANNED_AFTER_FAILED_GROUP") for s in strokes[i+1:]]
         groups.append(candidate)
         earliest=candidate.times_s[-1]+spacing_m/paint_speed_m_s
-        seed=candidate_end_seed(candidate)
+        seed=np.asarray(candidate.joints[-1])
         if candidate.alternatives:
             n=sum(bool(a["replaced"]) for a in candidate.alternatives)
             log(f"Group {candidate.group_id}: {n} replacement poses; "
