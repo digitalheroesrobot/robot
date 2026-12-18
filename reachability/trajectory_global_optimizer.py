@@ -152,7 +152,7 @@ def optimize_candidate_layers(
         next_states = {}
 
         for (prev_index, current_index), prefixes in states.items():
-            prev_candidate = previous_layer[prev_index]
+            prev_candidate = layers[layer_index - 2][prev_index]
             current_candidate = previous_layer[current_index]
             previous_delta = _edge_delta(prev_candidate, current_candidate)
             previous_velocity = tuple(value / dt_prev for value in previous_delta)
