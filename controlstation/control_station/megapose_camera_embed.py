@@ -228,7 +228,14 @@ class MegaPoseCameraWidget(QWidget):
                 if all(key in pose for key in required):
                     self._pose = {key: float(pose[key]) for key in required}
                     self._pose["sequence"] = pose.get("sequence")
+                    self._pose["object_id"] = pose.get("object_id")
                     self._pose["quaternion"] = pose.get("quaternion")
+                    self._pose["delta_roll"] = pose.get("delta_roll")
+                    self._pose["delta_pitch"] = pose.get("delta_pitch")
+                    self._pose["delta_yaw"] = pose.get("delta_yaw")
+                    self._pose["orientation_ready"] = (
+                        pose.get("orientation_ready") is True
+                    )
                     self._pose_mtime = pose_stat.st_mtime_ns
                     now = time.monotonic()
                     position = [float(pose[key]) for key in ("x", "y", "z")]
