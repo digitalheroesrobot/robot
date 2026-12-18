@@ -569,6 +569,41 @@ class MainWindow(QMainWindow):
             settings_matrix[:3, :3] = display_matrix[:3, :3]
         return settings_matrix
 
+    def _open_conveyor_preview(self):
+        """Visualize a scheduled preview without touching static playback or robot execution."""
+        if not self._source_unit_ready():
+            QMessageBox.warning(self, "Conveyor preview", "Load the original CAD product and select its coordinate unit first.")
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Open conveyor preview CSV (requires matching .analysis.json)", "", "CSV files (*.csv)")
+        if not filename:
+            return
+        try:
+            from core.conveyor_preview import load_preview
+            from ui.conveyor_preview_dialog import ConveyorPreviewDialog
+            from ui.world_robot_settings import _pose_matrix
+            preview = load_preview(filename)
+            robot_world = _pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
+            product_world = self._product_world_transform_m()
+            legacy = preview.frame_context is None
+            if legacy and QMessageBox.question(
+                self, "Confirm legacy preview frames",
+                "This older preview does not contain the saved robot installation or product orientation/Y/Z. "
+                "Continue only if the selected robot installation, original valve, units, product orientation "
+                "and World Y/Z match the analysis. Product World X may differ.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            robot_world, product_world = preview.resolve_frames(
+                self.selected_robot, robot_world, product_world, allow_legacy=legacy)
+            saved_unit = (preview.frame_context or {}).get("source_unit")
+            if saved_unit is not None and saved_unit != self.coordinate_unit:
+                raise ValueError("Product CAD coordinate unit differs from the saved analysis.")
+            dialog = ConveyorPreviewDialog(self, preview, self.viewer._to_polydata(self.current_mesh),
+                MM_PER_UNIT[self.coordinate_unit]*0.001, robot_world, product_world)
+            dialog.exec()
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as exc:
+            QMessageBox.critical(self, "Conveyor preview", str(exc))
+
     def _get_selected_robot_product_transform(self, actor_transform=None):
         """Build Product-CAD -> selected robot-base transform in meters."""
         from ui.world_robot_settings import _pose_matrix
@@ -1084,6 +1119,13 @@ class MainWindow(QMainWindow):
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             csv_buttons.addWidget(button, 1)
         csv_layout.addLayout(csv_buttons)
+
+        self.open_conveyor_preview_button = QPushButton("OPEN CONVEYOR PREVIEW")
+        self.open_conveyor_preview_button.setToolTip(
+            "Open a timed conveyor CSV and its .analysis.json in a separate read-only 3D World view."
+        )
+        self.open_conveyor_preview_button.clicked.connect(self._open_conveyor_preview)
+        csv_layout.addWidget(self.open_conveyor_preview_button)
 
         self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
         self.analyse_trajectory_button.setToolTip(
@@ -4766,11 +4808,21 @@ class MainWindow(QMainWindow):
                         f"Replaced waypoints: {preview.get('replacement_count', 0)}\n"
                         "Time is measured from that entry position. "
                         "Moving-product collision and transfers have not been validated. "
-                        "This original-format CSV is for development only; the accompanying .analysis.json contains group positions, timing and pose changes. Do not execute or re-import as a static route.")
+                        "This original-format CSV is for development only; the accompanying .analysis.json contains group positions, timing and pose changes. Use OPEN CONVEYOR PREVIEW to visualize it, not the static importer.")
                     file_path, _ = QFileDialog.getSaveFileName(
                         self, "Save timed conveyor waypoint preview (not executable)",
                         "conveyor_painting_waypoints_preview.csv", "CSV Files (*.csv)")
                     if file_path:
+                        from ui.world_robot_settings import _pose_matrix
+                        robot_world = _pose_matrix(self.world_robot_settings["robots"][result["robot_name"]])
+                        product_world_reference = robot_world @ self._reachability_robot_transform_snapshot
+                        preview = {**preview, "frame_context": {
+                            "world_robot": robot_world.tolist(),
+                            "world_product_reference": product_world_reference.tolist(),
+                            "source_unit": self.coordinate_unit,
+                        }}
+                        if not file_path.lower().endswith(".csv"):
+                            file_path += ".csv"
                         write_conveyor_preview_csv(file_path, preview, result["robot_name"])
                         self._append_reachability_log("[CONVEYOR] Preview audit: " + file_path + ".analysis.json")
                 else:
