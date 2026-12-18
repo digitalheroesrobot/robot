@@ -4659,6 +4659,7 @@ class MainWindow(QMainWindow):
             robot_name=robot_name,
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
+            collision_mesh_path=str(self.current_stl_path),
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
