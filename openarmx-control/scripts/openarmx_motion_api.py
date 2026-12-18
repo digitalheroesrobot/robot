@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Public plan/execute API for the three existing OpenArmX CSV TCP controllers.
+"""Managed plan/execute API for the three existing OpenArmX CSV controllers.
 
-The existing controller scripts remain the single source of truth for IK,
-collision-aware Cartesian planning, spline generation, TCP retiming and
-trajectory execution.  This module only separates their existing run()
-workflow into a planning phase and an execution phase.
-
-The caller owns ROS 2 initialization, node construction, executor spinning,
-and per-robot Planning Scene setup.  In particular, configure the collision
-object at that robot's painting destination (painting_work.destination_x)
-before calling plan_*().
+Planning and execution methods are delegated to the original controller
+classes. This module owns ROS initialization and controller-node lifetimes.
 """
+import importlib
 import json
 import os
 import threading
+from pathlib import Path
+
+import rclpy
+from rclpy.signals import SignalHandlerOptions
 
 
 _PLAN_LOCKS = {1: threading.RLock(), 2: threading.RLock(), 3: threading.RLock()}
@@ -345,3 +343,169 @@ def plan_robot3(node, object_id, csv_file=None):
 
 def execute_robot3(node, object_id):
     return _execute(node, 3, object_id)
+
+
+
+# Managed controller lifecycle. Controllers' existing methods use spin_once()
+# internally, so this API deliberately does not add a competing executor.
+_NODES = {}
+_INITIALIZED_BY_API = False
+_LIFECYCLE_LOCK = threading.RLock()
+_PLAN_METADATA = {}
+
+
+def initialize(
+    *,
+    robot1_csv=None,
+    robot2_csv=None,
+    robot3_csv=None,
+    velocity_scales=None,
+    acceleration_scales=None,
+    tcp_speeds=None,
+    require_complete_preflight=False,
+):
+    """Initialize ROS 2 and create the three original controller nodes once."""
+    global _INITIALIZED_BY_API
+    with _LIFECYCLE_LOCK:
+        if _NODES:
+            return dict(_NODES)
+        if not rclpy.ok():
+            rclpy.init(
+                args=None,
+                signal_handler_options=SignalHandlerOptions.NO,
+            )
+            _INITIALIZED_BY_API = True
+
+        velocity_scales = velocity_scales or {1: 0.20, 2: 1.00, 3: 1.00}
+        acceleration_scales = acceleration_scales or {1: 0.40, 2: 0.80, 3: 0.80}
+        tcp_speeds = tcp_speeds or {1: 0.25, 2: 0.25, 3: 0.25}
+        specs = (
+            (1, "openarmx_csv_tcp_path", robot1_csv),
+            (2, "openarmx_robot2_csv_tcp_path", robot2_csv),
+            (3, "openarmx_robot3_csv_tcp_path", robot3_csv),
+        )
+        created = {}
+        try:
+            for robot_id, module_name, csv_file in specs:
+                module = importlib.import_module(module_name)
+                kwargs = {
+                    "csv_file": csv_file,
+                    "velocity_scale": float(velocity_scales[robot_id]),
+                    "acceleration_scale": float(acceleration_scales[robot_id]),
+                    "tcp_speed": float(tcp_speeds[robot_id]),
+                }
+                if robot_id == 1:
+                    kwargs["require_complete_preflight"] = bool(
+                        require_complete_preflight
+                    )
+                created[robot_id] = module.OpenArmXCSVCircle(**kwargs)
+            _NODES.update(created)
+            return dict(_NODES)
+        except Exception:
+            for node in created.values():
+                try:
+                    node.destroy_node()
+                except Exception:
+                    pass
+            if _INITIALIZED_BY_API and rclpy.ok():
+                rclpy.shutdown()
+                _INITIALIZED_BY_API = False
+            raise
+
+
+def _normalize_robot_csvs(csv_paths):
+    if isinstance(csv_paths, dict):
+        result = {int(key): os.path.expanduser(str(value))
+                  for key, value in csv_paths.items() if value is not None}
+    elif isinstance(csv_paths, (tuple, list)):
+        if len(csv_paths) != 3:
+            raise ValueError("csv_paths sequence must contain Robot 1, 2 and 3 paths.")
+        result = {i + 1: os.path.expanduser(str(value))
+                  for i, value in enumerate(csv_paths) if value is not None}
+    elif csv_paths is not None:
+        # A single CSV is valid for a single selected robot only.
+        raise TypeError("csv_paths must be a {1:path, 2:path, 3:path} mapping or a 3-item sequence.")
+    else:
+        result = {}
+    for robot_id, path in result.items():
+        if robot_id not in (1, 2, 3):
+            raise ValueError(f"Unsupported robot id: {robot_id}")
+        if not Path(path).expanduser().is_file():
+            raise FileNotFoundError(f"Robot {robot_id} CSV not found: {path}")
+    return result
+
+
+def plan(
+    object_id,
+    csv_paths,
+    stl_path,
+    destination_x=None,
+    object_pose=None,
+    object_velocity=None,
+    robots=None,
+):
+    """Preplan selected robots from their CSVs; no robot motion is issued.
+
+    object_pose, object_velocity and destination_x are retained as job metadata
+    for the caller. Existing controller planning remains unchanged and reads
+    its target waypoints from each supplied CSV.
+    """
+    with _LIFECYCLE_LOCK:
+        if not _NODES:
+            raise RuntimeError("Call initialize() before plan().")
+        mesh = Path(stl_path).expanduser().resolve()
+        if not mesh.is_file():
+            raise FileNotFoundError(f"Product STL not found: {mesh}")
+        paths = _normalize_robot_csvs(csv_paths)
+        selected = tuple(sorted(paths)) if robots is None else tuple(int(x) for x in robots)
+        if not selected:
+            raise ValueError("At least one robot CSV path is required.")
+        results = {}
+        for robot_id in selected:
+            if robot_id not in paths:
+                raise ValueError(f"Missing CSV path for Robot {robot_id}.")
+            if robot_id not in _NODES:
+                raise RuntimeError(f"Robot {robot_id} node was not initialized.")
+            results[robot_id] = _plan(
+                _NODES[robot_id], robot_id, object_id, paths[robot_id]
+            )
+        _PLAN_METADATA[(str(object_id), tuple(selected))] = {
+            "stl_path": str(mesh),
+            "destination_x": destination_x,
+            "object_pose": object_pose,
+            "object_velocity": object_velocity,
+            "csv_paths": dict(paths),
+        }
+        return results
+
+
+def execute(object_id, robots=None):
+    """Execute stored trajectories only; does not perform normal replanning."""
+    with _LIFECYCLE_LOCK:
+        if not _NODES:
+            raise RuntimeError("Call initialize() before execute().")
+        selected = tuple(sorted(_NODES)) if robots is None else tuple(int(x) for x in robots)
+        results = {}
+        for robot_id in selected:
+            if robot_id not in _NODES:
+                raise ValueError(f"Robot {robot_id} node was not initialized.")
+            results[robot_id] = _execute(_NODES[robot_id], robot_id, object_id)
+        return results
+
+
+def shutdown():
+    """Destroy managed controller nodes and shut ROS down if this API started it."""
+    global _INITIALIZED_BY_API
+    with _LIFECYCLE_LOCK:
+        for node in list(_NODES.values()):
+            try:
+                node.destroy_node()
+            except Exception:
+                pass
+        _NODES.clear()
+        _PLAN_METADATA.clear()
+        for queue in _PLAN_QUEUES.values():
+            queue.clear()
+        if _INITIALIZED_BY_API and rclpy.ok():
+            rclpy.shutdown()
+        _INITIALIZED_BY_API = False
