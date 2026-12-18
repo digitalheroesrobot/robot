@@ -1178,8 +1178,11 @@ class SequentialPathBuilder(Node):
 
                 search_stages = [
                     ("STAGE1_TCP_Z_ROTATION", stage1),
-                    ("STAGE2_POSITION_AND_ROTATION", stage2)
                 ]
+                if not getattr(self.args, "stage1_only", False):
+                    search_stages.append(
+                        ("STAGE2_POSITION_AND_ROTATION", stage2)
+                    )
 
                 candidate_index = 0
 
@@ -2382,6 +2385,12 @@ def parse_args():
         "--stop-file",
         default="",
         help="Stop after the current waypoint and save a consistent checkpoint"
+    )
+
+    p.add_argument(
+        "--stage1-only",
+        action="store_true",
+        help="Restrict candidate search to fixed-position TCP local-Z rotation"
     )
 
     return p.parse_args()
