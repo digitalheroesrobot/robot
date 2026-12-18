@@ -16,7 +16,6 @@ from core.conveyor_trajectory import (
 
 class ConveyorTrajectoryTests(unittest.TestCase):
     def test_scan_is_bidirectional_and_includes_current_position(self):
-        positions = generate_x_positions(0.59, 0.0, 0.02, 0.005)
         self.assertIn(0.59, generate_x_positions(0.59, 0.0, 0.8, 0.005))
         values = generate_x_positions(0.01, 0.0, 0.02, 0.005)
         self.assertEqual(values, [0.0, 0.005, 0.01, 0.015, 0.02])
