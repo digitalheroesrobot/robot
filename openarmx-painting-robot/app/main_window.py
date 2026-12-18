@@ -4586,7 +4586,10 @@ class MainWindow(QMainWindow):
 
         try:
             product_transform = self.viewer.get_product_transform().copy()
-            robot_product_transform = self._get_selected_robot_product_transform()
+            # The viewport actor intentionally keeps zero translation. The
+            # configured World pose is authoritative for conveyor-X analysis.
+            world_product_transform = self._product_world_transform_m(product_transform)
+            robot_product_transform = self._get_selected_robot_product_transform(product_transform)
             robot_name = self.selected_robot
             reachability_dir = self.project_root.parent / "reachability"
             if not (reachability_dir / "Main.py").is_file():
@@ -4610,6 +4613,7 @@ class MainWindow(QMainWindow):
             for record in records
         ]
         self._reachability_transform_snapshot = product_transform.copy()
+        self._reachability_world_transform_snapshot = world_product_transform.copy()
         self._reachability_robot_transform_snapshot = robot_product_transform.copy()
         self._reachability_robot_name_snapshot = robot_name
 
@@ -4656,6 +4660,7 @@ class MainWindow(QMainWindow):
             self.coordinate_unit,
             str(reachability_dir),
             robot_product_transform=robot_product_transform,
+            world_product_transform=world_product_transform,
             robot_name=robot_name,
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
