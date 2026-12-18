@@ -30,6 +30,7 @@ import argparse
 import copy
 import csv
 import heapq
+import json
 import math
 import os
 import sys
@@ -1019,6 +1020,340 @@ class SequentialPathBuilder(Node):
         arr.markers.append(line)
 
         self.marker_pub.publish(arr)
+
+
+    def _scan_conveyor_position(self, targets, scan_position, initial_state):
+        """Classify each original waypoint at one fixed World-X product offset."""
+        delta = [float(value) for value in scan_position["delta_robot_m"]]
+        if len(delta) != 3 or not all(math.isfinite(value) for value in delta):
+            raise ValueError("Invalid Robot-base conveyor displacement.")
+        coverage = {}
+        chosen = {}
+        for index, target in enumerate(targets):
+            shifted = Target(
+                target.row_index, target.t,
+                target.x + delta[0], target.y + delta[1], target.z + delta[2],
+                target.qx, target.qy, target.qz, target.qw, target.group_id
+            )
+            stage1, _ = candidate_poses(
+                shifted,
+                self.args.radius,
+                self.args.orientation_limit_deg,
+                self.args.position_step,
+                self.args.max_candidates,
+                self.args.orientation_step_deg
+            )
+            for candidate_index, (x, y, z, quaternion, label) in enumerate(stage1, start=1):
+                solution, ik_status = self.solve_ik(
+                    initial_state, shifted, (x, y, z), quaternion
+                )
+                if solution is None:
+                    continue
+                goal_state = copy.deepcopy(initial_state)
+                solution_map = state_joint_map(solution)
+                try:
+                    goal_state = set_left_positions(
+                        goal_state, [solution_map[name] for name in LEFT_JOINTS]
+                    )
+                except KeyError:
+                    continue
+                valid, _ = self.state_valid(goal_state)
+                if not valid:
+                    continue
+                chosen[index] = {
+                    "candidate": str(label),
+                    "candidate_index": candidate_index,
+                    "x": float(x), "y": float(y), "z": float(z),
+                    "qx": float(quaternion[0]), "qy": float(quaternion[1]),
+                    "qz": float(quaternion[2]), "qw": float(quaternion[3]),
+                }
+                break
+        coverage[round(float(scan_position["x_world_m"]), 9)] = chosen
+        return coverage
+
+    def _assign_forward_x_positions(self, targets, coverage, start_x):
+        """Find a minimum-cost nondecreasing X assignment for the ordered route."""
+        positions = sorted(coverage)
+        if not targets:
+            raise ValueError("The recorded trajectory is empty.")
+        previous_cost = {}
+        backtrack = []
+        transition_penalty = 0.05
+        for index in range(len(targets)):
+            current_cost = {}
+            parent = {}
+            for x in positions:
+                if index not in coverage[x]:
+                    continue
+                if index == 0:
+                    current_cost[x] = abs(x - start_x)
+                    parent[x] = None
+                    continue
+                candidates = [
+                    (cost + (0.0 if math.isclose(prev_x, x, abs_tol=1e-9)
+                             else transition_penalty + max(0.0, x - prev_x)), prev_x)
+                    for prev_x, cost in previous_cost.items()
+                    if prev_x <= x + 1e-9
+                ]
+                if candidates:
+                    best_cost, best_x = min(candidates)
+                    current_cost[x] = best_cost
+                    parent[x] = best_x
+            if not current_cost:
+                raise RuntimeError(
+                    f"No forward-only conveyor assignment covers trajectory point {index + 1}. "
+                    "The scan found no monotonic X schedule for the complete route."
+                )
+            backtrack.append(parent)
+            previous_cost = current_cost
+        final_x = min(previous_cost, key=previous_cost.get)
+        assignment = [final_x]
+        for index in range(len(targets) - 1, 0, -1):
+            final_x = backtrack[index][final_x]
+            assignment.append(final_x)
+        assignment.reverse()
+        return assignment
+
+    def run_conveyor(self, targets):
+        """Scan World-X offsets, refine coverage boundaries, and validate assigned segments."""
+        with open(self.args.conveyor_scan_file, "r", encoding="utf-8") as stream:
+            scan_config = json.load(stream)
+        coarse_positions = scan_config.get("positions", [])
+        if not coarse_positions:
+            raise ValueError("Conveyor scan configuration contains no X positions.")
+        start_x = float(scan_config["current_x_m"])
+        initial_state = self.current_state()
+        coverage = {}
+        self.get_logger().info(
+            f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
+            f"{len(targets)} original route points."
+        )
+
+        def scan_positions(items, label):
+            for scan_index, scan_position in enumerate(items, start=1):
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    return False
+                result = self._scan_conveyor_position(
+                    targets, scan_position, initial_state
+                )
+                coverage.update(result)
+                x_value = next(iter(result))
+                self.get_logger().info(
+                    f"{label} X={x_value:.3f} m: "
+                    f"{len(result[x_value])}/{len(targets)} points pass IK and goal collision."
+                )
+                if self.args.conveyor_progress_file:
+                    with open(self.args.conveyor_progress_file, "w", encoding="utf-8") as stream:
+                        json.dump({
+                            "phase": label,
+                            "completed": scan_index,
+                            "total": len(items),
+                            "x_world_m": x_value,
+                            "covered_points": len(result[x_value]),
+                            "total_points": len(targets),
+                        }, stream)
+            return True
+
+        completed = scan_positions(coarse_positions, "COARSE")
+        if not completed:
+            return self._write_conveyor_result(
+                targets, {}, [], [], stopped=True
+            )
+
+        coarse_sorted = sorted(coverage)
+        fine_positions = []
+        for left, right in zip(coarse_sorted, coarse_sorted[1:]):
+            left_set = set(coverage[left])
+            right_set = set(coverage[right])
+            if left_set == right_set:
+                continue
+            steps = int(math.floor((right - left) / 0.001))
+            for step in range(1, steps):
+                x_value = round(left + step * 0.001, 9)
+                if x_value in coverage:
+                    continue
+                ratio = (x_value - start_x) / (right - left) if right != left else 0.0
+                left_cfg = next(item for item in coarse_positions
+                                if math.isclose(float(item["x_world_m"]), left, abs_tol=1e-8))
+                right_cfg = next(item for item in coarse_positions
+                                 if math.isclose(float(item["x_world_m"]), right, abs_tol=1e-8))
+                left_delta = np.asarray(left_cfg["delta_robot_m"], dtype=float)
+                right_delta = np.asarray(right_cfg["delta_robot_m"], dtype=float)
+                delta = left_delta + (right_delta - left_delta) * ((x_value - left) / (right - left))
+                fine_positions.append({
+                    "x_world_m": x_value,
+                    "delta_robot_m": delta.tolist(),
+                })
+        if fine_positions:
+            self.get_logger().info(
+                f"Refining {len(fine_positions)} X positions at 1 mm near coverage boundaries."
+            )
+            completed = scan_positions(fine_positions, "REFINE")
+            if not completed:
+                return self._write_conveyor_result(
+                    targets, coverage, [], [], stopped=True
+                )
+
+        coverage_sets = {
+            x: set(rows.keys()) for x, rows in coverage.items()
+        }
+        assignment = self._assign_forward_x_positions(
+            targets, coverage_sets, start_x
+        )
+
+        # Merge adjacent points assigned to the same X and original stroke.
+        segments = []
+        begin = 0
+        for index in range(1, len(targets) + 1):
+            if (
+                index == len(targets)
+                or assignment[index] != assignment[begin]
+                or targets[index].group_id != targets[begin].group_id
+            ):
+                segments.append((assignment[begin], begin, index - 1))
+                begin = index
+
+        original_paths = (
+            self.args.report_csv,
+            self.args.trajectory_csv,
+            self.args.reachability_csv,
+            self.args.resume,
+        )
+        final_rows = {}
+        final_trajectory_rows = []
+        segment_results = []
+        try:
+            for segment_number, (assigned_x, first, last) in enumerate(segments, start=1):
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    break
+                candidates = sorted(
+                    (
+                        x for x, indices in coverage_sets.items()
+                        if all(index in indices for index in range(first, last + 1))
+                    ),
+                    key=lambda x: (abs(x - start_x), x)
+                )
+                verified = False
+                for candidate_x in candidates:
+                    scan_cfg = min(
+                        (item for item in coarse_positions + fine_positions
+                         if math.isclose(float(item["x_world_m"]), candidate_x, abs_tol=1e-8)),
+                        key=lambda item: abs(float(item["x_world_m"]) - candidate_x)
+                    )
+                    delta = np.asarray(scan_cfg["delta_robot_m"], dtype=float)
+                    segment_targets = [
+                        Target(
+                            target.row_index, target.t,
+                            target.x + delta[0], target.y + delta[1], target.z + delta[2],
+                            target.qx, target.qy, target.qz, target.qw, target.group_id
+                        )
+                        for target in targets[first:last + 1]
+                    ]
+                    with tempfile.TemporaryDirectory(prefix="openarmx_conveyor_segment_") as temp:
+                        self.args.report_csv = os.path.join(temp, "report.csv")
+                        self.args.trajectory_csv = os.path.join(temp, "trajectory.csv")
+                        self.args.reachability_csv = os.path.join(temp, "reachability.csv")
+                        self.args.resume = False
+                        ok = self.run(segment_targets)
+                        rows = list(self.report_rows)
+                        if ok and len(rows) == len(segment_targets) and all(
+                            row["result"] == "PASS" for row in rows
+                        ):
+                            for row in rows:
+                                row["conveyor_x_world_m"] = candidate_x
+                                row["conveyor_segment"] = segment_number
+                                final_rows[int(row["row_index"])] = row
+                            final_trajectory_rows.extend(self.trajectory_rows)
+                            segment_results.append({
+                                "segment": segment_number,
+                                "start_index": first,
+                                "end_index": last,
+                                "x_world_m": candidate_x,
+                                "result": "PASS",
+                            })
+                            verified = True
+                            break
+                if not verified:
+                    # Do not call an IK-only result paintable when continuous
+                    # motion planning fails. Split into smaller contiguous runs.
+                    if last > first:
+                        midpoint = (first + last) // 2
+                        segments[segment_number:segment_number] = [
+                            (assigned_x, first, midpoint),
+                            (assigned_x, midpoint + 1, last),
+                        ]
+                    else:
+                        final_rows[first + 1] = {
+                            "row_index": first + 1,
+                            "t": targets[first].t,
+                            "group_id": targets[first].group_id,
+                            "result": "FAIL",
+                            "path_status": "CONTINUOUS_PATH_VALIDATION_FAILED",
+                            "conveyor_x_world_m": assigned_x,
+                            "conveyor_segment": segment_number,
+                        }
+                        segment_results.append({
+                            "segment": segment_number,
+                            "start_index": first,
+                            "end_index": last,
+                            "x_world_m": assigned_x,
+                            "result": "FAIL",
+                        })
+        finally:
+            (
+                self.args.report_csv,
+                self.args.trajectory_csv,
+                self.args.reachability_csv,
+                self.args.resume,
+            ) = original_paths
+
+        ordered_rows = [
+            final_rows.get(index + 1, {
+                "row_index": index + 1,
+                "t": targets[index].t,
+                "group_id": targets[index].group_id,
+                "result": "FAIL",
+                "path_status": "NOT_COVERED_BY_VERIFIED_SEGMENT",
+                "conveyor_x_world_m": "",
+                "conveyor_segment": "",
+            })
+            for index in range(len(targets))
+        ]
+        self.report_rows = ordered_rows
+        self.trajectory_rows = final_trajectory_rows
+        self.processed_indices = {
+            int(row["row_index"]) for row in ordered_rows
+            if row.get("result") in ("PASS", "FAIL")
+        }
+        self.reachability_rows = []
+        self.save_checkpoint()
+        self._write_conveyor_result(
+            targets, coverage, assignment, segment_results, stopped=False
+        )
+        return all(row.get("result") == "PASS" for row in ordered_rows)
+
+    def _write_conveyor_result(self, targets, coverage, assignment, segments, stopped):
+        result = {
+            "input_count": len(targets),
+            "processed_count": len(coverage),
+            "coverage_complete": bool(
+                len(assignment) == len(targets)
+                and len(coverage) > 0
+            ),
+            "stopped": bool(stopped),
+            "coverage": {
+                str(x): sorted(int(index) for index in rows)
+                for x, rows in coverage.items()
+            },
+            "assignment": assignment,
+            "segments": segments,
+            "report": getattr(self, "report_rows", []),
+        }
+        path = os.path.abspath(self.args.conveyor_result_json)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(result, stream, indent=2)
+        return result
 
     def run(self, targets):
 
@@ -2392,6 +2727,9 @@ def parse_args():
         action="store_true",
         help="Restrict candidate search to fixed-position TCP local-Z rotation"
     )
+    p.add_argument("--conveyor-scan-file", default="")
+    p.add_argument("--conveyor-result-json", default="")
+    p.add_argument("--conveyor-progress-file", default="")
 
     return p.parse_args()
 
@@ -2431,7 +2769,12 @@ def main():
 
         node = SequentialPathBuilder(args)
 
-        ok = node.run(targets)
+        if args.conveyor_scan_file:
+            if not args.conveyor_result_json:
+                raise ValueError("--conveyor-result-json is required with conveyor scan mode")
+            ok = node.run_conveyor(targets)
+        else:
+            ok = node.run(targets)
 
     finally:
 
