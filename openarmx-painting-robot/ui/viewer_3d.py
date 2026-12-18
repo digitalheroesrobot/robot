@@ -2483,17 +2483,17 @@ class ProductViewer(QWidget):
         self._conveyor_reachability_preview_actors = []
 
         rotation = transform[:3, :3]
-        base_translation = transform[:3, 3].copy()
+        start_world_x = float(transform[0, 3])
         scale_to_m = self._conveyor_reachability_preview_scale_to_m
         grouped = {"PASS": [], "FAIL": []}
         for observation in observations:
+            # The CAD model remains centered in its viewport frame. Express
+            # each scan pose as a World-X displacement from the selected start
+            # pose so the markers stay aligned with the displayed product.
+            world_x_delta_m = observation["x_world_m"] - start_world_x
             point_m = (
                 rotation @ records[observation["index"]]
-                + np.array([
-                    observation["x_world_m"],
-                    base_translation[1],
-                    base_translation[2],
-                ], dtype=np.float64)
+                + np.array([world_x_delta_m, 0.0, 0.0], dtype=np.float64)
             )
             grouped[observation["status"]].append(point_m / scale_to_m)
 
@@ -2522,7 +2522,7 @@ class ProductViewer(QWidget):
         pass_count = len(grouped["PASS"])
         fail_count = len(grouped["FAIL"])
         legend = self.plotter.add_text(
-            f"CONVEYOR SEARCH | PASS: {pass_count} | FAIL AT TESTED X: {fail_count} "
+            f"CONVEYOR SEARCH | IK PASS: {pass_count} | FAIL AT TESTED X: {fail_count} "
             f"| SAMPLES: {pass_count + fail_count}",
             position="upper_left",
             font_size=9,
