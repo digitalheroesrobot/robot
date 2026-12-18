@@ -4744,9 +4744,14 @@ class MainWindow(QMainWindow):
                     else "FULL ROUTE NOT YET COVERED"
                 )
                 segment_count = len(result.get("conveyor_segments", []))
+                start_x = result.get("conveyor_start_x_m")
+                start_text = (
+                    f"START X: {float(start_x):.3f} m  |  "
+                    if start_x is not None else ""
+                )
                 self.status_bar.showMessage(
                     f"ROBOT1 CONVEYOR ANALYSIS  |  {coverage_status}  |  "
-                    f"SEGMENTS: {segment_count}  |  "
+                    f"{start_text}SEGMENTS: {segment_count}  |  "
                     f"PASS: {summary['pass_count']}  |  FAIL: {summary['fail_count']}"
                 )
             else:
