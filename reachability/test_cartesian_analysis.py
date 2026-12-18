@@ -191,6 +191,48 @@ class BackendTests(unittest.TestCase):
         self.assertGreater(calls["cartesian"], 0)
         self.assertLessEqual(calls["cartesian"], node.MAX_GRAPH_FINALISTS)
 
+    def test_axial_candidate_uses_selected_seed_and_needs_validation(self):
+        node = self.make_node()
+        node.args.max_candidates = 80
+        node.args.orientation_limit_deg = 180.
+        node.get_logger = lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.state_valid = lambda state:(True,None)
+        target = self.make_stroke()[:2]
+        path = [([.1,.2],-10.,.000001,0.),([.11,.21],-12.,.000001,0.)]
+        node.axial_model = types.SimpleNamespace(candidates=lambda *a,**k:[path])
+        checked = []
+        def plan(start,targets,rolls,start_goal=None):
+            checked.append((rolls,start_goal.joints))
+            return None
+        node.plan_full_stroke = plan
+        node.sampled_axial_stroke = lambda *a:None
+        self.assertIsNone(node.axial_stroke(types.SimpleNamespace(joints=[0.,0.]),target))
+        self.assertEqual(checked,[([-10.,-12.],[.1,.2])])
+        node.sampled_axial_stroke = lambda *a:("end",[],[-10.,-12.],"AXIAL_GRAPH_SAMPLED_COMPLETE")
+        self.assertEqual(node.axial_stroke(types.SimpleNamespace(joints=[0.,0.]),target)[3],
+                         "AXIAL_GRAPH_SAMPLED_COMPLETE")
+
+    def test_sampled_axial_rejects_collision_before_approach(self):
+        node=self.make_node()
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.axial_model=types.SimpleNamespace(checked_samples=lambda *a,**k:[(0,0.,[.1,.2])])
+        node.state_valid=lambda state:(False,None)
+        node.approach_goal=lambda *a:self.fail("collision must reject before approach")
+        start=types.SimpleNamespace(joints=[0.,0.])
+        self.assertIsNone(node.sampled_axial_stroke(start,self.make_stroke()[:1],[]))
+        self.assertEqual(node.last_failure_reason,"AXIAL_GRAPH_COLLISION")
+
+    def test_ros_ik_ladder_budget_fails_closed(self):
+        node=self.make_node()
+        node.args.orientation_limit_deg=180.
+        node.args.orientation_step_deg=15.
+        node.args.max_candidates=80
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.ROS_LADDER_TIME_BUDGET_S=0.
+        node.ik_goal=lambda *a:self.fail("budget exhausted")
+        self.assertIsNone(node.graph_stroke(types.SimpleNamespace(joints=[0.,0.]),self.make_stroke()))
+        self.assertEqual(node.last_failure_reason,"IK_LADDER_BUDGET_EXCEEDED")
+
     def test_full_path_needs_final_collision_validation(self):
         node = self.make_node()
         node.get_logger = lambda: types.SimpleNamespace(info=lambda msg: None)
