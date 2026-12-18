@@ -4821,11 +4821,26 @@ class MainWindow(QMainWindow):
                     "Original reachable points were preserved. Corrected points "
                     "were returned to the product coordinate frame."
                     + (
-                        "\\n\\nConveyor X coverage: "
+                        (
+                            "\\n\\nSelected conveyor start: "
+                            + f"{float(result['conveyor_start_x_m']):.3f} m"
+                            if result.get("conveyor_start_x_m") is not None
+                            else "\\n\\nNo complete conveyor start position was selected."
+                        )
+                        + "\\nVerified segments:"
                         + (
-                            "the complete original route has continuous, collision-checked segments."
+                            "\\n" + "\\n".join(
+                                f"  Points {int(segment['start_index']) + 1}-"
+                                f"{int(segment['end_index']) + 1} at "
+                                f"X={float(segment['x_world_m']):.3f} m"
+                                for segment in result.get("conveyor_segments", [])
+                            )
+                            if result.get("conveyor_segments") else " none"
+                        )
+                        + (
+                            "\\nFull original route is covered by continuous, collision-checked segments."
                             if result.get("conveyor_coverage_complete", False)
-                            else "some original points still lack a verified forward-order segment."
+                            else "\\nSome original points still lack a verified forward-order segment."
                         )
                         if result.get("conveyor_mode", False)
                         else ""
