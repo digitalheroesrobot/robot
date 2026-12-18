@@ -1807,7 +1807,8 @@ class SequentialPathBuilder(Node):
                 candidates = sorted(
                     (
                         x for x, indices in coverage_sets.items()
-                        if x >= last_verified_x - 1e-9
+                        if x >= start_x - 1e-9
+                        and x >= last_verified_x - 1e-9
                         and all(index in indices for index in range(first, last + 1))
                     ),
                     key=lambda x: (abs(x - start_x), x)
