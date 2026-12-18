@@ -29,6 +29,7 @@ Run after sourcing ROS 2 and the OpenArmX workspace.
 import argparse
 import copy
 import csv
+import heapq
 import math
 import os
 import sys
@@ -419,32 +420,42 @@ def candidate_poses(
 
     stage2 = []
 
-    offsets = []
-
     steps = max(
         1,
         int(math.floor(radius / position_step))
     )
 
-    for ix in range(-steps, steps + 1):
-        for iy in range(-steps, steps + 1):
-            for iz in range(-steps, steps + 1):
+    # Only the nearest offsets needed to fill the bounded candidate budget
+    # can contribute to Stage 2. Avoid sorting and storing the full 3D grid
+    # for every waypoint (the default grid contains thousands of offsets).
+    offset_limit = max(
+        1,
+        int(math.ceil(max(0, int(max_candidates)) / len(spin_angles)))
+    )
 
-                dx = ix * position_step
-                dy = iy * position_step
-                dz = iz * position_step
+    def offset_candidates():
+        for ix in range(-steps, steps + 1):
+            for iy in range(-steps, steps + 1):
+                for iz in range(-steps, steps + 1):
+                    dx = ix * position_step
+                    dy = iy * position_step
+                    dz = iz * position_step
+                    if (
+                        abs(dx) < 1e-9
+                        and abs(dy) < 1e-9
+                        and abs(dz) < 1e-9
+                    ):
+                        continue
+                    distance_squared = dx * dx + dy * dy + dz * dz
+                    if distance_squared <= radius * radius + 1e-12:
+                        yield (dx, dy, dz)
 
-                distance = math.sqrt(
-                    dx * dx + dy * dy + dz * dz
-                )
-
-                if distance <= radius + 1e-9:
-                    offsets.append((dx, dy, dz))
-
-    offsets.sort(
-        key=lambda v: (
-            sum(x * x for x in v),
-            v
+    offsets = heapq.nsmallest(
+        offset_limit,
+        offset_candidates(),
+        key=lambda value: (
+            sum(component * component for component in value),
+            value
         )
     )
 
