@@ -1053,6 +1053,47 @@ class SequentialPathBuilder(Node):
             f"Robot1 analysis collision object was not registered: {object_id}"
         )
 
+    def _remove_stale_conveyor_collision_objects(self):
+        """Remove only abandoned analysis objects from earlier interrupted runs."""
+        request = GetPlanningScene.Request()
+        request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
+        response = self.call(
+            self.get_scene, request,
+            timeout=min(float(self.args.service_timeout), 5.0)
+        )
+        stale_ids = [
+            item.id for item in response.scene.world.collision_objects
+            if str(item.id).startswith("robot1_conveyor_analysis_")
+        ]
+        if not stale_ids:
+            return
+        if not self.apply_scene.wait_for_service(timeout_sec=2.0):
+            raise RuntimeError(
+                "Cannot remove abandoned Robot1 conveyor analysis objects: "
+                "/apply_planning_scene is unavailable."
+            )
+        scene_diff = PlanningScene()
+        scene_diff.is_diff = True
+        for object_id in stale_ids:
+            collision_object = CollisionObject()
+            collision_object.id = object_id
+            collision_object.operation = CollisionObject.REMOVE
+            scene_diff.world.collision_objects.append(collision_object)
+        apply_request = ApplyPlanningScene.Request()
+        apply_request.scene = scene_diff
+        apply_response = self.call(
+            self.apply_scene, apply_request, timeout=3.0
+        )
+        if not apply_response.success:
+            raise RuntimeError(
+                "MoveIt rejected removal of abandoned Robot1 conveyor "
+                "analysis collision objects."
+            )
+        self.get_logger().warning(
+            "Removed abandoned Robot1 conveyor analysis objects from an "
+            "interrupted earlier run: " + ", ".join(stale_ids)
+        )
+
     def _register_conveyor_collision_object(self, object_id):
         """Register the fixed pump_A analysis mesh under a private per-run ID."""
         config_path = self.args.conveyor_collision_config
@@ -1200,6 +1241,9 @@ class SequentialPathBuilder(Node):
 
     def run_conveyor(self, targets):
         """Run conveyor analysis with a separate, temporary pump_A collision mesh."""
+        # Recover any uniquely named temporary objects left by a prior process
+        # that was terminated before its finally block could run.
+        self._remove_stale_conveyor_collision_objects()
         self._conveyor_collision_id = (
             f"robot1_conveyor_analysis_{uuid.uuid4().hex}"
         )
