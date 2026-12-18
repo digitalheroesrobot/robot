@@ -21,12 +21,27 @@ class Target:
 class StandoffTests(unittest.TestCase):
     def test_minimum_sixty_percent(self):
         self.assertAlmostEqual(distance_bounds([{}],200)[1],.08)
-        self.assertAlmostEqual(distance_bounds([{}],50)[1],.02)
+        self.assertAlmostEqual(distance_bounds([{}],50)[1],0.)
 
     def test_ui_cap_cannot_be_overridden_by_cli(self):
         self.assertEqual(distance_bounds([{"working_distance_mm":"200","max_standoff_advance_m":"0"}],1000)[1],0)
         self.assertAlmostEqual(distance_bounds([{"working_distance_mm":"200","max_standoff_advance_m":".015"}])[1],.015)
-        self.assertAlmostEqual(distance_bounds([{"working_distance_mm":"50","max_standoff_advance_m":".1"}])[1],.02)
+        self.assertAlmostEqual(distance_bounds([{"working_distance_mm":"50","max_standoff_advance_m":".1"}])[1],0.)
+
+    def test_absolute_floor_and_sixty_percent(self):
+        self.assertAlmostEqual(distance_bounds([{}],75)[1],.025)
+        self.assertAlmostEqual(distance_bounds([{}],100)[1],.04)
+        self.assertAlmostEqual(distance_bounds([{}],200)[1],.08)
+        rows = [{"working_distance_mm":"75", "max_standoff_advance_m":".03",
+                 "recorded_standoff_m":".05"}]
+        self.assertEqual(distance_bounds(rows)[1],0.)
+        rows[0]["recorded_standoff_m"] = ".055"
+        self.assertAlmostEqual(distance_bounds(rows)[1],.005)
+        rows[0]["recorded_standoff_m"] = ".049"
+        with self.assertRaises(ValueError):
+            distance_bounds(rows)
+        with self.assertRaises(ValueError):
+            distance_bounds([{}],49.)
 
     def test_missing_or_invalid_metadata(self):
         self.assertEqual(distance_bounds([{}])[1],0)
@@ -60,6 +75,8 @@ class StandoffTests(unittest.TestCase):
         self.assertAlmostEqual(cap(record,np.array([0,0,50]),q,.001,200),.03)
         self.assertAlmostEqual(cap(record,np.array([0,0,80]),q,.001,200),0)
         self.assertEqual(cap({},np.zeros(3),q,.001,200),0)
+        self.assertAlmostEqual(cap({"surface_point_product":[0,0,75]},np.zeros(3),q,.001,75),.025)
+        self.assertEqual(cap({"surface_point_product":[0,0,50]},np.zeros(3),q,.001,75),0.)
 
 if __name__=="__main__":
     unittest.main()

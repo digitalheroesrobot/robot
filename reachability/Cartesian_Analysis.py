@@ -3,14 +3,15 @@
 
 Fast path: OMPL approach + MoveIt CartesianInterpolator for a complete stroke.
 Fallback: whole-stroke tool-roll trials, then a bounded Descartes-style
-IK candidate search followed by full Cartesian path validation. No XYZ displacement is
-introduced: painting surface targets and standoff remain unchanged.
+IK candidate search followed by full Cartesian path validation. Bounded standoff
+and spray-axis changes are only tried after exact Cartesian methods fail.
 An axial IK candidate generator uses the live robot URDF to solve the free
 roll directly, before trying the slower discrete ROS IK ladder.
 """
 import argparse
 import copy
 import csv
+import json
 import math
 import os
 import sys
@@ -318,7 +319,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         if limit <= 1e-8 or self.axial_model is None:
             self.get_logger().info("Standoff fallback unavailable: no positive common distance budget or no axial model")
             return None
-        self.get_logger().info(f"Standoff fallback: maximum common advance={limit*1000:.3f}mm; minimum working distance=60%")
+        self.get_logger().info(f"Standoff fallback: maximum common advance={limit*1000:.3f}mm; minimum working distance=max(50mm,60%)")
         began = time.monotonic()
         model = self.axial_model
         from scipy.spatial.transform import Rotation
@@ -528,6 +529,37 @@ class CartesianAnalysis(SequentialPathBuilder):
             elapsed += previous
         self.schedule_time = elapsed
 
+    def surface_alternative_stroke(self, start, targets):
+        """Last local fallback: keep the scene/product X, validate in MoveIt."""
+        constraints = getattr(self, "alternative_constraints", {})
+        if not constraints or any(t.row_index not in constraints for t in targets):
+            return None
+        from Waypoint_Alternatives import alternative_candidate
+        from Conveyor_Search import relative_times
+        if self.axial_model is None:
+            try:
+                self.axial_model = self.load_axial_model()
+            except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError):
+                return None
+        settings = getattr(self,"conveyor_settings",None) or (.15,.005)
+        limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        try:
+            candidate = alternative_candidate(self.axial_model, targets,
+                relative_times(targets,*settings), left_positions(start), limits,
+                constraints, self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, time.monotonic()+30.)
+        except TimeoutError:
+            return None
+        if candidate is None:
+            return None
+        selected, audit = candidate
+        poses = [v[0] for v in selected]
+        path = [(v[1],0.,v[3],0.) for v in selected]
+        result = self.sampled_axial_stroke(start, poses, path)
+        if result is None:
+            return None
+        return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+
     def record_stroke(self, targets, result, method):
         rolls = result[2] if result else [None] * len(targets)
         if result:
@@ -537,10 +569,17 @@ class CartesianAnalysis(SequentialPathBuilder):
             ok = roll is not None
             xyz, q = pose_with_roll(selected if ok else target, roll if ok else 0.0)
             displacement = math.dist((target.x,target.y,target.z),xyz)
-            corrected = ok and (displacement > 1e-8 or abs(roll)>1e-8)
+            before = (target.x,target.y,target.z,target.qx,target.qy,target.qz,target.qw)
+            quat_changed = ok and min(math.dist(q,before[3:]),math.dist(q,tuple(-v for v in before[3:])))>1e-8
+            corrected = ok and (displacement > 1e-8 or quat_changed)
+            if corrected:
+                self.get_logger().info(f"Group {target.group_id} waypoint {target.row_index}: "
+                    f"original x,y,z,qx,qy,qz,qw={before}; selected={(*xyz,*q)}")
             label = (("original" if not corrected else
                       f"standoff_advance_{displacement*1000:.3f}mm_tcp_z_rotation_{roll:.1f}"
                       if displacement>1e-8 else f"tcp_z_rotation_{roll:.1f}") if ok else "")
+            if corrected and method.startswith("SURFACE_ALTERNATIVE"):
+                label = "surface_preserving_replacement"
             row = dict(row_index=target.row_index, t=target.t, group_id=target.group_id,
                        original_x=target.x, original_y=target.y, original_z=target.z,
                        candidate=label, result="PASS" if ok else "FAIL",
@@ -559,12 +598,109 @@ class CartesianAnalysis(SequentialPathBuilder):
                                           candidate_id=1 if ok and not corrected else 2 if ok else 3))
             self.processed_indices.add(target.row_index)
 
+    def recommend_world_x(self, start, targets):
+        """Recommend a hypothetical conveyor X, without using a stale scene."""
+        context = getattr(self, "world_x_context", None)
+        if context is None:
+            return None
+        from World_X_Search import search_world_x
+        if self.axial_model is None:
+            try:
+                self.axial_model = self.load_axial_model()
+            except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError) as exc:
+                self.get_logger().warning(f"World X search unavailable: {exc}")
+                return None
+        self.get_logger().info(
+            f"World X fallback: current={context.current_x*1000:.3f}mm; "
+            "both directions in 5mm steps; kinematics only"
+        )
+        candidate, status = search_world_x(
+            self.axial_model, targets, getattr(self, "standoff_bounds", {}),
+            context, left_positions(start), roll_limit=self.args.orientation_limit_deg,
+            jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
+        )
+        if candidate is not None:
+            self.get_logger().info(
+                f"World X candidate: {candidate.world_x*1000:.3f}mm "
+                f"(delta={candidate.offset*1000:+.3f}mm, "
+                f"standoff advance={candidate.advance*1000:.3f}mm), "
+                "complete numerical IK; NOT collision validated at shifted product pose. "
+                "Check conveyor travel limits and re-analyse at this X in simulation."
+            )
+        else:
+            self.get_logger().info(f"World X search: {status}; not proof of unreachability")
+        return candidate
+
+    def conveyor_preview(self, strokes, initial_state):
+        """Separate timed moving-frame waypoint preview; never mark static PASS."""
+        from Conveyor_Search import plan_next_valve
+        from dataclasses import asdict
+        settings = self.conveyor_settings
+        self.get_logger().info(
+            "Continuous conveyor preview: +World X 30mm/s; complete groups, "
+            "original spray positions; existing static analysis remains separate."
+        )
+        payload = dict(status="UNPLANNED", analysis_only=True,
+                       collision_status="MOVING_SCENE_NOT_VALIDATED",
+                       conveyor_speed_mm_s=30., painting_speed_mm_s=settings[0]*1000.,
+                       waypoint_spacing_mm=settings[1]*1000., input_count=sum(map(len, strokes)),
+                       groups=[], failures=[])
+        try:
+            if self.axial_model is None:
+                self.axial_model = self.load_axial_model()
+            velocity = [self.joint_velocity_limits[name] * self.args.velocity_scaling
+                        for name in LEFT_JOINTS]
+            groups, failures, entry_x, mode = plan_next_valve(
+                self.axial_model, strokes, self.world_x_context,
+                left_positions(initial_state), *settings, velocity,
+                roll_limit=self.args.orientation_limit_deg,
+                jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
+                alternative_constraints=getattr(self,"alternative_constraints",None),
+                log=self.get_logger().info)
+            payload["entry_world_x_m"] = entry_x
+            payload["reference_world_x_m"] = self.world_x_context.current_x
+            payload["entry_mode"] = mode
+            payload["groups"] = [asdict(g) for g in groups]
+            originals = {t.row_index:t for stroke in strokes for t in stroke}
+            for group, data in zip(groups,payload["groups"]):
+                data["original_targets"] = [asdict(originals[i]) for i in group.row_indices]
+                self.get_logger().info(f"Group {group.group_id}: World X start/end "
+                    f"{group.world_x_m[0]*1000:.3f}/{group.world_x_m[-1]*1000:.3f} mm")
+                for i, target in zip(group.row_indices, group.targets):
+                    source = originals[i]
+                    fields = ("x","y","z","qx","qy","qz","qw")
+                    before = tuple(getattr(source,k) for k in fields)
+                    after = tuple(getattr(target,k) for k in fields)
+                    self.get_logger().info(f"Group {group.group_id} waypoint {i}: "
+                        f"original x,y,z,qx,qy,qz,qw={before}; selected={after}")
+            payload["replacement_count"] = sum(bool(a["replaced"])
+                                                for g in groups for a in g.alternatives)
+            payload["maximum_replacement_tilt_deg"] = 10.0
+            payload["clock_basis"] = "ORIGINAL_PAINTING_PATH"
+            payload["failures"] = failures
+            payload["status"] = "INCOMPLETE" if failures else "TIMED_KINEMATIC_PREVIEW"
+        except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError) as exc:
+            payload["failures"] = [["all", 1, sum(map(len, strokes)), str(exc)]]
+            self.get_logger().warning(f"Conveyor preview unavailable: {exc}")
+        # Atomically publish a separate diagnostic artifact, never overwrite the
+        # original pose or joint trajectory CSV. A stopped job publishes none.
+        self.check_stop()
+        path = self.args.report_csv + ".conveyor.json"
+        with open(path + ".tmp", "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, allow_nan=False)
+        os.replace(path + ".tmp", path)
+        self.get_logger().info(
+            f"Conveyor preview: {payload['status']}; "
+            "not executable; moving-product collision and spray-off transfers remain unvalidated."
+        )
+
     def run_strokes(self, strokes):
         self.report_rows, self.trajectory_rows, self.reachability_rows = [], [], []
         self.processed_indices, self.selected_points = set(), []
         self.schedule_time = 0.0
         self.save_checkpoint()
         current = self.current_state()
+        initial_state = copy.deepcopy(current)
         self.get_logger().info(
             f"Cartesian analysis settings: max_step_m={self.CARTESIAN_STEP_M}, "
             f"relative_jump_threshold=disabled (absolute guard active), output_sample_limit_deg={math.degrees(self.MAX_CARTESIAN_JUMP_RAD):.1f}, "
@@ -594,6 +730,16 @@ class CartesianAnalysis(SequentialPathBuilder):
                     self.get_logger().info("Standoff unavailable or failed; screening IK-ladder hypotheses")
                     result = self.graph_stroke(current, targets)
                     method = "DESCARTES_LADDER_COMPLETE" if result else "NO_COMPLETE_STROKE_PATH"
+                if not result:
+                    result = self.surface_alternative_stroke(current, targets)
+                    if result:
+                        method = result[3]
+                if not result and not getattr(self, "conveyor_settings", None):
+                    world_x = self.recommend_world_x(current, targets)
+                    if world_x is not None:
+                        # Keep FAIL and original pose: the new location has
+                        # not undergone planning-scene validation.
+                        method = f"WORLD_X_CANDIDATE_ONLY_{world_x.world_x*1000:.3f}mm"
                 self.check_stop()
             except AnalysisStopped:
                 self.get_logger().info("Analysis stopped; incomplete stroke left unclassified.")
@@ -601,6 +747,9 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return False
             self.record_stroke(targets, result, method)
             if result:
+                context = getattr(self, "world_x_context", None)
+                if context is not None:
+                    self.get_logger().info(f"Group {targets[0].group_id}: retained static World X={context.current_x*1000:.3f}mm")
                 current = result[0]
             else:
                 all_ok = False
@@ -609,6 +758,12 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.save_checkpoint()
             self.get_logger().info(f"Stroke {index}: {method}")
         self.make_markers(self.selected_points)
+        if getattr(self, "conveyor_settings", None):
+            try:
+                self.conveyor_preview(strokes, initial_state)
+            except AnalysisStopped:
+                self.get_logger().info("Conveyor preview stopped; no moving job produced.")
+                return False
         return all_ok
 
 
@@ -630,6 +785,7 @@ def analysis_args():
 
 def main():
     from Standoff_Search import distance_bounds
+    from World_X_Search import context_from_rows
     args = analysis_args()
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
@@ -646,6 +802,13 @@ def main():
     try:
         node = CartesianAnalysis(args)
         node.standoff_bounds = bounds
+        node.world_x_context = context_from_rows(rows)
+        from Conveyor_Search import settings_from_rows
+        node.conveyor_settings = settings_from_rows(rows)
+        from Waypoint_Alternatives import constraints_from_rows
+        node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
+        if node.conveyor_settings and node.world_x_context is None:
+            raise ValueError("Conveyor timing requires World X context")
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:

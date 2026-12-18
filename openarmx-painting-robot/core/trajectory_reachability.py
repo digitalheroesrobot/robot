@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
 import os
 import selectors
 import subprocess
@@ -45,17 +46,39 @@ def _normalized_quaternion(value) -> np.ndarray:
     return quaternion / norm
 
 
-def _max_standoff_advance_m(record, point, quaternion, scale_to_m, working_distance_mm):
-    """Conservative available distance along the original spray centerline."""
-    if working_distance_mm is None:
-        return 0.0
+MIN_WORKING_DISTANCE_MM = 50.0
+
+
+def _recorded_axial_distance_m(record, point, quaternion, scale_to_m):
+    """Distance to the recorded surface along the tool +Z axis."""
     surface = np.asarray(record.get("surface_point_product"), dtype=np.float64)
     if surface.shape != (3,) or not np.all(np.isfinite(surface)):
-        return 0.0
+        return None
     axis = Rotation.from_quat(quaternion).as_matrix()[:, 2]
-    actual_axial_m = float(np.dot(surface - point, axis)) * scale_to_m
+    distance = float(np.dot(surface - point, axis)) * scale_to_m
+    return distance if np.isfinite(distance) else None
+
+
+def _max_standoff_advance_m(record, point, quaternion, scale_to_m, working_distance_mm):
+    """Preserve both the absolute floor and the nominal 60% constraint."""
+    if working_distance_mm is None:
+        return 0.0
+    actual_axial_m = _recorded_axial_distance_m(record, point, quaternion, scale_to_m)
+    if actual_axial_m is None:
+        return 0.0
     nominal_m = working_distance_mm / 1000.0
-    return max(0.0, min(0.4 * nominal_m, actual_axial_m - 0.6 * nominal_m))
+    minimum_m = max(MIN_WORKING_DISTANCE_MM / 1000., 0.6 * nominal_m)
+    return max(0.0, min(0.4 * nominal_m, actual_axial_m - minimum_m))
+
+
+def _is_hole_record(record, point, scale_to_m):
+    """Explicit hole method or legacy native insertion-plane sentinel."""
+    if record.get("_hole_route") is True:
+        return True
+    if record.get("face_index") == -1:
+        surface = np.asarray(record.get("surface_point_product"), dtype=float)
+        return surface.shape == (3,) and np.linalg.norm(surface-point)*scale_to_m < 1e-8
+    return False
 
 
 def analyze_interactive_trajectory(
@@ -68,17 +91,43 @@ def analyze_interactive_trajectory(
     progress_callback=None,
     stop_event=None,
     working_distance_mm=None,
+    product_world_x_m=None,
+    world_x_robot_direction=None,
+    conveyor_paint_speed_mm_s=None,
+    conveyor_spacing_mm=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
     if len(records) < 2:
         raise ValueError("At least two recorded trajectory points are required.")
 
+    # Private analysis metadata; do not change the exported route CSV schema.
+    world_x_fields = ("product_world_x_m", "world_x_robot_dx", "world_x_robot_dy", "world_x_robot_dz")
+    world_x_metadata = {}
+    if product_world_x_m is not None or world_x_robot_direction is not None:
+        axis = np.asarray(world_x_robot_direction, dtype=float)
+        if (product_world_x_m is None or not np.isfinite(product_world_x_m)
+                or axis.shape != (3,) or not np.all(np.isfinite(axis))
+                or not np.isclose(np.linalg.norm(axis), 1., atol=1e-8, rtol=0)):
+            raise ValueError("Invalid conveyor World X context.")
+        world_x_metadata = dict(zip(world_x_fields, (
+            f"{float(product_world_x_m):.12f}", *(f"{v:.12f}" for v in axis)
+        )))
+
+    timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m")
+    timing_metadata = {}
+    if conveyor_paint_speed_mm_s is not None or conveyor_spacing_mm is not None:
+        values = (conveyor_paint_speed_mm_s, conveyor_spacing_mm)
+        if (not world_x_metadata or any(v is None or not np.isfinite(v) or v <= 0
+                                         for v in values)):
+            raise ValueError("Conveyor preview requires valid speed, spacing and World X.")
+        timing_metadata = dict(zip(timing_fields, (f"{v/1000.:.12f}" for v in values)))
+
     scale_to_m = _unit_scale_to_meters(source_unit)
     if working_distance_mm is not None:
         working_distance_mm = float(working_distance_mm)
-        if not np.isfinite(working_distance_mm) or working_distance_mm <= 0:
-            raise ValueError("Sprayer working distance must be finite and positive.")
+        if not np.isfinite(working_distance_mm) or working_distance_mm < MIN_WORKING_DISTANCE_MM:
+            raise ValueError("Sprayer working distance must be at least 50 mm for trajectory analysis.")
     transform = np.asarray(product_transform, dtype=np.float64)
     if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
         raise ValueError("The current product transform must be a finite 4x4 matrix.")
@@ -152,6 +201,9 @@ def analyze_interactive_trajectory(
             raise FileNotFoundError(f"Cartesian analysis backend not found: {analysis_script}")
 
         input_rows = []
+        recorded_distances = []
+        hole_count = 0
+        surface_fields = ("surface_tool_x_m", "surface_tool_y_m", "surface_tool_z_m", "surface_point_source", "route_method")
         for index, record in enumerate(records):
             point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
             if point.shape != (3,) or not np.all(np.isfinite(point)):
@@ -165,9 +217,29 @@ def analyze_interactive_trajectory(
             # The picked surface point is preserved even after reachability
             # corrections. Limit additional forward travel by both the
             # configured distance and the remaining recorded axial distance.
-            max_advance = _max_standoff_advance_m(
+            hole = _is_hole_record(record, point, scale_to_m)
+            hole_count += int(hole)
+            max_advance = 0.0 if hole else _max_standoff_advance_m(
                 record, point, quaternion, scale_to_m, working_distance_mm
             )
+            recorded_distance = _recorded_axial_distance_m(record, point, quaternion, scale_to_m)
+            if working_distance_mm is not None and not hole:
+                if recorded_distance is None:
+                    raise ValueError(f"Waypoint {index+1}: recorded surface distance unavailable; cannot verify 50 mm minimum.")
+                if recorded_distance < MIN_WORKING_DISTANCE_MM / 1000. - 1e-8:
+                    raise ValueError(f"Waypoint {index+1}: recorded surface gap {recorded_distance*1000:.3f} mm is below the 50 mm minimum.")
+                recorded_distances.append(recorded_distance)
+            # Tool-local surface offsets are invariant under the rigid
+            # product-to-robot transform; keep this metadata separate from
+            # the legacy exported route schema.
+            surface_metadata = {"route_method": "HOLE" if hole else "SURFACE"}
+            if not hole and recorded_distance is not None and working_distance_mm is not None:
+                surface = np.asarray(record["surface_point_product"], dtype=float)
+                offset = Rotation.from_quat(quaternion).as_matrix().T @ (surface-point) * scale_to_m
+                surface_metadata.update(dict(zip(surface_fields[:4], (
+                    *(f"{v:.12f}" for v in offset),
+                    str(record.get("surface_point_source", "RECORDED_OR_LEGACY_INFERRED")),
+                ))))
             input_rows.append({
                 "t": f"{float(record.get('t_product_s', index * 0.01)):.9f}",
                 "x": f"{point[0] * scale_to_m:.12f}",
@@ -181,9 +253,27 @@ def analyze_interactive_trajectory(
                 "stroke_id": str(record.get("stroke_id", group_id)),
                 "working_distance_mm": "" if working_distance_mm is None else f"{working_distance_mm:.9f}",
                 "max_standoff_advance_m": f"{max_advance:.12f}",
+                "recorded_standoff_m": "" if hole or recorded_distance is None else f"{recorded_distance:.12f}",
+                **world_x_metadata,
+                **timing_metadata,
+                **surface_metadata,
             })
 
-        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id", "stroke_id", "working_distance_mm", "max_standoff_advance_m"]
+        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id", "stroke_id", "working_distance_mm", "max_standoff_advance_m", "recorded_standoff_m"]
+        if world_x_metadata:
+            fields.extend(world_x_fields)
+        if timing_metadata:
+            fields.extend(timing_fields)
+        fields.extend(surface_fields)
+        if progress_callback is not None and working_distance_mm is not None and recorded_distances:
+            progress_callback(
+                f"[CONTROL STATION] Nominal={working_distance_mm:.3f}mm; "
+                f"minimum for advancement={max(50., .6*working_distance_mm):.3f}mm; "
+                f"recorded gap={min(recorded_distances)*1000:.3f}..{max(recorded_distances)*1000:.3f}mm"
+            )
+        if progress_callback is not None and hole_count:
+            progress_callback(f"[CONTROL STATION] Hole method: {hole_count} insertion-plane poses; "
+                              "surface-gap rule not applicable; no standoff/tilt correction; collision checks retained.")
         with input_csv.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
@@ -388,7 +478,13 @@ def analyze_interactive_trajectory(
                 })
             results.append(result)
 
+        conveyor_preview = None
+        preview_path = Path(str(report_csv) + ".conveyor.json")
+        if timing_metadata and not stopped and preview_path.is_file():
+            with preview_path.open(encoding="utf-8") as stream:
+                conveyor_preview = json.load(stream)
         return {
+            "conveyor_preview": conveyor_preview,
             "results": results,
             "stdout": output_text[-12000:],
             "input_count": len(records),
@@ -406,3 +502,65 @@ def analyze_interactive_trajectory(
             "robot_base_frame": base_frame,
         }
 
+
+
+def write_conveyor_preview_csv(path, preview, robot_name):
+    """Export a complete offline preview in the original pose CSV schema."""
+    if (not preview or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
+            or preview.get("failures") or not preview.get("analysis_only")):
+        raise ValueError("Incomplete conveyor preview cannot be exported")
+    fields = ["t","x","y","z","qx","qy","qz","qw","group_id"]
+    entry_x = float(preview["entry_world_x_m"])
+    speed = float(preview["conveyor_speed_mm_s"])
+    if not np.isfinite(entry_x) or speed != 30.:
+        raise ValueError("Invalid conveyor preview entry or speed")
+    rows = []
+    previous_time = -1.
+    seen = set()
+    for group in preview["groups"]:
+        n = len(group["row_indices"])
+        if not n or any(len(group[key]) != n for key in ("times_s","world_x_m","targets")):
+            raise ValueError("Incomplete conveyor group")
+        audits = group.get("alternatives") or [None]*n
+        if len(audits) != n:
+            raise ValueError("Incomplete replacement audit")
+        for index, t, x, target, audit in zip(group["row_indices"], group["times_s"],
+                                        group["world_x_m"], group["targets"], audits):
+            if (index in seen or not np.isfinite(t) or t < 0 or t <= previous_time
+                    or not np.isfinite(x) or not np.isclose(x,entry_x+t*speed/1000.,atol=1e-8,rtol=0)
+                    or not all(np.isfinite(float(target[k])) for k in ("x","y","z","qx","qy","qz","qw"))
+                    or not np.isclose(np.linalg.norm([target[k] for k in ("qx","qy","qz","qw")]),1.,atol=1e-8,rtol=0)):
+                raise ValueError("Invalid conveyor waypoint coverage or timing")
+            seen.add(index)
+            previous_time = t
+            row = {"t": t, "group_id": group["group_id"],
+                   **{k: target[k] for k in fields[1:8]}}
+            if audit is not None:
+                values = [audit[k] for k in ("tilt_deg","standoff_mm","aim_error_mm","tcp_deviation_mm")]
+                surface = np.asarray(audit["surface_robot_m"],dtype=float)
+                if (not np.all(np.isfinite(values)) or not 0 <= values[0] <= 10.000001
+                        or values[1] < 50.-1e-7 or not 0 <= values[2] <= .1000001
+                        or values[3] < 0 or surface.shape != (3,) or not np.all(np.isfinite(surface))):
+                    raise ValueError("Invalid replacement audit")
+                # Verify the exported pose still aims at the declared point.
+                axis=Rotation.from_quat([target[k] for k in ("qx","qy","qz","qw")]).as_matrix()[:,2]
+                point=np.asarray([target[k] for k in ("x","y","z")])+values[1]/1000.*axis
+                if np.linalg.norm(point-surface)>.000100001:
+                    raise ValueError("Replacement CSV fails surface aim check")
+            rows.append(row)
+    if not rows or seen != set(range(1, int(preview["input_count"])+1)):
+        raise ValueError("Missing conveyor waypoint")
+    # Publish the warning/audit before publishing a legacy-schema preview;
+    # an invalid JSON payload must never leave an unlabelled CSV behind.
+    audit_path = str(path)+".analysis.json"
+    audit_text = json.dumps({**preview, "robot": robot_name,
+        "warning": "OFFLINE PREVIEW ONLY; moving collision and transfers not validated. Do not execute or re-import as a product-local path."},
+        indent=2, allow_nan=False)
+    with open(audit_path+".tmp", "w", encoding="utf-8") as stream:
+        stream.write(audit_text)
+    os.replace(audit_path+".tmp",audit_path)
+    with open(str(path)+".tmp", "w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(str(path)+".tmp",path)

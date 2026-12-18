@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QColorDialog,
     QFileDialog,
+    QInputDialog,
     QMessageBox,
 )
 from pyvistaqt import QtInteractor
@@ -1858,48 +1859,48 @@ class ProductViewer(QWidget):
 
     def _import_interactive_trajectory_csv(self):
         """Load and validate a timed XYZW robot trajectory for simulation playback."""
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "Import spray route CSV", "", "CSV files (*.csv)"
+        filenames, _ = QFileDialog.getOpenFileNames(
+            self, "Import spray route CSVs", "", "CSV files (*.csv)"
         )
-        if not filename:
+        if not filenames:
             return False
-
-        pose_columns = ["t", "x", "y", "z", "qx", "qy", "qz", "qw"]
-        required = pose_columns + ["group_id"]
-        legacy_required = pose_columns + ["on/off", "group_id"]
-        legacy_format = False
+        from core.trajectory_csv_import import read_route_files
+        mm_factor = self._get_source_mm_factor()
+        if mm_factor is None or not np.isfinite(mm_factor) or mm_factor <= 0.0:
+            QMessageBox.warning(self, "Import trajectory", "Load a CAD product with a known source unit before importing a trajectory.")
+            return False
+        hole_files = set()
+        recorded_mm = {}
+        for filename in filenames:
+            if Path(str(filename)+".analysis.json").exists():
+                QMessageBox.warning(self, "Import trajectory",
+                    "A moving-conveyor analysis preview cannot be imported as a static product route.")
+                return False
+            if QMessageBox.question(self, "Trajectory method",
+                f"Is {Path(filename).name} a hole-method insertion trajectory?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                hole_files.add(filename)
+            else:
+                # A pose-only CSV does not encode its original standoff.
+                # Ask explicitly rather than assuming the current sprayer setting.
+                distance, accepted = QInputDialog.getDouble(self, "Recorded working distance",
+                    f"Original nozzle-to-surface distance for {Path(filename).name} (mm):",
+                    max(50., float(self._interactive_spray_standoff)*mm_factor), 50., 10000., 3)
+                if not accepted:
+                    return False
+                recorded_mm[filename] = distance
+        required = ["t","x","y","z","qx","qy","qz","qw","group_id"]
+        legacy_format = True  # helper normalizes both CSV formats
         try:
-            with open(filename, "r", newline="", encoding="utf-8-sig") as stream:
-                reader = csv.DictReader(stream)
-                headers = (
-                    [name.strip() for name in reader.fieldnames]
-                    if reader.fieldnames is not None else []
-                )
-                if headers == required:
-                    legacy_format = False
-                elif headers == legacy_required:
-                    # Backward compatibility for CSVs exported before the
-                    # redundant on/off column was removed.
-                    legacy_format = True
-                else:
-                    raise ValueError(
-                        "CSV header must be exactly: " + ",".join(required)
-                    )
-                rows = list(reader)
+            rows = read_route_files(filenames, hole_files, recorded_mm)
         except (OSError, csv.Error, UnicodeError, ValueError) as exc:
-            QMessageBox.critical(self, "Import trajectory", f"Could not read CSV file:\n{exc}")
+            QMessageBox.critical(self, "Import trajectory", f"Could not read CSV files:\n{exc}")
             return False
 
         if len(rows) < 2:
             QMessageBox.warning(self, "Import trajectory", "CSV must contain at least two trajectory samples.")
             return False
 
-        mm_factor = self._get_source_mm_factor()
-        if mm_factor is None or not np.isfinite(mm_factor) or mm_factor <= 0.0:
-            QMessageBox.warning(self, "Import trajectory", "Load a CAD product with a known source unit before importing a trajectory.")
-            return False
-
-        standoff = float(self._interactive_spray_standoff)
         # This actor transform places recovered CAD-frame poses in the viewport.
         transform = np.asarray(self._interactive_spray_transform, dtype=np.float64)
         product_rotation = self._interactive_product_rotation_matrix(
@@ -1976,17 +1977,19 @@ class ProductViewer(QWidget):
                     direction_product /= max(float(np.linalg.norm(direction_product)), 1e-12)
                     # The spray ray starts at the nozzle and travels along
                     # +Z-tool/spray_direction until it reaches the surface.
-                    surface_product = nozzle_product + direction_product * standoff
+                    hole_route = bool(row.get("_hole_route"))
+                    surface_product = (nozzle_product.copy() if hole_route else
+                        nozzle_product + direction_product * (float(row["_recorded_mm"])/mm_factor))
                     nozzle_world = (transform @ np.append(nozzle_product, 1.0))[:3]
                     surface_world = (transform @ np.append(surface_product, 1.0))[:3]
                     direction_world = product_rotation @ direction_product
                     direction_world /= max(float(np.linalg.norm(direction_world)), 1e-12)
                     normal_world = -direction_world
                     normal_product = -direction_product
-                    cell_id = int(
+                    cell_id = -1 if hole_route else int(
                         self._interactive_spray_surface.find_closest_cell(surface_product)
                     )
-                    if cell_id < 0:
+                    if cell_id < 0 and not hole_route:
                         raise ValueError(
                             f"Line {row_number}: pose could not be associated with the loaded CAD surface."
                         )
@@ -1997,6 +2000,8 @@ class ProductViewer(QWidget):
                         "spray_direction_world": direction_world,
                         "nozzle_point_product": nozzle_product,
                         "surface_point_product": surface_product,
+                        "surface_point_source": "HOLE_INSERTION_PLANE" if hole_route else "INFERRED_FROM_IMPORTED_POSE",
+                        "_hole_route": hole_route,
                         "surface_normal_product": normal_product,
                         "spray_direction_product": direction_product,
                         "nozzle_quaternion_product_xyzw": (
@@ -2198,9 +2203,9 @@ class ProductViewer(QWidget):
         )
         QMessageBox.information(
             self, "Import trajectory",
-            f"Loaded {len(records):,} samples for simulation.\\n"
+            f"Loaded {len(records):,} samples from {len(filenames)} CSV files for simulation.\\n"
             "CSV timestamps are ignored; playback timing is derived from spatial distance and configured painting speed.\\n"
-            "Rows contain product-local XYZ in meters, XYZW quaternion, and group_id; all rows are spray poses.\\n"
+            "Rows contain selected-robot-base XYZ in meters, XYZW quaternion, and group_id; all rows are spray poses.\\n"
             "A group_id change marks an implicit SPRAY-OFF transfer boundary; no connector is interpolated.\\n"
             "Legacy CSV files containing the on/off column are also accepted."
         )
@@ -7592,6 +7597,8 @@ class ProductViewer(QWidget):
             "spray_direction_world": np.asarray(pose["spray_direction_world"], dtype=float).copy(),
             "nozzle_point_product": local_pose["nozzle_point"].copy(),
             "surface_point_product": local_pose["surface_point"].copy(),
+            "surface_point_source": "HOLE_INSERTION_PLANE" if pose.get("_hole_route") else "PICKED_SURFACE",
+            "_hole_route": bool(pose.get("_hole_route", False)),
             "surface_normal_product": local_pose["surface_normal"].copy(),
             "spray_direction_product": local_pose["spray_direction"].copy(),
             "quaternion_product_xyzw": local_pose["quaternion_xyzw"].copy(),

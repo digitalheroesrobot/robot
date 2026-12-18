@@ -5,6 +5,7 @@ from dataclasses import replace
 from scipy.spatial.transform import Rotation
 
 MIN_DISTANCE_FRACTION = 0.60
+MIN_WORKING_DISTANCE_MM = 50.0
 
 
 def distance_bounds(rows, explicit_nominal_mm=None):
@@ -15,6 +16,9 @@ def distance_bounds(rows, explicit_nominal_mm=None):
         raise ValueError("Working distance must be finite and positive")
     bounds = {}
     for i, row in enumerate(rows, 1):
+        if row.get("route_method") == "HOLE":
+            bounds[i] = 0.0
+            continue
         mm = row.get("working_distance_mm", "")
         nominal = float(mm) if mm not in (None, "") else explicit_nominal_mm
         if nominal is None:
@@ -22,7 +26,16 @@ def distance_bounds(rows, explicit_nominal_mm=None):
             continue
         if not math.isfinite(nominal) or nominal <= 0:
             raise ValueError(f"Invalid working distance at CSV row {i}")
-        maximum = (1-MIN_DISTANCE_FRACTION)*nominal/1000
+        if nominal < MIN_WORKING_DISTANCE_MM:
+            raise ValueError(f"Working distance below 50 mm at CSV row {i}")
+        minimum = max(MIN_WORKING_DISTANCE_MM, MIN_DISTANCE_FRACTION*nominal)/1000.
+        maximum = max(0., nominal/1000. - minimum)
+        recorded = row.get("recorded_standoff_m", "")
+        if recorded not in ("", None):
+            recorded = float(recorded)
+            if not math.isfinite(recorded) or recorded < MIN_WORKING_DISTANCE_MM/1000. - 1e-8:
+                raise ValueError(f"Recorded surface distance below 50 mm or invalid at CSV row {i}")
+            maximum = min(maximum, max(0., recorded-minimum))
         cap = row.get("max_standoff_advance_m", "")
         if cap not in ("", None):
             cap = float(cap)

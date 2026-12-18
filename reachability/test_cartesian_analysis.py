@@ -240,6 +240,7 @@ class BackendTests(unittest.TestCase):
         shifted=types.SimpleNamespace(**vars(t))
         shifted.z+=.03
         node.append_trajectory=lambda *a:None
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
         node.report_rows=[];node.reachability_rows=[];node.selected_points=[];node.processed_indices=set()
         method="STANDOFF_AXIAL_IK_CARTESIAN_COMPLETE"
         node.record_stroke([t],("end",[],[0.],method,[shifted]),method)
@@ -248,6 +249,47 @@ class BackendTests(unittest.TestCase):
         self.assertAlmostEqual(row["selected_z"],shifted.z)
         self.assertIn("standoff_advance_30.000mm",row["candidate"])
         self.assertEqual(node.reachability_rows[0]["candidate_id"],2)
+
+    def test_world_x_recommendation_never_accepts_or_moves_failed_stroke(self):
+        from World_X_Search import WorldXCandidate
+        node=self.make_node()
+        node.current_state=lambda:"start"
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.save_checkpoint=lambda:None
+        node.make_markers=lambda *a:None
+        node.fast_stroke=node.constant_roll_stroke=node.axial_stroke=node.standoff_stroke=node.graph_stroke=lambda *a:None
+        node.recommend_world_x=lambda *a:WorldXCandidate(-.05,.54,0.)
+        recorded=[]
+        node.record_stroke=lambda targets,result,method:recorded.append((result,method))
+        self.assertFalse(node.run_strokes([self.make_stroke()]))
+        self.assertEqual(recorded,[(None,"WORLD_X_CANDIDATE_ONLY_540.000mm")])
+
+    def test_fast_path_does_not_search_world_x(self):
+        node=self.make_node()
+        node.current_state=lambda:"start"
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.save_checkpoint=lambda:None
+        node.make_markers=lambda *a:None
+        node.fast_stroke=lambda *a:("end",[],[])
+        node.recommend_world_x=lambda *a:self.fail("fast path must remain first")
+        node.record_stroke=lambda *a:None
+        self.assertTrue(node.run_strokes([self.make_stroke()]))
+
+    def test_conveyor_mode_preserves_static_fast_path_and_uses_original_state(self):
+        node=self.make_node()
+        node.current_state=lambda:"initial"
+        node.get_logger=lambda:types.SimpleNamespace(info=lambda msg:None)
+        node.save_checkpoint=lambda:None
+        node.make_markers=lambda *a:None
+        node.fast_stroke=lambda *a:("end",[],[])
+        node.record_stroke=lambda *a:None
+        node.recommend_world_x=lambda *a:self.fail("static fast path regression")
+        node.conveyor_settings=(.15,.005)
+        calls=[]
+        node.conveyor_preview=lambda strokes,state:calls.append((strokes,state))
+        strokes=[self.make_stroke()]
+        self.assertTrue(node.run_strokes(strokes))
+        self.assertEqual(calls,[(strokes,"initial")])
 
     def test_full_path_needs_final_collision_validation(self):
         node = self.make_node()

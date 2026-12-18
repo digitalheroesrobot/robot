@@ -51,7 +51,7 @@ from stages.stage3_spray_trajectory import (
 )
 
 from ui.viewer_3d import ProductViewer
-from core.trajectory_reachability import analyze_interactive_trajectory
+from core.trajectory_reachability import analyze_interactive_trajectory, write_conveyor_preview_csv
 from ui.coating_process_settings import CoatingProcessSettingsDialog
 from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
 from ui.world_robot_settings import (
@@ -4588,6 +4588,11 @@ class MainWindow(QMainWindow):
             product_transform = self.viewer.get_product_transform().copy()
             robot_product_transform = self._get_selected_robot_product_transform()
             robot_name = self.selected_robot
+            from ui.world_robot_settings import _pose_matrix
+            world_robot = _pose_matrix(self.world_robot_settings["robots"][robot_name])
+            world_product = world_robot @ robot_product_transform
+            world_x_robot_direction = world_robot[:3, :3].T @ np.array([1., 0., 0.])
+            product_world_x_m = float(world_product[0, 3])
             reachability_dir = self.project_root.parent / "reachability"
             if not (reachability_dir / "Main.py").is_file():
                 raise FileNotFoundError(
@@ -4596,6 +4601,16 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Analyse trajectory", str(exc))
             return
+
+        conveyor_mode = QMessageBox.question(
+            self, "Conveyor-aware painting waypoints",
+            "Also generate timed painting waypoints for a valve moving continuously "
+            "in +World X at 30 mm/s? The original static analysis remains unchanged. "
+            "If the current X fails, an earlier entry is searched for a future valve only. "
+            "Failed groups may try surface-preserving replacement poses with up to 10° spray-axis tilt. "
+            "The moving CSV is a planning preview, not an execution file.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        ) == QMessageBox.Yes
 
         self._reachability_input_snapshot = [
             {
@@ -4658,6 +4673,12 @@ class MainWindow(QMainWindow):
             robot_product_transform=robot_product_transform,
             robot_name=robot_name,
             working_distance_mm=float(self.sprayer_profile["standoff_mm"]),
+            product_world_x_m=product_world_x_m,
+            world_x_robot_direction=world_x_robot_direction,
+            conveyor_paint_speed_mm_s=(float(self.robot_settings["painting_speed_mm_s"])
+                                        if conveyor_mode else None),
+            conveyor_spacing_mm=(float(self.robot_settings["waypoint_spacing_mm"])
+                                 if conveyor_mode else None),
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
         )
@@ -4732,6 +4753,32 @@ class MainWindow(QMainWindow):
             )
             summary = self.viewer.apply_reachability_analysis(result)
             self._refresh_recorded_spray_path_panel()
+            preview = result.get("conveyor_preview")
+            if preview:
+                self._append_reachability_log(
+                    "[CONVEYOR] " + preview["status"] + "; " + preview["collision_status"]
+                )
+                if preview["status"] == "TIMED_KINEMATIC_PREVIEW":
+                    QMessageBox.information(
+                        self, "Conveyor waypoint preview",
+                        f"Entry World X: {preview['entry_world_x_m']*1000:.1f} mm\n"
+                        f"Mode: {preview['entry_mode']}\n"
+                        f"Replaced waypoints: {preview.get('replacement_count', 0)}\n"
+                        "Time is measured from that entry position. "
+                        "Moving-product collision and transfers have not been validated. "
+                        "This original-format CSV is for development only; the accompanying .analysis.json contains group positions, timing and pose changes. Do not execute or re-import as a static route.")
+                    file_path, _ = QFileDialog.getSaveFileName(
+                        self, "Save timed conveyor waypoint preview (not executable)",
+                        "conveyor_painting_waypoints_preview.csv", "CSV Files (*.csv)")
+                    if file_path:
+                        write_conveyor_preview_csv(file_path, preview, result["robot_name"])
+                        self._append_reachability_log("[CONVEYOR] Preview audit: " + file_path + ".analysis.json")
+                else:
+                    reasons = "\n".join(
+                        f"Group {item[0]} (rows {item[1]}-{item[2]}): {item[3]}"
+                        for item in preview.get("failures", []))
+                    QMessageBox.warning(self, "Conveyor schedule incomplete",
+                                        "No timed job CSV was exported.\n" + reasons)
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
