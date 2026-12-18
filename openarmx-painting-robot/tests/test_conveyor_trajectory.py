@@ -1,6 +1,10 @@
 import unittest
+from pathlib import Path
+import sys
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.conveyor_trajectory import (
     generate_x_positions,
