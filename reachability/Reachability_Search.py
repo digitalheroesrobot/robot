@@ -1036,7 +1036,7 @@ class SequentialPathBuilder(Node):
         scene = self.call(
             self.get_scene, request, timeout=self.args.service_timeout
         )
-        for collision_object in scene.world.collision_objects:
+        for collision_object in scene.scene.world.collision_objects:
             if collision_object.id == "pump_collision":
                 if not collision_object.mesh_poses:
                     raise RuntimeError(
