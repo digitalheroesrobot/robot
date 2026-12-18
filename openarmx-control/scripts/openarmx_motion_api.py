@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -472,10 +473,15 @@ def _robot_product_pose(robot_id, object_pose, destination_x):
     }
     pose = dict(defaults[robot_id])
     if object_pose is not None:
-        supplied = object_pose.get(robot_id, object_pose.get(str(robot_id), object_pose)) if isinstance(object_pose, dict) else object_pose
-        if isinstance(supplied, dict):
-            pose.update({key: float(value) for key, value in supplied.items() if key in pose})
+        if isinstance(object_pose, dict) and not any(
+            key in object_pose for key in ("x", "y", "z", "roll", "pitch", "yaw")
+        ):
+            supplied = object_pose.get(robot_id, object_pose.get(str(robot_id)))
         else:
+            supplied = object_pose
+        if supplied is not None and isinstance(supplied, dict):
+            pose.update({key: float(value) for key, value in supplied.items() if key in pose})
+        elif supplied is not None:
             values = list(supplied)
             if len(values) != 6:
                 raise ValueError("object_pose must contain x,y,z,roll,pitch,yaw (or a robot-id mapping).")
@@ -526,11 +532,14 @@ def _register_product_collision(robot_id, csv_path, mesh_path, pose, timeout=30.
 
     previous = _COLLISION_PROCESSES.get(robot_id)
     if previous is not None and previous.poll() is None:
-        previous.terminate()
         try:
+            os.killpg(previous.pid, signal.SIGINT)
             previous.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            previous.kill()
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(previous.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             previous.wait()
     process = subprocess.Popen(
         ["bash", "-lc", command],
@@ -652,11 +661,14 @@ def shutdown():
     with _LIFECYCLE_LOCK:
         for process in list(_COLLISION_PROCESSES.values()):
             if process.poll() is None:
-                process.terminate()
                 try:
+                    os.killpg(process.pid, signal.SIGINT)
                     process.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     process.wait()
         _COLLISION_PROCESSES.clear()
         for node in list(_NODES.values()):
