@@ -800,11 +800,22 @@ class SequentialPathBuilder(Node):
 
         ik.avoid_collisions = False
 
-        response = self.call(
-            self.compute_ik,
-            req,
-            timeout=self.args.service_timeout
-        )
+        ik_service_timeout = float(self.args.service_timeout)
+        if self.args.global_optimizer:
+            ik_service_timeout = min(
+                ik_service_timeout,
+                float(getattr(self.args, "global_ik_service_timeout", 1.0)),
+            )
+        try:
+            response = self.call(
+                self.compute_ik,
+                req,
+                timeout=ik_service_timeout
+            )
+        except TimeoutError:
+            if not self.args.global_optimizer:
+                raise
+            return None, "IK_SERVICE_TIMEOUT"
 
         if response.error_code.val != 1:
             return (
@@ -1251,24 +1262,28 @@ class SequentialPathBuilder(Node):
                     ]
 
                 candidates = []
-                expanded = False
-                for pass_index in range(2):
-                    poses = self.global_candidate_poses(
-                        target,
-                        expanded=(pass_index == 1)
-                    )
-                    for seed_state in seed_states:
-                        for xyz, quat, label, correction_m, angle_rad in poses:
+                ik_attempts = 0
+                ik_status_counts = {}
+                max_attempts = max(12, max_nodes * 2)
+                poses = self.global_candidate_poses(target, expanded=False)
+                for seed_state in seed_states:
+                    for xyz, quat, label, correction_m, angle_rad in poses:
+                        if ik_attempts >= max_attempts:
+                            break
                             if self.args.stop_file and os.path.exists(self.args.stop_file):
                                 selected_by_group[group_id] = None
                                 self.get_logger().warning(
                                     "GLOBAL_OPTIMIZER: stop requested during IK candidate generation."
                                 )
                                 return selected_by_group
+                            ik_attempts += 1
                             solution, status = self.solve_ik(
                                 seed_state, target, xyz, quat
                             )
                             if solution is None:
+                                ik_status_counts[status] = (
+                                    ik_status_counts.get(status, 0) + 1
+                                )
                                 continue
                             try:
                                 positions = tuple(left_positions(solution))
@@ -1316,20 +1331,17 @@ class SequentialPathBuilder(Node):
                             ))
                             if len(candidates) >= max_nodes:
                                 break
-                        if len(candidates) >= max_nodes:
-                            break
-                    if len(candidates) >= max_nodes:
+                    if len(candidates) >= max_nodes or ik_attempts >= max_attempts:
                         break
-                    expanded = True
-
                 if not candidates:
                     self.get_logger().error(
                         f"GLOBAL_OPTIMIZER: no valid IK candidates at "
-                        f"group={group_id}, waypoint={target.row_index}"
+                        f"group={group_id}, waypoint={target.row_index}; "
+                        f"attempts={ik_attempts}, failures={ik_status_counts}. "
+                        "Stopping this group immediately."
                     )
                     layers.append([])
-                    previous_candidates = []
-                    continue
+                    break
 
                 layers.append(candidates)
                 previous_candidates = candidates
@@ -1341,6 +1353,11 @@ class SequentialPathBuilder(Node):
 
             if any(not layer for layer in layers):
                 selected_by_group[group_id] = None
+                self.get_logger().error(
+                    f"GLOBAL_OPTIMIZER: group={group_id} aborted at the first "
+                    "waypoint without a valid IK candidate; later waypoints "
+                    "were not queried."
+                )
                 continue
 
             waypoint_times = []
@@ -1385,16 +1402,22 @@ class SequentialPathBuilder(Node):
                             )
                         ]
                     candidates = []
+                    expanded_attempts = 0
+                    expanded_max_attempts = max(24, max_nodes * 3)
+                    expanded_poses = self.global_candidate_poses(
+                        target, expanded=True
+                    )
                     for seed_state in seed_states:
-                        for xyz, quat, label, correction_m, angle_rad in (
-                            self.global_candidate_poses(target, expanded=True)
-                        ):
+                        for xyz, quat, label, correction_m, angle_rad in expanded_poses:
+                            if expanded_attempts >= expanded_max_attempts:
+                                break
                             if self.args.stop_file and os.path.exists(self.args.stop_file):
                                 selected_by_group[group_id] = None
                                 self.get_logger().warning(
                                     "GLOBAL_OPTIMIZER: stop requested during expanded IK search."
                                 )
                                 return selected_by_group
+                            expanded_attempts += 1
                             solution, status = self.solve_ik(
                                 seed_state, target, xyz, quat
                             )
@@ -1434,10 +1457,24 @@ class SequentialPathBuilder(Node):
                             ))
                             if len(candidates) >= max_nodes * 2:
                                 break
-                        if len(candidates) >= max_nodes * 2:
+                        if (
+                            len(candidates) >= max_nodes * 2
+                            or expanded_attempts >= expanded_max_attempts
+                        ):
                             break
                     expanded_layers.append(candidates)
+                    if not candidates:
+                        self.get_logger().error(
+                            f"GLOBAL_OPTIMIZER: expanded search found no IK "
+                            f"candidate at group={group_id}, "
+                            f"waypoint={target.row_index}; attempts="
+                            f"{expanded_attempts}. Aborting expanded pass."
+                        )
+                        break
                     previous_candidates = candidates
+                if any(not layer for layer in expanded_layers):
+                    selected_by_group[group_id] = None
+                    continue
                 try:
                     paths = optimize_candidate_layers(
                         expanded_layers,
@@ -3152,6 +3189,12 @@ def parse_args():
         type=int,
         default=3,
         help="Maximum diverse previous-waypoint IK solutions used as seeds"
+    )
+    p.add_argument(
+        "--global-ik-service-timeout",
+        type=float,
+        default=1.0,
+        help="Maximum wall-clock wait for one IK service call in global mode"
     )
     p.add_argument(
         "--max-waypoint-joint-delta-deg",
