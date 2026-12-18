@@ -4777,6 +4777,9 @@ class PaintingWorkPage(QFrame):
                 self._conveyor_sequence = None
                 self._conveyor_sequence_active_attribute = None
                 self._conveyor_sequence_waiting_for_pose = False
+                self._hybrid_running = False
+                self._hybrid_queue.clear()
+                self._hybrid_config = None
                 self._conveyor_mode_active = False
                 self.product_tracking_mode_combo.setEnabled(not self._closing)
                 self._refresh_controls()
@@ -4976,6 +4979,9 @@ class PaintingWorkPage(QFrame):
         if exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
             self._log("CONVEYOR MOTION FAILED; sequence stopped for safety.")
             self._conveyor_sequence = None
+            self._hybrid_running = False
+            self._hybrid_queue.clear()
+            self._hybrid_config = None
             self._conveyor_mode_active = False
             self._refresh_controls()
             return
@@ -5354,11 +5360,6 @@ class PaintingWorkPage(QFrame):
         for attribute in ("conveyor_motion_process", "painting_process", "robot2_painting_process", "robot3_painting_process"):
             if self._process_active(attribute) or terminal_process_group_exists(self._process_groups.get(attribute)):
                 self._request_stop(attribute)
-        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
-        settings.setValue("pump_paint_sim/world_product_pose/x", 0.0)
-        settings.setValue("conveyor/initial_product_x_m", 0.0)
-        settings.sync()
-        self._refresh_world_product_pose_from_settings(force=True)
         self._hybrid_reset_home_queue = [2, 1, 3]
         self._log("HYBRID RESET: queue cleared and product X reset to 0.000 m; waiting for motion to stop before homing Robots 2, 1, and 3.")
         QTimer.singleShot(250, self._hybrid_reset_wait_for_motion)
@@ -5368,6 +5369,11 @@ class PaintingWorkPage(QFrame):
         if any(self._process_active(a) or terminal_process_group_exists(self._process_groups.get(a)) or a in self._stopping for a in attributes):
             QTimer.singleShot(250, self._hybrid_reset_wait_for_motion)
             return
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("pump_paint_sim/world_product_pose/x", 0.0)
+        settings.setValue("conveyor/initial_product_x_m", 0.0)
+        settings.sync()
+        self._refresh_world_product_pose_from_settings(force=True)
         self._hybrid_reset_home_next()
 
     def _hybrid_reset_home_next(self):
