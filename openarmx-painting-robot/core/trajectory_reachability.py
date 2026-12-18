@@ -273,6 +273,29 @@ def analyze_interactive_trajectory(
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         output_text = ""
+
+        def dispatch_process_line(raw_line):
+            line = str(raw_line).rstrip("\\r\\n")
+            if line.startswith("CONVEYOR_PREVIEW "):
+                try:
+                    event = json.loads(line[len("CONVEYOR_PREVIEW "):])
+                    if (
+                        isinstance(event, dict)
+                        and int(event.get("index", -1)) >= 0
+                        and str(event.get("status", "")).upper() in ("PASS", "FAIL")
+                        and np.isfinite(float(event.get("x_world_m")))
+                    ):
+                        event["type"] = "conveyor_preview"
+                        if progress_callback is not None:
+                            progress_callback(event)
+                        return
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    pass
+                if progress_callback is not None:
+                    progress_callback("[WARNING] Ignored an invalid conveyor preview event.")
+                return
+            if progress_callback is not None:
+                progress_callback(line)
         try:
             if process.stdout is not None:
                 with selectors.DefaultSelector() as selector:
@@ -292,13 +315,11 @@ def analyze_interactive_trajectory(
                             line = key.fileobj.readline()
                             if line:
                                 output_text = (output_text + line)[-12000:]
-                                if progress_callback is not None:
-                                    progress_callback(line.rstrip("\r\n"))
+                                dispatch_process_line(line)
                     # Drain any output already buffered after process exit.
                     for line in process.stdout:
                         output_text = (output_text + line)[-12000:]
-                        if progress_callback is not None:
-                            progress_callback(line.rstrip("\r\n"))
+                        dispatch_process_line(line)
             return_code = process.wait()
         except Exception:
             if process.poll() is None:
