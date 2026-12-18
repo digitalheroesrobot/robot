@@ -1143,9 +1143,12 @@ class SequentialPathBuilder(Node):
         )
 
     def _remove_conveyor_collision_object(self, object_id):
-        """Remove only the uniquely named object created by this analysis."""
-        if not self.apply_scene.wait_for_service(timeout_sec=self.args.service_timeout):
-            raise RuntimeError("Robot1 /apply_planning_scene service is unavailable for analysis cleanup.")
+        """Remove only this run's uniquely named object using a bounded cleanup wait."""
+        if not self.apply_scene.wait_for_service(timeout_sec=2.0):
+            raise RuntimeError(
+                "Robot1 /apply_planning_scene did not recover; "
+                "the temporary analysis object may remain in the planning scene."
+            )
         collision_object = CollisionObject()
         collision_object.id = object_id
         collision_object.operation = CollisionObject.REMOVE
@@ -1153,10 +1156,7 @@ class SequentialPathBuilder(Node):
         scene_diff.is_diff = True
         scene_diff.world.collision_objects.append(collision_object)
         request = ApplyPlanningScene.Request()
-        request.scene = scene_diff
-        response = self.call(
-            self.apply_scene, request, timeout=self.args.service_timeout
-        )
+        response = self.call(self.apply_scene, request, timeout=3.0)
         if not response.success:
             raise RuntimeError(
                 f"MoveIt rejected cleanup of analysis collision object {object_id}."
@@ -1205,33 +1205,46 @@ class SequentialPathBuilder(Node):
         )
         self._conveyor_collision_original = None
         self._conveyor_collision_moved = False
-        self._conveyor_collision_created = False
+        # Mark cleanup as required before ADD: the service can apply the scene
+        # diff and then time out before returning its response.
+        self._conveyor_collision_created = True
+        primary_error = None
         try:
             self._register_conveyor_collision_object(
                 self._conveyor_collision_id
             )
-            self._conveyor_collision_created = True
             self._conveyor_collision_original = (
                 self._capture_conveyor_collision_object(
                     self._conveyor_collision_id
                 )
             )
             return self._run_conveyor_scan_and_validate(targets)
+        except BaseException as exc:
+            primary_error = exc
+            raise
         finally:
             try:
-                if self._conveyor_collision_moved:
-                    self._set_conveyor_collision_x(0.0)
+                if self._conveyor_collision_created:
+                    # Remove this run's private object directly. Moving it back
+                    # first adds another service call and is unnecessary.
+                    self._remove_conveyor_collision_object(
+                        self._conveyor_collision_id
+                    )
+            except Exception as cleanup_error:
+                self.get_logger().error(
+                    "Analysis collision-object cleanup failed: "
+                    f"{cleanup_error}"
+                )
+                if primary_error is None:
+                    raise RuntimeError(
+                        "Conveyor analysis completed but its temporary "
+                        "collision object could not be removed."
+                    ) from cleanup_error
             finally:
-                try:
-                    if self._conveyor_collision_created:
-                        self._remove_conveyor_collision_object(
-                            self._conveyor_collision_id
-                        )
-                finally:
-                    self._conveyor_collision_original = None
-                    self._conveyor_collision_moved = False
-                    self._conveyor_collision_created = False
-                    self._conveyor_collision_id = None
+                self._conveyor_collision_original = None
+                self._conveyor_collision_moved = False
+                self._conveyor_collision_created = False
+                self._conveyor_collision_id = None
 
     def _scan_conveyor_position(
         self, targets, scan_position, initial_state, target_indices=None
@@ -1290,9 +1303,18 @@ class SequentialPathBuilder(Node):
 
     def _assign_forward_x_positions(self, targets, coverage, start_x):
         """Find a minimum-cost nondecreasing X assignment for the ordered route."""
-        positions = sorted(coverage)
+        # The conveyor can only advance from its current physical X.
+        # Backward probes remain diagnostic data and must never be selected
+        # as production assignments.
+        positions = sorted(
+            x for x in coverage if float(x) >= float(start_x) - 1e-9
+        )
         if not targets:
             raise ValueError("The recorded trajectory is empty.")
+        if not positions:
+            raise RuntimeError(
+                "No scanned X position is at or ahead of the current conveyor position."
+            )
         previous_cost = {}
         backtrack = []
         transition_penalty = 0.05
@@ -1354,6 +1376,18 @@ class SequentialPathBuilder(Node):
             for target in targets
         ]
         coverage = {}
+        # Record every tested waypoint, including failures. Coverage alone
+        # stores PASS results and is not sufficient to infer scan boundaries.
+        tested_indices_by_x = {}
+
+        def remember_tested(scan_result, indices):
+            if not scan_result:
+                return
+            tested_x = next(iter(scan_result))
+            tested_indices_by_x.setdefault(tested_x, set()).update(
+                int(index) for index in indices
+            )
+
         self.get_logger().info(
             f"Conveyor coverage scan: {len(coarse_positions)} coarse X positions, "
             f"{len(targets)} original route points. Testing the selected X first."
@@ -1373,6 +1407,7 @@ class SequentialPathBuilder(Node):
             target_indices=range(len(targets))
         )
         coverage.update(center_result)
+        remember_tested(center_result, range(len(targets)))
         center_x = next(iter(center_result))
         center_passed = set(center_result[center_x])
         remaining = set(range(len(targets))) - center_passed
@@ -1439,6 +1474,7 @@ class SequentialPathBuilder(Node):
                 target_indices=sorted(probe_remaining)
             )
             coverage.update(result)
+            remember_tested(result, probe_remaining)
             result_x = next(iter(result))
             newly_covered = set(result[result_x])
             first_probe_results[direction] = newly_covered
@@ -1503,6 +1539,7 @@ class SequentialPathBuilder(Node):
                     target_indices=scan_indices
                 )
                 coverage.update(result)
+                remember_tested(result, scan_indices)
                 coarse_scan_count += 1
                 result_x = next(iter(result))
                 newly_covered = set(result[result_x])
@@ -1556,7 +1593,13 @@ class SequentialPathBuilder(Node):
         for left, right in zip(coarse_sorted, coarse_sorted[1:]):
             left_set = set(coverage[left])
             right_set = set(coverage[right])
-            affected = left_set.symmetric_difference(right_set)
+            tested_at_both = (
+                tested_indices_by_x.get(left, set())
+                & tested_indices_by_x.get(right, set())
+            )
+            # Compare PASS/FAIL only for the same original points actually
+            # tested at both endpoints; cached/skipped points are not failures.
+            affected = left_set.symmetric_difference(right_set) & tested_at_both
             if not affected:
                 continue
             steps = int(math.floor((right - left) / 0.001))
@@ -1614,6 +1657,7 @@ class SequentialPathBuilder(Node):
                     target_indices=scan_position["target_indices"]
                 )
                 coverage.update(result)
+                remember_tested(result, scan_position["target_indices"])
                 fine_x = next(iter(result))
                 self.get_logger().info(
                     f"REFINE X={fine_x:.3f} m: "
@@ -1668,7 +1712,9 @@ class SequentialPathBuilder(Node):
                 repair_attempted.add(blocked_index)
                 added_candidates = 0
                 for repair_x in sorted(scan_configs):
-                    if blocked_index in coverage.get(repair_x, {}):
+                    if repair_x < start_x - 1e-9:
+                        continue
+                    if blocked_index in tested_indices_by_x.get(repair_x, set()):
                         continue
                     scan_cfg = scan_configs[repair_x]
                     self._set_conveyor_collision_x(repair_x - start_x)
@@ -1676,6 +1722,7 @@ class SequentialPathBuilder(Node):
                         targets, scan_cfg, initial_state,
                         target_indices=[blocked_index]
                     )
+                    remember_tested(repair_result, [blocked_index])
                     repair_rows = repair_result.get(repair_x, {})
                     if repair_rows:
                         coverage.setdefault(repair_x, {}).update(repair_rows)
