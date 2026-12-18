@@ -1357,7 +1357,21 @@ class SequentialPathBuilder(Node):
                     "qz": float(quaternion[2]), "qw": float(quaternion[3]),
                 }
                 break
-        coverage[round(float(scan_position["x_world_m"]), 9)] = chosen
+        x_world = round(float(scan_position["x_world_m"]), 9)
+        coverage[x_world] = chosen
+
+        # Stream every tested original waypoint at this exact World-X pose.
+        # The Control Station renders these observations immediately in 3D.
+        for index in indices:
+            preview_event = {
+                "index": int(index),
+                "x_world_m": float(x_world),
+                "status": "PASS" if index in chosen else "FAIL",
+            }
+            print(
+                "CONVEYOR_PREVIEW " + json.dumps(preview_event, separators=(",", ":")),
+                flush=True,
+            )
         return coverage
 
     def _assign_forward_x_positions(self, targets, coverage, start_x):
