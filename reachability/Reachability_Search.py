@@ -1213,11 +1213,6 @@ class SequentialPathBuilder(Node):
                         (waypoint_times[-1] + 0.01) if waypoint_times else 0.0
                     )
 
-            velocity_limits = [
-                self.joint_velocity_limits[joint]
-                * self.args.velocity_scaling
-                for joint in LEFT_JOINTS
-            ]
             try:
                 paths = optimize_candidate_layers(
                     layers,
@@ -2553,6 +2548,16 @@ class SequentialPathBuilder(Node):
                         )
                     previous_velocity = velocity
                     previous_dt = dt
+                if path_positions:
+                    for joint_index, joint in enumerate(LEFT_JOINTS):
+                        end_accel = (
+                            2.0 * abs(previous_velocity[joint_index])
+                            / max(previous_dt, 1e-6)
+                        )
+                        max_ratio = max(
+                            max_ratio,
+                            end_accel / effective_accelerations[joint_index]
+                        )
                 if max_ratio <= 1.0 + 1e-6:
                     break
                 acceleration_scale *= math.sqrt(max_ratio) * 1.001
