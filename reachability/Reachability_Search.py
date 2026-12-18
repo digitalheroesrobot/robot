@@ -1093,13 +1093,9 @@ class SequentialPathBuilder(Node):
         max_joint_step = math.radians(
             float(self.args.max_waypoint_joint_delta_deg)
         )
-        acceleration_limits = None
-        if self.joint_acceleration_limits:
-            acceleration_limits = [
-                self.joint_acceleration_limits[joint]
-                * self.args.acceleration_scaling
-                for joint in LEFT_JOINTS
-            ]
+        # Acceleration limits are enforced after path selection using the
+        # retimed trajectory, not the source CSV timestamps. Source timestamps
+        # may request an infeasible speed and are allowed to stretch.
 
         for group_id in group_order:
             targets_in_group = groups[group_id]
@@ -1228,7 +1224,7 @@ class SequentialPathBuilder(Node):
                     waypoint_times,
                     max_joint_step_rad=max_joint_step,
                     velocity_limits=None,
-                    acceleration_limits=acceleration_limits,
+                    acceleration_limits=None,
                     minimum_dt=0.01,
                     max_results=5,
                 )
@@ -2512,6 +2508,58 @@ class SequentialPathBuilder(Node):
             minimum_durations.append(required_dt)
 
             previous_positions = positions
+
+        # Enforce acceleration limits with a conservative global time scale.
+        # Each planner segment is treated as accelerating from and decelerating
+        # to rest; this avoids relying on source CSV timing for physical limits.
+        if self.joint_acceleration_limits and minimum_durations:
+            effective_accelerations = [
+                self.joint_acceleration_limits[joint]
+                * self.args.acceleration_scaling
+                for joint in LEFT_JOINTS
+            ]
+            acceleration_scale = 1.0
+            for _ in range(12):
+                durations_probe = [
+                    max(dt, 1e-6) * acceleration_scale
+                    for dt in minimum_durations
+                ]
+                max_ratio = 1.0
+                previous_velocity = [0.0] * 7
+                previous_dt = durations_probe[0]
+                for point_index, positions in enumerate(path_positions):
+                    dt = durations_probe[point_index]
+                    delta = [
+                        positions[i] - (
+                            previous[i] if point_index == 0
+                            else path_positions[point_index - 1][i]
+                        )
+                        for i in range(7)
+                    ]
+                    velocity = [
+                        delta[i] / dt for i in range(7)
+                    ]
+                    for joint_index, joint in enumerate(LEFT_JOINTS):
+                        if point_index == 0:
+                            accel = 2.0 * abs(velocity[joint_index]) / dt
+                        else:
+                            accel = (
+                                abs(velocity[joint_index] - previous_velocity[joint_index])
+                                / max(0.5 * (previous_dt + dt), 1e-6)
+                            )
+                        max_ratio = max(
+                            max_ratio,
+                            accel / effective_accelerations[joint_index]
+                        )
+                    previous_velocity = velocity
+                    previous_dt = dt
+                if max_ratio <= 1.0 + 1e-6:
+                    break
+                acceleration_scale *= math.sqrt(max_ratio) * 1.001
+            minimum_durations = [
+                dt * acceleration_scale
+                for dt in minimum_durations
+            ]
 
         minimum_total = sum(minimum_durations)
 
