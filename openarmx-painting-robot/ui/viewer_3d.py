@@ -1653,6 +1653,7 @@ class ProductViewer(QWidget):
         records = []
         excluded_count = 0
         failed_source_groups = set()
+        split_before_next = False
         for record in source_records:
             reachability_status = str(
                 record.get("_reachability_status", "")
@@ -1672,9 +1673,7 @@ class ProductViewer(QWidget):
                 split_before_next = True
                 continue
             export_record = dict(record)
-            export_record["_export_split_before"] = bool(
-                locals().get("split_before_next", False)
-            )
+            export_record["_export_split_before"] = split_before_next
             split_before_next = False
             records.append(export_record)
 
