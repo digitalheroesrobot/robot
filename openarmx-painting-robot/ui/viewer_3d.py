@@ -2531,6 +2531,7 @@ class ProductViewer(QWidget):
         )
         self._conveyor_reachability_preview_actors.append(legend)
         self.plotter.render()
+        self._conveyor_reachability_preview_timer.stop()
 
     def _refresh_interactive_recorded_path_actor(self):
         # Remove the legacy consolidated route actor explicitly. Older route
