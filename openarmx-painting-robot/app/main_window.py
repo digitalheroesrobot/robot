@@ -281,7 +281,7 @@ def get_display_volume_factor(source_unit, display_unit):
 class OperationWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
-    progress = Signal(str)
+    progress = Signal(object)
 
     def __init__(self, operation, *args, **kwargs):
         super().__init__()
@@ -4618,6 +4618,28 @@ class MainWindow(QMainWindow):
         self._reachability_robot_name_snapshot = robot_name
 
         self._reachability_stop_event = threading.Event()
+        try:
+            self.viewer.clear_conveyor_reachability_preview()
+            if robot_name == "robot1":
+                scale_to_m = {
+                    "mm": 0.001,
+                    "cm": 0.01,
+                    "m": 1.0,
+                    "in": 0.0254,
+                    "ft": 0.3048,
+                }.get(str(self.coordinate_unit).strip().lower())
+                if scale_to_m is None:
+                    raise ValueError(
+                        "A supported CAD unit is required for the live conveyor preview."
+                    )
+                self.viewer.begin_conveyor_reachability_preview(
+                    records, world_product_transform, scale_to_m
+                )
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "Conveyor reachability preview", str(exc)
+            )
+            return
         self.analyse_trajectory_button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
@@ -4665,7 +4687,7 @@ class MainWindow(QMainWindow):
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
         )
-        self._worker.progress.connect(self._append_reachability_log)
+        self._worker.progress.connect(self._on_reachability_progress)
         self._worker.succeeded.connect(
             self._on_interactive_reachability_complete
         )
@@ -4903,6 +4925,20 @@ class MainWindow(QMainWindow):
             "STOP REQUESTED — WAITING FOR THE CURRENT WAYPOINT CHECKPOINT"
         )
 
+    def _on_reachability_progress(self, message):
+        if (
+            isinstance(message, dict)
+            and message.get("type") == "conveyor_preview"
+        ):
+            try:
+                self.viewer.update_conveyor_reachability_preview(message)
+            except Exception as exc:
+                self._append_reachability_log(
+                    "[WARNING] 3D conveyor preview update failed: " + str(exc)
+                )
+            return
+        self._append_reachability_log(message)
+
     def _append_reachability_log(self, message):
         view = getattr(self, "_reachability_log_view", None)
         if view is not None:
@@ -4914,6 +4950,7 @@ class MainWindow(QMainWindow):
         self._append_reachability_log("[FAILED] " + str(error_message))
         self._reachability_input_snapshot = None
         self._reachability_transform_snapshot = None
+        self._reachability_world_transform_snapshot = None
         self._reachability_robot_transform_snapshot = None
         self._reachability_robot_name_snapshot = None
         self._finish_operation_ui(False)
