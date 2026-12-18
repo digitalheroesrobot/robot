@@ -54,6 +54,7 @@ def analyze_interactive_trajectory(
     source_unit,
     reachability_dir,
     robot_product_transform=None,
+    world_product_transform=None,
     robot_name="robot1",
     progress_callback=None,
     stop_event=None,
@@ -116,6 +117,23 @@ def analyze_interactive_trajectory(
         raise ValueError("Selected robot product transform must have a proper rotation.")
     position_robot_m = transform_robot_product[:3, 3].copy()
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
+    world_transform = (
+        transform.copy()
+        if world_product_transform is None
+        else np.asarray(world_product_transform, dtype=np.float64)
+    )
+    if (
+        world_transform.shape != (4, 4)
+        or not np.all(np.isfinite(world_transform))
+        or not np.allclose(world_transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8)
+    ):
+        raise ValueError("The configured World product transform must be a finite affine 4x4 matrix.")
+    _, world_singular_values, _ = np.linalg.svd(world_transform[:3, :3])
+    if not np.allclose(world_singular_values, 1.0, atol=1e-4):
+        raise ValueError("The configured World product transform contains scale or shear.")
+    if np.linalg.det(world_transform[:3, :3]) <= 0.0:
+        raise ValueError("The configured World product transform must have a proper rotation.")
+
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
 
     with tempfile.TemporaryDirectory(
@@ -176,16 +194,16 @@ def analyze_interactive_trajectory(
                     "Required Robot1 conveyor analysis STL was not found: "
                     f"{collision_mesh}"
                 )
-            world_quaternion = Rotation.from_matrix(transform[:3, :3]).as_quat()
+            world_quaternion = Rotation.from_matrix(world_transform[:3, :3]).as_quat()
             with conveyor_collision_config.open("w", encoding="utf-8") as stream:
                 json.dump({
                     "mesh_path": str(collision_mesh),
                     "collision_object_id_prefix": "robot1_conveyor_analysis",
-                    "position_world_m": transform[:3, 3].astype(float).tolist(),
+                    "position_world_m": world_transform[:3, 3].astype(float).tolist(),
                     "quaternion_world_xyzw": world_quaternion.astype(float).tolist(),
                     "mesh_scale": 0.001,
                 }, stream)
-            current_world_x = float(transform[0, 3])
+            current_world_x = float(world_transform[0, 3])
             x_positions = generate_x_positions(
                 current_world_x,
                 min_x_m=0.0,
@@ -346,7 +364,7 @@ def analyze_interactive_trajectory(
                 if status == "PASS":
                     x_world = float(row["conveyor_x_world_m"])
                     delta_robot = rotation_robot_world @ np.array(
-                        [x_world - float(transform[0, 3]), 0.0, 0.0],
+                        [x_world - float(world_transform[0, 3]), 0.0, 0.0],
                         dtype=np.float64,
                     )
                     position_robot_at_x = position_robot_m + delta_robot
