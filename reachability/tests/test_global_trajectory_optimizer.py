@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from trajectory_global_optimizer import (
+from reachability.trajectory_global_optimizer import (
     IKCandidate,
     NoContinuousPathError,
     optimize_candidate_layers,
