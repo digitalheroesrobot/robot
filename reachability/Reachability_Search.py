@@ -1471,6 +1471,12 @@ class SequentialPathBuilder(Node):
                 for waypoint_offset, (target, candidate) in enumerate(zip(
                     targets_in_group, path_result.candidates
                 )):
+                    if self.args.stop_file and os.path.exists(self.args.stop_file):
+                        selected_by_group[group_id] = None
+                        self.get_logger().warning(
+                            "GLOBAL_OPTIMIZER: stop requested during full-path validation."
+                        )
+                        return selected_by_group
                     goal_state = set_left_positions(
                         trial_state, candidate.joint_positions
                     )
@@ -3166,6 +3172,12 @@ def parse_args():
 def main():
 
     args = parse_args()
+
+    if args.global_optimizer and args.resume:
+        raise ValueError(
+            "Global trajectory optimization requires a fresh analysis; "
+            "resume from a legacy sequential checkpoint is not supported."
+        )
 
     if (
         args.radius < 0
