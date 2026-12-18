@@ -1177,12 +1177,16 @@ class SequentialPathBuilder(Node):
                                 if math.isclose(float(item["x_world_m"]), left, abs_tol=1e-8))
                 right_cfg = next(item for item in coarse_positions
                                  if math.isclose(float(item["x_world_m"]), right, abs_tol=1e-8))
-                left_delta = np.asarray(left_cfg["delta_robot_m"], dtype=float)
-                right_delta = np.asarray(right_cfg["delta_robot_m"], dtype=float)
-                delta = left_delta + (right_delta - left_delta) * ((x_value - left) / (right - left))
+                left_delta = [float(value) for value in left_cfg["delta_robot_m"]]
+                right_delta = [float(value) for value in right_cfg["delta_robot_m"]]
+                ratio = (x_value - left) / (right - left)
+                delta = [
+                    a + (b - a) * ratio
+                    for a, b in zip(left_delta, right_delta)
+                ]
                 fine_positions.append({
                     "x_world_m": x_value,
-                    "delta_robot_m": delta.tolist(),
+                    "delta_robot_m": delta,
                 })
         if fine_positions:
             self.get_logger().info(
