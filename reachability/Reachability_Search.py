@@ -1418,14 +1418,62 @@ class SequentialPathBuilder(Node):
                             "direction": int(scan_position["direction"]),
                         }, stream)
 
-        coverage_sets = {
-            x: set(rows.keys()) for x, rows in coverage.items()
+        # If the first-pass candidates cannot form a monotonic schedule,
+        # perform a narrowly targeted repair: revisit only the waypoint that
+        # blocks the dynamic-programming assignment, and only at X positions
+        # already scanned. Normally this loop performs no additional IK calls.
+        scan_configs = {
+            round(float(item["x_world_m"]), 9): item
+            for item in coarse_positions + fine_positions
         }
-        try:
-            assignment = self._assign_forward_x_positions(
-                targets, coverage_sets, start_x
-            )
-        except RuntimeError as exc:
+        repair_attempted = set()
+        assignment_error = None
+        while True:
+            coverage_sets = {
+                x: set(rows.keys()) for x, rows in coverage.items()
+            }
+            try:
+                assignment = self._assign_forward_x_positions(
+                    targets, coverage_sets, start_x
+                )
+                assignment_error = None
+                break
+            except RuntimeError as exc:
+                assignment_error = exc
+                marker = "trajectory point "
+                try:
+                    blocked_index = int(str(exc).split(marker, 1)[1].split(".", 1)[0]) - 1
+                except (IndexError, ValueError):
+                    break
+                if blocked_index < 0 or blocked_index >= len(targets):
+                    break
+                if blocked_index in repair_attempted:
+                    break
+                repair_attempted.add(blocked_index)
+                added_candidates = 0
+                for repair_x in sorted(scan_configs):
+                    if blocked_index in coverage.get(repair_x, {}):
+                        continue
+                    scan_cfg = scan_configs[repair_x]
+                    self._set_conveyor_collision_x(repair_x - start_x)
+                    repair_result = self._scan_conveyor_position(
+                        targets, scan_cfg, initial_state,
+                        target_indices=[blocked_index]
+                    )
+                    repair_rows = repair_result.get(repair_x, {})
+                    if repair_rows:
+                        coverage.setdefault(repair_x, {}).update(repair_rows)
+                        added_candidates += len(repair_rows)
+                self.get_logger().info(
+                    f"Forward-schedule repair checked only trajectory point "
+                    f"{blocked_index + 1} at previously scanned X positions; "
+                    f"added {added_candidates} candidate positions."
+                )
+                if added_candidates == 0:
+                    break
+
+        if assignment_error is not None:
+            exc = assignment_error
             self.report_rows = [
                 {
                     "row_index": index + 1,
