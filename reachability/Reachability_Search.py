@@ -1201,9 +1201,33 @@ class SequentialPathBuilder(Node):
         coverage_sets = {
             x: set(rows.keys()) for x, rows in coverage.items()
         }
-        assignment = self._assign_forward_x_positions(
-            targets, coverage_sets, start_x
-        )
+        try:
+            assignment = self._assign_forward_x_positions(
+                targets, coverage_sets, start_x
+            )
+        except RuntimeError as exc:
+            self.report_rows = [
+                {
+                    "row_index": index + 1,
+                    "t": target.t,
+                    "group_id": target.group_id,
+                    "result": "FAIL",
+                    "path_status": "NO_FORWARD_CONVEYOR_COVERAGE",
+                    "conveyor_x_world_m": "",
+                    "conveyor_segment": "",
+                    "failure_reason": str(exc),
+                }
+                for index, target in enumerate(targets)
+            ]
+            self.trajectory_rows = []
+            self.processed_indices = set()
+            self._write_conveyor_result(
+                targets, coverage, [], [{
+                    "result": "FAIL",
+                    "reason": str(exc),
+                }], stopped=False
+            )
+            return False
 
         # Merge adjacent points assigned to the same X and original stroke.
         segments = []
@@ -1334,8 +1358,9 @@ class SequentialPathBuilder(Node):
         }
         self.reachability_rows = []
         self.save_checkpoint()
+        stopped = bool(self.args.stop_file and os.path.exists(self.args.stop_file))
         self._write_conveyor_result(
-            targets, coverage, assignment, segment_results, stopped=False
+            targets, coverage, assignment, segment_results, stopped=stopped
         )
         return all(row.get("result") == "PASS" for row in ordered_rows)
 
