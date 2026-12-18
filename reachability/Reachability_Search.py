@@ -32,6 +32,7 @@ import csv
 import math
 import os
 import sys
+import time
 
 import tempfile
 from dataclasses import dataclass
@@ -489,6 +490,15 @@ class SequentialPathBuilder(Node):
         )
 
         self.args = args
+        self.performance_metrics = {
+            name: {"calls": 0, "total_s": 0.0, "max_s": 0.0}
+            for name in ("ik_service", "planning_service", "collision_service", "other_service")
+        }
+        self.path_validation_metrics = {
+            "calls": 0,
+            "total_s": 0.0,
+            "states_checked": 0,
+        }
 
         self.get_scene = self.create_client(
             GetPlanningScene,
@@ -616,30 +626,80 @@ class SequentialPathBuilder(Node):
             "All seven left-arm joint velocity limits loaded."
         )
 
+    def _record_metric(self, name, elapsed_s):
+        metric = self.performance_metrics[name]
+        metric["calls"] += 1
+        metric["total_s"] += elapsed_s
+        metric["max_s"] = max(metric["max_s"], elapsed_s)
+
+    def log_performance_summary(self):
+        self.get_logger().info("========== TRAJECTORY ANALYSIS PERFORMANCE ==========")
+        labels = {
+            "ik_service": "IK service",
+            "planning_service": "Motion planning service",
+            "collision_service": "Collision-check service",
+            "other_service": "Other ROS services",
+        }
+        for name, metric in self.performance_metrics.items():
+            calls = metric["calls"]
+            total = metric["total_s"]
+            average = total / calls if calls else 0.0
+            self.get_logger().info(
+                f"{labels[name]}: calls={calls}, total={total:.3f}s, "
+                f"average={average:.4f}s, max={metric['max_s']:.3f}s"
+            )
+        path = self.path_validation_metrics
+        average_path = path["total_s"] / path["calls"] if path["calls"] else 0.0
+        self.get_logger().info(
+            "Trajectory path validation: "
+            f"calls={path['calls']}, total={path['total_s']:.3f}s, "
+            f"average={average_path:.4f}s, states_checked={path['states_checked']}"
+        )
+        service_total = sum(item["total_s"] for item in self.performance_metrics.values())
+        self.get_logger().info(
+            f"Measured ROS service wait time (summed): {service_total:.3f}s"
+        )
+        self.get_logger().info("======================================================")
+
     def call(
         self,
         client,
         request,
         timeout=30.0
     ):
+        if client is self.compute_ik:
+            metric_name = "ik_service"
+        elif client is self.plan:
+            metric_name = "planning_service"
+        elif client is self.check_validity:
+            metric_name = "collision_service"
+        else:
+            metric_name = "other_service"
 
-        future = client.call_async(request)
+        started = time.perf_counter()
+        try:
+            future = client.call_async(request)
 
-        rclpy.spin_until_future_complete(
-            self,
-            future,
-            timeout_sec=timeout
-        )
-
-        if not future.done():
-            raise TimeoutError(
-                "ROS service call timed out"
+            rclpy.spin_until_future_complete(
+                self,
+                future,
+                timeout_sec=timeout
             )
 
-        if future.exception():
-            raise future.exception()
+            if not future.done():
+                raise TimeoutError(
+                    "ROS service call timed out"
+                )
 
-        return future.result()
+            if future.exception():
+                raise future.exception()
+
+            return future.result()
+        finally:
+            self._record_metric(
+                metric_name,
+                time.perf_counter() - started
+            )
 
     def get_scene_snapshot(self):
 
@@ -817,93 +877,94 @@ class SequentialPathBuilder(Node):
         start_state,
         trajectory
     ):
-
-        jt = trajectory.joint_trajectory
-
-        names = list(jt.joint_names)
-
-        if not jt.points:
-            return False, 0, "EMPTY_TRAJECTORY"
-
-        missing = [
-            n for n in LEFT_JOINTS
-            if n not in names
-        ]
-
-        if missing:
-            return (
-                False,
-                0,
-                "PLANNER_TRAJECTORY_MISSING_LEFT_JOINTS"
-            )
-
-        indices = [
-            names.index(n)
-            for n in LEFT_JOINTS
-        ]
-
+        validation_started = time.perf_counter()
         states_checked = 0
 
-        previous = left_positions(
-            start_state
-        )
+        try:
+            jt = trajectory.joint_trajectory
+            names = list(jt.joint_names)
 
-        for point in jt.points:
+            if not jt.points:
+                return False, 0, "EMPTY_TRAJECTORY"
 
-            target = [
-                point.positions[i]
-                for i in indices
+            missing = [
+                n for n in LEFT_JOINTS
+                if n not in names
             ]
 
-            max_delta = max(
-                abs(a-b)
-                for a, b in zip(previous, target)
-            )
-
-            nsteps = max(
-                1,
-                int(
-                    math.ceil(
-                        max_delta /
-                        math.radians(
-                            self.args.max_joint_step_deg
-                        )
-                    )
+            if missing:
+                return (
+                    False,
+                    0,
+                    "PLANNER_TRAJECTORY_MISSING_LEFT_JOINTS"
                 )
-            )
 
-            for k in range(1, nsteps + 1):
+            indices = [
+                names.index(n)
+                for n in LEFT_JOINTS
+            ]
+            previous = left_positions(start_state)
 
-                alpha = k / nsteps
+            # Reuse one private RobotState and its joint-name index map.
+            # The previous implementation deep-copied the complete RobotState
+            # and rebuilt the same map for every interpolated sample.
+            state = copy.deepcopy(start_state)
+            joint_state = state.joint_state
+            state_indices = {
+                name: index
+                for index, name in enumerate(joint_state.name)
+            }
+            left_state_indices = [
+                state_indices[name]
+                for name in LEFT_JOINTS
+            ]
 
-                interp = [
-                    a + alpha*(b-a)
-                    for a, b in zip(previous, target)
+            for point in jt.points:
+                target = [
+                    point.positions[index]
+                    for index in indices
                 ]
 
-                state = set_left_positions(
-                    start_state,
-                    interp
+                max_delta = max(
+                    abs(a - b)
+                    for a, b in zip(previous, target)
+                )
+                nsteps = max(
+                    1,
+                    int(math.ceil(
+                        max_delta / math.radians(
+                            self.args.max_joint_step_deg
+                        )
+                    ))
                 )
 
-                valid, _ = self.state_valid(state)
+                for step in range(1, nsteps + 1):
+                    alpha = step / nsteps
+                    for joint_index, start_value, end_value in zip(
+                        left_state_indices, previous, target
+                    ):
+                        joint_state.position[joint_index] = (
+                            start_value + alpha * (end_value - start_value)
+                        )
 
-                states_checked += 1
+                    valid, _ = self.state_valid(state)
+                    states_checked += 1
 
-                if not valid:
-                    return (
-                        False,
-                        states_checked,
-                        "INTERPOLATED_STATE_IN_COLLISION"
-                    )
+                    if not valid:
+                        return (
+                            False,
+                            states_checked,
+                            "INTERPOLATED_STATE_IN_COLLISION"
+                        )
 
-            previous = target
+                previous = target
 
-        return (
-            True,
-            states_checked,
-            "PATH_VALID"
-        )
+            return True, states_checked, "PATH_VALID"
+        finally:
+            elapsed = time.perf_counter() - validation_started
+            self.path_validation_metrics["calls"] += 1
+            self.path_validation_metrics["total_s"] += elapsed
+            self.path_validation_metrics["states_checked"] += states_checked
 
     def make_markers(self, selected_points):
 
@@ -2357,6 +2418,14 @@ def main():
         if node is not None:
 
             # Save all completed targets before shutdown.
+            try:
+                node.log_performance_summary()
+            except Exception as e:
+                print(
+                    f"WARNING: Performance summary failed: {e}",
+                    file=sys.stderr
+                )
+
             try:
                 node.save_checkpoint()
 
