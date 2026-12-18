@@ -7,7 +7,10 @@ classes. This module owns ROS initialization and controller-node lifetimes.
 import importlib
 import json
 import os
+import shlex
+import subprocess
 import threading
+import time
 from pathlib import Path
 
 import rclpy
@@ -352,6 +355,27 @@ _NODES = {}
 _INITIALIZED_BY_API = False
 _LIFECYCLE_LOCK = threading.RLock()
 _PLAN_METADATA = {}
+_COLLISION_PROCESSES = {}
+_COLLISION_ACK = {
+    1: Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
+    2: Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
+    3: Path("/tmp/openarmx_robot3_product_collision_scene_ack.json"),
+}
+_COLLISION_SNAPSHOT = {
+    1: Path("/tmp/openarmx_paint_visualization_snapshot.json"),
+    2: Path("/tmp/openarmx_robot2_paint_visualization_snapshot.json"),
+    3: Path("/tmp/openarmx_robot3_paint_visualization_snapshot.json"),
+}
+_COLLISION_FRAME = {
+    1: "openarmx_body_link0",
+    2: "openarmx_robot2_body_link0",
+    3: "openarmx_robot3_body_link0",
+}
+_COLLISION_SERVICE = {
+    1: "/apply_planning_scene",
+    2: "/robot2/apply_planning_scene",
+    3: "/robot3/apply_planning_scene",
+}
 
 
 def initialize(
@@ -435,6 +459,118 @@ def _normalize_robot_csvs(csv_paths):
     return result
 
 
+
+def _robot_product_pose(robot_id, object_pose, destination_x):
+    """Resolve the same robot-local product pose used by painting_work.py."""
+    defaults = {
+        1: {"x": 0.0, "y": 0.0, "z": 0.0,
+            "roll": 0.0, "pitch": 0.0, "yaw": 0.0},
+        2: {"x": 0.12, "y": 0.725, "z": 0.44,
+            "roll": 118.83, "pitch": 16.25, "yaw": -93.64},
+        3: {"x": 0.590, "y": 0.005, "z": 1.2,
+            "roll": -71.85, "pitch": -23.82, "yaw": 180.0},
+    }
+    pose = dict(defaults[robot_id])
+    if object_pose is not None:
+        supplied = object_pose.get(robot_id, object_pose.get(str(robot_id), object_pose)) if isinstance(object_pose, dict) else object_pose
+        if isinstance(supplied, dict):
+            pose.update({key: float(value) for key, value in supplied.items() if key in pose})
+        else:
+            values = list(supplied)
+            if len(values) != 6:
+                raise ValueError("object_pose must contain x,y,z,roll,pitch,yaw (or a robot-id mapping).")
+            pose.update(dict(zip(("x", "y", "z", "roll", "pitch", "yaw"), map(float, values))))
+    if robot_id == 1 and destination_x is not None and object_pose is None:
+        pose["x"] = float(destination_x)
+    if not all(__import__("math").isfinite(float(pose[key])) for key in pose):
+        raise ValueError(f"Robot {robot_id}: product pose contains a non-finite value.")
+    return pose
+
+
+def _register_product_collision(robot_id, csv_path, mesh_path, pose, timeout=30.0):
+    """Launch painting_work.py's existing visualizer and verify its exact scene acknowledgement."""
+    workspace = Path.home() / "openarmx_ws"
+    pump_dir = workspace / "pump_paint_sim"
+    run_script = pump_dir / ("run.sh" if robot_id == 1 else f"run_robot{robot_id}.sh")
+    if not run_script.is_file():
+        raise FileNotFoundError(f"Robot {robot_id} collision visualizer script not found: {run_script}")
+    if not (pump_dir / "scripts" / "paint_collision_visualizer.py").is_file():
+        raise FileNotFoundError("paint_collision_visualizer.py is missing from pump_paint_sim/scripts.")
+    ack_path = _COLLISION_ACK[robot_id]
+    snapshot_path = _COLLISION_SNAPSHOT[robot_id]
+    ack_path.unlink(missing_ok=True)
+    snapshot_path.unlink(missing_ok=True)
+    Path(str(snapshot_path) + ".ack").unlink(missing_ok=True)
+
+    xyz = " ".join(f"{pose[k]:.6f}" for k in ("x", "y", "z"))
+    rpy = " ".join(f"{pose[k]:.6f}" for k in ("roll", "pitch", "yaw"))
+    common = f"--product-position {xyz} --product-rpy {rpy} --hide-product"
+    if robot_id == 1:
+        command = (
+            f"export OPENARMX_PRODUCT_STL={shlex.quote(str(mesh_path))}; "
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(pump_dir))} && "
+            f"exec bash {shlex.quote(str(run_script))} {shlex.quote(str(csv_path))} "
+            f"--product-frame {_COLLISION_FRAME[robot_id]} {common}"
+        )
+    else:
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(pump_dir))} && "
+            f"exec bash {shlex.quote(str(run_script))} {shlex.quote(str(csv_path))} "
+            f"{common} --mesh {shlex.quote(str(mesh_path))} "
+            f"--collision-mesh {shlex.quote(str(mesh_path))}"
+        )
+
+    previous = _COLLISION_PROCESSES.get(robot_id)
+    if previous is not None and previous.poll() is None:
+        previous.terminate()
+        try:
+            previous.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            previous.kill()
+            previous.wait()
+    process = subprocess.Popen(
+        ["bash", "-lc", command],
+        cwd=str(pump_dir),
+        start_new_session=True,
+    )
+    _COLLISION_PROCESSES[robot_id] = process
+
+    started_at = time.time()
+    deadline = started_at + float(timeout)
+    while time.time() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Robot {robot_id} collision visualizer exited before registration "
+                f"(exit={process.returncode})."
+            )
+        try:
+            ack = json.loads(ack_path.read_text(encoding="utf-8"))
+            position = [float(v) for v in ack.get("position", [])]
+            orientation = [float(v) for v in ack.get("rpy", [])]
+            registered = (
+                ack.get("frame_id") == _COLLISION_FRAME[robot_id]
+                and ack.get("collision_object_id") == "pump_collision"
+                and _COLLISION_SERVICE[robot_id] in ack.get("scene_services", [])
+                and Path(ack.get("collision_mesh_path") or "").expanduser().resolve() == mesh_path
+                and len(position) == 3 and len(orientation) == 3
+                and float(ack.get("acknowledged_wall_time", 0.0)) >= started_at - 0.5
+                and all(abs(a - b) <= 1e-5 for a, b in zip(position, (pose["x"], pose["y"], pose["z"])))
+                and all(abs(a - b) <= 1e-4 for a, b in zip(orientation, (pose["roll"], pose["pitch"], pose["yaw"])))
+            )
+            if registered:
+                return
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+        time.sleep(0.25)
+    raise TimeoutError(
+        f"Robot {robot_id}: product collision registration was not verified within {timeout:.1f}s; planning was not started."
+    )
+
+
 def plan(
     object_id,
     csv_paths,
@@ -461,18 +597,29 @@ def plan(
         if not selected:
             raise ValueError("At least one robot CSV path is required.")
         results = {}
+        resolved_poses = {}
         for robot_id in selected:
             if robot_id not in paths:
                 raise ValueError(f"Missing CSV path for Robot {robot_id}.")
             if robot_id not in _NODES:
                 raise RuntimeError(f"Robot {robot_id} node was not initialized.")
+            pose = _robot_product_pose(robot_id, object_pose, destination_x)
+            resolved_poses[robot_id] = pose
+            # Match painting_work.py: start the robot-specific run*.sh visualizer,
+            # then require a fresh, exact acknowledgement from its MoveIt scene.
+            _register_product_collision(robot_id, Path(paths[robot_id]).expanduser().resolve(), mesh, pose)
             results[robot_id] = _plan(
                 _NODES[robot_id], robot_id, object_id, paths[robot_id]
             )
+            if not results[robot_id]:
+                raise RuntimeError(
+                    f"Robot {robot_id}: trajectory planning failed after collision scene registration."
+                )
         _PLAN_METADATA[(str(object_id), tuple(selected))] = {
             "stl_path": str(mesh),
             "destination_x": destination_x,
             "object_pose": object_pose,
+            "resolved_poses": resolved_poses,
             "object_velocity": object_velocity,
             "csv_paths": dict(paths),
         }
@@ -484,7 +631,13 @@ def execute(object_id, robots=None):
     with _LIFECYCLE_LOCK:
         if not _NODES:
             raise RuntimeError("Call initialize() before execute().")
-        selected = tuple(sorted(_NODES)) if robots is None else tuple(int(x) for x in robots)
+        if robots is None:
+            matching = [key for key in _PLAN_METADATA if key[0] == str(object_id)]
+            if len(matching) != 1:
+                raise KeyError(f"Expected one stored robot selection for object_id={object_id}; found {len(matching)}.")
+            selected = matching[0][1]
+        else:
+            selected = tuple(int(x) for x in robots)
         results = {}
         for robot_id in selected:
             if robot_id not in _NODES:
@@ -497,6 +650,15 @@ def shutdown():
     """Destroy managed controller nodes and shut ROS down if this API started it."""
     global _INITIALIZED_BY_API
     with _LIFECYCLE_LOCK:
+        for process in list(_COLLISION_PROCESSES.values()):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        _COLLISION_PROCESSES.clear()
         for node in list(_NODES.values()):
             try:
                 node.destroy_node()
