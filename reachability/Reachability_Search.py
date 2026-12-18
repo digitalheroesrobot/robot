@@ -1083,17 +1083,21 @@ class SequentialPathBuilder(Node):
                 f"MoveIt rejected pump_collision World-X update "
                 f"(delta={float(world_x_delta_m):.6f} m)."
             )
+        self._conveyor_collision_moved = True
 
     def run_conveyor(self, targets):
         """Move the planning-scene product mesh with every scanned World-X pose."""
         self._conveyor_collision_original = self._capture_conveyor_collision_object()
+        self._conveyor_collision_moved = False
         try:
             return self._run_conveyor_scan_and_validate(targets)
         finally:
             try:
-                self._set_conveyor_collision_x(0.0)
+                if self._conveyor_collision_moved:
+                    self._set_conveyor_collision_x(0.0)
             finally:
                 self._conveyor_collision_original = None
+                self._conveyor_collision_moved = False
 
     def _scan_conveyor_position(self, targets, scan_position, initial_state):
         """Classify each original waypoint at one fixed World-X product offset."""
