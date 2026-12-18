@@ -2522,8 +2522,8 @@ class ProductViewer(QWidget):
         pass_count = len(grouped["PASS"])
         fail_count = len(grouped["FAIL"])
         legend = self.plotter.add_text(
-            f"CONVEYOR SEARCH | PASS: {pass_count} | FAIL: {fail_count} "
-            f"| TESTED: {pass_count + fail_count}",
+            f"CONVEYOR SEARCH | PASS: {pass_count} | FAIL AT TESTED X: {fail_count} "
+            f"| SAMPLES: {pass_count + fail_count}",
             position="upper_left",
             font_size=9,
             color="#FFFFFF",
