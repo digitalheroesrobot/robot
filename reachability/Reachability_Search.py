@@ -3150,7 +3150,7 @@ def parse_args():
     p.add_argument(
         "--global-max-seeds",
         type=int,
-        default=2,
+        default=3,
         help="Maximum diverse previous-waypoint IK solutions used as seeds"
     )
     p.add_argument(
