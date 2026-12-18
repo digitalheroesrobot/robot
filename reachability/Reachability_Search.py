@@ -1223,9 +1223,13 @@ class SequentialPathBuilder(Node):
         final_trajectory_rows = []
         segment_results = []
         try:
-            for segment_number, (assigned_x, first, last) in enumerate(segments, start=1):
+            pending_segments = list(segments)
+            segment_number = 0
+            while pending_segments:
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
                     break
+                assigned_x, first, last = pending_segments.pop(0)
+                segment_number += 1
                 candidates = sorted(
                     (
                         x for x, indices in coverage_sets.items()
@@ -1235,12 +1239,11 @@ class SequentialPathBuilder(Node):
                 )
                 verified = False
                 for candidate_x in candidates:
-                    scan_cfg = min(
-                        (item for item in coarse_positions + fine_positions
-                         if math.isclose(float(item["x_world_m"]), candidate_x, abs_tol=1e-8)),
-                        key=lambda item: abs(float(item["x_world_m"]) - candidate_x)
+                    scan_cfg = next(
+                        item for item in coarse_positions + fine_positions
+                        if math.isclose(float(item["x_world_m"]), candidate_x, abs_tol=1e-8)
                     )
-                    delta = np.asarray(scan_cfg["delta_robot_m"], dtype=float)
+                    delta = [float(value) for value in scan_cfg["delta_robot_m"]]
                     segment_targets = [
                         Target(
                             target.row_index, target.t,
@@ -1274,11 +1277,11 @@ class SequentialPathBuilder(Node):
                             verified = True
                             break
                 if not verified:
-                    # Do not call an IK-only result paintable when continuous
-                    # motion planning fails. Split into smaller contiguous runs.
+                    # Split failed runs and retry each contiguous half at any
+                    # scanned X that can cover the complete sub-run.
                     if last > first:
                         midpoint = (first + last) // 2
-                        segments[segment_number:segment_number] = [
+                        pending_segments[0:0] = [
                             (assigned_x, first, midpoint),
                             (assigned_x, midpoint + 1, last),
                         ]
@@ -1335,10 +1338,11 @@ class SequentialPathBuilder(Node):
     def _write_conveyor_result(self, targets, coverage, assignment, segments, stopped):
         result = {
             "input_count": len(targets),
-            "processed_count": len(coverage),
+            "processed_count": sum(len(rows) for rows in coverage.values()),
             "coverage_complete": bool(
                 len(assignment) == len(targets)
-                and len(coverage) > 0
+                and len(getattr(self, "report_rows", [])) == len(targets)
+                and all(row.get("result") == "PASS" for row in getattr(self, "report_rows", []))
             ),
             "stopped": bool(stopped),
             "coverage": {
