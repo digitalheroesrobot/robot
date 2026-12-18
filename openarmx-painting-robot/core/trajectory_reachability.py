@@ -129,6 +129,10 @@ def analyze_interactive_trajectory(
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
 
+        analysis_script = reachability_dir / "Cartesian_Analysis.py"
+        if not analysis_script.is_file():
+            raise FileNotFoundError(f"Cartesian analysis backend not found: {analysis_script}")
+
         input_rows = []
         for index, record in enumerate(records):
             point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
@@ -150,9 +154,10 @@ def analyze_interactive_trajectory(
                 "qz": f"{quaternion[2]:.12f}",
                 "qw": f"{quaternion[3]:.12f}",
                 "group_id": str(group_id),
+                "stroke_id": str(record.get("stroke_id", group_id)),
             })
 
-        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"]
+        fields = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id", "stroke_id"]
         with input_csv.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
@@ -162,6 +167,7 @@ def analyze_interactive_trajectory(
             sys.executable,
             "-u",
             str(main_script),
+            "--search-script", str(analysis_script),
             "--input-csv", str(input_csv),
             "--transformed-csv", str(transformed_csv),
             "--position", *(f"{value:.12f}" for value in position_robot_m),
@@ -373,3 +379,4 @@ def analyze_interactive_trajectory(
             "robot_name": robot_name,
             "robot_base_frame": base_frame,
         }
+

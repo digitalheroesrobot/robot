@@ -1,0 +1,125 @@
+"""ROS-independent regression tests for the Analyse Trajectory backend."""
+import math
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from Descartes_Search import roll_candidates, search_ladder, split_strokes
+
+
+class LadderTests(unittest.TestCase):
+    def test_roll_samples_are_unique_and_cover_full_range(self):
+        rolls = roll_candidates(15, 180, 15)
+        self.assertEqual(len(rolls), 24)
+        self.assertEqual(len({r % 360 for r in rolls}), len(rolls))
+        self.assertEqual(rolls[:2], [0.0, 15])
+
+    def test_graph_retains_alternative_when_original_branch_dead_ends(self):
+        def connect(parent, target, roll, first):
+            if first:
+                if roll == 0:
+                    return (0.1,), "dead-end"
+                if roll == 15:
+                    return (0.7,), "alternative"
+            elif parent.state == (0.7,) and roll == 15:
+                return (0.8,), "connected"
+            return None
+        paths = search_ladder([1, 2], (0.0,), connect, lambda x: x, beam_width=2)
+        self.assertEqual([n.payload for n in paths[0]], ["alternative", "connected"])
+
+    def test_no_partial_path(self):
+        def connect(parent, target, roll, first):
+            return ((0.1,), "first") if first else None
+        self.assertEqual(search_ladder([1, 2], (0.0,), connect, lambda x: x), [])
+
+    def test_stroke_split_preserves_order_and_disconnected_strokes(self):
+        targets = [types.SimpleNamespace(group_id=g, id=i)
+                   for i,g in enumerate(["1", "1", "1", "2", "1"])]
+        self.assertEqual([[t.id for t in x] for x in split_strokes(targets, [0,0,1,2,0])],
+                         [[0,1],[2],[3],[4]])
+
+    def test_budget_is_respected(self):
+        calls = []
+        def connect(*args):
+            calls.append(args)
+        self.assertEqual(search_ladder([1], (0.0,), connect, lambda x:x, max_candidates=3), [])
+        self.assertEqual(len(calls), 3)
+
+    def test_stop_propagates(self):
+        def stop():
+            raise InterruptedError
+        with self.assertRaises(InterruptedError):
+            search_ladder([1], (0.0,), lambda *args: None, lambda x:x, stop=stop)
+
+
+# Stub the ROS transport to exercise actual request construction, completeness
+# checks and group-level logic without pretending ROS or hardware is installed.
+class Request:
+    def __init__(self):
+        self.header = types.SimpleNamespace()
+        self.revolute_jump_threshold = 0.0
+
+
+class BackendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        legacy = types.ModuleType("Reachability_Search")
+        legacy.SequentialPathBuilder = object
+        legacy.LEFT_JOINTS = ["j1", "j2"]
+        legacy.TCP_LINK = "tcp"
+        legacy.GROUP_NAME = "left_arm"
+        legacy.load_targets = legacy.parse_args = lambda *a: None
+        legacy.pose_for = lambda t, xyz, q, frame: types.SimpleNamespace(pose=(xyz,q))
+        legacy.quaternion_multiply = lambda a,b:a
+        legacy.normalize_quaternion = lambda *q:q
+        legacy.left_positions = lambda state: state.joints
+        legacy.set_left_positions = lambda state,pos: types.SimpleNamespace(joints=pos,is_diff=False)
+        legacy.state_joint_map = lambda s:dict(zip(legacy.LEFT_JOINTS,s.joints))
+        srv = types.ModuleType("moveit_msgs.srv")
+        srv.GetCartesianPath = types.SimpleNamespace(Request=Request)
+        mods = {"rclpy":types.ModuleType("rclpy"), "moveit_msgs":types.ModuleType("moveit_msgs"),
+                "moveit_msgs.srv":srv,"Reachability_Search":legacy}
+        spec = importlib.util.spec_from_file_location("test_backend",Path(__file__).with_name("Cartesian_Analysis.py"))
+        cls.module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules,mods):
+            spec.loader.exec_module(cls.module)
+
+    def make_node(self, fraction=1.0, point=(0.1,0.1)):
+        node = self.module.CartesianAnalysis.__new__(self.module.CartesianAnalysis)
+        node.args = types.SimpleNamespace(frame="base", velocity_scaling=0.1,
+                     acceleration_scaling=0.1, plan_timeout=10, stop_file="")
+        node.cartesian = object()
+        node.get_clock=lambda:types.SimpleNamespace(now=lambda:types.SimpleNamespace(to_msg=lambda:None))
+        jt = types.SimpleNamespace(joint_names=["j1","j2"],
+                                   points=[types.SimpleNamespace(positions=point)])
+        trajectory = types.SimpleNamespace(joint_trajectory=jt)
+        node.call = lambda client, req, timeout: (
+            setattr(node,"request",req) or types.SimpleNamespace(
+                error_code=types.SimpleNamespace(val=1), fraction=fraction, solution=trajectory))
+        return node
+
+    def test_cartesian_request_and_actual_end_state(self):
+        node = self.make_node()
+        start = types.SimpleNamespace(joints=[0.,0.],is_diff=False)
+        end,_ = node.cartesian_path(start, [("t1",(0,0,0),(0,0,0,1)),("t2",(1,0,0),(0,0,0,1))])
+        self.assertTrue(node.request.avoid_collisions)
+        self.assertEqual(len(node.request.waypoints),2)
+        self.assertEqual(node.request.group_name,"left_arm")
+        self.assertEqual(node.request.link_name,"tcp")
+        self.assertEqual(end.joints,[0.1,0.1])
+
+    def test_partial_path_rejected(self):
+        node = self.make_node(fraction=.99)
+        self.assertIsNone(node.cartesian_path(types.SimpleNamespace(joints=[0.,0.]), []))
+
+    def test_joint_jump_rejected(self):
+        node = self.make_node(point=(math.pi,0.))
+        self.assertIsNone(node.cartesian_path(types.SimpleNamespace(joints=[0.,0.]), []))
+
+
+if __name__ == "__main__":
+    unittest.main()
