@@ -94,8 +94,8 @@ class CartesianAnalysis(SequentialPathBuilder):
         request.max_step = self.CARTESIAN_STEP_M
         request.jump_threshold = 2.0
         request.avoid_collisions = True
-        request.max_velocity_scaling_factor = self.args.velocity_scaling
-        request.max_acceleration_scaling_factor = self.args.acceleration_scaling
+        request.max_velocity_scaling_factor = float(self.args.velocity_scaling)
+        request.max_acceleration_scaling_factor = float(self.args.acceleration_scaling)
         # Some Humble message versions also expose absolute jump thresholds.
         if hasattr(request, "revolute_jump_threshold"):
             request.revolute_jump_threshold = self.MAX_CARTESIAN_JUMP_RAD

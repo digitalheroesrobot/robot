@@ -58,6 +58,13 @@ class LadderTests(unittest.TestCase):
 # Stub the ROS transport to exercise actual request construction, completeness
 # checks and group-level logic without pretending ROS or hardware is installed.
 class Request:
+    def __setattr__(self, name, value):
+        # ROS generated float64 setters reject integer values, even 1 or 0.
+        if name in ("max_velocity_scaling_factor", "max_acceleration_scaling_factor"):
+            if type(value) is not float:
+                raise AssertionError(f"The '{name}' field must be of type 'float'")
+        super().__setattr__(name, value)
+
     def __init__(self):
         self.header = types.SimpleNamespace()
         self.revolute_jump_threshold = 0.0
@@ -111,6 +118,18 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(node.request.group_name,"left_arm")
         self.assertEqual(node.request.link_name,"tcp")
         self.assertEqual(end.joints,[0.1,0.1])
+
+    def test_cartesian_scaling_fields_accept_integer_cli_defaults(self):
+        node = self.make_node()
+        node.args.velocity_scaling = 1
+        node.args.acceleration_scaling = 1
+        start = types.SimpleNamespace(joints=[0.,0.],is_diff=False)
+        result = node.cartesian_path(start, [("t",(0,0,0),(0,0,0,1))])
+        self.assertIsNotNone(result)
+        self.assertIs(type(node.request.max_velocity_scaling_factor), float)
+        self.assertIs(type(node.request.max_acceleration_scaling_factor), float)
+        self.assertEqual(node.request.max_velocity_scaling_factor, 1.0)
+        self.assertEqual(node.request.max_acceleration_scaling_factor, 1.0)
 
     def test_partial_path_rejected(self):
         node = self.make_node(fraction=.99)
