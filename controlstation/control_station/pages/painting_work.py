@@ -1666,31 +1666,24 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(action_separator)
 
         hybrid_control_row = QHBoxLayout()
-        self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
-        self.hybrid_start_button.setMinimumHeight(42)
-        self.hybrid_start_button.clicked.connect(self.start_conveyor_painting)
-        hybrid_control_row.addWidget(self.hybrid_start_button)
-        self.hybrid_stop_button = self._bind_translation(QPushButton(), "STOP")
-        self.hybrid_stop_button.setMinimumHeight(42)
-        self.hybrid_stop_button.clicked.connect(self.stop_conveyor)
-        hybrid_control_row.addWidget(self.hybrid_stop_button)
+
+        self.paint_button = self._bind_translation(QPushButton(), "START")
+        self.paint_button.setMinimumHeight(42)
+        self.paint_button.clicked.connect(self.start_conveyor_painting)
+        self.hybrid_start_button = self.paint_button
+        hybrid_control_row.addWidget(self.paint_button)
+
+        self.stop_conveyor_button = self._bind_translation(QPushButton(), "STOP")
+        self.stop_conveyor_button.setMinimumHeight(42)
+        self.stop_conveyor_button.clicked.connect(self.stop_conveyor)
+        self.hybrid_stop_button = self.stop_conveyor_button
+        hybrid_control_row.addWidget(self.stop_conveyor_button)
+
         self.hybrid_reset_button = self._bind_translation(QPushButton(), "RESET")
         self.hybrid_reset_button.setMinimumHeight(42)
         self.hybrid_reset_button.clicked.connect(self.reset_hybrid_conveyor)
         hybrid_control_row.addWidget(self.hybrid_reset_button)
         panel.layout.addLayout(hybrid_control_row)
-
-        self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
-        self.paint_button.setMinimumHeight(48)
-        self.paint_button.clicked.connect(self.start_conveyor_painting)
-        panel.add_widget(self.paint_button)
-
-        self.stop_conveyor_button = self._bind_translation(
-            QPushButton(), "STOP CONVEYOR"
-        )
-        self.stop_conveyor_button.setMinimumHeight(48)
-        self.stop_conveyor_button.clicked.connect(self.stop_conveyor)
-        panel.add_widget(self.stop_conveyor_button)
 
         self.original_csv_button = self._bind_translation(
             QPushButton(), "RUN ORIGINAL CSV"
@@ -5970,7 +5963,7 @@ class PaintingWorkPage(QFrame):
             )
         )
 
-        self.paint_button.setText(translate("WAIT FOR PRODUCT / CONVEYOR"))
+        self.paint_button.setText(translate("START"))
         calibration_active = (
             self._process_active("zero_calibration_process")
             or terminal_process_group_exists(
