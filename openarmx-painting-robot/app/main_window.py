@@ -4709,10 +4709,17 @@ class MainWindow(QMainWindow):
                         f"Trajectory point {index + 1} changed during analysis. "
                         "Run the analysis again on the current route."
                     )
-            if not np.allclose(
-                self.viewer.get_product_transform(),
-                self._reachability_transform_snapshot,
-                atol=1e-9,
+            if (
+                not np.allclose(
+                    self.viewer.get_product_transform(),
+                    self._reachability_transform_snapshot,
+                    atol=1e-9,
+                )
+                or not np.allclose(
+                    self._product_world_transform_m(),
+                    self._reachability_world_transform_snapshot,
+                    atol=1e-9,
+                )
             ):
                 raise RuntimeError(
                     "The product pose changed while reachability analysis was running. "
@@ -4738,6 +4745,7 @@ class MainWindow(QMainWindow):
             self._refresh_recorded_spray_path_panel()
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
+            self._reachability_world_transform_snapshot = None
             self._reachability_robot_transform_snapshot = None
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(True)
