@@ -427,7 +427,7 @@ def candidate_poses(
         return stage1, []
 
     # -------------------------------------------------
-    # 2단계 후보: 최대 10 mm 위치 보정 + 30-degree TCP rotation steps
+    # Stage 2 candidates: up to 10 mm TCP correction + 30-degree orientation steps
     # -------------------------------------------------
 
     stage2 = []
