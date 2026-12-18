@@ -1134,10 +1134,14 @@ class SequentialPathBuilder(Node):
         # Search only the robot-base vertical axis, within the established
         # 10 mm TCP correction bound. The first pass is deliberately compact.
         vertical_offsets = [0.005, -0.005]
-        spin_angles = [45.0, -45.0, 90.0, -90.0]
+        spin_angles = [15.0, -15.0, 30.0, -30.0]
         if expanded:
             vertical_offsets.extend([0.010, -0.010])
-            spin_angles.extend([135.0, -135.0, 180.0, -180.0])
+            spin_angles.extend([
+                45.0, -45.0, 60.0, -60.0, 75.0, -75.0,
+                90.0, -90.0, 105.0, -105.0, 120.0, -120.0,
+                135.0, -135.0, 150.0, -150.0, 180.0, -180.0,
+            ])
 
         for offset in vertical_offsets:
             xyz = (base_xyz[0], base_xyz[1], base_xyz[2] + offset)
