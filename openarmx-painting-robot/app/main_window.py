@@ -4834,8 +4834,26 @@ class MainWindow(QMainWindow):
                                 f"{int(segment['end_index']) + 1} at "
                                 f"X={float(segment['x_world_m']):.3f} m"
                                 for segment in result.get("conveyor_segments", [])
+                                if segment.get("result") == "PASS"
                             )
-                            if result.get("conveyor_segments") else " none"
+                            if any(
+                                segment.get("result") == "PASS"
+                                for segment in result.get("conveyor_segments", [])
+                            ) else " none"
+                        )
+                        + "\nUnresolved segments:"
+                        + (
+                            "\n" + "\n".join(
+                                f"  Points {int(segment['start_index']) + 1}-"
+                                f"{int(segment['end_index']) + 1} at "
+                                f"X={float(segment['x_world_m']):.3f} m"
+                                for segment in result.get("conveyor_segments", [])
+                                if segment.get("result") != "PASS"
+                            )
+                            if any(
+                                segment.get("result") != "PASS"
+                                for segment in result.get("conveyor_segments", [])
+                            ) else " none"
                         )
                         + (
                             "\nFull original route is covered by continuous, collision-checked segments."
