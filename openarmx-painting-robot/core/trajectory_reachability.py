@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
 import os
 import selectors
 import subprocess
@@ -19,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+from .conveyor_trajectory import generate_x_positions
 
 
 def _unit_scale_to_meters(source_unit: str) -> float:
@@ -125,6 +128,9 @@ def analyze_interactive_trajectory(
         trajectory_csv = work / f"{robot_name}_left_joint_trajectory.csv"
         reachability_csv = work / f"{robot_name}_left_reachability.csv"
         stop_file = work / "stop.request"
+        conveyor_scan_file = work / "conveyor_x_scan.json"
+        conveyor_result_json = work / "conveyor_coverage_result.json"
+        conveyor_progress_file = work / "conveyor_progress.json"
         main_script = reachability_dir / "Main.py"
         if not main_script.is_file():
             raise FileNotFoundError(f"Reachability entry point not found: {main_script}")
@@ -158,6 +164,35 @@ def analyze_interactive_trajectory(
             writer.writeheader()
             writer.writerows(input_rows)
 
+        conveyor_mode = robot_name == "robot1"
+        if conveyor_mode:
+            current_world_x = float(transform[0, 3])
+            x_positions = generate_x_positions(
+                current_world_x,
+                min_x_m=0.0,
+                max_x_m=5.1,
+                coarse_step_m=0.005,
+            )
+            # T_R1W = T_R1P * inverse(T_WP); use it to express World-X
+            # displacement in the selected robot base without changing product
+            # orientation, World Y, or World Z.
+            rotation_robot_world = rotation @ transform[:3, :3].T
+            scan_positions = []
+            for x_world in x_positions:
+                delta_robot = rotation_robot_world @ np.array(
+                    [x_world - current_world_x, 0.0, 0.0],
+                    dtype=np.float64,
+                )
+                scan_positions.append({
+                    "x_world_m": float(x_world),
+                    "delta_robot_m": delta_robot.tolist(),
+                })
+            with conveyor_scan_file.open("w", encoding="utf-8") as stream:
+                json.dump({
+                    "current_x_m": current_world_x,
+                    "positions": scan_positions,
+                }, stream)
+
         command = [
             sys.executable,
             "-u",
@@ -176,6 +211,13 @@ def analyze_interactive_trajectory(
             "--max-candidates", "80",
             "--stop-file", str(stop_file),
         ]
+        if conveyor_mode:
+            command.extend([
+                "--stage1-only",
+                "--conveyor-scan-file", str(conveyor_scan_file),
+                "--conveyor-result-json", str(conveyor_result_json),
+                "--conveyor-progress-file", str(conveyor_progress_file),
+            ])
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
@@ -224,6 +266,137 @@ def analyze_interactive_trajectory(
             raise
 
         stopped = stop_file.is_file()
+        if conveyor_mode:
+            if return_code not in (0, 2):
+                raise RuntimeError(
+                    f"Robot1 conveyor reachability process failed "
+                    f"(exit code {return_code}).\\n{output_text[-12000:]}"
+                )
+            if not conveyor_result_json.is_file():
+                raise RuntimeError(
+                    "Conveyor analysis finished without a coverage result.\\n"
+                    + output_text[-12000:]
+                )
+            with conveyor_result_json.open("r", encoding="utf-8") as stream:
+                conveyor_data = json.load(stream)
+            report_rows = conveyor_data.get("report", [])
+            if not stopped and len(report_rows) != len(records):
+                raise RuntimeError(
+                    f"Conveyor report contains {len(report_rows)} rows for "
+                    f"{len(records)} original route points."
+                )
+
+            rotation_robot_world = rotation @ transform[:3, :3].T
+            results = []
+            for index, record in enumerate(records):
+                row = next(
+                    (item for item in report_rows
+                     if int(item.get("row_index", -1)) == index + 1),
+                    None,
+                )
+                if row is None:
+                    results.append({
+                        "index": index,
+                        "group_id": int(record.get("group_id", 1)),
+                        "status": "FAIL",
+                        "candidate": "",
+                        "path_status": "NOT_ANALYZED",
+                        "corrected": False,
+                        "conveyor_x_world_m": None,
+                        "conveyor_segment": None,
+                    })
+                    continue
+                status = str(row.get("result", "FAIL")).strip().upper()
+                if status not in ("PASS", "FAIL"):
+                    raise RuntimeError(
+                        f"Unexpected conveyor result at point {index + 1}: {status!r}"
+                    )
+                result = {
+                    "index": index,
+                    "group_id": int(row.get("group_id", record.get("group_id", 1))),
+                    "status": status,
+                    "candidate": row.get("candidate", ""),
+                    "path_status": row.get("path_status", ""),
+                    "corrected": False,
+                    "conveyor_x_world_m": (
+                        float(row["conveyor_x_world_m"])
+                        if row.get("conveyor_x_world_m") not in (None, "")
+                        else None
+                    ),
+                    "conveyor_segment": row.get("conveyor_segment"),
+                }
+                if status == "PASS":
+                    x_world = float(row["conveyor_x_world_m"])
+                    delta_robot = rotation_robot_world @ np.array(
+                        [x_world - float(transform[0, 3]), 0.0, 0.0],
+                        dtype=np.float64,
+                    )
+                    position_robot_at_x = position_robot_m + delta_robot
+                    selected_robot_position = np.asarray([
+                        float(row["selected_x"]),
+                        float(row["selected_y"]),
+                        float(row["selected_z"]),
+                    ], dtype=np.float64)
+                    selected_robot_quaternion = _normalized_quaternion([
+                        float(row["selected_qx"]),
+                        float(row["selected_qy"]),
+                        float(row["selected_qz"]),
+                        float(row["selected_qw"]),
+                    ])
+                    selected_robot_rotation = Rotation.from_quat(
+                        selected_robot_quaternion
+                    ).as_matrix()
+                    product_position_m = rotation.T @ (
+                        selected_robot_position - position_robot_at_x
+                    )
+                    product_rotation = rotation.T @ selected_robot_rotation
+                    product_quaternion = Rotation.from_matrix(
+                        product_rotation
+                    ).as_quat()
+                    original_quaternion = _normalized_quaternion([
+                        float(input_rows[index]["qx"]),
+                        float(input_rows[index]["qy"]),
+                        float(input_rows[index]["qz"]),
+                        float(input_rows[index]["qw"]),
+                    ])
+                    original_robot_quaternion = Rotation.from_matrix(
+                        rotation @ Rotation.from_quat(original_quaternion).as_matrix()
+                    ).as_quat()
+                    orientation_changed = abs(float(np.dot(
+                        selected_robot_quaternion, original_robot_quaternion
+                    ))) < 1.0 - 1e-7
+                    result.update({
+                        "product_position_source_units": (
+                            product_position_m / scale_to_m
+                        ).tolist(),
+                        "product_quaternion_xyzw": product_quaternion.tolist(),
+                        "corrected": bool(orientation_changed),
+                    })
+                results.append(result)
+
+            pass_count = sum(item["status"] == "PASS" for item in results)
+            fail_count = len(results) - pass_count
+            return {
+                "results": results,
+                "stdout": output_text[-12000:],
+                "input_count": len(records),
+                "processed_count": pass_count + fail_count,
+                "unprocessed_count": max(0, len(records) - len(report_rows)),
+                "stopped": stopped or bool(conveyor_data.get("stopped", False)),
+                "last_checkpoint": None,
+                "pass_count": pass_count,
+                "fail_count": fail_count,
+                "corrected_count": sum(item["corrected"] for item in results),
+                "product_transform": transform.tolist(),
+                "source_unit": str(source_unit),
+                "robot_name": robot_name,
+                "robot_base_frame": base_frame,
+                "conveyor_mode": True,
+                "conveyor_coverage_complete": bool(conveyor_data.get("coverage_complete", False)),
+                "conveyor_segments": conveyor_data.get("segments", []),
+                "conveyor_assignment": conveyor_data.get("assignment", []),
+            }
+
         if return_code not in (0, 2):
             raise RuntimeError(
                 f"{robot_name.upper()} reachability process failed "
