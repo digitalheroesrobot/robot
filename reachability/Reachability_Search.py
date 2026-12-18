@@ -1120,6 +1120,7 @@ class SequentialPathBuilder(Node):
         start_x = float(scan_config["current_x_m"])
         initial_state = self.current_state()
         self._conveyor_start_state = copy.deepcopy(initial_state)
+        self._conveyor_last_accepted_waypoint = None
         self._conveyor_stage1_candidates = [
             candidate_poses(
                 target,
@@ -1314,6 +1315,7 @@ class SequentialPathBuilder(Node):
                                 final_rows[int(row["row_index"])] = row
                             final_trajectory_rows.extend(self.trajectory_rows)
                             last_verified_x = candidate_x
+                            self._conveyor_last_accepted_waypoint = last + 1
                             if self.trajectory_rows:
                                 final_joint_row = self.trajectory_rows[-1]
                                 self._conveyor_start_state = set_left_positions(
@@ -1391,6 +1393,7 @@ class SequentialPathBuilder(Node):
             targets, coverage, assignment, segment_results, stopped=stopped
         )
         self._conveyor_start_state = None
+        self._conveyor_last_accepted_waypoint = None
         self._conveyor_stage1_candidates = None
         return all(row.get("result") == "PASS" for row in ordered_rows)
 
@@ -1472,7 +1475,9 @@ class SequentialPathBuilder(Node):
 
             current = initial_state
             schedule_time = 0.0
-            last_accepted_waypoint = None
+            last_accepted_waypoint = getattr(
+                self, "_conveyor_last_accepted_waypoint", None
+            )
             selected_points = []
 
         # Keep these lists as instance attributes so that
