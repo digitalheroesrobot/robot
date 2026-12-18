@@ -77,3 +77,17 @@ def test_returns_multiple_ranked_paths_for_plan_retry():
     )
     assert len(results) >= 2
     assert results[0].total_cost <= results[1].total_cost
+
+
+def test_second_order_dp_supports_different_candidate_counts_per_layer():
+    layers = [
+        [c(0, [0.0]), c(0, [1.0])],
+        [c(1, [0.1])],
+        [c(2, [0.2]), c(2, [1.1])],
+    ]
+    result = optimize_candidate_layers(
+        layers, max_joint_step_rad=0.2, minimum_dt=0.1
+    )[0]
+    assert [item.joint_positions[0] for item in result.candidates] == [
+        0.0, 0.1, 0.2
+    ]
