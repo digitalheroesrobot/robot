@@ -589,11 +589,11 @@ def plan(
     object_velocity=None,
     robots=None,
 ):
-    """Preplan selected robots from their CSVs; no robot motion is issued.
+    """Register each product mesh in MoveIt, then preplan without robot motion.
 
-    object_pose, object_velocity and destination_x are retained as job metadata
-    for the caller. Existing controller planning remains unchanged and reads
-    its target waypoints from each supplied CSV.
+    Collision registration follows painting_work.py's run.sh/run_robotN.sh
+    launch and acknowledgement-verification sequence. The original controller
+    planning algorithms and CSV waypoint interpretation remain unchanged.
     """
     with _LIFECYCLE_LOCK:
         if not _NODES:
@@ -607,6 +607,7 @@ def plan(
             raise ValueError("At least one robot CSV path is required.")
         results = {}
         resolved_poses = {}
+        # Verify all selected product meshes before creating any stored plan.
         for robot_id in selected:
             if robot_id not in paths:
                 raise ValueError(f"Missing CSV path for Robot {robot_id}.")
@@ -616,7 +617,10 @@ def plan(
             resolved_poses[robot_id] = pose
             # Match painting_work.py: start the robot-specific run*.sh visualizer,
             # then require a fresh, exact acknowledgement from its MoveIt scene.
-            _register_product_collision(robot_id, Path(paths[robot_id]).expanduser().resolve(), mesh, pose)
+            _register_product_collision(
+                robot_id, Path(paths[robot_id]).expanduser().resolve(), mesh, pose
+            )
+        for robot_id in selected:
             results[robot_id] = _plan(
                 _NODES[robot_id], robot_id, object_id, paths[robot_id]
             )
