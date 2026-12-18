@@ -166,6 +166,12 @@ class PaintingWorkPage(QFrame):
         self._last_megapose_sequence = None
         self._last_megapose_x = None
         self._last_megapose_pose_received_at = None
+        self._hybrid_running = False
+        self._hybrid_config = None
+        self._hybrid_queue = []
+        self._hybrid_registered_object_ids = set()
+        self._hybrid_previous_object_poses = {}
+        self._hybrid_reset_home_queue = []
         self._last_megapose_settings_sync_at = 0.0
         self._conveyor_sequence_waiting_for_pose = False
         self._product_arrival_pending = False
@@ -579,7 +585,7 @@ class PaintingWorkPage(QFrame):
 
     def _save_product_tracking_mode(self, index):
         mode = self.product_tracking_mode_combo.itemData(index)
-        if mode not in ("virtual", "megapose"):
+        if mode not in ("virtual", "megapose", "hybrid"):
             mode = "virtual"
         settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
@@ -587,6 +593,16 @@ class PaintingWorkPage(QFrame):
         settings.setValue("conveyor/product_tracking_mode", mode)
         settings.sync()
         self._log(f"PRODUCT TRACKING MODE SELECTED: {mode.upper()}.")
+
+    def _save_hybrid_threshold(self, value):
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("conveyor/hybrid_entry_x_m", float(value))
+        settings.sync()
+
+    def _save_hybrid_speed(self, value):
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("conveyor/hybrid_speed_mm_s", float(value))
+        settings.sync()
 
     def _toggle_trajectory_visibility(self):
         visible = not self._trajectory_visible
@@ -778,6 +794,7 @@ class PaintingWorkPage(QFrame):
         tracking_mode_entries = (
             ("VIRTUAL", "virtual"),
             ("MEGAPOSE", "megapose"),
+            ("HYBRID", "hybrid"),
         )
         for label, value in tracking_mode_entries:
             self.product_tracking_mode_combo.addItem(translate(label), value)
@@ -791,7 +808,7 @@ class PaintingWorkPage(QFrame):
             tracking_settings.value("conveyor/product_tracking_mode", "virtual")
         ).strip().lower()
         mode_index = self.product_tracking_mode_combo.findData(
-            saved_tracking_mode if saved_tracking_mode in ("virtual", "megapose")
+            saved_tracking_mode if saved_tracking_mode in ("virtual", "megapose", "hybrid")
             else "virtual"
         )
         self.product_tracking_mode_combo.setCurrentIndex(max(0, mode_index))
@@ -834,6 +851,42 @@ class PaintingWorkPage(QFrame):
         self.initial_product_x_status = QLabel("SAVED")
         self.initial_product_x_status.setObjectName("Dim")
         rviz_toolbar.addWidget(self.initial_product_x_status)
+
+        threshold_label = self._bind_translation(QLabel(), "HYBRID ENTRY X")
+        threshold_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(threshold_label)
+        self.hybrid_threshold_spin = QDoubleSpinBox()
+        self.hybrid_threshold_spin.setDecimals(3)
+        self.hybrid_threshold_spin.setRange(-5.0, 5.0)
+        self.hybrid_threshold_spin.setSingleStep(0.01)
+        self.hybrid_threshold_spin.setSuffix(" m")
+        self.hybrid_threshold_spin.setMinimumWidth(105)
+        self.hybrid_threshold_spin.setKeyboardTracking(False)
+        try:
+            hybrid_threshold = float(product_settings.value("conveyor/hybrid_entry_x_m", 0.1))
+        except (TypeError, ValueError):
+            hybrid_threshold = 0.1
+        self.hybrid_threshold_spin.setValue(hybrid_threshold if math.isfinite(hybrid_threshold) else 0.1)
+        self.hybrid_threshold_spin.valueChanged.connect(self._save_hybrid_threshold)
+        rviz_toolbar.addWidget(self.hybrid_threshold_spin)
+
+        speed_label = self._bind_translation(QLabel(), "HYBRID SPEED")
+        speed_label.setObjectName("Dim")
+        rviz_toolbar.addWidget(speed_label)
+        self.hybrid_speed_spin = QDoubleSpinBox()
+        self.hybrid_speed_spin.setDecimals(1)
+        self.hybrid_speed_spin.setRange(0.1, 30.0)
+        self.hybrid_speed_spin.setSingleStep(0.5)
+        self.hybrid_speed_spin.setSuffix(" mm/s")
+        self.hybrid_speed_spin.setMinimumWidth(112)
+        self.hybrid_speed_spin.setKeyboardTracking(False)
+        try:
+            hybrid_speed = float(product_settings.value("conveyor/hybrid_speed_mm_s", 30.0))
+        except (TypeError, ValueError):
+            hybrid_speed = 30.0
+        self.hybrid_speed_spin.setValue(hybrid_speed if math.isfinite(hybrid_speed) and 0.1 <= hybrid_speed <= 30.0 else 30.0)
+        self.hybrid_speed_spin.valueChanged.connect(self._save_hybrid_speed)
+        rviz_toolbar.addWidget(self.hybrid_speed_spin)
 
         self.restart_rviz_button = self._bind_translation(QPushButton(), "STOP RVIZ")
         self.restart_rviz_button.setMinimumHeight(36)
@@ -1106,6 +1159,37 @@ class PaintingWorkPage(QFrame):
             self.product_tracking_mode_combo.currentData()
             if hasattr(self, "product_tracking_mode_combo") else "virtual"
         )
+        if tracking_mode == "hybrid":
+            if not self._hybrid_running:
+                return
+            try:
+                object_id = int(pose["object_id"])
+            except (KeyError, TypeError, ValueError):
+                return
+            threshold = float(self._hybrid_config["initial_x"])
+            previous = self._hybrid_previous_object_poses.get(object_id)
+            self._hybrid_previous_object_poses[object_id] = (object_x, sample_time)
+            if object_id in self._hybrid_registered_object_ids or previous is None:
+                return
+            previous_x, previous_time = previous
+            if previous_x < threshold <= object_x and sample_time > previous_time:
+                fraction = (threshold - previous_x) / (object_x - previous_x)
+                crossing_time = previous_time + fraction * (sample_time - previous_time)
+                self._hybrid_registered_object_ids.add(object_id)
+                self._hybrid_queue.append({
+                    "object_id": object_id,
+                    "initial_x": threshold,
+                    "monotonic_timestamp": crossing_time,
+                })
+                self._log(
+                    f"HYBRID PRODUCT DETECTED: object_id={object_id}, "
+                    f"threshold X={threshold:.3f} m crossed from below; "
+                    f"queued_products={len(self._hybrid_queue)}."
+                )
+                if self._conveyor_sequence is None:
+                    self._hybrid_start_next_product()
+            return
+
         if tracking_mode == "megapose":
             settings = QSettings(
                 "DigitalHeroesRobot", "OpenArmXControlStation"
@@ -1580,6 +1664,21 @@ class PaintingWorkPage(QFrame):
         action_separator.setFrameShape(QFrame.Shape.HLine)
         action_separator.setStyleSheet("color: #20303D;")
         panel.add_widget(action_separator)
+
+        hybrid_control_row = QHBoxLayout()
+        self.hybrid_reset_button = self._bind_translation(QPushButton(), "RESET")
+        self.hybrid_reset_button.setMinimumHeight(42)
+        self.hybrid_reset_button.clicked.connect(self.reset_hybrid_conveyor)
+        hybrid_control_row.addWidget(self.hybrid_reset_button)
+        self.hybrid_stop_button = self._bind_translation(QPushButton(), "STOP")
+        self.hybrid_stop_button.setMinimumHeight(42)
+        self.hybrid_stop_button.clicked.connect(self.stop_conveyor)
+        hybrid_control_row.addWidget(self.hybrid_stop_button)
+        self.hybrid_start_button = self._bind_translation(QPushButton(), "START")
+        self.hybrid_start_button.setMinimumHeight(42)
+        self.hybrid_start_button.clicked.connect(self.start_conveyor_painting)
+        hybrid_control_row.addWidget(self.hybrid_start_button)
+        panel.layout.addLayout(hybrid_control_row)
 
         self.paint_button = self._bind_translation(QPushButton(), "WAIT FOR PRODUCT / CONVEYOR")
         self.paint_button.setMinimumHeight(48)
@@ -4412,7 +4511,9 @@ class PaintingWorkPage(QFrame):
         try:
             live_megapose_x = self._last_megapose_x
             initial_x = float(
-                live_megapose_x
+                self.hybrid_threshold_spin.value()
+                if tracking_mode == "hybrid"
+                else live_megapose_x
                 if tracking_mode == "megapose" and live_megapose_x is not None
                 else settings.value(
                     "pump_paint_sim/world_product_pose/x"
@@ -4424,7 +4525,10 @@ class PaintingWorkPage(QFrame):
             target_x = 5.1
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
-            raw_conveyor_speed = settings.value("conveyor/speed_mm_s", None)
+            raw_conveyor_speed = (
+                self.hybrid_speed_spin.value() if tracking_mode == "hybrid"
+                else settings.value("conveyor/speed_mm_s", None)
+            )
             conveyor_speed = 30.0 if raw_conveyor_speed is None else float(raw_conveyor_speed)
             product_rpy = [
                 float(settings.value(f"pump_paint_sim/world_product_pose/{key}", default))
@@ -4437,7 +4541,7 @@ class PaintingWorkPage(QFrame):
             )
             return
         values = [initial_x, target_x, product_y, product_z, *product_rpy]
-        if tracking_mode == "virtual":
+        if tracking_mode in ("virtual", "hybrid"):
             values.append(conveyor_speed)
         if not all(math.isfinite(value) for value in values):
             QMessageBox.warning(
@@ -4445,20 +4549,27 @@ class PaintingWorkPage(QFrame):
                 translate("Conveyor parameters contain a non-finite value."),
             )
             return
-        if tracking_mode == "virtual" and not 0.0 <= conveyor_speed <= 30.0:
+        if tracking_mode in ("virtual", "hybrid") and not 0.0 <= conveyor_speed <= 30.0:
             QMessageBox.warning(
                 self, translate("INVALID CONVEYOR SPEED"),
                 translate("Conveyor speed must be between 0 and 30 mm/s."),
             )
             return
         if (
-            tracking_mode == "virtual"
+            tracking_mode in ("virtual", "hybrid")
             and abs(initial_x - target_x) > 1e-6
             and conveyor_speed <= 0.0
         ):
             QMessageBox.warning(
                 self, translate("CONVEYOR SPEED REQUIRED"),
                 translate("Set a positive conveyor speed before waiting for the product."),
+            )
+            return
+
+        if tracking_mode == "hybrid" and not self.megapose_camera_widget.is_running:
+            QMessageBox.warning(
+                self, translate("MEGAPOSE CAMERA REQUIRED"),
+                translate("Start MegaPose and wait for live object tracking before START."),
             )
             return
 
@@ -4490,6 +4601,47 @@ class PaintingWorkPage(QFrame):
         self.csv_groups = group_count
         self.csv_estimated_seconds = estimated_seconds
         self._update_csv_status()
+
+        if tracking_mode == "hybrid":
+            try:
+                trigger_x = {
+                    robot: float(settings.value(f"conveyor/robot{robot}_csv_start_x_world_m"))
+                    for robot in (1, 2, 3)
+                }
+                ordered = [(2, trigger_x[2]), (1, trigger_x[1]), (3, trigger_x[3])]
+                if not (initial_x <= ordered[0][1] < ordered[1][1] < ordered[2][1] <= target_x):
+                    raise ValueError("Station order must be entry X -> Robot 2 -> Robot 1 -> Robot 3 -> final X.")
+                preview_csv = self._build_conveyor_preview_csv(settings, initial_x)
+            except (OSError, ValueError, TypeError, csv.Error) as exc:
+                QMessageBox.warning(
+                    self, translate("HYBRID CONVEYOR CONFIGURATION FAILED"),
+                    translate(f"Could not prepare the sequential product path: {exc}"),
+                )
+                return
+            self._hybrid_config = {
+                "initial_x": initial_x, "target_x": target_x,
+                "product_y": product_y, "product_z": product_z,
+                "speed": conveyor_speed, "rpy": product_rpy,
+                "preview_csv": preview_csv, "stations": ordered,
+            }
+            self._hybrid_queue = []
+            self._hybrid_registered_object_ids.clear()
+            self._hybrid_previous_object_poses.clear()
+            self._hybrid_running = True
+            self._conveyor_sequence = None
+            self._conveyor_sequence_waiting_for_pose = False
+            self._conveyor_mode_active = True
+            self._conveyor_sequence_stage = 0
+            self.product_tracking_mode_combo.setEnabled(False)
+            self._log(
+                f"HYBRID MODE ARMED: create a product when a new object_id crosses "
+                f"X={initial_x:.3f} m from below; conveyor speed={conveyor_speed:.1f} mm/s. "
+                "Only one product is displayed and processed at a time. Products detected "
+                "while the current product is being painted are queued in arrival order."
+            )
+            self._refresh_controls()
+            return
+
         self._conveyor_job_config = {
             "initial_x": initial_x,
             "target_x": target_x,
@@ -4568,6 +4720,48 @@ class PaintingWorkPage(QFrame):
                 "must be approached and crossed again."
             )
         self.product_tracking_mode_combo.setEnabled(False)
+        self._conveyor_sequence_move_next()
+
+    def _hybrid_start_next_product(self):
+        """Start the next queued product; only this active product is displayed."""
+        if not self._hybrid_running or self._conveyor_sequence is not None:
+            return
+        if not self._hybrid_queue:
+            self._conveyor_mode_active = True
+            self._refresh_controls()
+            return
+        product = self._hybrid_queue.pop(0)
+        config = self._hybrid_config
+        initial_x = float(config["initial_x"])
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        world_pose = {
+            "x": initial_x, "y": config["product_y"], "z": config["product_z"],
+            "roll": config["rpy"][0], "pitch": config["rpy"][1], "yaw": config["rpy"][2],
+        }
+        for axis, value in world_pose.items():
+            settings.setValue(f"pump_paint_sim/world_product_pose/{axis}", float(value))
+        settings.sync()
+        self._start_csv_visualization(config["preview_csv"], product_x=initial_x)
+        self._conveyor_sequence = {
+            "initial_x": initial_x, "current_x": initial_x,
+            "target_x": config["target_x"], "product_y": config["product_y"],
+            "product_z": config["product_z"], "speed": config["speed"],
+            "rpy": list(config["rpy"]), "preview_csv": config["preview_csv"],
+            "stations": list(config["stations"]), "tracking_mode": "hybrid",
+            "station_active": False, "hybrid_object_id": product["object_id"],
+            "detected_at": product["monotonic_timestamp"],
+        }
+        self._conveyor_sequence_stage = 0
+        self._conveyor_sequence_active_attribute = None
+        self._conveyor_sequence_failed_robots = []
+        self._conveyor_sequence_results = {}
+        self._conveyor_sequence_waiting_for_pose = False
+        self._conveyor_mode_active = True
+        self._log(
+            f"HYBRID PRODUCT STARTED: object_id={product['object_id']}, "
+            f"initial_x={initial_x:.3f} m, detected_at_monotonic="
+            f"{product['monotonic_timestamp']:.6f}; only this product is displayed."
+        )
         self._conveyor_sequence_move_next()
 
     def _conveyor_sequence_move_next(self):
@@ -4658,14 +4852,20 @@ class PaintingWorkPage(QFrame):
             return
         if robot is None:
             failed = self._conveyor_sequence_failed_robots
+            is_hybrid = sequence.get("tracking_mode") == "hybrid"
             self._log(
-                "BUTTON-DRIVEN CONVEYOR SEQUENCE FINISHED AT "
-                f"X={sequence['target_x']:.3f} m. "
-                f"Failed robots: {failed or 'none'}."
+                ("HYBRID PRODUCT SEQUENCE FINISHED" if is_hybrid else "BUTTON-DRIVEN CONVEYOR SEQUENCE FINISHED")
+                + f" AT X={sequence['target_x']:.3f} m. "
+                + f"Failed robots: {failed or 'none'}."
             )
             self._conveyor_sequence = None
-            self._conveyor_mode_active = False
+            self._conveyor_sequence_active_attribute = None
+            self._conveyor_sequence_waiting_for_pose = False
+            self._conveyor_mode_active = bool(is_hybrid and self._hybrid_running)
+            self.product_tracking_mode_combo.setEnabled(not self._conveyor_mode_active and not self._closing)
             self._refresh_controls()
+            if is_hybrid and self._hybrid_running:
+                QTimer.singleShot(0, self._hybrid_start_next_product)
             return
         self._conveyor_sequence_waiting_for_pose = False
         station_x = float(sequence["stations"][self._conveyor_sequence_stage][1])
@@ -5125,6 +5325,9 @@ class PaintingWorkPage(QFrame):
     def stop_conveyor(self):
         if not self._conveyor_mode_active:
             return
+        self._hybrid_running = False
+        self._hybrid_queue.clear()
+        self._hybrid_config = None
         active_attribute = self._conveyor_sequence_active_attribute
         self._conveyor_sequence = None
         self._conveyor_sequence_waiting_for_pose = False
@@ -5139,6 +5342,55 @@ class PaintingWorkPage(QFrame):
             "CONVEYOR SEQUENCE STOP REQUESTED: stopping product motion and any active CSV job at its current position."
         )
         self.stop_painting()
+
+    def reset_hybrid_conveyor(self):
+        """Clear hybrid detection, reset product X, then request sequential robot homing."""
+        self.stop_conveyor()
+        self._hybrid_running = False
+        self._hybrid_queue.clear()
+        self._hybrid_config = None
+        self._hybrid_registered_object_ids.clear()
+        self._hybrid_previous_object_poses.clear()
+        for attribute in ("conveyor_motion_process", "painting_process", "robot2_painting_process", "robot3_painting_process"):
+            if self._process_active(attribute) or terminal_process_group_exists(self._process_groups.get(attribute)):
+                self._request_stop(attribute)
+        settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+        settings.setValue("pump_paint_sim/world_product_pose/x", 0.0)
+        settings.setValue("conveyor/initial_product_x_m", 0.0)
+        settings.sync()
+        self._refresh_world_product_pose_from_settings(force=True)
+        self._hybrid_reset_home_queue = [2, 1, 3]
+        self._log("HYBRID RESET: queue cleared and product X reset to 0.000 m; waiting for motion to stop before homing Robots 2, 1, and 3.")
+        QTimer.singleShot(250, self._hybrid_reset_wait_for_motion)
+
+    def _hybrid_reset_wait_for_motion(self):
+        attributes = ("conveyor_motion_process", "painting_process", "robot2_painting_process", "robot3_painting_process")
+        if any(self._process_active(a) or terminal_process_group_exists(self._process_groups.get(a)) or a in self._stopping for a in attributes):
+            QTimer.singleShot(250, self._hybrid_reset_wait_for_motion)
+            return
+        self._hybrid_reset_home_next()
+
+    def _hybrid_reset_home_next(self):
+        if not self._hybrid_reset_home_queue:
+            self._log("HYBRID RESET: home requests completed for Robots 2, 1, and 3.")
+            return
+        robot = self._hybrid_reset_home_queue.pop(0)
+        if robot == 2:
+            self.return_to_home2()
+            attribute = "robot2_home_process"
+        elif robot == 1:
+            self.return_to_home()
+            attribute = "home_process"
+        else:
+            self.return_to_home3()
+            attribute = "robot3_home_process"
+        QTimer.singleShot(250, lambda attr=attribute: self._hybrid_reset_wait_for_home(attr))
+
+    def _hybrid_reset_wait_for_home(self, attribute):
+        if self._process_active(attribute) or terminal_process_group_exists(self._process_groups.get(attribute)) or attribute in self._stopping:
+            QTimer.singleShot(250, lambda attr=attribute: self._hybrid_reset_wait_for_home(attr))
+            return
+        QTimer.singleShot(100, self._hybrid_reset_home_next)
 
     def stop_painting(self):
         self._product_wait_armed = False
@@ -5804,8 +6056,20 @@ class PaintingWorkPage(QFrame):
             env_active and self._zero_calibration_completed
             and not calibration_active and not env_stopping
             and not paint_active and not paint_stopping and not home_active
+            and not self._conveyor_mode_active
             and self._live_trajectory_process is None
         )
+        if hasattr(self, "hybrid_start_button"):
+            self.hybrid_start_button.setEnabled(
+                env_active and self._zero_calibration_completed
+                and not calibration_active and not env_stopping
+                and not self._conveyor_mode_active and not paint_active
+                and not paint_stopping and not home_active and not self._closing
+            )
+        if hasattr(self, "hybrid_stop_button"):
+            self.hybrid_stop_button.setEnabled(self._conveyor_mode_active and not self._closing)
+        if hasattr(self, "hybrid_reset_button"):
+            self.hybrid_reset_button.setEnabled(env_active and not self._closing)
         self.stop_conveyor_button.setEnabled(
             self._conveyor_mode_active and not paint_stopping and not self._closing
         )
