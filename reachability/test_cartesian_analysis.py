@@ -133,11 +133,72 @@ class BackendTests(unittest.TestCase):
 
     def test_partial_path_rejected(self):
         node = self.make_node(fraction=.99)
+        node.analysis_failures = {}
         self.assertIsNone(node.cartesian_path(types.SimpleNamespace(joints=[0.,0.]), []))
+        self.assertIn("fraction=0.990000", node.last_cartesian_detail)
+        self.assertEqual(node.analysis_failures["PARTIAL_CARTESIAN"], 1)
 
     def test_joint_jump_rejected(self):
         node = self.make_node(point=(math.pi,0.))
         self.assertIsNone(node.cartesian_path(types.SimpleNamespace(joints=[0.,0.]), []))
+        self.assertIn("OUTPUT_SAMPLE_JUMP", node.last_cartesian_detail)
+        self.assertIn("joint=j1", node.last_cartesian_detail)
+
+    def make_stroke(self):
+        # 89 synthetic waypoints match the size, not the geometry, of the
+        # reported run. No claims about the actual robot are made.
+        return [types.SimpleNamespace(row_index=i+1, group_id="1",
+                    x=i*.005, y=0., z=.5, qx=0., qy=0., qz=0., qw=1.)
+                for i in range(89)]
+
+    def test_coherent_roll_fallback_uses_whole_stroke(self):
+        node = self.make_node()
+        node.args.orientation_limit_deg = 180.
+        node.args.orientation_step_deg = 15.
+        node.args.max_candidates = 80
+        attempts = []
+        def plan(start, targets, rolls, start_goal=None):
+            attempts.append((len(targets), list(rolls)))
+            return ("end", [], rolls) if rolls[0] == 90. else None
+        node.plan_full_stroke = plan
+        stroke = self.make_stroke()
+        self.assertIsNone(node.fast_stroke("start", stroke))
+        self.assertEqual(node.constant_roll_stroke("start", stroke)[2], [90.] * 89)
+        self.assertEqual(len(attempts), 4)
+        self.assertTrue(all(n == 89 and len(set(rolls)) == 1 for n,rolls in attempts))
+
+    def test_ladder_uses_ik_screening_and_only_complete_cartesian_hypotheses(self):
+        node = self.make_node()
+        node.args.orientation_limit_deg = 180.
+        node.args.orientation_step_deg = 15.
+        node.args.max_candidates = 80
+        node.get_logger = lambda: types.SimpleNamespace(info=lambda msg: None)
+        calls = {"ik": 0, "cartesian": 0}
+        def ik(seed, target, xyz, q):
+            calls["ik"] += 1
+            return types.SimpleNamespace(joints=[target.x,0.])
+        def plan(start, targets, rolls, start_goal=None):
+            calls["cartesian"] += 1
+            self.assertEqual(len(targets), 89)
+            self.assertEqual(len(rolls), 89)
+            self.assertIsNotNone(start_goal)
+            # All full-path trials are rejected: IK success alone cannot pass.
+            return None
+        node.ik_goal = ik
+        node.plan_full_stroke = plan
+        self.assertIsNone(node.graph_stroke(types.SimpleNamespace(joints=[0.,0.]), self.make_stroke()))
+        self.assertGreater(calls["ik"], 89)
+        self.assertGreater(calls["cartesian"], 0)
+        self.assertLessEqual(calls["cartesian"], node.MAX_GRAPH_FINALISTS)
+
+    def test_full_path_needs_final_collision_validation(self):
+        node = self.make_node()
+        node.get_logger = lambda: types.SimpleNamespace(info=lambda msg: None)
+        node.approach = lambda *args: ("approached", [])
+        node.cartesian_path = lambda *args: ("end", "trajectory")
+        node.last_cartesian_detail = "COMPLETE"
+        node.validate_selected = lambda segments: False
+        self.assertIsNone(node.plan_full_stroke("start", self.make_stroke(), [0.] * 89))
 
 
 if __name__ == "__main__":

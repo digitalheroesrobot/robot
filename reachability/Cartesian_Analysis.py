@@ -2,8 +2,8 @@
 """Analyse Trajectory-only backend; no robot execution.
 
 Fast path: OMPL approach + MoveIt CartesianInterpolator for a complete stroke.
-Fallback: bounded Descartes-style search of tool-axis rolls, with Cartesian
-connections and actual returned joint configurations. No XYZ displacement is
+Fallback: whole-stroke tool-roll trials, then a bounded Descartes-style
+IK candidate search followed by full Cartesian path validation. No XYZ displacement is
 introduced: painting surface targets and standoff remain unchanged.
 """
 import copy
@@ -16,7 +16,7 @@ import time
 import rclpy
 from moveit_msgs.srv import GetCartesianPath
 
-from Descartes_Search import search_ladder, split_strokes
+from Descartes_Search import roll_candidates, search_ladder, split_strokes
 from Reachability_Search import (
     SequentialPathBuilder, LEFT_JOINTS, TCP_LINK, GROUP_NAME,
     load_targets, parse_args, pose_for, quaternion_multiply,
@@ -41,11 +41,15 @@ class CartesianAnalysis(SequentialPathBuilder):
     # Conservative analysis settings; not controller or hardware limits.
     CARTESIAN_STEP_M = 0.005
     MAX_CARTESIAN_JUMP_RAD = math.radians(15.0)
-    BEAM_WIDTH = 4
+    BEAM_WIDTH = 6
+    MAX_GRAPH_FINALISTS = 4
 
     def __init__(self, args):
         super().__init__(args)
         self.cartesian_metrics = {"calls": 0, "total_s": 0.0, "max_s": 0.0}
+        self.analysis_failures = {}
+        self.last_cartesian_detail = "not attempted"
+        self.last_failure_reason = "none"
         self.cartesian = self.create_client(GetCartesianPath, "/compute_cartesian_path")
         if not self.cartesian.wait_for_service(timeout_sec=30.0):
             raise RuntimeError("MoveIt Cartesian service unavailable: /compute_cartesian_path")
@@ -64,6 +68,18 @@ class CartesianAnalysis(SequentialPathBuilder):
             f"Cartesian service (included in Other ROS services): calls={metric['calls']}, "
             f"total={metric['total_s']:.3f}s, max={metric['max_s']:.3f}s"
         )
+        self.get_logger().info(f"Analysis rejection counters: {self.analysis_failures}")
+
+    def note_failure(self, reason):
+        self.last_failure_reason = reason
+        counts = getattr(self, "analysis_failures", None)
+        if counts is not None:
+            counts[reason] = counts.get(reason, 0) + 1
+
+    def cartesian_rejected(self, reason, detail):
+        self.note_failure(reason)
+        self.last_cartesian_detail = f"{reason}: {detail}"
+        return None
 
     def check_stop(self):
         if self.args.stop_file and os.path.exists(self.args.stop_file):
@@ -105,81 +121,144 @@ class CartesianAnalysis(SequentialPathBuilder):
         finally:
             self._record_cartesian_metric(time.perf_counter() - started)
         self.check_stop()
-        if (response.error_code.val != 1 or not math.isfinite(response.fraction)
-                or response.fraction < 1.0 - 1e-8):
-            return None
+        fraction = float(response.fraction)
+        error = int(response.error_code.val)
+        detail = f"fraction={fraction:.6f}, error_code={error}, requested={len(targets_and_poses)}"
+        if error != 1:
+            return self.cartesian_rejected("MOVEIT_ERROR", detail)
+        if not math.isfinite(fraction) or fraction < 1.0 - 1e-8:
+            return self.cartesian_rejected("PARTIAL_CARTESIAN", detail)
         trajectory = response.solution
         jt = trajectory.joint_trajectory
         names = list(jt.joint_names)
         if not jt.points or any(name not in names for name in LEFT_JOINTS):
-            return None
+            return self.cartesian_rejected("INVALID_JOINT_TRAJECTORY", detail)
         indices = [names.index(name) for name in LEFT_JOINTS]
         previous = left_positions(start)
         # Explicit absolute jump check complements MoveIt's relative check.
-        for point in jt.points:
+        for sample_index, point in enumerate(jt.points):
+            if len(point.positions) != len(names):
+                return self.cartesian_rejected("INVALID_JOINT_TRAJECTORY", detail)
             current = [point.positions[i] for i in indices]
-            if (not all(math.isfinite(x) for x in current)
-                    or any(abs(a - b) > self.MAX_CARTESIAN_JUMP_RAD
-                           for a, b in zip(previous, current))):
-                return None
+            if not all(math.isfinite(x) for x in current):
+                return self.cartesian_rejected("NONFINITE_JOINT", detail)
+            differences = [abs(a-b) for a,b in zip(previous,current)]
+            largest = max(differences)
+            if largest > self.MAX_CARTESIAN_JUMP_RAD:
+                joint = LEFT_JOINTS[differences.index(largest)]
+                return self.cartesian_rejected(
+                    "OUTPUT_SAMPLE_JUMP",
+                    f"{detail}, sample={sample_index}, joint={joint}, delta_deg={math.degrees(largest):.3f}"
+                )
             previous = current
+        self.last_cartesian_detail = f"COMPLETE: {detail}, returned_samples={len(jt.points)}"
         return self.end_state(start, trajectory), trajectory
 
-    def approach(self, start, target, xyz, q):
-        """OMPL is used only for spray-off approach/transfer motion."""
+    def ik_goal(self, seed, target, xyz, q):
+        """Cheap candidate screening only; never treated as a path solution."""
         self.check_stop()
-        solution, _ = self.solve_ik(start, target, xyz, q)
+        solution, status = self.solve_ik(seed, target, xyz, q)
         self.check_stop()
         if solution is None:
+            self.note_failure(str(status))
             return None
         joints = state_joint_map(solution)
         if any(name not in joints or not math.isfinite(joints[name]) for name in LEFT_JOINTS):
+            self.note_failure("INVALID_IK_STATE")
             return None
-        goal = set_left_positions(start, [joints[name] for name in LEFT_JOINTS])
+        goal = set_left_positions(seed, [joints[name] for name in LEFT_JOINTS])
         valid, _ = self.state_valid(goal)
         if not valid:
+            self.note_failure("IK_STATE_INVALID")
             return None
-        # Avoid a needless OMPL call for an exactly matching state.
+        return goal
+
+    def approach_goal(self, start, goal, target):
+        """OMPL only for the spray-off transfer to a selected starting configuration."""
+        self.check_stop()
         if max(abs(a-b) for a,b in zip(left_positions(start), left_positions(goal))) < 1e-8:
             return start, []
-        self.check_stop()
-        trajectory, _ = self.plan_segment(start, goal)
+        trajectory, status = self.plan_segment(start, goal)
         self.check_stop()
         if trajectory is None:
+            self.note_failure(str(status))
             return None
-        valid, _, _ = self.validate_trajectory(start, trajectory)
+        valid, _, status = self.validate_trajectory(start, trajectory)
         self.check_stop()
         if not valid:
+            self.note_failure(f"APPROACH_{status}")
             return None
         return self.end_state(start, trajectory), [(start, trajectory, target)]
 
-    def fast_stroke(self, start, targets):
-        poses = [(t, *pose_with_roll(t, 0.0)) for t in targets]
-        approach = self.approach(start, *poses[0])
+    def approach(self, start, target, xyz, q):
+        goal = self.ik_goal(start, target, xyz, q)
+        return None if goal is None else self.approach_goal(start, goal, target)
+
+    def plan_full_stroke(self, start, targets, rolls, start_goal=None):
+        """A candidate is accepted only after one complete collision-aware Cartesian plan."""
+        if len(targets) != len(rolls) or not targets:
+            raise ValueError("Stroke target/roll mismatch")
+        poses = [(t, *pose_with_roll(t, roll)) for t, roll in zip(targets, rolls)]
+        approach = (self.approach(start, *poses[0]) if start_goal is None
+                    else self.approach_goal(start, start_goal, targets[0]))
         if approach is None:
+            self.get_logger().info(
+                f"Full-stroke attempt: first_roll={rolls[0]:.1f}, approach failed: {self.last_failure_reason}"
+            )
             return None
         state, segments = approach
         result = self.cartesian_path(state, poses)
+        self.get_logger().info(
+            f"Full-stroke attempt: rows={targets[0].row_index}-{targets[-1].row_index}, "
+            f"first_roll={rolls[0]:.1f}, last_roll={rolls[-1]:.1f}, "
+            f"{self.last_cartesian_detail}"
+        )
         if result is None:
             return None
         end, trajectory = result
-        return end, segments + [(state, trajectory, targets[-1])], [0.0] * len(targets)
+        # Approach already independently validated. Recheck the returned
+        # painting trajectory after MoveIt's interpolation/time parameterization.
+        painting = [(state, trajectory, targets[-1])]
+        if not self.validate_selected(painting):
+            self.note_failure("FINAL_CARTESIAN_VALIDATION_FAILED")
+            return None
+        return end, segments + painting, rolls
+
+    def fast_stroke(self, start, targets):
+        return self.plan_full_stroke(start, targets, [0.0] * len(targets))
+
+    def constant_roll_stroke(self, start, targets):
+        """Test coherent rolls over the entire stroke before per-point optimization."""
+        limit = self.args.orientation_limit_deg
+        step = self.args.orientation_step_deg
+        candidates = roll_candidates(0.0, limit, step)
+        # Coarse full-stroke hypotheses first, finer values next; all remain
+        # within the original user-configured axial rotation range.
+        candidates = [roll for roll in candidates if abs(roll) > 1e-8]
+        candidates.sort(key=lambda roll: (abs(roll) % 45.0 > 1e-8, abs(roll)))
+        for roll in candidates[:self.args.max_candidates]:
+            self.check_stop()
+            result = self.plan_full_stroke(start, targets, [roll] * len(targets))
+            if result is not None:
+                return result
+        return None
 
     def graph_stroke(self, start, targets):
         def connect(parent, target, roll, first):
             xyz, q = pose_with_roll(target, roll)
-            state = parent.state
-            segments = []
-            if first:
-                approach = self.approach(state, target, xyz, q)
-                if approach is None:
-                    return None
-                state, segments = approach
-            result = self.cartesian_path(state, [(target, xyz, q)])
-            if result is None:
+            goal = self.ik_goal(parent.state, target, xyz, q)
+            if goal is None:
                 return None
-            end, trajectory = result
-            return end, segments + [(state, trajectory, target)]
+            # Only a heuristic edge: joint travel contributes to ladder cost.
+            # Full Cartesian connectivity is checked below, not inferred from IK.
+            return goal, None
+
+        def report_layer(index, calls, accepted):
+            if index == 0 or (index+1) % 10 == 0 or accepted == 0 or index+1 == len(targets):
+                self.get_logger().info(
+                    f"IK ladder layer {index+1}/{len(targets)} (CSV row {targets[index].row_index}): "
+                    f"candidates={calls}, valid={accepted}"
+                )
 
         paths = search_ladder(
             targets, start, connect, left_positions,
@@ -188,22 +267,32 @@ class CartesianAnalysis(SequentialPathBuilder):
             roll_step=self.args.orientation_step_deg,
             max_candidates=self.args.max_candidates,
             stop=self.check_stop,
+            exhaustive_first=True,
+            continuity_first=True,
+            layer_callback=report_layer,
         )
-        for path in paths:
-            segments = [segment for node in path for segment in node.payload]
-            result = path[-1].state, segments, [node.roll for node in path]
-            # Check selected edges at the existing stricter collision sampling
-            # resolution; don't repeat remote collision checks for every candidate.
-            if self.validate_selected(segments):
+        if not paths:
+            self.note_failure("IK_LADDER_DEAD_END")
+            return None
+        # A full MoveIt Cartesian call is needed only for a small number of
+        # complete roll hypotheses, never for each candidate edge.
+        for index, path in enumerate(paths[:self.MAX_GRAPH_FINALISTS], 1):
+            self.check_stop()
+            self.get_logger().info(f"Validating complete IK-ladder hypothesis {index}")
+            result = self.plan_full_stroke(start, targets, [n.roll for n in path],
+                                           start_goal=path[0].state)
+            if result is not None:
                 return result
+        self.note_failure("NO_CARTESIAN_LADDER_HYPOTHESIS")
         return None
 
     def validate_selected(self, segments):
         for start, trajectory, _ in segments:
             self.check_stop()
-            valid, _, _ = self.validate_trajectory(start, trajectory)
+            valid, checked, status = self.validate_trajectory(start, trajectory)
             self.check_stop()
             if not valid:
+                self.get_logger().info(f"Final path validation failed: {status}, samples={checked}")
                 return False
         return True
 
@@ -261,17 +350,24 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.schedule_time = 0.0
         self.save_checkpoint()
         current = self.current_state()
+        self.get_logger().info(
+            f"Cartesian analysis settings: max_step_m={self.CARTESIAN_STEP_M}, "
+            f"relative_jump_threshold=2.0, output_sample_limit_deg={math.degrees(self.MAX_CARTESIAN_JUMP_RAD):.1f}, "
+            f"velocity_scaling={self.args.velocity_scaling}, acceleration_scaling={self.args.acceleration_scaling}"
+        )
         all_ok = True
         for index, targets in enumerate(strokes, 1):
             try:
                 self.check_stop()
                 self.get_logger().info(f"Stroke {index}/{len(strokes)}: {len(targets)} targets; Cartesian fast path")
                 result = self.fast_stroke(current, targets)
-                if result and not self.validate_selected(result[1]):
-                    result = None
                 method = "CARTESIAN_COMPLETE"
                 if not result:
-                    self.get_logger().info("Fast path failed; searching tool-roll ladder")
+                    self.get_logger().info("Original stroke failed; trying coherent tool rolls")
+                    result = self.constant_roll_stroke(current, targets)
+                    method = "CARTESIAN_CONSTANT_ROLL_COMPLETE"
+                if not result:
+                    self.get_logger().info("Coherent rolls failed; screening IK-ladder hypotheses")
                     result = self.graph_stroke(current, targets)
                     method = "DESCARTES_LADDER_COMPLETE" if result else "NO_COMPLETE_STROKE_PATH"
                 self.check_stop()
