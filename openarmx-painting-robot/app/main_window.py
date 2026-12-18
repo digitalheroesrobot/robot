@@ -4867,7 +4867,7 @@ class MainWindow(QMainWindow):
                             "\n" + "\n".join(
                                 f"  Points {int(segment.get('start_index', segment.get('first_index', 0))) + 1}-"
                                 f"{int(segment.get('end_index', segment.get('last_index', segment.get('start_index', 0)))) + 1} at "
-                                f"X={float(segment['x_world_m']):.3f} m"
+                                f"X={segment.get('x_world_m', 'not assigned')} m"
                                 for segment in result.get("conveyor_segments", [])
                                 if segment.get("result") == "PASS"
                             )
