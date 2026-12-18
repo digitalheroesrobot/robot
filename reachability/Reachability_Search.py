@@ -46,6 +46,8 @@ from rclpy.duration import Duration
 from geometry_msgs.msg import PoseStamped, Point
 from moveit_msgs.msg import (
     PlanningSceneComponents,
+    PlanningScene,
+    CollisionObject,
     Constraints,
     JointConstraint,
 )
@@ -54,6 +56,7 @@ from moveit_msgs.srv import (
     GetPositionIK,
     GetStateValidity,
     GetMotionPlan,
+    ApplyPlanningScene,
 )
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -515,6 +518,10 @@ class SequentialPathBuilder(Node):
         self.get_scene = self.create_client(
             GetPlanningScene,
             "/get_planning_scene"
+        )
+        self.apply_scene = self.create_client(
+            ApplyPlanningScene,
+            "/apply_planning_scene"
         )
 
         self.compute_ik = self.create_client(
@@ -1022,6 +1029,72 @@ class SequentialPathBuilder(Node):
         self.marker_pub.publish(arr)
 
 
+    def _capture_conveyor_collision_object(self):
+        """Capture the current pump collision object so X scans can move and restore it."""
+        request = GetPlanningScene.Request()
+        request.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
+        scene = self.call(
+            self.get_scene, request, timeout=self.args.service_timeout
+        )
+        for collision_object in scene.world.collision_objects:
+            if collision_object.id == "pump_collision":
+                if not collision_object.mesh_poses:
+                    raise RuntimeError(
+                        "pump_collision exists but has no mesh pose to translate."
+                    )
+                if collision_object.header.frame_id not in ("world", ""):
+                    raise RuntimeError(
+                        "pump_collision must be expressed in the World frame for conveyor X scanning."
+                    )
+                return copy.deepcopy(collision_object)
+        raise RuntimeError(
+            "pump_collision is missing from the Robot1 MoveIt planning scene. "
+            "Conveyor reachability cannot be collision-checked safely."
+        )
+
+    def _set_conveyor_collision_x(self, world_x_delta_m):
+        """Move only the pump collision mesh along World X, preserving its pose otherwise."""
+        original = getattr(self, "_conveyor_collision_original", None)
+        if original is None:
+            raise RuntimeError("The original pump collision object was not captured.")
+        if not self.apply_scene.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError("Robot1 /apply_planning_scene service is unavailable.")
+
+        moved = CollisionObject()
+        moved.id = original.id
+        moved.header.frame_id = original.header.frame_id or "world"
+        moved.mesh_poses = copy.deepcopy(original.mesh_poses)
+        for pose in moved.mesh_poses:
+            pose.position.x = (
+                float(pose.position.x) + float(world_x_delta_m)
+            )
+        moved.operation = CollisionObject.MOVE
+
+        scene_diff = PlanningScene()
+        scene_diff.is_diff = True
+        scene_diff.world.collision_objects.append(moved)
+        request = ApplyPlanningScene.Request()
+        request.scene = scene_diff
+        response = self.call(
+            self.apply_scene, request, timeout=self.args.service_timeout
+        )
+        if not response.success:
+            raise RuntimeError(
+                f"MoveIt rejected pump_collision World-X update "
+                f"(delta={float(world_x_delta_m):.6f} m)."
+            )
+
+    def run_conveyor(self, targets):
+        """Move the planning-scene product mesh with every scanned World-X pose."""
+        self._conveyor_collision_original = self._capture_conveyor_collision_object()
+        try:
+            return self._run_conveyor_scan_and_validate(targets)
+        finally:
+            try:
+                self._set_conveyor_collision_x(0.0)
+            finally:
+                self._conveyor_collision_original = None
+
     def _scan_conveyor_position(self, targets, scan_position, initial_state):
         """Classify each original waypoint at one fixed World-X product offset."""
         delta = [float(value) for value in scan_position["delta_robot_m"]]
@@ -1110,7 +1183,7 @@ class SequentialPathBuilder(Node):
         assignment.reverse()
         return assignment
 
-    def run_conveyor(self, targets):
+    def _run_conveyor_scan_and_validate(self, targets):
         """Scan World-X offsets, refine coverage boundaries, and validate assigned segments."""
         with open(self.args.conveyor_scan_file, "r", encoding="utf-8") as stream:
             scan_config = json.load(stream)
@@ -1142,6 +1215,9 @@ class SequentialPathBuilder(Node):
             for scan_index, scan_position in enumerate(items, start=1):
                 if self.args.stop_file and os.path.exists(self.args.stop_file):
                     return False
+                self._set_conveyor_collision_x(
+                    float(scan_position["x_world_m"]) - start_x
+                )
                 result = self._scan_conveyor_position(
                     targets, scan_position, initial_state
                 )
@@ -1286,6 +1362,7 @@ class SequentialPathBuilder(Node):
                 )
                 verified = False
                 for candidate_x in candidates:
+                    self._set_conveyor_collision_x(candidate_x - start_x)
                     scan_cfg = next(
                         item for item in coarse_positions + fine_positions
                         if math.isclose(float(item["x_world_m"]), candidate_x, abs_tol=1e-8)
