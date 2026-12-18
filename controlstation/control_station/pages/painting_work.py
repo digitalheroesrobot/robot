@@ -1756,12 +1756,12 @@ class PaintingWorkPage(QFrame):
         panel.add_widget(self.robot3_home_button)
 
         self.stop_paint_button = self._bind_translation(QPushButton(), "STOP PAINTING")
-        self.stop_paint_button.setMinimumHeight(52)
+        self.stop_paint_button.setMinimumHeight(38)
         self.stop_paint_button.clicked.connect(self.stop_painting)
         panel.add_widget(self.stop_paint_button)
 
         self.home_button = self._bind_translation(QPushButton(), "⌂ RETURN TO HOME")
-        self.home_button.setMinimumHeight(56)
+        self.home_button.setMinimumHeight(38)
         self.home_button.clicked.connect(self.return_to_home)
         panel.add_widget(self.home_button)
 
