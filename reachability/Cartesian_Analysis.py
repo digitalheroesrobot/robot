@@ -5,6 +5,8 @@ Fast path: OMPL approach + MoveIt CartesianInterpolator for a complete stroke.
 Fallback: whole-stroke tool-roll trials, then a bounded Descartes-style
 IK candidate search followed by full Cartesian path validation. No XYZ displacement is
 introduced: painting surface targets and standoff remain unchanged.
+An axial IK candidate generator uses the live robot URDF to solve the free
+roll directly, before trying the slower discrete ROS IK ladder.
 """
 import copy
 import csv
@@ -28,6 +30,10 @@ class AnalysisStopped(Exception):
     pass
 
 
+class LadderBudgetExceeded(Exception):
+    pass
+
+
 def pose_with_roll(target, roll):
     xyz = (target.x, target.y, target.z)
     q = (target.qx, target.qy, target.qz, target.qw)
@@ -43,6 +49,7 @@ class CartesianAnalysis(SequentialPathBuilder):
     MAX_CARTESIAN_JUMP_RAD = math.radians(15.0)
     BEAM_WIDTH = 6
     MAX_GRAPH_FINALISTS = 4
+    ROS_LADDER_TIME_BUDGET_S = 15.0
 
     def __init__(self, args):
         super().__init__(args)
@@ -50,6 +57,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.analysis_failures = {}
         self.last_cartesian_detail = "not attempted"
         self.last_failure_reason = "none"
+        self.axial_model = None
         self.cartesian = self.create_client(GetCartesianPath, "/compute_cartesian_path")
         if not self.cartesian.wait_for_service(timeout_sec=30.0):
             raise RuntimeError("MoveIt Cartesian service unavailable: /compute_cartesian_path")
@@ -108,7 +116,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         request.waypoints = [pose_for(t, xyz, q, self.args.frame).pose
                              for t, xyz, q in targets_and_poses]
         request.max_step = self.CARTESIAN_STEP_M
-        request.jump_threshold = 2.0
+        request.jump_threshold = 0.0  # relative jump filtering can reject smooth unequal steps
         request.avoid_collisions = True
         request.max_velocity_scaling_factor = float(self.args.velocity_scaling)
         request.max_acceleration_scaling_factor = float(self.args.acceleration_scaling)
@@ -243,8 +251,148 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return result
         return None
 
+    def load_axial_model(self):
+        """Read the actual MoveIt model; never substitute offline dimensions."""
+        from rcl_interfaces.srv import GetParameters
+        from Axial_IK import AxialIK
+        req = GetParameters.Request()
+        req.names = ["robot_description"]
+        response = self.call(self.move_group_param_client, req, timeout=10.0)
+        if len(response.values) != 1 or not response.values[0].string_value:
+            raise ValueError("move_group robot_description unavailable")
+        return AxialIK(response.values[0].string_value, self.args.frame, TCP_LINK, LEFT_JOINTS)
+
+    def axial_stroke(self, start, targets):
+        """Find continuous roll and redundant joint configurations locally.
+        The result is only a hypothesis until MoveIt validates the full path.
+        """
+        try:
+            if self.axial_model is None:
+                self.axial_model = self.load_axial_model()
+        except (ImportError, ValueError, RuntimeError, TimeoutError, KeyError) as exc:
+            self.get_logger().warning(f"Axial IK unavailable: {exc}; using ROS IK ladder")
+            return None
+        began = time.perf_counter()
+        def valid(q):
+            self.check_stop()
+            good, _ = self.state_valid(set_left_positions(start, [float(x) for x in q]))
+            return good
+        paths = self.axial_model.candidates(
+            targets, left_positions(start),
+            count=max(2, min(24, self.args.max_candidates)),
+            roll_limit=self.args.orientation_limit_deg,
+            jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
+            valid=valid, log=self.get_logger().info,
+        )
+        self.get_logger().info(f"Axial IK search: {len(paths)} complete collision-checked "
+                               f"hypotheses in {time.perf_counter()-began:.3f}s")
+        for i, path in enumerate(paths[:self.MAX_GRAPH_FINALISTS], 1):
+            self.check_stop()
+            max_jump = max((max(abs(float(a-b)) for a,b in zip(p[0],q[0]))
+                            for p,q in zip(path,path[1:])), default=0.)
+            self.get_logger().info(
+                f"Axial hypothesis {i}: max_joint_step_deg={math.degrees(max_jump):.3f}, "
+                f"max_xyz_error_mm={max(x[2] for x in path)*1000:.6f}")
+            result = self.plan_full_stroke(
+                start, targets, [float(x[1]) for x in path],
+                start_goal=set_left_positions(start, [float(x) for x in path[0][0]]))
+            if result is not None:
+                return result
+        # MoveIt may choose a different redundant branch when re-solving
+        # the same poses. Preserve the selected joint path if its geometry
+        # and every dense sample pass independent checks instead.
+        for i, path in enumerate(paths[:self.MAX_GRAPH_FINALISTS], 1):
+            result = self.sampled_axial_stroke(start, targets, path)
+            if result is not None:
+                self.get_logger().info(f"Axial hypothesis {i}: sampled graph path complete (analysis only)")
+                return result
+        self.note_failure("NO_VALIDATED_AXIAL_PATH")
+        return None
+
+    def preview_trajectory(self, joint_samples, intervals):
+        """Velocity-bounded preview timestamps only; NOT controller timing."""
+        from moveit_msgs.msg import RobotTrajectory
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        trajectory = RobotTrajectory()
+        trajectory.joint_trajectory.joint_names = list(LEFT_JOINTS)
+        previous = None
+        elapsed_ns = 0
+        for q, requested_dt in zip(joint_samples, intervals):
+            positions = [float(x) for x in q]
+            point = JointTrajectoryPoint()
+            point.positions = positions
+            if previous is not None:
+                min_dt = max(abs(a-b)/(self.joint_velocity_limits[name]*self.args.velocity_scaling)
+                             for name,a,b in zip(LEFT_JOINTS,previous,positions))
+                elapsed_ns += max(1, math.ceil(max(min_dt, requested_dt, .001)*1e9))
+            point.time_from_start.sec, point.time_from_start.nanosec = divmod(elapsed_ns, 10**9)
+            trajectory.joint_trajectory.points.append(point)
+            previous = positions
+        return trajectory
+
+    def sampled_axial_stroke(self, start, targets, path):
+        """Validate the selected Descartes-style joint path, not a fresh IK path.
+        A pass here is a geometric/collision analysis result, not execution
+        approval or acceleration/time parameterization.
+        """
+        samples = self.axial_model.checked_samples(targets, path, stop=self.check_stop)
+        if samples is None:
+            self.note_failure("AXIAL_CARTESIAN_GEOMETRY")
+            return None
+        self.get_logger().info(f"Axial graph geometry: {len(samples)} samples, "
+                               "position tolerance=0.1mm, orientation tolerance=0.1deg")
+        # Collision-check dense geometry samples using the live scene.
+        for _, _, q in samples:
+            self.check_stop()
+            good, _ = self.state_valid(set_left_positions(start, [float(x) for x in q]))
+            if not good:
+                self.note_failure("AXIAL_GRAPH_COLLISION")
+                return None
+        goal = set_left_positions(start, [float(x) for x in path[0][0]])
+        approach = self.approach_goal(start, goal, targets[0])
+        if approach is None:
+            return None
+        state, segments = approach
+        # OMPL's goal tolerance can leave a small residual. Close that gap
+        # with a separately collision-checked spray-off transfer.
+        a = left_positions(state)
+        b = left_positions(goal)
+        delta = max(abs(x-y) for x,y in zip(a,b))
+        if delta > self.MAX_CARTESIAN_JUMP_RAD:
+            self.note_failure("AXIAL_APPROACH_ENDPOINT_MISMATCH")
+            return None
+        if delta > 1e-9:
+            n = max(1, math.ceil(delta/math.radians(.25)))
+            bridge = [[x+(y-x)*i/n for x,y in zip(a,b)] for i in range(n+1)]
+            for q in bridge:
+                self.check_stop()
+                good, _ = self.state_valid(set_left_positions(start, q))
+                if not good:
+                    self.note_failure("AXIAL_APPROACH_BRIDGE_COLLISION")
+                    return None
+            trajectory = self.preview_trajectory(bridge, [0.]*len(bridge))
+            segments.append((state, trajectory, targets[0]))
+            state = goal
+        # Preserve original CSV relative time as a lower bound only.
+        # Segment speed/acceleration constraints need proper retiming before execution.
+        times = [0.]
+        previous_t = float(targets[0].t)
+        for index,alpha,_ in samples[1:]:
+            t = float(targets[index-1].t) + alpha*(float(targets[index].t)-float(targets[index-1].t))
+            times.append(max(0.,t-previous_t))
+            previous_t = t
+        trajectory = self.preview_trajectory([q for _,_,q in samples], times)
+        painting = [(state, trajectory, targets[-1])]
+        if not self.validate_selected(painting):
+            self.note_failure("AXIAL_GRAPH_FINAL_VALIDATION")
+            return None
+        return self.end_state(state, trajectory), segments + painting, [float(x[1]) for x in path], "AXIAL_GRAPH_SAMPLED_COMPLETE"
+
     def graph_stroke(self, start, targets):
+        deadline = time.monotonic() + self.ROS_LADDER_TIME_BUDGET_S
         def connect(parent, target, roll, first):
+            if time.monotonic() >= deadline:
+                raise LadderBudgetExceeded()
             xyz, q = pose_with_roll(target, roll)
             goal = self.ik_goal(parent.state, target, xyz, q)
             if goal is None:
@@ -260,17 +408,22 @@ class CartesianAnalysis(SequentialPathBuilder):
                     f"candidates={calls}, valid={accepted}"
                 )
 
-        paths = search_ladder(
-            targets, start, connect, left_positions,
-            beam_width=self.BEAM_WIDTH,
-            roll_limit=self.args.orientation_limit_deg,
-            roll_step=self.args.orientation_step_deg,
-            max_candidates=self.args.max_candidates,
-            stop=self.check_stop,
-            exhaustive_first=True,
-            continuity_first=True,
-            layer_callback=report_layer,
-        )
+        try:
+            paths = search_ladder(
+                targets, start, connect, left_positions,
+                beam_width=self.BEAM_WIDTH,
+                roll_limit=self.args.orientation_limit_deg,
+                roll_step=self.args.orientation_step_deg,
+                max_candidates=self.args.max_candidates,
+                stop=self.check_stop,
+                exhaustive_first=True,
+                continuity_first=True,
+                layer_callback=report_layer,
+            )
+        except LadderBudgetExceeded:
+            self.get_logger().info("ROS IK ladder time budget reached; not proof of unreachability")
+            self.note_failure("IK_LADDER_BUDGET_EXCEEDED")
+            return None
         if not paths:
             self.note_failure("IK_LADDER_DEAD_END")
             return None
@@ -332,7 +485,8 @@ class CartesianAnalysis(SequentialPathBuilder):
                        candidate=label, result="PASS" if ok else "FAIL",
                        ik_status="PASS" if ok else "STROKE_NOT_SOLVED",
                        path_status=method, requested_arrival_time=target.t,
-                       time_status="MOVEIT_TIMING_NOT_PAINT_SPEED" if ok else "NOT_PLANNED")
+                       time_status=("ANALYSIS_ONLY_VELOCITY_TIMING" if method == "AXIAL_GRAPH_SAMPLED_COMPLETE"
+                                    else "MOVEIT_TIMING_NOT_PAINT_SPEED") if ok else "NOT_PLANNED")
             if ok:
                 row.update(zip(("selected_x","selected_y","selected_z","selected_qx",
                                 "selected_qy","selected_qz","selected_qw"), (*xyz,*q)))
@@ -352,7 +506,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         current = self.current_state()
         self.get_logger().info(
             f"Cartesian analysis settings: max_step_m={self.CARTESIAN_STEP_M}, "
-            f"relative_jump_threshold=2.0, output_sample_limit_deg={math.degrees(self.MAX_CARTESIAN_JUMP_RAD):.1f}, "
+            f"relative_jump_threshold=disabled (absolute guard active), output_sample_limit_deg={math.degrees(self.MAX_CARTESIAN_JUMP_RAD):.1f}, "
             f"velocity_scaling={self.args.velocity_scaling}, acceleration_scaling={self.args.acceleration_scaling}"
         )
         all_ok = True
@@ -367,7 +521,11 @@ class CartesianAnalysis(SequentialPathBuilder):
                     result = self.constant_roll_stroke(current, targets)
                     method = "CARTESIAN_CONSTANT_ROLL_COMPLETE"
                 if not result:
-                    self.get_logger().info("Coherent rolls failed; screening IK-ladder hypotheses")
+                    self.get_logger().info("Coherent rolls failed; searching continuous axial IK")
+                    result = self.axial_stroke(current, targets)
+                    method = (result[3] if result and len(result) > 3 else "AXIAL_IK_CARTESIAN_COMPLETE")
+                if not result:
+                    self.get_logger().info("Axial IK failed; screening IK-ladder hypotheses")
                     result = self.graph_stroke(current, targets)
                     method = "DESCARTES_LADDER_COMPLETE" if result else "NO_COMPLETE_STROKE_PATH"
                 self.check_stop()
