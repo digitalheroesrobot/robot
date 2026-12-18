@@ -1086,6 +1086,30 @@ class SequentialPathBuilder(Node):
                 f"Could not load MoveIt acceleration limits: {exc}"
             )
 
+    def global_initial_seed_states(self, robot_state):
+        """Create deterministic multi-start IK seeds around the current arm posture."""
+        seeds = [copy.deepcopy(robot_state)]
+        base_positions = left_positions(robot_state)
+        # Joint 4 is the first redundancy seed; the unmodified state is
+        # always retained as the primary seed.
+        for offset in (0.25, -0.25):
+            values = list(base_positions)
+            values[3] += offset
+            try:
+                candidate_state = set_left_positions(robot_state, values)
+            except Exception:
+                continue
+            if all(
+                max(abs(a - b) for a, b in zip(
+                    left_positions(candidate_state), left_positions(existing)
+                )) > 0.05
+                for existing in seeds
+            ):
+                seeds.append(candidate_state)
+            if len(seeds) >= max(2, int(self.args.global_max_seeds)):
+                break
+        return seeds
+
     def global_candidate_poses(self, target, expanded=False):
         base_q = (target.qx, target.qy, target.qz, target.qw)
         base_xyz = (target.x, target.y, target.z)
@@ -1163,7 +1187,15 @@ class SequentialPathBuilder(Node):
             layers = []
             previous_candidates = []
             for waypoint_offset, target in enumerate(targets_in_group):
-                seed_states = [group_start_state]
+                if self.args.stop_file and os.path.exists(self.args.stop_file):
+                    selected_by_group[group_id] = None
+                    self.get_logger().warning(
+                        "GLOBAL_OPTIMIZER: stop requested during candidate collection."
+                    )
+                    return selected_by_group
+                seed_states = self.global_initial_seed_states(
+                    group_start_state
+                )
                 if previous_candidates:
                     seed_candidates = select_parent_seeds(
                         previous_candidates,
@@ -1183,6 +1215,12 @@ class SequentialPathBuilder(Node):
                     )
                     for seed_state in seed_states:
                         for xyz, quat, label, correction_m, angle_rad in poses:
+                            if self.args.stop_file and os.path.exists(self.args.stop_file):
+                                selected_by_group[group_id] = None
+                                self.get_logger().warning(
+                                    "GLOBAL_OPTIMIZER: stop requested during IK candidate generation."
+                                )
+                                return selected_by_group
                             solution, status = self.solve_ik(
                                 seed_state, target, xyz, quat
                             )
@@ -1305,6 +1343,12 @@ class SequentialPathBuilder(Node):
                         for xyz, quat, label, correction_m, angle_rad in (
                             self.global_candidate_poses(target, expanded=True)
                         ):
+                            if self.args.stop_file and os.path.exists(self.args.stop_file):
+                                selected_by_group[group_id] = None
+                                self.get_logger().warning(
+                                    "GLOBAL_OPTIMIZER: stop requested during expanded IK search."
+                                )
+                                return selected_by_group
                             solution, status = self.solve_ik(
                                 seed_state, target, xyz, quat
                             )
@@ -1316,6 +1360,12 @@ class SequentialPathBuilder(Node):
                                     positions, existing.joint_positions
                                 )) < 0.04
                                 and existing.payload["xyz"] == xyz
+                                and all(
+                                    abs(a - b) < 1e-5
+                                    for a, b in zip(
+                                        existing.payload["quat"], quat
+                                    )
+                                )
                                 for existing in candidates
                             ):
                                 continue
