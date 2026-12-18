@@ -1,0 +1,27 @@
+name: Temporary conveyor implementation validation
+
+on:
+  push:
+    branches:
+      - feature/analyse-trajectory-conveyor-tracking-2026-12-18
+
+jobs:
+  python-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependency
+        run: python -m pip install numpy
+      - name: Compile modified Python modules
+        run: |
+          python -m py_compile \
+            reachability/Reachability_Search.py \
+            reachability/Main.py \
+            openarmx-painting-robot/core/trajectory_reachability.py \
+            openarmx-painting-robot/core/conveyor_trajectory.py \
+            openarmx-painting-robot/app/main_window.py
+      - name: Run conveyor helper tests
+        run: python -m unittest discover -s openarmx-painting-robot/tests -p "test_conveyor_trajectory.py" -v
