@@ -233,9 +233,11 @@ def select_parent_seeds(
     ranked = sorted(
         candidates,
         key=lambda candidate: (
-            sum(value * value for value in candidate.joint_positions),
+            candidate.correction_m ** 2
+            + 0.05 * candidate.orientation_change_rad ** 2,
             candidate.correction_m,
             candidate.orientation_change_rad,
+            candidate.waypoint_index,
         ),
     )
     selected = []
