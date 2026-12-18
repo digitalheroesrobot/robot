@@ -32,8 +32,12 @@ def generate_x_positions(
     min_x_m: float = 0.0,
     max_x_m: float = 5.1,
     coarse_step_m: float = 0.005,
-) -> list[float]:
-    """Generate a sorted, bidirectional coarse scan including current X and limits."""
+) -> list[dict[str, float | int]]:
+    """Scan outward from the known-reachable current X, alternating directions.
+
+    Each side is explored independently. The caller stops a direction as soon
+    as that sample has no reachable original route point.
+    """
     values = (current_x_m, min_x_m, max_x_m, coarse_step_m)
     if not all(math.isfinite(float(value)) for value in values):
         raise ValueError("Conveyor scan values must be finite.")
@@ -42,13 +46,20 @@ def generate_x_positions(
     if not min_x_m <= current_x_m <= max_x_m:
         raise ValueError("Current product X is outside the configured conveyor range.")
 
-    count = int(math.floor((max_x_m - min_x_m) / coarse_step_m))
-    positions = {
-        round(min_x_m + index * coarse_step_m, 9)
-        for index in range(count + 1)
-    }
-    positions.update((round(float(current_x_m), 9), round(float(max_x_m), 9)))
-    return sorted(positions)
+    center = round(float(current_x_m), 9)
+    positions = [{"x_world_m": center, "direction": 0}]
+    max_steps = int(math.ceil(max(
+        center - min_x_m, max_x_m - center
+    ) / coarse_step_m))
+    for step in range(1, max_steps + 1):
+        offset = step * coarse_step_m
+        right = round(center + offset, 9)
+        left = round(center - offset, 9)
+        if right <= max_x_m + 1e-9:
+            positions.append({"x_world_m": min(right, max_x_m), "direction": 1})
+        if left >= min_x_m - 1e-9:
+            positions.append({"x_world_m": max(left, min_x_m), "direction": -1})
+    return positions
 
 
 def refine_coverage_boundaries(
