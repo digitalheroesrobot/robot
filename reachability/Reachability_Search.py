@@ -1201,8 +1201,12 @@ class SequentialPathBuilder(Node):
         try:
             try:
                 self._conveyor_collision_original = self._capture_conveyor_collision_object()
-            except RuntimeError:
-                if not self.args.conveyor_collision_config:
+            except RuntimeError as error:
+                if (
+                    "pump_collision is missing from the Robot1 MoveIt planning scene"
+                    not in str(error)
+                    or not self.args.conveyor_collision_config
+                ):
                     raise
                 self._register_conveyor_collision_object()
                 self._conveyor_collision_created = True
