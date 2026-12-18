@@ -257,7 +257,9 @@ def analyze_interactive_trajectory(
         ]
         if conveyor_mode:
             command.extend([
-                "--stage1-only",
+                "--radius", "0.01",
+                "--position-step", "0.01",
+                "--max-waypoint-joint-delta-deg", "30",
                 "--conveyor-scan-file", str(conveyor_scan_file),
                 "--conveyor-result-json", str(conveyor_result_json),
                 "--conveyor-progress-file", str(conveyor_progress_file),
