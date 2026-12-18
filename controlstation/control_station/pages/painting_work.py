@@ -852,7 +852,7 @@ class PaintingWorkPage(QFrame):
         self.initial_product_x_status.setObjectName("Dim")
         rviz_toolbar.addWidget(self.initial_product_x_status)
 
-        threshold_label = self._bind_translation(QLabel(), "HYBRID ENTRY X")
+        threshold_label = self._bind_translation(QLabel(), "ENTRY X")
         threshold_label.setObjectName("Dim")
         rviz_toolbar.addWidget(threshold_label)
         self.hybrid_threshold_spin = QDoubleSpinBox()
@@ -870,7 +870,7 @@ class PaintingWorkPage(QFrame):
         self.hybrid_threshold_spin.valueChanged.connect(self._save_hybrid_threshold)
         rviz_toolbar.addWidget(self.hybrid_threshold_spin)
 
-        speed_label = self._bind_translation(QLabel(), "HYBRID SPEED")
+        speed_label = self._bind_translation(QLabel(), "SPEED")
         speed_label.setObjectName("Dim")
         rviz_toolbar.addWidget(speed_label)
         self.hybrid_speed_spin = QDoubleSpinBox()
