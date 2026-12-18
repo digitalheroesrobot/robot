@@ -405,11 +405,16 @@ def candidate_poses(
         )
 
     # -------------------------------------------------
-    # 1단계 후보: 위치 고정, TCP Z축 방향 유지
+    # Stage 1: rotate at the original position first.
+    # If that fails, translate along the original TCP local Z
+    # axis in alternating +Z/-Z 5 mm increments, up to 10 mm.
+    # Search all local-Z rotations at each translation.
     # -------------------------------------------------
 
     stage1 = []
 
+    # Preserve the original-position rotation search as the first
+    # priority so the added axial search is used only when needed.
     for phi in spin_angles:
         if abs(phi) < 1e-9:
             label = "original"
@@ -419,9 +424,39 @@ def candidate_poses(
                 f"{math.degrees(phi):.1f}"
             )
 
-        stage1.append(
-            make_pose(original_xyz, phi, label)
-        )
+        stage1.append(make_pose(original_xyz, phi, label))
+
+    # Unit vector of the original TCP local Z axis, expressed in
+    # the target pose's reference frame. Translation is independent
+    # of the candidate spin, so all rotations share the same offset.
+    qx, qy, qz, qw = normalize_quaternion(*base_q)
+    local_z = (
+        2.0 * (qx * qz + qw * qy),
+        2.0 * (qy * qz - qw * qx),
+        1.0 - 2.0 * (qx * qx + qy * qy),
+    )
+
+    axial_step = 0.005
+    axial_limit = min(max(0.0, float(radius)), 0.010)
+    axial_steps = int(math.floor(axial_limit / axial_step + 1e-9))
+
+    # Alternate forward and backward so the nearest correction is
+    # tested first: +5 mm, -5 mm, +10 mm, -10 mm.
+    for step_index in range(1, axial_steps + 1):
+        distance = axial_step * step_index
+        for sign in (1.0, -1.0):
+            offset = sign * distance
+            xyz = (
+                original_xyz[0] + local_z[0] * offset,
+                original_xyz[1] + local_z[1] * offset,
+                original_xyz[2] + local_z[2] * offset,
+            )
+            for phi in spin_angles:
+                label = (
+                    f"tcp_local_z_translation_{offset:+.3f}_"
+                    f"rotation_{math.degrees(phi):.1f}"
+                )
+                stage1.append(make_pose(xyz, phi, label))
 
     if stage1_only:
         return stage1, []
