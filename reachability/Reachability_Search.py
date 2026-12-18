@@ -1264,7 +1264,7 @@ class SequentialPathBuilder(Node):
                 candidates = []
                 ik_attempts = 0
                 ik_status_counts = {}
-                max_attempts = max(12, max_nodes * 2)
+                max_attempts = max(12, max_nodes + 4)
                 poses = self.global_candidate_poses(target, expanded=False)
                 for seed_state in seed_states:
                     for xyz, quat, label, correction_m, angle_rad in poses:
@@ -1334,11 +1334,77 @@ class SequentialPathBuilder(Node):
                     if len(candidates) >= max_nodes or ik_attempts >= max_attempts:
                         break
                 if not candidates:
+                    expanded_attempts = 0
+                    expanded_max_attempts = max(16, max_nodes * 2)
+                    expanded_poses = self.global_candidate_poses(
+                        target, expanded=True
+                    )
+                    for seed_state in seed_states:
+                        for xyz, quat, label, correction_m, angle_rad in expanded_poses:
+                            if expanded_attempts >= expanded_max_attempts:
+                                break
+                            if self.args.stop_file and os.path.exists(self.args.stop_file):
+                                selected_by_group[group_id] = None
+                                self.get_logger().warning(
+                                    "GLOBAL_OPTIMIZER: stop requested during waypoint recovery search."
+                                )
+                                return selected_by_group
+                            expanded_attempts += 1
+                            solution, status = self.solve_ik(
+                                seed_state, target, xyz, quat
+                            )
+                            if solution is None:
+                                ik_status_counts[status] = (
+                                    ik_status_counts.get(status, 0) + 1
+                                )
+                                continue
+                            try:
+                                positions = tuple(left_positions(solution))
+                            except Exception:
+                                continue
+                            if any(
+                                max(abs(a - b) for a, b in zip(
+                                    positions, existing.joint_positions
+                                )) < 0.04
+                                and existing.payload["xyz"] == xyz
+                                and all(
+                                    abs(a - b) < 1e-5
+                                    for a, b in zip(
+                                        existing.payload["quat"], quat
+                                    )
+                                )
+                                for existing in candidates
+                            ):
+                                continue
+                            valid, _ = self.state_valid(solution)
+                            if not valid:
+                                continue
+                            candidates.append(IKCandidate(
+                                waypoint_index=target.row_index,
+                                joint_positions=positions,
+                                payload={
+                                    "solution": solution,
+                                    "xyz": xyz,
+                                    "quat": quat,
+                                    "label": label,
+                                    "ik_status": status,
+                                },
+                                correction_m=correction_m,
+                                orientation_change_rad=angle_rad,
+                                label=label,
+                            ))
+                            if len(candidates) >= max_nodes:
+                                break
+                        if len(candidates) >= max_nodes or expanded_attempts >= expanded_max_attempts:
+                            break
+
+                if not candidates:
                     self.get_logger().error(
                         f"GLOBAL_OPTIMIZER: no valid IK candidates at "
                         f"group={group_id}, waypoint={target.row_index}; "
-                        f"attempts={ik_attempts}, failures={ik_status_counts}. "
-                        "Stopping this group immediately."
+                        f"initial_attempts={ik_attempts}, "
+                        f"recovery_attempts={expanded_attempts}, "
+                        f"failures={ik_status_counts}. Stopping this group immediately."
                     )
                     layers.append([])
                     break
@@ -3193,7 +3259,7 @@ def parse_args():
     p.add_argument(
         "--global-ik-service-timeout",
         type=float,
-        default=1.0,
+        default=0.75,
         help="Maximum wall-clock wait for one IK service call in global mode"
     )
     p.add_argument(
