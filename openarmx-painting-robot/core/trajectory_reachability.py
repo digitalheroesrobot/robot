@@ -295,18 +295,14 @@ def analyze_interactive_trajectory(
                     None,
                 )
                 if row is None:
-                    results.append({
-                        "index": index,
-                        "group_id": int(record.get("group_id", 1)),
-                        "status": "FAIL",
-                        "candidate": "",
-                        "path_status": "NOT_ANALYZED",
-                        "corrected": False,
-                        "conveyor_x_world_m": None,
-                        "conveyor_segment": None,
-                    })
-                    continue
+                    if stopped:
+                        break
+                    raise RuntimeError(
+                        f"Conveyor report is missing original route point {index + 1}."
+                    )
                 status = str(row.get("result", "FAIL")).strip().upper()
+                if status == "NOT_ANALYZED" and stopped:
+                    break
                 if status not in ("PASS", "FAIL"):
                     raise RuntimeError(
                         f"Unexpected conveyor result at point {index + 1}: {status!r}"
@@ -375,13 +371,13 @@ def analyze_interactive_trajectory(
                 results.append(result)
 
             pass_count = sum(item["status"] == "PASS" for item in results)
-            fail_count = len(results) - pass_count
+            fail_count = sum(item["status"] == "FAIL" for item in results)
             return {
                 "results": results,
                 "stdout": output_text[-12000:],
                 "input_count": len(records),
-                "processed_count": pass_count + fail_count,
-                "unprocessed_count": max(0, len(records) - len(report_rows)),
+                "processed_count": len(results),
+                "unprocessed_count": max(0, len(records) - len(results)),
                 "stopped": stopped or bool(conveyor_data.get("stopped", False)),
                 "last_checkpoint": None,
                 "pass_count": pass_count,
