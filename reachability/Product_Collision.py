@@ -1,7 +1,8 @@
 """Register the loaded CAD product in an explicitly authorized RViz simulation.
 
 No robot commands, controller changes, ACM edits or removal of other objects.
-The selected robot's local planning frame and World pose must agree.
+Factory World is a configured layout, not the MoveIt model's local world.
+Register the product in the selected robot's local planning frame.
 """
 import argparse
 import math
@@ -127,22 +128,28 @@ def registered_product_matches(scene, vertices, faces, expected, frame, lookup):
     return pose_matches(actual,expected)
 
 
-def synchronize(read,apply,make,lookup,vertices,faces,world,robot,frame,world_frame="world"):
-    """Check World/base consistency before any write and verify full readback."""
+def synchronize(read,apply,make,lookup,vertices,faces,world,robot,frame):
+    """Register and verify the exact product-to-selected-robot pose.
+
+    Robot Settings defines the factory World layout. Reachability uses a
+    single local MoveIt model (whose URDF world-to-base joint may be identity).
+    Never interpret factory World coordinates in that local ROS world.
+    The bridge has already transformed the CAD pose into the selected base;
+    this same transform is used by Cartesian_Analysis and exported TCP poses.
+    """
     world,robot=rigid(world),rigid(robot)
+    if not str(frame).strip().lstrip("/"):
+        raise ValueError("Missing selected robot planning frame")
     before=read()
-    base_from_world=frame_transform(before,frame,world_frame,lookup)
-    if not pose_matches(base_from_world@world,robot):
-        raise ValueError("Configured robot installation differs from MoveIt World/base transform; "
-                         "check Robot Settings before registering collision geometry")
     if registered_product_matches(before,vertices,faces,robot,frame,lookup):
         return "already registered"
-    # World is authoritative; MoveIt may express the returned object in its planning frame.
-    obj=make(vertices,faces,world,world_frame)
+    # Use the waypoint planner's frame, not a different World convention.
+    obj=make(vertices,faces,robot,frame)
     apply(obj)
     after=read()
     if not registered_product_matches(after,vertices,faces,robot,frame,lookup):
-        raise RuntimeError("Product collision registration not verified; check competing mesh publishers")
+        raise RuntimeError("Product collision registration not verified in selected robot base; "
+                           "check competing mesh publishers")
     return "registered and verified"
 
 
@@ -223,7 +230,8 @@ def main(argv=None):
                     rclpy.spin_once(node,timeout_sec=.05)
             return None
         status=synchronize(read,apply,make_ros_object,lookup,vertices,faces,world,robot,frame)
-        print(f"[PRODUCT COLLISION] {status}; World XYZ={world[:3,3].tolist()} m; "
+        print(f"[PRODUCT COLLISION] {status}; configured factory World XYZ={world[:3,3].tolist()} m; "
+              f"registered robot-base XYZ={robot[:3,3].tolist()} m; "
               f"mesh={len(vertices)} vertices/{len(faces)} triangles; frame={frame}",flush=True)
     finally:
         if listener is not None:

@@ -55,8 +55,8 @@ class RegistrationTests(unittest.TestCase):
         np.testing.assert_allclose([self.robot[0,3],self.robot[1,3],self.robot[2,3]],[.35,.65,.4])
         self.assertTrue(registered_product_matches(self.scene,self.v,self.f,self.robot,"base",lambda *a:None))
         np.testing.assert_allclose([self.writes[0].mesh_poses[0].position.x,
-                                    self.writes[0].mesh_poses[0].position.z],[.59,1.2])
-        self.assertEqual(self.writes[0].header.frame_id,"world")
+                                    self.writes[0].mesh_poses[0].position.z],[.35,.4])
+        self.assertEqual(self.writes[0].header.frame_id,"base")
         np.testing.assert_allclose([self.writes[0].meshes[0].vertices[1].x], [.1])
     def test_stale_pose_094_is_replaced_not_duplicated(self):
         stale=self.world.copy()
@@ -64,7 +64,7 @@ class RegistrationTests(unittest.TestCase):
         self.scene.world.collision_objects.append(make(self.v,self.f,stale,"world"))
         self.assertEqual(self.sync(),"registered and verified")
         self.assertEqual(len([o for o in self.scene.world.collision_objects if o.id==OBJECT_ID]),1)
-        self.assertAlmostEqual(self.writes[0].mesh_poses[0].position.x,.59)
+        self.assertAlmostEqual(self.writes[0].mesh_poses[0].position.x,.35)
     def test_matching_geometry_and_pose_is_idempotent(self):
         self.scene.world.collision_objects.append(make(self.v,self.f,self.world,"world"))
         self.assertEqual(self.sync(),"already registered")
@@ -77,16 +77,37 @@ class RegistrationTests(unittest.TestCase):
         self.scene.world.collision_objects.append(make(self.v*2,self.f,self.world,"world"))
         self.assertEqual(self.sync(),"registered and verified")
         self.assertEqual(len(self.writes),1)
-    def test_inconsistent_robot_world_transform_blocks_write(self):
-        wrong=self.robot.copy();wrong[0,3]+=.35
-        with self.assertRaisesRegex(ValueError,"installation differs"):
-            self.sync(wrong)
-        self.assertEqual(self.writes,[])
-    def test_missing_transform_blocks_write(self):
+    def test_local_moveit_world_identity_is_not_factory_world(self):
+        # Actual supplied URDF: fixed world->openarmx_body_link0 is identity,
+        # while Robot Settings installs robot1 at .94/.655/.8 with 180° yaw.
+        tf=self.scene.fixed_frame_transforms[0]
+        tf.transform.translation=pos([0.,0.,0.])
+        tf.transform.rotation=quat([0.,0.,0.,1.])
+        self.assertEqual(self.sync(),"registered and verified")
+        self.assertEqual(self.writes[0].header.frame_id,"base")
+        self.assertAlmostEqual(self.writes[0].mesh_poses[0].position.x,.35)
+        self.assertTrue(registered_product_matches(self.scene,self.v,self.f,self.robot,"base",lambda *a:None))
+    def test_base_frame_registration_does_not_require_factory_world_tf(self):
         self.scene.fixed_frame_transforms=[]
+        self.assertEqual(self.sync(),"registered and verified")
+        self.assertEqual(self.writes[0].header.frame_id,"base")
+    def test_unresolvable_existing_collision_frame_is_not_silently_accepted(self):
+        self.scene.fixed_frame_transforms=[]
+        self.scene.world.collision_objects.append(make(self.v,self.f,self.world,"unknown"))
         with self.assertRaisesRegex(ValueError,"transform unavailable"):
             self.sync()
         self.assertEqual(self.writes,[])
+    def test_readback_in_local_world_uses_actual_tf(self):
+        # MoveIt may normalize the collision object header to its local world.
+        tf=self.scene.fixed_frame_transforms[0]
+        tf.transform.translation=pos([0.,0.,0.])
+        tf.transform.rotation=quat([0.,0.,0.,1.])
+        def apply_as_local_world(obj):
+            changed=copy.deepcopy(obj)
+            changed.header.frame_id="world"
+            self.apply(changed)
+        self.assertEqual(synchronize(lambda:self.scene,apply_as_local_world,make,lambda *a:None,
+                         self.v,self.f,self.world,self.robot,"base"),"registered and verified")
     def test_unconfirmed_scene_updates_fail(self):
         self.apply=lambda obj:None
         with self.assertRaisesRegex(RuntimeError,"not verified"):
