@@ -143,7 +143,7 @@ class PaintingWorkPage(QFrame):
     PUMP_SIM_DIR = Path.home() / "openarmx_ws" / "pump_paint_sim"
     PAINT_DIR = CONTROL_DIR / "scripts"
     MONITOR_DIR = CONTROL_DIR / "monitor"
-    PAINT_SCRIPT = "openarmx_csv_tcp_path_origin.py" # openarmx_csv_tcp_path.py # openarmx_csv_tcp_joint_trajectory.py
+    PAINT_SCRIPT = "openarmx_csv_tcp_path.py" # openarmx_csv_tcp_path.py # openarmx_csv_tcp_joint_trajectory.py
     TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_trajectory_visibility")
     TCP_TRAJECTORY_VISIBILITY_FILE = Path("/tmp/openarmx_tcp_trajectory_visibility")
 
@@ -787,7 +787,7 @@ class PaintingWorkPage(QFrame):
         rviz_toolbar.addStretch(1)
 
         tracking_mode_label = self._bind_translation(
-            QLabel(), "PRODUCT TRACKING MODE"
+            QLabel(), "TRACKING MODE"
         )
         rviz_toolbar.addWidget(tracking_mode_label)
         self.product_tracking_mode_combo = QComboBox()
@@ -815,11 +815,11 @@ class PaintingWorkPage(QFrame):
         self.product_tracking_mode_combo.currentIndexChanged.connect(
             self._save_product_tracking_mode
         )
-        self.product_tracking_mode_combo.setMinimumWidth(112)
+        self.product_tracking_mode_combo.setMinimumWidth(72)
         rviz_toolbar.addWidget(self.product_tracking_mode_combo)
 
         product_x_label = self._bind_translation(
-            QLabel(), "INITIAL PRODUCT X POSITION"
+            QLabel(), "PRODUCT X"
         )
         product_x_label.setObjectName("Dim")
         rviz_toolbar.addWidget(product_x_label)
@@ -830,7 +830,7 @@ class PaintingWorkPage(QFrame):
         self.initial_product_x_spin.setSingleStep(0.001)
         self.initial_product_x_spin.setSuffix(" m")
         self.initial_product_x_spin.setKeyboardTracking(False)
-        self.initial_product_x_spin.setMinimumWidth(118)
+        self.initial_product_x_spin.setMinimumWidth(78)
         product_settings = QSettings(
             "DigitalHeroesRobot", "OpenArmXControlStation"
         )
@@ -1149,7 +1149,8 @@ class PaintingWorkPage(QFrame):
 
         now = time.monotonic()
         sample_age = now - sample_time
-        if sample_age < -0.05 or sample_age > 1.0:
+        self._log(f"HYBRID SAMPLE AGE: {sample_age}")
+        if sample_age < -0.05 or sample_age > 30.0:
             return
 
         self._last_megapose_x = object_x
@@ -4529,7 +4530,7 @@ class PaintingWorkPage(QFrame):
                     0.590 if tracking_mode == "megapose" else 0.0,
                 )
             )
-            target_x = 5.1
+            target_x = 1.2
             product_y = float(settings.value("pump_paint_sim/world_product_pose/y", 0.005))
             product_z = float(settings.value("pump_paint_sim/world_product_pose/z", 1.2))
             raw_conveyor_speed = (

@@ -9,6 +9,12 @@ The inference path exchanges immutable in-memory (frame, ROI) snapshots.
 
 
 import os
+
+# Limit CPU math-library thread pools before importing NumPy/OpenCV/PyTorch.
+os.environ["OMP_NUM_THREADS"] = "4"
+os.environ["MKL_NUM_THREADS"] = "4"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
 import cv2
 import json
 import time
@@ -123,7 +129,7 @@ CAMERA_WIDTH = 640
 CAMERA_HEIGHT = 480
 CAMERA_FPS = 30
 
-# SIFT / NPZ processing rate
+# SIFT processing rate
 PROCESS_HZ = 10.0
 
 # 3D constant-velocity Kalman filter (world coordinates, meters).
@@ -132,6 +138,9 @@ PROCESS_HZ = 10.0
 KALMAN_POSITION_MEASUREMENT_STD_M = 0.10
 KALMAN_ACCELERATION_STD_MPS2 = 0.010
 KALMAN_INITIAL_VELOCITY_STD_MPS = 0.20
+
+# Object identity switch thresholds (world-frame Euclidean distance).
+OBJECT_SWITCH_DISTANCE_M = 0.20
 
 # Quaternion orientation and angular-velocity filter noise parameters.
 KALMAN_ORIENTATION_MEASUREMENT_STD_DEG = 10.0
@@ -2172,8 +2181,9 @@ from megapose.inference.utils import make_detections_from_object_data
 from megapose.lib3d.transform import Transform
 from megapose.utils.load_model import NAMED_MODELS, load_named_model
 
-# CPU inference settings retained from the source script.
-torch.set_num_threads(8)
+# CPU inference thread limits. Keep these consistent with the environment above.
+torch.set_num_threads(4)
+torch.set_num_interop_threads(1)
 
 # ================================================================
 # CONFIGURATION
@@ -3114,6 +3124,41 @@ def quaternion_to_rotation_matrix_xyzw(quaternion):
     ], dtype=np.float64)
 
 
+def hook_axis_correction_from_world_z_negative(
+    reference_world_quaternion,
+    current_world_quaternion,
+):
+    """Return the corrective angle about the fixed world -Z hook axis.
+
+    The relative world rotation is q_current * conjugate(q_reference).
+    Its shortest rotation vector is projected onto world -Z. The correction
+    has the opposite sign because it rotates the current pose back toward
+    the calibrated reference. The residual is the rotation-vector component
+    not explained by rotation about the hook axis.
+    """
+    if reference_world_quaternion is None:
+        return None, None
+
+    q_relative_world = quaternion_multiply_xyzw(
+        current_world_quaternion,
+        quaternion_conjugate_xyzw(reference_world_quaternion),
+    )
+    rotation_vector_world = quaternion_to_rotation_vector_xyzw(
+        q_relative_world
+    )
+    hook_axis_world = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+
+    current_angle_about_hook_deg = float(
+        np.degrees(np.dot(rotation_vector_world, hook_axis_world))
+    )
+    correction_deg = -current_angle_about_hook_deg
+    off_axis_vector = (
+        rotation_vector_world
+        - np.dot(rotation_vector_world, hook_axis_world) * hook_axis_world
+    )
+    off_axis_deg = float(np.degrees(np.linalg.norm(off_axis_vector)))
+    return correction_deg, off_axis_deg
+
 def rotation_matrix_to_quaternion_xyzw(rotation_matrix):
     """Convert a valid 3x3 rotation matrix to a normalized XYZW quaternion."""
     matrix = np.asarray(rotation_matrix, dtype=np.float64).reshape(3, 3)
@@ -3546,16 +3591,41 @@ def draw_clean_tracking_overlay(
                 f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
             )
 
+        if pose_display.get("orientation_ready", True):
+            correction_value = pose_display.get("hook_correction_deg")
+            off_axis_value = pose_display.get("off_axis_rotation_deg")
+            hook_text = (
+                f"Hook-axis correction (world Z-): {correction_value:+.2f} deg"
+                if correction_value is not None
+                else "Hook-axis correction: unavailable"
+            )
+            off_axis_text = (
+                f"Off-axis rotation residual: {off_axis_value:.2f} deg"
+                if off_axis_value is not None
+                else "Off-axis rotation residual: unavailable"
+            )
+        else:
+            hook_text = (
+                "Hook-axis correction: calibrating "
+                f"{pose_display.get('calibration_count', 0)}/"
+                f"{INITIAL_ORIENTATION_CALIBRATION_SAMPLES}"
+            )
+            off_axis_text = "Off-axis rotation residual: calibrating"
+
+        object_id_text = f"Object ID: {pose_display.get('object_id', 1)}"
         for text, y in (
+            (object_id_text, height - 168),
+            (off_axis_text, height - 138),
+            (hook_text, height - 108),
             (xyz_text, height - 78),
             (rpy_text, height - 48),
             (delta_rpy_text, height - 18),
         ):
-            cv2.putText(
-                image, text, (15, y),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                (0, 0, 0), 3, cv2.LINE_AA,
-            )
+            # cv2.putText(
+            #     image, text, (15, y),
+            #     cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+            #     (0, 0, 0), 3, cv2.LINE_AA,
+            # )
             cv2.putText(
                 image, text, (15, y),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55,
@@ -3591,6 +3661,18 @@ def draw_clean_tracking_overlay(
                 f"{abnormal_pose_display['pitch']:+.2f}, "
                 f"{abnormal_pose_display['yaw']:+.2f} deg"
             ),
+			(
+                "Hook correction (world Z-): "
+                f"{abnormal_pose_display['hook_correction_deg']:+.2f} deg"
+                if abnormal_pose_display.get("hook_correction_deg") is not None
+                else "Hook correction: reference not calibrated"
+            ),
+            (
+                "Off-axis rotation residual: "
+                f"{abnormal_pose_display['off_axis_rotation_deg']:.2f} deg"
+                if abnormal_pose_display.get("off_axis_rotation_deg") is not None
+                else "Off-axis rotation residual: unavailable"
+            ),
             abnormal_delta_text,
         ]
 
@@ -3605,10 +3687,10 @@ def draw_clean_tracking_overlay(
             x = max(10, width - text_width - 15)
             y = 65 + index * 29
 
-            cv2.putText(
-                image, text, (x, y),
-                font, scale, (0, 0, 0), 3, cv2.LINE_AA,
-            )
+            # cv2.putText(
+            #     image, text, (x, y),
+            #     font, scale, (0, 0, 0), 3, cv2.LINE_AA,
+            # )
             cv2.putText(
                 image, text, (x, y),
                 font, scale, (0, 0, 255), thickness, cv2.LINE_AA,
@@ -3825,6 +3907,7 @@ def save_filtered_motion_json(
     velocity_xyz,
     quaternion_xyzw,
     angular_velocity_radps,
+	object_id=1,
     relative_rpy=None,
     orientation_ready=False,
 ):
@@ -3836,6 +3919,7 @@ def save_filtered_motion_json(
     ).reshape(3)
     roll, pitch, yaw = quaternion_to_euler_xyz(*quaternion)
     record = {
+        "object_id": int(object_id),
         "frame_sequence": int(sequence),
         "monotonic_timestamp": float(timestamp),
         "coordinate_frame": "world",
@@ -3855,6 +3939,7 @@ def save_filtered_motion_json(
 
     if CONTROL_STATION_ENABLED:
         bridge_record = {
+            "object_id": int(object_id),
             "x": float(position[0]), "y": float(position[1]), "z": float(position[2]),
             "roll": float(roll), "pitch": float(pitch), "yaw": float(yaw),
             "sequence": int(sequence),
@@ -4296,6 +4381,8 @@ def sift_worker(sift, initial_anchor):
                 replay_pause_event.clear()
                 replay_paused_event.clear()
 
+        was_lost_before_frame = (status == "LOST")
+        reacquired_after_lost = False
         current_gray = gray_from_rgb_frame(frame)
         step_dx = 0.0
         step_dy = 0.0
@@ -4397,6 +4484,7 @@ def sift_worker(sift, initial_anchor):
                     # reinitializes position while retaining its old velocity.
                     motion_valid = True
                     motion_source = "SIFT_RECOVERY"
+                    reacquired_after_lost = bool(was_lost_before_frame)
                     status = "TRACKING"
 
                     tracking_info = dict(sift_info)
@@ -4440,6 +4528,7 @@ def sift_worker(sift, initial_anchor):
             "step_dy_px": float(step_dy),
             "anchor_dx_px": float(cumulative_dx),
             "anchor_dy_px": float(cumulative_dy),
+            "reacquired_after_lost": bool(reacquired_after_lost),
         }
 
         roi = build_roi_record(
@@ -4517,6 +4606,11 @@ def megapose_worker():
     velocity_filter = ConstantVelocityKalman3D()
     orientation_filter = QuaternionAngularVelocityKalman()
     last_velocity_report_time = 0.0
+
+    # Object identity is session-local. A LOST -> SIFT reacquisition at least
+    # 20 cm from the old prediction immediately starts a new object track.
+    # The new position is initialized from the measurement while velocity is kept.
+    active_object_id = 1
 
     # Image/depth reference belonging to the last accepted MegaPose result.
     # Failed inference frames never advance this reference.
@@ -4782,29 +4876,9 @@ def megapose_worker():
             final_rotation_change = None
             abnormal_rotation = False
 
-            if initial_pose_matrix is not None:
-                final_rotation_change = rotation_difference_deg(
-                    initial_pose_matrix[:3, :3],
-                    pose[:3, :3],
-                )
-                print(
-                    "[INITIAL ROTATION CHECK] "
-                    f"frame={sequence}, "
-                    f"rotation_change={final_rotation_change:.3f}deg, "
-                    f"limit={MAX_POST_ICP_ROTATION_DEG:.1f}deg",
-                    flush=True,
-                )
-                abnormal_rotation = (
-                    final_rotation_change >= MAX_POST_ICP_ROTATION_DEG
-                )
-
-                if abnormal_rotation:
-                    print(
-                        "[POSE ABNORMAL] Rotation difference exceeds the limit relative to the initial accepted pose "
-                        f"({final_rotation_change:.3f} deg >= "
-                        f"{MAX_POST_ICP_ROTATION_DEG:.1f} deg)",
-                        flush=True,
-                    )
+            # The rotation gate is evaluated after world-position identity
+            # association. A genuinely new object must not be rejected merely
+            # because its orientation differs from the previous object's pose.
 
             pose_object = ObjectData(label=labels[0], TWO=Transform(pose))
             pose_record = pose_object.to_json()
@@ -4818,6 +4892,89 @@ def megapose_worker():
             if not np.all(np.isfinite([x, y, z, qx, qy, qz, qw])):
                 rejected_poses += 1
                 continue
+
+            measured_world_position = np.asarray([x, y, z], dtype=np.float64)
+            new_object_confirmed = False
+
+            # Compare after a genuine LOST -> SIFT reacquisition. If the measured
+            # position is at least 20 cm from the old track prediction, treat it
+            # as the next physical item immediately: reset position to this
+            # measurement while retaining the previous conveyor velocity.
+            if (
+                motion_info.get("reacquired_after_lost", False)
+                and velocity_filter.initialized
+            ):
+                predicted_world_position = velocity_filter.position()
+                prediction_distance = float(np.linalg.norm(
+                    measured_world_position - predicted_world_position
+                ))
+                print(
+                    "[OBJECT ID CHECK] "
+                    f"frame={sequence}, id={active_object_id}, "
+                    f"predicted_delta={prediction_distance * 1000.0:.1f}mm, "
+                    f"threshold={OBJECT_SWITCH_DISTANCE_M * 1000.0:.0f}mm",
+                    flush=True,
+                )
+                if prediction_distance >= OBJECT_SWITCH_DISTANCE_M:
+                    previous_velocity = velocity_filter.velocity().copy()
+                    velocity_filter.reinitialize_position_keep_velocity(
+                        measured_world_position, measurement_timestamp
+                    )
+                    active_object_id += 1
+                    new_object_confirmed = True
+
+                    # The object is geometrically identical, but its orientation
+                    # reference and pose-tracking anchors belong to this new item.
+                    orientation_filter = QuaternionAngularVelocityKalman()
+                    previous_pose_matrix = pose.copy()
+                    previous_data_TCO = output.clone()
+                    initial_pose_matrix = pose.copy()
+                    initial_data_TCO = output.clone()
+                    initial_selection_center_u = current_center_u
+                    initial_selection_depth_m = current_depth_m
+                    initial_K = np.asarray(K, dtype=np.float64).copy()
+                    initial_orientation_quaternion = quaternion_normalize_xyzw(
+                        [qx, qy, qz, qw]
+                    )
+                    initial_orientation_samples = []
+                    converged_initial_orientation_quaternion = (
+                        initial_orientation_quaternion.copy()
+                    )
+                    initial_checkpoint_saved = True
+                    print(
+                        "[OBJECT SWITCH CONFIRMED] "
+                        f"new_object_id={active_object_id}, "
+                        f"XYZ=({x:+.4f}, {y:+.4f}, {z:+.4f})m; "
+                        f"velocity retained=({previous_velocity[0]:+.4f}, "
+                        f"{previous_velocity[1]:+.4f}, "
+                        f"{previous_velocity[2]:+.4f})m/s; position reset.",
+                        flush=True,
+                    )
+
+            # For the same object, retain the existing orientation outlier gate.
+            final_rotation_change = None
+            abnormal_rotation = False
+            if initial_pose_matrix is not None and not new_object_confirmed:
+                final_rotation_change = rotation_difference_deg(
+                    initial_pose_matrix[:3, :3], pose[:3, :3]
+                )
+                print(
+                    "[INITIAL ROTATION CHECK] "
+                    f"frame={sequence}, "
+                    f"rotation_change={final_rotation_change:.3f}deg, "
+                    f"limit={MAX_POST_ICP_ROTATION_DEG:.1f}deg",
+                    flush=True,
+                )
+                abnormal_rotation = (
+                    final_rotation_change >= MAX_POST_ICP_ROTATION_DEG
+                )
+                if abnormal_rotation:
+                    print(
+                        "[POSE ABNORMAL] Rotation difference exceeds the limit "
+                        f"({final_rotation_change:.3f} deg >= "
+                        f"{MAX_POST_ICP_ROTATION_DEG:.1f} deg)",
+                        flush=True,
+                    )
 
             # Do not accept frames with a rotation difference of 12 degrees or more.
             # Update only the abnormal-pose display data and retain the last accepted valid pose.
@@ -4834,6 +4991,14 @@ def megapose_worker():
                     abnormal_delta_rpy = relative_euler_xyz_from_initial_pose(
                         initial_pose_matrix, [qx, qy, qz, qw]
                     )
+                    
+                hook_correction_deg, off_axis_rotation_deg = (
+                    hook_axis_correction_from_world_z_negative(
+                        converged_initial_orientation_quaternion,
+                        [qx, qy, qz, qw],
+                    )
+                )
+
                 abnormal_pose_display = {
                     "x": float(x),
                     "y": float(y),
@@ -4846,7 +5011,22 @@ def megapose_worker():
                     "delta_yaw": float(abnormal_delta_rpy[2]),
                     "orientation_ready": bool(abnormal_orientation_ready),
                     "calibration_count": len(initial_orientation_samples),
+                    "hook_correction_deg": hook_correction_deg,
+                    "off_axis_rotation_deg": off_axis_rotation_deg,
                 }
+                if hook_correction_deg is not None:
+                    print(
+                        "[HOOK AXIS CORRECTION] "
+                        f"world_axis=(0, 0, -1), "
+                        f"correction={hook_correction_deg:+.2f}deg, "
+                        f"off_axis_residual={off_axis_rotation_deg:.2f}deg",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "[HOOK AXIS CORRECTION] Waiting for initial orientation calibration.",
+                        flush=True,
+                    )
 
                 # Detection bbox: xyxy -> xywh
                 ax1, ay1, ax2, ay2 = [
@@ -4939,8 +5119,9 @@ def megapose_worker():
                 estimated_velocity,
                 estimated_quaternion,
                 estimated_angular_velocity,
+                active_object_id,
                 bridge_relative_rpy,
-                bridge_orientation_ready,
+                bridge_orientation_ready
             )
 
             save_pose_json(labels[0], pose)
@@ -5096,6 +5277,7 @@ def megapose_worker():
             else:
                 display_delta_rpy = np.zeros(3, dtype=np.float64)
             pose_display = {
+                "object_id": int(active_object_id),
                 "x": float(estimated_position[0]),
                 "y": float(estimated_position[1]),
                 "z": float(estimated_position[2]),
@@ -5109,6 +5291,20 @@ def megapose_worker():
                 "calibration_count": (
                     INITIAL_ORIENTATION_CALIBRATION_SAMPLES
                     if orientation_ready else len(initial_orientation_samples)
+                ),
+				"hook_correction_deg": (
+                    hook_axis_correction_from_world_z_negative(
+                        converged_initial_orientation_quaternion,
+                        estimated_quaternion,
+                    )[0]
+                    if orientation_ready else None
+                ),
+                "off_axis_rotation_deg": (
+                    hook_axis_correction_from_world_z_negative(
+                        converged_initial_orientation_quaternion,
+                        estimated_quaternion,
+                    )[1]
+                    if orientation_ready else None
                 ),
             }
 
@@ -5145,7 +5341,8 @@ def megapose_worker():
             effective_fps = 1.0 / total_time if total_time > 0 else 0.0
             rotation_report = f"{final_rotation_change:.2f}" if final_rotation_change is not None else "FIRST"
             print(
-                f"[POSE] Frame {sequence} | XYZ=({x:.4f}, {y:.4f}, {z:.4f}) m | "
+                f"[POSE] Object={active_object_id} | Frame {sequence} | "
+                f"XYZ=({x:.4f}, {y:.4f}, {z:.4f}) m | "
                 f"RPY=({roll:.2f}, {pitch:.2f}, {yaw:.2f}) deg | "
                 f"Quaternion=({qx:.4f}, {qy:.4f}, {qz:.4f}, {qw:.4f}) | "
                 f"RotationChange={rotation_report} deg | Inference={inference_time:.2f}s | FPS={effective_fps:.2f}",
