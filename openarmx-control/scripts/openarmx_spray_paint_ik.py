@@ -412,6 +412,53 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             + 0.0005 * margin_cost
         )
 
+    def _candidate_within_limits(self, path, q_values, distance):
+        """Reject a prefix immediately when its fixed-speed joint profile is infeasible."""
+        dt = distance / self.tcp_speed
+        if dt <= 1.0e-8:
+            return False
+
+        for name in JOINT_NAMES:
+            vmax = self._joint_velocity_limits[name] * self.velocity_scale
+            amax = self.joint_acceleration_limits[name] * self.acceleration_scale
+            jmax = self.joint_jerk_limits[name]
+            velocity = (q_values[name] - path[-1]["q"][name]) / dt
+            if abs(velocity) > vmax * (1.0 + 1.0e-6):
+                return False
+
+            if len(path) >= 2:
+                previous_dt = path[-1]["dt"]
+                if previous_dt <= 1.0e-8:
+                    return False
+                previous_velocity = (
+                    path[-1]["q"][name] - path[-2]["q"][name]
+                ) / previous_dt
+                acceleration_dt = 0.5 * (dt + previous_dt)
+                acceleration = (
+                    velocity - previous_velocity
+                ) / acceleration_dt
+                if abs(acceleration) > amax * (1.0 + 1.0e-6):
+                    return False
+
+                if len(path) >= 3:
+                    older_dt = path[-2]["dt"]
+                    if older_dt <= 1.0e-8:
+                        return False
+                    older_velocity = (
+                        path[-2]["q"][name] - path[-3]["q"][name]
+                    ) / older_dt
+                    previous_acceleration = (
+                        previous_velocity - older_velocity
+                    ) / (0.5 * (previous_dt + older_dt))
+                    jerk_dt = 0.5 * (dt + previous_dt)
+                    jerk = (
+                        acceleration - previous_acceleration
+                    ) / jerk_dt
+                    if abs(jerk) > jmax * (1.0 + 1.0e-6):
+                        return False
+
+        return True
+
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
         if not waypoints:
             raise SprayPaintPlanningError(f"Group {group_id} has no TCP waypoints.")
@@ -500,6 +547,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         continue
                     if not self._collision_free_edge(
                         parent["q"], q_values, template
+                    ):
+                        continue
+                    if not self._candidate_within_limits(
+                        parent["path"], q_values, distance
                     ):
                         continue
 
@@ -632,12 +683,21 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     worst["jerk"] = max(worst["jerk"], abs(jerk) / jmax)
 
         if any(value > 1.0 + 1.0e-6 for value in worst.values()):
+            speed_factor = max(
+                worst["velocity"],
+                math.sqrt(worst["acceleration"]),
+                worst["jerk"] ** (1.0 / 3.0),
+                1.0,
+            )
+            feasible_speed = self.tcp_speed / speed_factor
             raise SprayPaintPlanningError(
                 f"Group {group_id}: fixed TCP speed {self.tcp_speed:.4f} m/s "
                 "violates OpenArmX joint limits. "
                 f"Ratios: velocity={worst['velocity']:.3f}, "
                 f"acceleration={worst['acceleration']:.3f}, "
                 f"jerk={worst['jerk']:.3f}. "
+                f"Approximate maximum uniform TCP speed for this joint path: "
+                f"{feasible_speed:.4f} m/s. "
                 "No local slowdown or motion command was applied."
             )
 
@@ -879,6 +939,8 @@ def main(args=None):
         parser.error("Complete preflight requires collision checking.")
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error("--velocity-scale must be in (0, 1].")
+    if not 0.0 < options.acceleration_scale <= 1.0:
+        parser.error("--acceleration-scale must be in (0, 1].")
     if not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0:
         parser.error("--tcp-speed must be finite and positive.")
     if DEFAULT_ROLL_MIN_DEG > DEFAULT_ROLL_MAX_DEG:
