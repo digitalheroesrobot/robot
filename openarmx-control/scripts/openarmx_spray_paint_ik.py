@@ -621,14 +621,32 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return points[int(np.argmin(costs))]
 
     def _startup_time_at_distance(self, distance, target_speed):
-        """Return elapsed time for a rest-to-speed constant-acceleration ramp."""
+        """Invert a jerk-smooth quintic rest-to-speed TCP acceleration ramp."""
         distance = max(0.0, float(distance))
         target_speed = float(target_speed)
         acceleration = float(self._startup_tcp_acceleration)
-        ramp_distance = target_speed * target_speed / (2.0 * acceleration)
+        if distance <= 0.0:
+            return 0.0
+
+        # v(t) = V * (10u^3 - 15u^4 + 6u^5), u=t/T.
+        # Its peak acceleration is 1.875*V/T; choose T so it equals
+        # the configured startup acceleration without an acceleration step.
+        ramp_time = 1.875 * target_speed / acceleration
+        ramp_distance = 0.5 * target_speed * ramp_time
         if distance <= ramp_distance:
-            return math.sqrt(2.0 * distance / acceleration)
-        ramp_time = target_speed / acceleration
+            low = 0.0
+            high = 1.0
+            for _ in range(48):
+                u = 0.5 * (low + high)
+                normalized_distance = (
+                    2.5 * u**4 - 3.0 * u**5 + u**6
+                )
+                if target_speed * ramp_time * normalized_distance < distance:
+                    low = u
+                else:
+                    high = u
+            return 0.5 * (low + high) * ramp_time
+
         return ramp_time + (distance - ramp_distance) / target_speed
 
     def _differential_seed_path(self, dense, start_q, position_limits):
@@ -663,8 +681,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         selected_durations = []
         cumulative_tcp_distance = 0.0
         startup_ramp_distance = (
-            self.tcp_speed * self.tcp_speed
-            / (2.0 * self._startup_tcp_acceleration)
+            0.9375 * self.tcp_speed * self.tcp_speed
+            / self._startup_tcp_acceleration
         )
         self._startup_ramp_segment_count = 0
 
