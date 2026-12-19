@@ -2507,34 +2507,82 @@ class OpenArmXCSVCircle(Node):
         # and every joint's configured velocity limit times velocity_scale.
         # The longer required duration is selected.
         times = [0.0]
-        max_joint_velocity_ratio = 0.0
+        tcp_time_sum = 0.0
+        joint_time_sum = 0.0
+        tcp_dominant_segments = 0
+        joint_dominant_segments = 0
+        max_initial_segment = {
+            'index': -1, 'duration': 0.0, 'tcp_duration': 0.0,
+            'joint_duration': 0.0, 'joint': 'n/a',
+        }
+        max_initial_joint_step = {
+            'index': -1, 'delta': 0.0, 'duration': 0.0, 'joint': 'n/a',
+        }
         for index, distance in enumerate(segment_distances):
             dt_tcp = 1.55 * distance / self.tcp_speed
             dt_joint = 0.0
+            dt_joint_name = 'n/a'
+            dt_joint_delta = 0.0
             for joint_index, name in enumerate(self.expected_joint_names):
                 allowed_velocity = (
                     self._joint_velocity_limits[name] * self.velocity_scale
                 )
-                dt_joint = max(
-                    dt_joint,
-                    1.55 * abs(
-                        qrows[index + 1][joint_index] - qrows[index][joint_index]
-                    ) / allowed_velocity,
-                )
-            dt = max(dt_tcp, dt_joint, 1e-5)
-
-            for joint_index, name in enumerate(self.expected_joint_names):
-                allowed_velocity = (
-                    self._joint_velocity_limits[name] * self.velocity_scale
-                )
-                segment_velocity = abs(
+                delta_q = abs(
                     qrows[index + 1][joint_index] - qrows[index][joint_index]
-                ) / dt
-                max_joint_velocity_ratio = max(
-                    max_joint_velocity_ratio,
-                    segment_velocity / allowed_velocity,
                 )
+                candidate_dt = 1.55 * delta_q / allowed_velocity
+                if candidate_dt > dt_joint:
+                    dt_joint = candidate_dt
+                    dt_joint_name = name
+                    dt_joint_delta = delta_q
+            dt = max(dt_tcp, dt_joint, 1e-5)
+            tcp_time_sum += dt_tcp
+            joint_time_sum += dt_joint
+            if dt_tcp >= dt_joint:
+                tcp_dominant_segments += 1
+            else:
+                joint_dominant_segments += 1
+            if dt > max_initial_segment['duration']:
+                max_initial_segment = {
+                    'index': index + 1, 'duration': dt,
+                    'tcp_duration': dt_tcp, 'joint_duration': dt_joint,
+                    'joint': dt_joint_name,
+                }
+            if dt_joint > max_initial_joint_step['duration']:
+                max_initial_joint_step = {
+                    'index': index + 1, 'delta': dt_joint_delta,
+                    'duration': dt_joint, 'joint': dt_joint_name,
+                }
+
             times.append(times[-1] + dt)
+
+        initial_duration = times[-1]
+        self.get_logger().info(
+            f'{label}: RETIME_BASELINE points={len(qrows)} segments={len(segment_distances)}; '
+            f'initial_duration={initial_duration:.3f}s; '
+            f'sum_tcp_required={tcp_time_sum:.3f}s; '
+            f'sum_joint_required={joint_time_sum:.3f}s; '
+            f'tcp_dominant_segments={tcp_dominant_segments}; '
+            f'joint_dominant_segments={joint_dominant_segments}; '
+            f'longest_segment={max_initial_segment["index"]} '
+            f'({max_initial_segment["duration"]:.4f}s, '
+            f'tcp={max_initial_segment["tcp_duration"]:.4f}s, '
+            f'joint={max_initial_segment["joint_duration"]:.4f}s, '
+            f'joint_name={max_initial_segment["joint"]}); '
+            f'largest_joint_step_segment={max_initial_joint_step["index"]} '
+            f'({max_initial_joint_step["joint"]}, '
+            f'delta={max_initial_joint_step["delta"]:.5f}rad, '
+            f'required={max_initial_joint_step["duration"]:.4f}s).'
+        )
+        self.get_logger().info(
+            f'{label}: RETIME_LIMITS velocity_scale={self.velocity_scale:.3f}; '
+            f'acceleration_scale={self.acceleration_scale:.3f}; '
+            + '; '.join(
+                f'{name}: vmax={self._joint_velocity_limits[name] * self.velocity_scale:.5f}rad/s, '
+                f'amax={acceleration_limits[name]:.5f}rad/s^2'
+                for name in self.expected_joint_names
+            )
+        )
 
         def set_time(point, elapsed):
             seconds = int(elapsed)
@@ -2587,33 +2635,83 @@ class OpenArmXCSVCircle(Node):
                     ])
             return velocities, accelerations
 
+        def profile_limit_metrics(point_velocities, point_accelerations):
+            worst_velocity = {
+                'ratio': 0.0, 'joint': 'n/a', 'waypoint': -1, 'value': 0.0,
+                'limit': 0.0,
+            }
+            worst_acceleration = {
+                'ratio': 0.0, 'joint': 'n/a', 'waypoint': -1, 'value': 0.0,
+                'limit': 0.0,
+            }
+            for index in range(len(qrows)):
+                for joint_index, name in enumerate(self.expected_joint_names):
+                    velocity = abs(point_velocities[index][joint_index])
+                    velocity_limit = (
+                        self._joint_velocity_limits[name] * self.velocity_scale
+                    )
+                    velocity_ratio = velocity / velocity_limit
+                    if velocity_ratio > worst_velocity['ratio']:
+                        worst_velocity = {
+                            'ratio': velocity_ratio, 'joint': name,
+                            'waypoint': index + 1, 'value': velocity,
+                            'limit': velocity_limit,
+                        }
+                    if 0 < index < len(qrows) - 1:
+                        acceleration = abs(point_accelerations[index][joint_index])
+                        acceleration_limit = acceleration_limits[name]
+                        acceleration_ratio = acceleration / acceleration_limit
+                        if acceleration_ratio > worst_acceleration['ratio']:
+                            worst_acceleration = {
+                                'ratio': acceleration_ratio, 'joint': name,
+                                'waypoint': index + 1, 'value': acceleration,
+                                'limit': acceleration_limit,
+                            }
+            return worst_velocity, worst_acceleration
+
         # Globally stretch the full timeline until both velocity and acceleration
         # limits pass. Former segment boundaries use the same centered profile as
         # every other internal waypoint, blending motion across the joins.
         max_joint_velocity_ratio = 0.0
         max_acceleration_ratio = 0.0
-        for _ in range(16):
+        for iteration in range(16):
             point_velocities, point_accelerations = calculate_point_profiles()
-            max_joint_velocity_ratio = max(
-                (
-                    abs(point_velocities[index][joint_index])
-                    / (self._joint_velocity_limits[name] * self.velocity_scale)
-                    for index in range(len(qrows))
-                    for joint_index, name in enumerate(self.expected_joint_names)
-                ),
-                default=0.0,
+            worst_velocity, worst_acceleration = profile_limit_metrics(
+                point_velocities, point_accelerations
             )
-            max_acceleration_ratio = max(
-                (
-                    abs(point_accelerations[index][joint_index]) / acceleration_limits[name]
-                    for index in range(1, len(qrows) - 1)
-                    for joint_index, name in enumerate(self.expected_joint_names)
-                ),
-                default=0.0,
-            )
+            max_joint_velocity_ratio = worst_velocity['ratio']
+            max_acceleration_ratio = worst_acceleration['ratio']
+            if iteration == 0:
+                self.get_logger().info(
+                    f'{label}: RETIME_BEFORE_STRETCH duration={times[-1]:.3f}s; '
+                    f'max_velocity={worst_velocity["value"]:.5f}/'
+                    f'{worst_velocity["limit"]:.5f}rad/s '
+                    f'({worst_velocity["ratio"]:.4f}, {worst_velocity["joint"]}, '
+                    f'waypoint={worst_velocity["waypoint"]}); '
+                    f'max_acceleration={worst_acceleration["value"]:.5f}/'
+                    f'{worst_acceleration["limit"]:.5f}rad/s^2 '
+                    f'({worst_acceleration["ratio"]:.4f}, '
+                    f'{worst_acceleration["joint"]}, '
+                    f'waypoint={worst_acceleration["waypoint"]}).'
+                )
             if max_joint_velocity_ratio <= 1.0 + 1e-9 and max_acceleration_ratio <= 1.0 + 1e-9:
+                self.get_logger().info(
+                    f'{label}: RETIME_ITERATION {iteration + 1}: limits satisfied; '
+                    f'duration={times[-1]:.3f}s.'
+                )
                 break
-            stretch = max(max_joint_velocity_ratio, math.sqrt(max_acceleration_ratio), 1.0) * 1.001
+            stretch = max(
+                max_joint_velocity_ratio, math.sqrt(max_acceleration_ratio), 1.0
+            ) * 1.001
+            self.get_logger().info(
+                f'{label}: RETIME_ITERATION {iteration + 1}: '
+                f'duration_before={times[-1]:.3f}s; '
+                f'velocity_ratio={max_joint_velocity_ratio:.4f} '
+                f'({worst_velocity["joint"]}, waypoint={worst_velocity["waypoint"]}); '
+                f'acceleration_ratio={max_acceleration_ratio:.4f} '
+                f'({worst_acceleration["joint"]}, waypoint={worst_acceleration["waypoint"]}); '
+                f'global_stretch_factor={stretch:.6f}.'
+            )
             times = [elapsed * stretch for elapsed in times]
         else:
             raise RuntimeError(
@@ -2623,32 +2721,67 @@ class OpenArmXCSVCircle(Node):
         point_velocities, point_accelerations = calculate_point_profiles()
         max_segment_velocity_ratio = 0.0
         max_tcp_speed_ratio = 0.0
-        for index, dt in enumerate(times[i + 1] - times[i] for i in range(len(times) - 1)):
-            max_tcp_speed_ratio = max(
-                max_tcp_speed_ratio,
-                segment_distances[index] / dt / self.tcp_speed,
-            )
+        worst_segment_velocity = {
+            'ratio': 0.0, 'joint': 'n/a', 'segment': -1, 'value': 0.0,
+            'limit': 0.0,
+        }
+        worst_tcp_segment = {
+            'ratio': 0.0, 'segment': -1, 'speed': 0.0,
+        }
+        for index, dt in enumerate(
+            times[i + 1] - times[i] for i in range(len(times) - 1)
+        ):
+            tcp_speed = segment_distances[index] / dt
+            tcp_ratio = tcp_speed / self.tcp_speed
+            if tcp_ratio > max_tcp_speed_ratio:
+                max_tcp_speed_ratio = tcp_ratio
+                worst_tcp_segment = {
+                    'ratio': tcp_ratio, 'segment': index + 1,
+                    'speed': tcp_speed,
+                }
             for joint_index, name in enumerate(self.expected_joint_names):
-                allowed_velocity = self._joint_velocity_limits[name] * self.velocity_scale
-                segment_velocity = abs(qrows[index + 1][joint_index] - qrows[index][joint_index]) / dt
-                max_segment_velocity_ratio = max(max_segment_velocity_ratio, segment_velocity / allowed_velocity)
+                allowed_velocity = (
+                    self._joint_velocity_limits[name] * self.velocity_scale
+                )
+                segment_velocity = abs(
+                    qrows[index + 1][joint_index] - qrows[index][joint_index]
+                ) / dt
+                ratio = segment_velocity / allowed_velocity
+                if ratio > max_segment_velocity_ratio:
+                    max_segment_velocity_ratio = ratio
+                    worst_segment_velocity = {
+                        'ratio': ratio, 'joint': name, 'segment': index + 1,
+                        'value': segment_velocity, 'limit': allowed_velocity,
+                    }
 
-        max_joint_velocity_ratio = max(
-            (
-                abs(point_velocities[index][joint_index])
-                / (self._joint_velocity_limits[name] * self.velocity_scale)
-                for index in range(len(qrows))
-                for joint_index, name in enumerate(self.expected_joint_names)
-            ),
-            default=0.0,
+        worst_velocity, worst_acceleration = profile_limit_metrics(
+            point_velocities, point_accelerations
         )
-        max_acceleration_ratio = max(
-            (
-                abs(point_accelerations[index][joint_index]) / acceleration_limits[name]
-                for index in range(1, len(qrows) - 1)
-                for joint_index, name in enumerate(self.expected_joint_names)
-            ),
-            default=0.0,
+        max_joint_velocity_ratio = worst_velocity['ratio']
+        max_acceleration_ratio = worst_acceleration['ratio']
+        self.get_logger().info(
+            f'{label}: RETIME_FINAL initial_duration={initial_duration:.3f}s; '
+            f'final_duration={times[-1]:.3f}s; '
+            f'added_by_global_stretch={times[-1] - initial_duration:.3f}s; '
+            f'overall_stretch={times[-1] / max(initial_duration, 1e-12):.4f}x; '
+            f'waypoint_velocity_max={worst_velocity["value"]:.5f}/'
+            f'{worst_velocity["limit"]:.5f}rad/s '
+            f'({worst_velocity["ratio"]:.4f}, {worst_velocity["joint"]}, '
+            f'waypoint={worst_velocity["waypoint"]}); '
+            f'waypoint_acceleration_max={worst_acceleration["value"]:.5f}/'
+            f'{worst_acceleration["limit"]:.5f}rad/s^2 '
+            f'({worst_acceleration["ratio"]:.4f}, '
+            f'{worst_acceleration["joint"]}, '
+            f'waypoint={worst_acceleration["waypoint"]}); '
+            f'segment_velocity_max={worst_segment_velocity["value"]:.5f}/'
+            f'{worst_segment_velocity["limit"]:.5f}rad/s '
+            f'({worst_segment_velocity["ratio"]:.4f}, '
+            f'{worst_segment_velocity["joint"]}, '
+            f'segment={worst_segment_velocity["segment"]}); '
+            f'tcp_segment_speed_max={worst_tcp_segment["speed"]:.5f}/'
+            f'{self.tcp_speed:.5f}m/s '
+            f'({worst_tcp_segment["ratio"]:.4f}, '
+            f'segment={worst_tcp_segment["segment"]}).'
         )
         if (
             max_joint_velocity_ratio > 1.0 + 1e-6
