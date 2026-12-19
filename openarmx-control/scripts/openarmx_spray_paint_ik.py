@@ -535,16 +535,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             raise SprayPaintPlanningError("The densified painting path has fewer than two samples.")
 
         distances = [0.0]
+        segment_distances = []
         for i in range(1, len(dense)):
             step = self._distance(dense[i-1], dense[i])
-            if step <= 1.0e-8:
-                raise SprayPaintPlanningError(
-                    f"Group {group_id}: zero translational distance between samples {i} and {i+1}; "
-                    "constant TCP speed cannot be defined."
-                )
+            segment_distances.append(step)
             distances.append(distances[-1] + step)
-        times = np.asarray([distance / self.tcp_speed for distance in distances], dtype=float)
-        first, second, third = self._difference_operators(times)
         vmax = np.asarray([self._joint_velocity_limits[n] * self.velocity_scale for n in JOINT_NAMES])
         amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
         jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
@@ -571,6 +566,44 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         seed_dense = self._differential_seed_path(dense, start_q, limits)
         seed_knots = seed_dense[knot_indices]
         seed_roll = np.zeros(knot_count, dtype=float)
+
+        # Allocate time for both Cartesian translation and the joint motion
+        # required to realize orientation-only or near-zero-translation samples.
+        # The IK seed provides a conservative joint-space lower bound per segment.
+        segment_durations = []
+        for index, distance in enumerate(segment_distances):
+            joint_delta = np.abs(seed_dense[index + 1] - seed_dense[index])
+            translation_duration = distance / self.tcp_speed
+            joint_duration = float(np.max(joint_delta / vmax))
+            segment_durations.append(max(translation_duration, joint_duration, 1.0e-4))
+        times = np.concatenate(([0.0], np.cumsum(np.asarray(segment_durations, dtype=float))))
+
+        # Start SLSQP from a dynamically feasible time-scaled seed. A single
+        # uniform dilation preserves the path and guarantees that velocity,
+        # acceleration and jerk inequalities are not grossly infeasible at x0.
+        seed_parameterized = interpolation @ seed_knots
+        first, second, third = self._difference_operators(times)
+        seed_ratios = (
+            float(np.max(np.abs(first @ seed_parameterized) / vmax[None, :])),
+            float(np.max(np.abs(second @ seed_parameterized) / amax[None, :])),
+            float(np.max(np.abs(third @ seed_parameterized) / jmax[None, :])),
+        )
+        time_scale = max(
+            seed_ratios[0],
+            math.sqrt(seed_ratios[1]),
+            seed_ratios[2] ** (1.0 / 3.0),
+            1.0,
+        )
+        if time_scale > 1.0:
+            time_scale *= 1.02
+            times *= time_scale
+            first, second, third = self._difference_operators(times)
+        self.get_logger().info(
+            f"Group {group_id}: time allocation includes IK joint motion; "
+            f"seed ratios before dilation velocity={seed_ratios[0]:.3f}, "
+            f"acceleration={seed_ratios[1]:.3f}, jerk={seed_ratios[2]:.3f}; "
+            f"time_scale={time_scale:.3f}, duration={times[-1]:.3f}s."
+        )
         variable_count = knot_count * 8
 
         lower_bounds = np.empty(variable_count, dtype=float)
