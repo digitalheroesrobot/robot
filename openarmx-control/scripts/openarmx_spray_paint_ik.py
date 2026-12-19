@@ -65,6 +65,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        # Spray planning must never execute an approach-only partial job.
+        self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
         self.roll_min = math.radians(float(roll_min_deg))
         self.roll_max = math.radians(float(roll_max_deg))
@@ -502,15 +504,41 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
 
         start_pose = self._get_tcp_fk(template, f"Group {group_id} start FK")
-        if start_pose is None or not self.tcp_poses_match(start_pose, waypoints[0]):
+        if start_pose is None:
             raise SprayPaintPlanningError(
-                "The painting group must start at the measured/planned TCP pose. "
-                "The initial approach must be planned successfully before spray-path IK."
+                "Could not calculate the TCP FK of the planned initial-approach endpoint."
+            )
+
+        start_position_error = self._distance(start_pose, waypoints[0])
+        start_orientation_error = self.quaternion_difference(
+            start_pose.orientation, waypoints[0].orientation
+        )
+        if (
+            start_position_error > self.verify_position_tolerance
+            or start_orientation_error > self.verify_orientation_tolerance
+        ):
+            raise SprayPaintPlanningError(
+                "The planned initial-approach endpoint does not reach the first CSV pose: "
+                f"position error={start_position_error * 1000.0:.2f} mm "
+                f"(limit={self.verify_position_tolerance * 1000.0:.2f} mm), "
+                f"orientation error={math.degrees(start_orientation_error):.3f} deg "
+                f"(limit={math.degrees(self.verify_orientation_tolerance):.3f} deg)."
             )
 
         dense = self._densify_group(waypoints)
         if len(dense) < 2:
             raise SprayPaintPlanningError("The densified painting path has fewer than two points.")
+
+        # Anchor the spray path at the exact FK pose of the planned approach endpoint.
+        # This avoids treating the requested CSV pose as reached when MoveIt only
+        # satisfied its pose goal within tolerance.
+        dense[0] = self.copy_pose(start_pose)
+        if start_position_error > 1.0e-6 or start_orientation_error > math.radians(0.01):
+            self.get_logger().warning(
+                f"Spray IK group {group_id}: anchoring its first sample to the "
+                f"planned approach FK pose (position delta={start_position_error * 1000.0:.2f} mm, "
+                f"orientation delta={math.degrees(start_orientation_error):.3f} deg)."
+            )
 
         beam = [{
             "path": [{
