@@ -91,11 +91,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count = 0
 
         self.get_logger().info(
-            "Spray-paint roll-redundant IK planner initialized: "
-            f"TCP-local-Z roll range={math.degrees(self.roll_min):.1f}.."
-            f"{math.degrees(self.roll_max):.1f} deg, "
-            f"step={math.degrees(self.roll_step):.1f} deg, "
-            f"beam width={self.beam_width}, TCP speed={self.tcp_speed:.4f} m/s."
+            "Spray-paint sequential nullspace-QP planner initialized: "
+            f"TCP-local-Z roll bounds={math.degrees(self.roll_min):.1f}.."
+            f"{math.degrees(self.roll_max):.1f} deg; "
+            f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
     @staticmethod
@@ -834,14 +833,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
         jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
 
-        # Search multiple continuous IK branches using TCP-local-Z roll
-        # redundancy. Every dense Cartesian position is retained.
+        # Solve a small constrained QP in the two-dimensional IK nullspace
+        # at each dense sample. No discrete roll candidates are enumerated.
         seed_dense = self._differential_seed_path(dense, start_q, limits)
         q_dense = seed_dense.copy()
         roll_dense = self._selected_roll_path.copy()
         if len(roll_dense) != count:
             raise SprayPaintPlanningError(
-                "Roll-redundancy search returned an incomplete path."
+                "Nullspace QP returned an incomplete path."
             )
 
         # Keep every translational painting segment at the requested TCP speed.
@@ -868,7 +867,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     )),
                     1.0e-4,
                 )
-                segment_durations.append(minimum_duration * 1.02)
+                qp_duration = float(self._selected_segment_durations[index])
+                segment_durations.append(max(minimum_duration * 1.02, qp_duration))
 
         if not segment_durations:
             raise SprayPaintPlanningError(
