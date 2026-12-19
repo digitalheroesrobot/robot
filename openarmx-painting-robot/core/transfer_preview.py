@@ -282,10 +282,30 @@ def avoids_box(a,b,lo,hi):
     return False
 
 
-def outside_route(a,b,lo,hi):
+def outside_route(a,b,lo,hi, *, edge_samples=False):
+    """Shortest visibility-graph polyline outside the clearance box.
+
+    Additional edge nodes let routes cross a box face near the endpoints'
+    heights rather than taking an unnecessary trip to a distant corner.
+    """
+    if avoids_box(a,b,lo,hi):
+        return [a,b]
     pad=1.
-    corners=[np.asarray(p) for p in itertools.product(*zip(lo-pad,hi+pad))]
+    lower,upper=lo-pad,hi+pad
+    corners=[np.asarray(p) for p in itertools.product(*zip(lower,upper))]
     nodes=[a,b,*corners]
+    if edge_samples:
+        for axis in range(3):
+            others=[i for i in range(3) if i != axis]
+            values=np.unique(np.clip([a[axis],b[axis],(a[axis]+b[axis])/2],
+                                     lower[axis],upper[axis]))
+            for fixed in itertools.product(*[(lower[i],upper[i]) for i in others]):
+                for value in values:
+                    point=np.empty(3)
+                    point[axis]=value
+                    point[others]=fixed
+                    if lower[axis]+1e-8 < value < upper[axis]-1e-8:
+                        nodes.append(point)
     best={0:0.};queue=[(0.,0,[])]
     while queue:
         cost,index,path=heapq.heappop(queue)
@@ -342,34 +362,80 @@ def plan_transfer(start,end,mesh,profile,spacing_mm,budget_s=8., *,
     lo,hi=mesh.lo-extent,mesh.hi+extent
     d0=-Rotation.from_quat(q0).as_matrix()[:,2]
     d1=-Rotation.from_quat(q1).as_matrix()[:,2]
-    a=outside_point(p0,d0,lo,hi)
-    b=outside_point(p1,d1,lo,hi)
-    # Extend the straight axial legs to give the curve room to turn.
-    # Never turn inside the conservative clearance envelope.
-    a2=a+20*d0
-    b2=b+20*d1
-    if not avoids_box(a,a2,lo,hi): a2=a
-    if not avoids_box(b,b2,lo,hi): b2=b
-    path=outside_route(a2,b2,lo,hi)
-    if path is None:return None
-    # Reject obstructed withdrawal/insertion early. Keep the original
-    # orientation throughout both axial legs (including hole-method poses).
-    for controls in ([(p0,q0),(a,q0)],[(b,q1),(p1,q1)]):
-        if not swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
-            return None
-    for radius in (20.,10.,5.,2.):
-        outer=rounded_polyline([a,*path,b],radius,spacing_mm)
-        lengths=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(outer,axis=0),axis=1))]
-        if lengths[-1]>1e-8:
-            rotations=Slerp([0,1],Rotation.from_quat([q0,q1]))(lengths/lengths[-1]).as_quat()
-            middle=list(zip(outer,rotations))
-        else:
-            middle=[(a,q0),(a,q1)]
-        controls=[(p0,q0),*middle,(p1,q1)]
-        # Validate the exact piecewise-linear/SLERP curve that will be drawn,
-        # not the unsmoothed visibility-graph path.
-        if swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
-            p,q=interpolate_poses(controls,spacing_mm)
-            method="HOLE_AXIS_TRANSFER" if start_hole or end_hole else "OUTSIDE_PRODUCT_DETOUR"
-            return TransferPreview(p,q,method,collision_mode=mesh.collision_mode)
-    return None
+    # Always preserve the complete conservative axial withdrawal/insertion
+    # for hole-method poses. A non-hole path can try tighter exterior boxes,
+    # but only the same full swept-sprayer test can accept those candidates.
+    method="HOLE_AXIS_TRANSFER" if start_hole or end_hole else "OUTSIDE_PRODUCT_DETOUR"
+    best=None
+    best_length=math.inf
+
+    def evaluate_box(box_lo,box_hi,lead,edge_samples):
+        nonlocal best,best_length
+        a=outside_point(p0,d0,box_lo,box_hi)
+        b=outside_point(p1,d1,box_lo,box_hi)
+        axial_length=float(np.linalg.norm(a-p0)+np.linalg.norm(b-p1))
+        if axial_length+np.linalg.norm(b-a) >= best_length-1e-8:
+            return
+        # If an endpoint is already outside the chosen envelope it has no
+        # protected axial leg to blend into. Avoid artificial backtracking.
+        lead_a=0. if edge_samples and np.linalg.norm(a-p0)<1e-8 else lead
+        lead_b=0. if edge_samples and np.linalg.norm(b-p1)<1e-8 else lead
+        a2=a+lead_a*d0
+        b2=b+lead_b*d1
+        if not avoids_box(a,a2,box_lo,box_hi): a2=a
+        if not avoids_box(b,b2,box_lo,box_hi): b2=b
+        path=outside_route(a2,b2,box_lo,box_hi,edge_samples=edge_samples)
+        if path is None:
+            return
+        # A tighter box must also pass its own straight axial legs.
+        for controls in ([(p0,q0),(a,q0)],[(b,q1),(p1,q1)]):
+            if not swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
+                return
+        for radius in (20.,10.,5.,2.):
+            if time.monotonic()>deadline:
+                raise TimeoutError("Transfer preview distance-search budget exceeded.")
+            outer=rounded_polyline([a,*path,b],radius,spacing_mm)
+            lengths=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(outer,axis=0),axis=1))]
+            distance=axial_length+float(lengths[-1])
+            if distance >= best_length-1e-8:
+                continue
+            if lengths[-1]>1e-8:
+                rotations=Slerp([0,1],Rotation.from_quat([q0,q1]))(
+                    lengths/lengths[-1]).as_quat()
+                middle=list(zip(outer,rotations))
+            else:
+                middle=[(a,q0),(a,q1)]
+            controls=[(p0,q0),*middle,(p1,q1)]
+            # Every improvement must pass the exact same continuous swept
+            # geometry test, with original gun shape and clearance.
+            if swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
+                p,q=interpolate_poses(controls,spacing_mm)
+                best=TransferPreview(p,q,method,collision_mode=mesh.collision_mode)
+                best_length=float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum())
+
+    try:
+        # Establish the existing validated solution first. This ensures the
+        # distance optimization cannot make an existing completed preview longer.
+        evaluate_box(lo,hi,20.,False)
+        # Try shorter tangent leads and face-height-aware visibility paths.
+        # The full conservative envelope is mandatory for hole transitions.
+        for lead in (2.,5.,10.,20.):
+            if time.monotonic()>deadline:
+                raise TimeoutError("Transfer preview distance-search budget exceeded.")
+            evaluate_box(lo,hi,lead,True)
+        if not (start_hole or end_hole):
+            # Explore less conservative routing envelopes only for exterior
+            # transitions. They are NOT collision margins; actual clearance
+            # remains unchanged and is checked on the final interpolant.
+            for scale in (.5,.25):
+                margin=max(clearance+4.,extent*scale)
+                for lead in (2.,10.):
+                    if time.monotonic()>deadline:
+                        raise TimeoutError("Transfer preview distance-search budget exceeded.")
+                    evaluate_box(mesh.lo-margin,mesh.hi+margin,lead,True)
+    except TimeoutError:
+        if best is None:
+            raise
+        # Never discard an already validated path merely because a shorter
+        # candidate could not be checked before the deadline.
+    return best

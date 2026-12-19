@@ -89,6 +89,16 @@ class MathTests(unittest.TestCase):
         self.assertGreater(len(points),2)
         self.assertTrue(all(transfer.avoids_box(a,b,lo,hi) for a,b in zip(points,points[1:])))
 
+    def test_edge_samples_avoid_unnecessary_corner_travel(self):
+        lo=np.array([-5.,-5.,-5.]);hi=-lo
+        a=np.array([-6.,0.,0.]);b=np.array([6.,0.,0.])
+        legacy=transfer.outside_route(a,b,lo,hi)
+        optimized=transfer.outside_route(a,b,lo,hi,edge_samples=True)
+        length=lambda path: np.linalg.norm(np.diff(path,axis=0),axis=1).sum()
+        self.assertLess(length(optimized),length(legacy))
+        self.assertTrue(all(transfer.avoids_box(x,y,lo,hi)
+                            for x,y in zip(optimized,optimized[1:])))
+
 try:
     from vtkmodules.vtkFiltersSources import vtkCubeSource, vtkPlaneSource
 except ImportError:
@@ -105,6 +115,7 @@ class MeshTests(unittest.TestCase):
         result=transfer.plan_transfer(pose([-20,-20,0],90),pose([-20,20,0],90),self.mesh,PROFILE,5)
         self.assertEqual(result.method,"DIRECT")
         self.assertFalse(result.spray_on)
+        self.assertAlmostEqual(np.linalg.norm(np.diff(result.positions_mm,axis=0),axis=1).sum(),40.)
     def test_crossing_product_requires_detour(self):
         result=transfer.plan_transfer(pose([-20,0,0],90),pose([20,0,0],-90),self.mesh,PROFILE,5)
         self.assertIsNotNone(result)
@@ -113,6 +124,32 @@ class MeshTests(unittest.TestCase):
         spheres,clearance=transfer.gun_spheres(PROFILE)
         controls=list(zip(result.positions_mm,result.quaternions_xyzw))
         self.assertTrue(transfer.swept_clear(controls,self.mesh,spheres,clearance,5,time.monotonic()+8))
+    def test_optimized_detour_shortens_legacy_163mm_path(self):
+        result=transfer.plan_transfer(pose([-20,0,0],90),pose([20,0,0],-90),
+                                      self.mesh,PROFILE,5)
+        self.assertIsNotNone(result)
+        distance=np.linalg.norm(np.diff(result.positions_mm,axis=0),axis=1).sum()
+        self.assertLess(distance,70.)
+        self.assertGreaterEqual(distance,40.)
+        spheres,margin=transfer.gun_spheres(PROFILE)
+        self.assertTrue(transfer.swept_clear(list(zip(result.positions_mm,result.quaternions_xyzw)),
+                                             self.mesh,spheres,margin,5,time.monotonic()+8))
+
+    def test_timeout_during_optimization_keeps_validated_baseline(self):
+        from unittest.mock import patch
+        route=transfer.outside_route
+        def only_baseline(a,b,lo,hi,*,edge_samples=False):
+            if edge_samples:
+                raise TimeoutError("simulated optimizer timeout")
+            return route(a,b,lo,hi,edge_samples=False)
+        with patch.object(transfer,"outside_route",side_effect=only_baseline):
+            result=transfer.plan_transfer(pose([-20,0,0],90),pose([20,0,0],-90),
+                                          self.mesh,PROFILE,5)
+        self.assertIsNotNone(result)
+        spheres,margin=transfer.gun_spheres(PROFILE)
+        self.assertTrue(transfer.swept_clear(list(zip(result.positions_mm,result.quaternions_xyzw)),
+                                             self.mesh,spheres,margin,5,time.monotonic()+8))
+
     def test_batch_reports_partial_failure_without_changing_records(self):
         def row(g,p,angle):
             pos,q=pose(p,angle)
@@ -164,13 +201,16 @@ class MeshTests(unittest.TestCase):
                 # While the nozzle is in/near the bore the stroke is axial,
                 # with no tilt. Reverse traversal must satisfy the same check.
                 if "end_hole" in flags: p,q=p[::-1],q[::-1]
-                axial=np.flatnonzero(p[:,2]<-12)
+                spheres,margin=transfer.gun_spheres(PROFILE)
+                extent=float(np.max(spheres[:,0]+spheres[:,1]))+margin+4.
+                safe=transfer.outside_point(hole[0],np.array([0.,0.,-1.]),
+                                            mesh.lo-extent,mesh.hi+extent)
+                axial=np.flatnonzero(np.linalg.norm(p-safe,axis=1)<1e-8)
                 self.assertGreater(len(axial),0)
                 i=axial[0]
                 np.testing.assert_allclose(p[:i+1,:2],0,atol=1e-9)
                 axes=Rotation.from_quat(q[:i+1]).as_matrix()[:,:,2]
                 np.testing.assert_allclose(axes,np.tile([0,0,1],(i+1,1)),atol=1e-9)
-                spheres,margin=transfer.gun_spheres(PROFILE)
                 self.assertTrue(transfer.swept_clear(list(zip(p,q)),mesh,spheres,margin,5,time.monotonic()+8))
         finally:
             mesh.close()
