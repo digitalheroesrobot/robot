@@ -891,10 +891,19 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             for label_name, item in failures if item[0] > 1.0 + 1.0e-6
         ]
         if exceeded:
+            speed_factor = max(
+                worst_velocity[0],
+                math.sqrt(worst_acceleration[0]),
+                worst_jerk[0] ** (1.0 / 3.0),
+                1.0,
+            )
+            feasible_speed = self.tcp_speed / speed_factor
             raise SprayPaintPlanningError(
                 "The fixed-speed trajectory violates OpenArmX limits: "
                 + "; ".join(exceeded)
-                + ". Time scaling was intentionally not applied because it would "
+                + f". Approximate maximum uniform TCP speed for this joint path: "
+                f"{feasible_speed:.4f} m/s. "
+                "Time scaling was intentionally not applied because it would "
                 "change the specified constant painting speed."
             )
 
