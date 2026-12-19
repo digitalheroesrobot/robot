@@ -89,20 +89,20 @@ class OpenArmXCSVCircle(Node):
 
         self.max_csv_jump = 0.50
         self.velocity_scale = float(velocity_scale)
-        self.tcp_speed = float(tcp_speed)
+        self.tcp_speed = 0.5 # float(tcp_speed)
         self._joint_velocity_limits = None
 
         # User-adjustable per-joint acceleration limits (rad/s^2).
         # These are explicit planning limits, not verified manufacturer ratings.
         # Set each value to a confirmed safe value for the installed robot.
         self.joint_acceleration_limits = {
-            'openarmx_left_joint1': 1.0,
-            'openarmx_left_joint2': 1.0,
-            'openarmx_left_joint3': 1.0,
-            'openarmx_left_joint4': 1.0,
-            'openarmx_left_joint5': 1.0,
-            'openarmx_left_joint6': 1.0,
-            'openarmx_left_joint7': 1.0,
+            'openarmx_left_joint1': 100.0,
+            'openarmx_left_joint2': 100.0,
+            'openarmx_left_joint3': 30.0,
+            'openarmx_left_joint4': 30.0,
+            'openarmx_left_joint5': 120.0,
+            'openarmx_left_joint6': 120.0,
+            'openarmx_left_joint7': 120.0,
         }
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError(
