@@ -2819,8 +2819,8 @@ class OpenArmXCSVCircle(Node):
         self.get_logger().info(
             f'{label}: RETIME_FINAL initial_duration={initial_duration:.3f}s; '
             f'final_duration={times[-1]:.3f}s; '
-            f'added_by_global_stretch={times[-1] - initial_duration:.3f}s; '
-            f'overall_stretch={times[-1] / max(initial_duration, 1e-12):.4f}x; '
+            f'added_by_local_retiming={times[-1] - initial_duration:.3f}s; '
+            f'overall_duration_ratio={times[-1] / max(initial_duration, 1e-12):.4f}x; '
             f'waypoint_velocity_max={worst_velocity["value"]:.5f}/'
             f'{worst_velocity["limit"]:.5f}rad/s '
             f'({worst_velocity["ratio"]:.4f}, {worst_velocity["joint"]}, '
@@ -2847,7 +2847,7 @@ class OpenArmXCSVCircle(Node):
             or max_acceleration_ratio > 1.0 + 1e-6
         ):
             raise RuntimeError(
-                f'{label}: final global limit check failed '
+                f'{label}: final trajectory limit check failed '
                 f'(waypoint velocity ratio={max_joint_velocity_ratio:.4f}, '
                 f'segment velocity ratio={max_segment_velocity_ratio:.4f}, '
                 f'TCP segment speed ratio={max_tcp_speed_ratio:.4f}, '
