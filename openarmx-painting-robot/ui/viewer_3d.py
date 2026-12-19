@@ -1427,7 +1427,7 @@ class ProductViewer(QWidget):
         row.addWidget(self.recorded_path_stop_button)
         self.recorded_path_export_button = QPushButton("EXPORT CSV")
         self.recorded_path_export_button.setToolTip(
-            "Export timed spray poses; spray-OFF rows mark transfers for MoveIt2."
+            "Export current spray poses, even without successful analysis. Unvalidated exports are not approved for execution."
         )
         self.recorded_path_export_button.clicked.connect(
             self._export_interactive_trajectory_csv
@@ -1634,7 +1634,7 @@ class ProductViewer(QWidget):
             [2.0 * (x*z - y*w), 2.0 * (y*z + x*w), 1.0 - 2.0 * (x*x + y*y)],
         ], dtype=np.float64)
 
-    def _export_interactive_trajectory_csv(self):
+    def _export_interactive_trajectory_csv(self, *, unvalidated_reason=None):
         """Export recorded spray poses with a fixed 0.01-second time step.
 
         Every exported row receives an evenly spaced timestamp. The time
@@ -1786,8 +1786,21 @@ class ProductViewer(QWidget):
             )
             return False
 
+        # Snapshot the frame before opening the modal file dialog; a worker
+        # may finish while the dialog is open. Rows and transform must match.
+        try:
+            robot_product_transform = self.get_robot_product_transform().copy()
+            robot_name = self._selected_robot_name
+        except (ValueError, TypeError, RuntimeError) as exc:
+            QMessageBox.critical(self, "Export trajectory", str(exc))
+            return False
+
+        default_filename = ("spray_trajectory_unvalidated.csv" if unvalidated_reason
+                            else "spray_trajectory.csv")
+        title = ("Export unvalidated static waypoint CSV" if unvalidated_reason
+                 else "Export robot trajectory CSV")
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Export robot trajectory CSV", "spray_trajectory.csv", "CSV files (*.csv)"
+            self, title, default_filename, "CSV files (*.csv)"
         )
         if not filename:
             return False
@@ -1796,11 +1809,9 @@ class ProductViewer(QWidget):
 
         try:
             # Convert every CAD-frame pose using the active Robot Settings transform.
-            robot_product_transform = self.get_robot_product_transform()
             robot_product_rpy = Rotation.from_matrix(
                 robot_product_transform[:3, :3]
             ).as_euler("xyz", degrees=True)
-            robot_name = self._selected_robot_name
             reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
             transform_module = _load_coordinate_transform_module(
                 reachability_dir, "openarmx_coordinate_transform"
@@ -1853,7 +1864,8 @@ class ProductViewer(QWidget):
             0.0,
         )
         self.recorded_path_status_label.setText(
-            f"CSV EXPORTED · {len(output_rows):,} spray points · {recorded_duration:.2f} s"
+            f"{'UNVALIDATED ' if unvalidated_reason else ''}CSV EXPORTED · "
+            f"{len(output_rows):,} spray points · {recorded_duration:.2f} s"
         )
         QMessageBox.information(
             self,
@@ -1862,7 +1874,10 @@ class ProductViewer(QWidget):
             f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
-            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated.",
+            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated."
+            + (f"\n\nUNVALIDATED STATIC WAYPOINTS: {unvalidated_reason} "
+               "Not approved for robot execution. Analyze and validate before painting."
+               if unvalidated_reason else ""),
         )
         return True
 
@@ -2323,7 +2338,7 @@ class ProductViewer(QWidget):
             self.clear_transfer_previews(render=False)
             self.recorded_path_status_label.setText("DRAW AT LEAST TWO SPRAY POINTS")
             self.recorded_path_replay_button.setEnabled(False)
-            self.recorded_path_export_button.setEnabled(False)
+            self.recorded_path_export_button.setEnabled(bool(records))
             self.route_readiness_changed.emit(False)
             return False
         seen, previous = set(), None
@@ -2334,7 +2349,7 @@ class ProductViewer(QWidget):
                     self.clear_transfer_previews(render=False)
                     self.recorded_path_status_label.setText("ROUTE BLOCKED · NON-CONTIGUOUS STROKE DATA")
                     self.recorded_path_replay_button.setEnabled(False)
-                    self.recorded_path_export_button.setEnabled(False)
+                    self.recorded_path_export_button.setEnabled(bool(records))
                     self.route_readiness_changed.emit(False)
                     return False
                 seen.add(sid)
@@ -2355,7 +2370,7 @@ class ProductViewer(QWidget):
         }
         ready = metrics["safety_status"] == "SAFE" and any(e["spray_on"] for e in metrics["timeline"])
         self.recorded_path_replay_button.setEnabled(ready)
-        self.recorded_path_export_button.setEnabled(ready)
+        self.recorded_path_export_button.setEnabled(bool(records))
         speed = float(self._robot_motion_settings.get("painting_speed_mm_s", 150.0))
         self.recorded_path_time_label.setText(
             f"SPRAY {metrics['spray_distance_mm']:.1f} mm  |  "
@@ -8980,7 +8995,7 @@ class ProductViewer(QWidget):
         self._optimize_interactive_recorded_path()
         self._refresh_interactive_recorded_path_actor()
         self.recorded_path_replay_button.setEnabled(len(records) >= 2)
-        self.recorded_path_export_button.setEnabled(len(records) >= 2)
+        self.recorded_path_export_button.setEnabled(bool(records))
         self.recorded_path_status_label.setText(
             f"{deleted_count} POINTS DELETED · {len(records)} POINTS REMAIN"
         )
@@ -9009,7 +9024,7 @@ class ProductViewer(QWidget):
             len(self._interactive_spray_records) >= 2
         )
         self.recorded_path_export_button.setEnabled(
-            len(self._interactive_spray_records) >= 2
+            bool(self._interactive_spray_records)
         )
         self._interactive_show_selected_point()
         self.recorded_path_status_label.setText(

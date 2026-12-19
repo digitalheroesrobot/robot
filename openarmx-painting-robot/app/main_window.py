@@ -618,9 +618,11 @@ class MainWindow(QMainWindow):
                 float(self.robot_settings["waypoint_spacing_mm"]))
 
     def _export_analysis_route_csv(self):
-        """Use the latest moving schedule after conveyor analysis; static mode is unchanged."""
+        """Export the current route even when analysis is unavailable or incomplete."""
+        # During analysis, export a snapshot of the currently visible records,
+        # not a schedule that may be replaced when the worker completes.
         if self._operation_running:
-            return
+            return self._export_current_route_csv("Analysis is in progress.")
         if getattr(self, "_fixed_x_export_requested", False):
             from core.conveyor_group_report import route_signature
             state = getattr(self, "_fixed_x_export_state", None)
@@ -635,17 +637,17 @@ class MainWindow(QMainWindow):
             except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
                 valid = False
             if not valid:
-                QMessageBox.warning(self, "Export fixed-X CSV",
-                    "No current fully planned retained route. Resolve retained unsolved waypoints and re-run Analyse Trajectory 2.")
-                return
-            return self.viewer._export_interactive_trajectory_csv()
+                return self._export_current_route_csv(
+                    "No current complete fixed-X analysis; unsolved waypoints may be present.")
+            return self._export_current_route_csv()
         if not getattr(self, "_conveyor_export_requested", False):
-            return self.viewer._export_interactive_trajectory_csv()
+            return self._export_current_route_csv("No current analysis validation is available.")
         state = getattr(self, "_conveyor_export_state", None)
-        if not state or state["preview"].get("status") != "TIMED_KINEMATIC_PREVIEW":
-            QMessageBox.warning(self, "Export conveyor CSV",
-                "No complete moving schedule is available. Resolve the failed groups and run Analyse Trajectory again. No partial CSV was exported.")
-            return
+        preview = state.get("preview") if isinstance(state, dict) else None
+        if (not isinstance(preview, dict) or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
+                or preview.get("failures")):
+            return self._export_current_route_csv(
+                "No complete moving schedule is available. Exporting static waypoints without conveyor compensation.")
         try:
             from core.conveyor_group_report import route_signature
             from ui.world_robot_settings import _pose_matrix
@@ -658,7 +660,11 @@ class MainWindow(QMainWindow):
                     or route_signature(getattr(self.viewer,"_interactive_spray_records",[]) or []) != state["signature"]
                     or not np.allclose(robot_world,context["world_robot"],atol=1e-8,rtol=0)
                     or not np.allclose(product_world,context["world_product_reference"],atol=1e-8,rtol=0)):
-                raise ValueError("The route, product pose, robot installation or motion settings changed after analysis. Re-run Analyse Trajectory before exporting.")
+                raise ValueError("The route, product pose, robot installation or motion settings changed after analysis.")
+        except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError) as exc:
+            return self._export_current_route_csv(
+                f"{exc} Exporting static waypoints without conveyor compensation.")
+        try:
             path, _ = QFileDialog.getSaveFileName(self,
                 "Export timed conveyor CSV (kinematic preview only)",
                 "conveyor_painting_waypoints_preview.csv", "CSV files (*.csv)")
@@ -685,6 +691,15 @@ class MainWindow(QMainWindow):
                 "Both are kinematic previews only: fixed and moving collision checks and transfers have not been validated.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Export conveyor CSV",str(exc))
+
+    def _export_current_route_csv(self, unvalidated_reason=None):
+        """Save current robot-frame poses without relaxing any execution checks."""
+        try:
+            return self.viewer._export_interactive_trajectory_csv(
+                unvalidated_reason=unvalidated_reason)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            QMessageBox.critical(self, "Export trajectory", str(exc))
+            return False
 
     def _show_conveyor_group_report(self, rows, preview, reference_x_m):
         """Show both moving kinematic coverage and static collision-checked results."""
@@ -725,7 +740,7 @@ class MainWindow(QMainWindow):
         table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(table,1)
         footer=QLabel("Click EXPORT CSV to save this moving schedule and OPEN CONVEYOR PREVIEW to visualize it."
-                     if complete else "Export is blocked until every group has a complete moving schedule.")
+                     if complete else "EXPORT CSV remains available for the current static waypoints (unvalidated; no conveyor compensation).")
         footer.setWordWrap(True)
         layout.addWidget(footer)
         close=QPushButton("Close")
@@ -2022,6 +2037,19 @@ class MainWindow(QMainWindow):
         )
         self.finish_spray_path_button.hide()
         action_layout.addWidget(self.finish_spray_path_button)
+
+        # Export is also accessible before simulation, even if route
+        # readiness prevents entering the next stage.
+        self.route_export_csv_button = QPushButton("EXPORT CSV")
+        self.route_export_csv_button.setObjectName("SecondaryButton")
+        self.route_export_csv_button.setToolTip(
+            "Save the current recorded waypoints without requiring trajectory analysis."
+        )
+        self.route_export_csv_button.clicked.connect(
+            lambda: self._export_current_route_csv(
+                "Route editor snapshot; motion validation is not guaranteed."))
+        self.route_export_csv_button.hide()
+        action_layout.addWidget(self.route_export_csv_button)
 
         self.interactive_paint_color_button = QPushButton("PAINT COLOR")
         self.interactive_paint_color_button.setObjectName("SecondaryButton")
@@ -3497,6 +3525,8 @@ class MainWindow(QMainWindow):
                 recorded_path_button.setChecked(True)
         self._refresh_recorded_spray_path_panel()
         self.simulation_csv_footer.setVisible(simulation_page)
+        self.route_export_csv_button.setVisible(route_generation_page and bool(current_records))
+        self.route_export_csv_button.setEnabled(bool(current_records))
         self._refresh_analysis_buttons()
         # Product setup loads the default model automatically when the
         # application starts, so the redundant LOAD STL PRODUCT action is
@@ -5211,7 +5241,7 @@ class MainWindow(QMainWindow):
         self._refresh_recorded_spray_path_panel()
         self._fixed_x_export_state = {
             # Only proven geometric rejects are removed. Any retained
-            # numerical failure or isolated point blocks validated export.
+            # numerical failure or isolated point prevents a validated export designation.
             "complete": bool(route_ready and not unresolved),
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
@@ -5229,7 +5259,7 @@ class MainWindow(QMainWindow):
                  f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
                  f"Geometrically unreachable and removed: {len(removed)}",
                  f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
-                 "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "blocked; no complete validated route"), ""]
+                 "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "current retained waypoints available as unvalidated CSV"), ""]
         for group, counts in groups.items():
             lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
                          f"{counts['corrected']} corrected; {counts['removed']} geometric rejects removed; "
