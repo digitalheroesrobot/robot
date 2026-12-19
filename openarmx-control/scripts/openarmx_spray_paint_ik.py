@@ -1219,6 +1219,24 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
 
         if is_initial_lead_in:
+            lead_in_distance = self._distance(start_pose, waypoints[0])
+            required_ramp_distance = (
+                0.9375 * self.tcp_speed * self.tcp_speed
+                / self._startup_tcp_acceleration
+            )
+            if lead_in_distance + 1.0e-4 < required_ramp_distance:
+                raise SprayPaintPlanningError(
+                    "MoveGroup ended too close to the first CSV point for the "
+                    "pre-paint acceleration ramp: "
+                    f"available={lead_in_distance:.4f} m, "
+                    f"required={required_ramp_distance:.4f} m at "
+                    f"{self.tcp_speed:.4f} m/s. No painting motion will execute."
+                )
+            self.get_logger().info(
+                f"Pre-paint lead-in geometry verified: available distance="
+                f"{lead_in_distance:.4f} m, acceleration-ramp distance="
+                f"{required_ramp_distance:.4f} m at {self.tcp_speed:.4f} m/s."
+            )
             anchored = [self.copy_pose(start_pose)] + [
                 self.copy_pose(p) for p in waypoints
             ]
