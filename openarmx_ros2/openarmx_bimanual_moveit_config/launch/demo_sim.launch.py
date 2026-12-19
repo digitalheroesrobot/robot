@@ -111,16 +111,16 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
         acceleration_value = float(acceleration_text)
     except ValueError as error:
         raise RuntimeError(
-            "joint_acceleration_limit must be an integer from 1 to 10."
+            "joint_acceleration_limit must be an integer from 1 to 20."
         ) from error
 
     if (
         not math.isfinite(acceleration_value)
         or not acceleration_value.is_integer()
-        or not 1.0 <= acceleration_value <= 10.0
+        or not 1.0 <= acceleration_value <= 20.0
     ):
         raise RuntimeError(
-            "joint_acceleration_limit must be an integer from 1 to 10 rad/s^2."
+            "joint_acceleration_limit must be an integer from 1 to 20 rad/s^2."
         )
     acceleration_limit = int(acceleration_value)
 
@@ -137,15 +137,24 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
                 f"MoveIt joint limits are missing {joint_name}."
             )
         joint_limit = dict(joint_limits[joint_name])
+        configured = joint_limit.get("max_acceleration", 0.0)
+        enabled = joint_limit.get("has_acceleration_limits", False)
+        if (type(enabled) is not bool or isinstance(configured, bool)
+                or not isinstance(configured, (int, float))
+                or not math.isfinite(configured) or configured < 0.0
+                or (enabled and configured <= 0.0)):
+            raise RuntimeError(f"{joint_name}: invalid configured acceleration limit")
+        effective = (min(float(configured), acceleration_limit)
+                     if configured > 0.0 else float(acceleration_limit))
         joint_limit["has_acceleration_limits"] = True
-        joint_limit["max_acceleration"] = float(acceleration_limit)
+        joint_limit["max_acceleration"] = effective
         joint_limits[joint_name] = joint_limit
 
     planning_parameters["joint_limits"] = joint_limits
     parameters["robot_description_planning"] = planning_parameters
     print(
-        "[MOVEIT_ACCELERATION] Applied joint acceleration limit: "
-        f"{acceleration_limit:.2f} rad/s^2 to all seven fake-hardware left-arm joints."
+        "[MOVEIT_ACCELERATION] Applied joint acceleration ceiling: "
+        f"{acceleration_limit:.2f} rad/s^2 to fake-hardware left-arm joints; stricter positive configured limits retained."
     )
 
     move_group_node = Node(
@@ -274,7 +283,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "joint_acceleration_limit",
             default_value="1",
-            description="MoveIt joint acceleration limit in rad/s^2 (integer 1 to 10).",
+            description="MoveIt joint acceleration limit in rad/s^2 (integer 1 to 20).",
         ),
         DeclareLaunchArgument(
             "simulation_acceleration_limit",

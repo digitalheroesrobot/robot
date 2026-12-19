@@ -5,26 +5,158 @@ the exact retimed spline, source geometry and live planning scene.
 """
 import time
 import numpy as np
-from scipy.interpolate import BSpline
-from scipy.optimize import least_squares
+from scipy.interpolate import BSpline, make_interp_spline
+from scipy.optimize import least_squares, brentq
 from scipy.sparse import csr_matrix, kron, eye, vstack
 from scipy.spatial.transform import Rotation
-from Painting_Timing import PlanRejected
+from Painting_Timing import PlanRejected, _profile
 from Waypoint_Alternatives import pose_geometry, valid_replacement, axial_roll_deg
+
+
+def hole_corner_allowance(poses, max_deviation=.002, window=.008, min_angle_deg=20.):
+    """Earlier-approved hole-only rounding: bounded, local and endpoint fixed.
+
+    A caller must independently establish explicit HOLE provenance for every
+    waypoint in the stroke. Pose-only CSVs alone do not grant this allowance.
+    """
+    xyz=np.asarray(poses,float)[:,:3]
+    edges=np.diff(xyz,axis=0)
+    length=np.linalg.norm(edges,axis=1)
+    if len(xyz)<3 or np.any(length<1e-8):
+        return np.zeros(len(xyz))
+    arc=np.r_[0.,np.cumsum(length)]
+    cosine=np.sum(edges[:-1]*edges[1:],axis=1)/(length[:-1]*length[1:])
+    corners=arc[1:-1][cosine<np.cos(np.radians(min_angle_deg))]
+    if not len(corners):
+        return np.zeros(len(xyz))
+    dist=np.min(np.abs(arc[:,None]-corners[None,:]),axis=1)
+    allowance=max_deviation*np.clip(1.-dist/window,0.,1.)
+    allowance[0]=allowance[-1]=0.
+    return allowance
+
+
+def ramp_derivative_factors(grid, length_time, ramp_fraction):
+    """Chain-rule factors for spatial joint-spline derivatives.
+
+    The parameter is TCP arc length divided by the requested cruise speed.
+    Use the same start/end ramp as the controller retimer, with a nonempty
+    constant-speed interval. This only guides the optimizer; the actual
+    measured TCP path is independently retimed and certified.
+    """
+    ramp=length_time*ramp_fraction
+    duration=length_time+ramp
+    times=np.array([brentq(lambda t: float(_profile(t,duration,ramp,1.)[0])-x,
+                          0.,duration) if 0.<x<length_time else
+                    (0. if x<=0. else duration) for x in grid])
+    _,v,a=_profile(times,duration,ramp,1.)
+    return v,a
 
 
 def optimize_configurations(model, targets, poses, seed, constraints, velocity,
                             acceleration, speed, tilt_deg, roll_limit,
-                            stop=lambda: None, budget=20.):
-    """Optimize a whole stroke, not independent IK solutions.
+                            stop=lambda: None, budget=20., *,
+                            corner_allowance=None, candidate_validator=None,
+                            log=lambda _:None):
+    """Try progressively more expressive, pose-prioritized whole-stroke fits.
 
-    For surface targets retain the selected standoff and original hit point.
-    For hole/pose-only targets retain the selected TCP and spray axis.
-    Cubic B-spline coefficients are bounded by live joint limits. Acceleration
-    and velocity residuals are evaluated at nominal cruise speed; the exact
-    controller's ramped trajectory is separately checked by Painting_Timing.
+    The initial successful fast optimizer remains unchanged. Adaptive fits
+    use more local knots and stronger pose objectives; the optional final
+    corner search applies only an explicitly supplied hole-only allowance.
+    Every returned candidate must pass the unchanged geometry acceptance
+    thresholds and optional exact numerical retiming validator.
     """
+    poses=np.asarray(poses,float)
+    n=len(targets)
+    seed=np.asarray(seed,float)
+    if n<4 or seed.shape!=(n,7) or poses.shape!=(n,7):
+        raise PlanRejected("Too few distinct source configurations for smoothing")
+    spacing=np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)
+    if min(spacing)<1e-8:
+        raise PlanRejected("Degenerate TCP segment in dynamics optimization")
+    if not np.isfinite(speed) or speed<=0:
+        raise PlanRejected("Invalid painting speed")
+    t=np.r_[0.,np.cumsum(spacing)/speed]
+    base=min(n,max(4,int(np.ceil(t[-1]/.10))+3),70)
+    refined=min(n,max(base+4,2*base-3),100)
+    dense=min(n,120)
+    zero=np.zeros(n)
+    allowance=zero if corner_allowance is None else np.asarray(corner_allowance,float)
+    if (allowance.shape!=(n,) or not np.isfinite(allowance).all()
+            or np.any(allowance<0.) or np.any(allowance>.002)
+            or allowance[0]!=0. or allowance[-1]!=0.
+            or any(allowance[i]>0. and target.row_index in constraints
+                   for i,target in enumerate(targets))):
+        raise PlanRejected("Invalid hole-only corner allowance")
+    stages=[("initial",base,False,1.,zero,0.),("refined",refined,True,4.,zero,0.),
+            ("pose-priority",dense,True,12.,zero,0.)]
+    if np.any(allowance>0):
+        stages.append(("hole-corner",refined,True,6.,allowance,0.))
+        if dense!=refined:
+            stages.append(("hole-corner-refined",dense,True,8.,allowance,0.))
+        stages.append(("hole-ramp-aware",refined,True,96.,allowance,.9))
+        stages.append(("hole-ramp-dense",dense,True,192.,allowance,.9))
     deadline=time.monotonic()+budget
+    errors=[]
+    integrated_seed=seed
+    for i,(label,count,adaptive,priority,radius,ramp_fraction) in enumerate(stages):
+        stop()
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            break
+        trial_deadline=time.monotonic()+remaining/(len(stages)-i)
+        try:
+            log(f"Optimization {label}: {count} spline control points; pose weight {priority:g}")
+            q,corrected,distance=_optimize_once(model,targets,poses,seed,constraints,
+                velocity,acceleration,speed,tilt_deg,roll_limit,stop,trial_deadline,
+                count,adaptive,priority,radius,ramp_fraction)
+            if candidate_validator is not None:
+                # A geometry-valid but timing-rejected candidate is a useful
+                # initializer for the coupled natural-cubic optimization.
+                integrated_seed=q.copy()
+                candidate_validator(q,corrected,distance,radius)
+            log(f"Optimization {label}: pose and numerical preflight accepted")
+            return q,corrected,distance
+        except (PlanRejected,TimeoutError) as exc:
+            errors.append(f"{label}: {exc}")
+            log(f"Optimization {errors[-1]}")
+    # Explicit hole provenance is conveyed by the caller's allowance (even if
+    # every radius is zero). Never grant this fallback to a surface stroke.
+    if (corner_allowance is not None and candidate_validator is not None
+            and not any(t.row_index in constraints for t in targets)):
+        from Integrated_Painting import optimize_integrated_hole
+        # A more permissive simulator limit can make the low-order fit less
+        # smooth. Try a conservative shaping-only initializer, never a relaxed
+        # execution limit. Independently certify at the actual limits below.
+        if np.any(allowance>0.) and np.max(acceleration)>2.:
+            try:
+                log("Hole conservative seed: shaping at up to 2 rad/s², then validating actual limits")
+                smooth,_,_=_optimize_once(model,targets,poses,seed,constraints,
+                    velocity,np.minimum(acceleration,2.),speed,tilt_deg,roll_limit,
+                    stop,time.monotonic()+8.,dense,True,192.,allowance,.9)
+                integrated_seed=smooth
+                q,corrected,distance=_optimize_once(model,targets,poses,smooth,constraints,
+                    velocity,acceleration,speed,tilt_deg,roll_limit,stop,
+                    time.monotonic()+8.,dense,True,192.,allowance,.9)
+                integrated_seed=q
+                candidate_validator(q,corrected,distance,allowance)
+                log("Hole conservative seed: numerical preflight accepted")
+                return q,corrected,distance
+            except (PlanRejected,TimeoutError) as exc:
+                errors.append(f"conservative seed: {exc}")
+                log(errors[-1])
+        try:
+            log("Integrated hole optimization: actual FK chord lengths and controller timing")
+            return optimize_integrated_hole(model,targets,poses,integrated_seed,
+                velocity,acceleration,speed,roll_limit,allowance,stop=stop,
+                budget=30.,log=log,candidate_validator=candidate_validator)
+        except (PlanRejected,TimeoutError) as exc:
+            errors.append(str(exc))
+    raise PlanRejected("; ".join(errors) if errors else "Acceleration optimization budget exhausted")
+
+
+def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
+                   speed,tilt_deg,roll_limit,stop,deadline,count,adaptive,
+                   priority,allowance,ramp_fraction=0.):
     poses=np.asarray(poses,float)
     seed=np.asarray(seed,float)
     n=len(targets)
@@ -50,18 +182,48 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
         distance[i]=np.clip(d,constraint.minimum_m,constraint.maximum_m)
         hits[i]=hit
         valid_surface[i]=True
-    # About 100 ms between knots; do not overfit the discontinuous IK samples.
-    count=min(n,max(4,int(np.ceil(t[-1]/.10))+3),70)
-    knots=np.r_[[0.]*4,np.linspace(0,t[-1],count-2)[1:-1],[t[-1]]*4]
+    if adaptive and count==n:
+        # Interpolatory, nonuniform knot vector even for clustered source rows.
+        knots=make_interp_spline(t,np.zeros(n),k=3).t
+    elif adaptive:
+        interior=np.interp(np.linspace(0.,n-1,count-2)[1:-1],np.arange(n),t)
+        knots=np.r_[[0.]*4,interior,[t[-1]]*4]
+    else:
+        knots=np.r_[[0.]*4,np.linspace(0,t[-1],count-2)[1:-1],[t[-1]]*4]
     basis=BSpline(knots,np.eye(count),3)
     B=basis(t)
     grid=np.unique(np.r_[t,np.linspace(0,t[-1],max(4,count*4))])
     D=basis(grid,1); A=basis(grid,2)
+    if ramp_fraction:
+        v,a=ramp_derivative_factors(grid,t[-1],ramp_fraction)
+        A=A*v[:,None]**2+D*a[:,None]
+        D=D*v[:,None]
     ref=selected_r[:,:,2]
     axis0=original_r[:,:,2]
     max_cos=np.cos(np.radians(tilt_deg))
     lo=model.lower+1e-7; hi=model.upper-1e-7
     c=np.clip(np.linalg.lstsq(B,seed,rcond=None)[0],lo,hi)
+    fixed=np.zeros((count,7),dtype=bool)
+    if adaptive:
+        # A clamped basis interpolates its first and last control point.
+        # Retain exact feasible pose-only endpoints rather than trading them
+        # against an interior acceleration residual. Other joints remain free.
+        for i,k in ((0,0),(n-1,count-1)):
+            if valid_surface[i]:
+                continue
+            q0=np.clip(seed[i],model.lower,model.upper)
+            def endpoint_ok(q):
+                p,r,_,_=model.fk(q)
+                return (np.linalg.norm(p-poses[i,:3])<=1e-5
+                        and np.linalg.norm(r[:,2]-ref[i])<=1e-4
+                        and abs(axial_roll_deg(original_r[i],r))<=roll_limit+1e-6)
+            if not endpoint_ok(q0) and callable(getattr(model,"solve",None)):
+                sol=model.solve(poses[i,:3],selected_r[i],q0,regularization=1e-6)
+                if sol is not None:
+                    q0=sol[0]
+            if endpoint_ok(q0):
+                fixed[k]=True
+                c[k]=q0
     # Sparse analytic Jacobian: only local spline control points affect each pose.
     Jv=kron(csr_matrix(D),eye(7),format="csr")
     Ja=kron(csr_matrix(A),eye(7),format="csr")
@@ -79,11 +241,27 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
         fk=[model.fk(x) for x in q]
         p=np.array([x[0] for x in fk]); axis=np.array([x[1][:,2] for x in fk])
         jp=np.array([x[2] for x in fk]); ja=np.array([x[3] for x in fk])
-        aim=(p+distance[:,None]*axis-hits)/.000025
-        j_aim=(jp+distance[:,None,None]*ja)/.000025
+        error=p+distance[:,None]*axis-hits
+        j_error=jp+distance[:,None,None]*ja
+        aim=error*(priority/.000025)
+        j_aim=j_error*(priority/.000025)
+        # A soft centre preference plus a steep radial barrier in the approved
+        # local hole corridor. Final acceptance independently checks the true
+        # radius, so the barrier cannot authorize excessive displacement.
+        for i in np.flatnonzero(allowance>0.):
+            radius=max(0.,allowance[i]-min(.0001,allowance[i]*.20))
+            norm=float(np.linalg.norm(error[i]))
+            gain=priority/.000025
+            aim[i]=error[i]*100.
+            j_aim[i]=j_error[i]*100.
+            if norm>radius and norm>1e-15:
+                e=error[i]
+                jac=(1.-radius/norm)*np.eye(3)+radius*np.outer(e,e)/norm**3
+                aim[i]+=gain*(1.-radius/norm)*e
+                j_aim[i]+=gain*jac@j_error[i]
         # Exact spray direction where there is no recorded surface. Otherwise
         # allow the approved tilt cone and prefer the existing direction.
-        weight=np.where(valid_surface,2.,20000.)
+        weight=np.where(valid_surface,2.,20000.*priority)
         axis_error=(axis-ref)*weight[:,None]
         j_axis=ja*weight[:,None,None]
         tilt_error=max_cos-np.sum(axis0*axis,axis=1)
@@ -104,10 +282,25 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
         j=vstack((j_pose,jv,jac,Jr),format='csr')
         cache.update(x=flat.copy(),r=r,j=j)
         return r,j
-    fit=least_squares(lambda x:evaluate(x)[0],c.ravel(),jac=lambda x:evaluate(x)[1],
-                      bounds=(np.tile(lo,count),np.tile(hi,count)),
-                      max_nfev=60,ftol=1e-6,xtol=1e-7,gtol=1e-6)
-    q=B@fit.x.reshape(count,7)
+    free=~fixed.ravel()
+    base=c.ravel()
+    def expand(x):
+        full=base.copy()
+        full[free]=x
+        return full
+    try:
+        fit=least_squares(lambda x:evaluate(expand(x))[0],base[free],
+                          jac=lambda x:evaluate(expand(x))[1][:,free],
+                          bounds=(np.tile(lo,count)[free],np.tile(hi,count)[free]),
+                          max_nfev=60,ftol=1e-6,xtol=1e-7,gtol=1e-6)
+        flat=expand(fit.x)
+    except TimeoutError:
+        if "x" not in cache:
+            raise
+        # A bounded trial may have found a feasible iterate before the
+        # numerical solver converged. It still faces all hard checks below.
+        flat=cache["x"]
+    q=B@flat.reshape(count,7)
     corrected=[]
     for i,(target,joints) in enumerate(zip(targets,q)):
         p,r,_,_=model.fk(joints)
@@ -115,9 +308,14 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             if valid_replacement(model,joints,distance[i],hits[i],original_r[i],
                                  constraints[target.row_index],tilt_deg) is None:
                 raise PlanRejected(f"Optimized waypoint {target.row_index}: surface or tilt constraint")
-        elif (np.linalg.norm(p-poses[i,:3])>1e-5 or
-              np.linalg.norm(r[:,2]-ref[i])>1e-4):
-            raise PlanRejected(f"Optimized waypoint {target.row_index}: original TCP/spray axis")
+        else:
+            ep=float(np.linalg.norm(p-poses[i,:3]))
+            ea=float(np.linalg.norm(r[:,2]-ref[i]))
+            limit=max(1e-5,allowance[i])
+            if ep>limit or ea>1e-4:
+                raise PlanRejected(f"Optimized waypoint {target.row_index}: original TCP/spray axis; "
+                                   f"TCP error {ep*1000:.4f} mm (max {limit*1000:.4f}); "
+                                   f"axis chord {ea:.6g} (max 0.0001)")
         if abs(axial_roll_deg(original_r[i],r))>roll_limit+1e-6:
             raise PlanRejected(f"Optimized waypoint {target.row_index}: approved roll limit")
         corrected.append([*p,*Rotation.from_matrix(r).as_quat()])

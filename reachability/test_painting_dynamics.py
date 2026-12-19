@@ -3,10 +3,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
-from Painting_Dynamics import optimize_configurations
+from Painting_Dynamics import optimize_configurations, hole_corner_allowance, ramp_derivative_factors
 from Painting_Timing import (retime, validation_samples, validate_paint_geometry, PlanRejected,
                              validate_bounds, _bounded_joint_path)
-from Fixed_X_Dynamics import source_seeds, certify_or_optimize
+from Fixed_X_Dynamics import source_seeds, certify_or_optimize, hole_sample_validator
 from Waypoint_Alternatives import confirmed_nominal_constraints
 
 
@@ -40,6 +40,166 @@ class DynamicsTests(unittest.TestCase):
         np.testing.assert_allclose(d,.05)
         self.assertLess(np.max(np.abs(np.diff(q[:,4],n=2))),
                         np.max(np.abs(np.diff(seed[:,4],n=2)))*.1)
+
+    def test_ramp_chain_rule_matches_controller_profile(self):
+        from Painting_Timing import _profile
+        length_time=1.2
+        ramp=.9*length_time
+        duration=length_time+ramp
+        times=np.linspace(0.,duration,51)
+        progress,v,a=_profile(times,duration,ramp,1.)
+        got_v,got_a=ramp_derivative_factors(progress,length_time,.9)
+        np.testing.assert_allclose(got_v,v,atol=1e-9)
+        np.testing.assert_allclose(got_a,a,atol=1e-9)
+        self.assertAlmostEqual(got_v[0],0.)
+        self.assertAlmostEqual(got_v[-1],0.)
+        self.assertAlmostEqual(np.max(got_v),1.)
+        self.assertGreater(np.count_nonzero(np.isclose(got_v,1.)),0)
+        # q(u)=u^2; q''(t)=2 v^2+2 u a.
+        dt=1e-5
+        t=times[1:-1]
+        def q(t): return _profile(t,duration,ramp,1.)[0]**2
+        fd=(q(t+dt)-2*q(t)+q(t-dt))/dt**2
+        np.testing.assert_allclose(2*got_v[1:-1]**2+2*progress[1:-1]*got_a[1:-1],
+                                   fd,atol=2e-5)
+
+    def test_integrated_derivatives_use_actual_chord_and_ramp(self):
+        from Integrated_Painting import _timed_derivatives, _profile_inverse
+        from Painting_Timing import _profile
+        lengths=np.array([.01,.04,.02,.08])
+        s=np.r_[0.,np.cumsum(lengths)]
+        q=np.column_stack((s,np.zeros((len(s),6))))
+        speed=.15
+        v,a=_timed_derivatives(lengths,speed,.9,q,_profile_inverse(.9))
+        u=(s[:-1,None]+lengths[:,None]*np.linspace(0.,1.,5)).ravel()
+        total=s[-1]
+        t=_profile_inverse(.9)(u/total)
+        _,expect_v,expect_a=_profile(t,1.9,.9,1.)
+        np.testing.assert_allclose(v[:,0],expect_v*speed,atol=1e-9)
+        np.testing.assert_allclose(a[:,0],expect_a*speed**2/total,atol=1e-9)
+        np.testing.assert_allclose(v[:,1:],0.)
+        self.assertAlmostEqual(np.max(v[:,0]),speed)
+
+    def test_integrated_optimizer_certifies_irregular_source_knots(self):
+        from Integrated_Painting import optimize_integrated_hole
+        x=np.array([0.,.04,.04005,.075,.12,.16,.22,.30])
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        # Interior nullspace perturbations violate acceleration on close knots.
+        seed[:,4]=[0.,.001,.00101,-.001,.001,-.001,.001,0.]
+        model=LinearModel()
+        v=np.full(7,2.); a=np.full(7,2.)
+        checked=[]
+        def check(q,p,d,r):
+            plan=retime(q,model,v,a,paint_speed=.15)
+            validate_paint_geometry(plan,model,p,list(validation_samples(plan)))
+            self.assertEqual(plan["cruise_speed"],.15)
+            checked.append(plan)
+        q,corrected,d=optimize_integrated_hole(model,targets,poses,seed,v,a,
+            .15,180,np.zeros(len(x)),budget=5.,candidate_validator=check)
+        self.assertTrue(checked)
+        self.assertEqual(len(corrected),len(poses))
+        np.testing.assert_allclose(corrected[:,:3],poses[:,:3],atol=1e-5)
+
+    def test_integrated_cannot_bypass_independent_validation(self):
+        from Integrated_Painting import optimize_integrated_hole
+        with self.assertRaisesRegex(PlanRejected,"independent certification"):
+            optimize_integrated_hole(LinearModel(),[],np.zeros((4,7)),np.zeros((4,7)),
+                np.ones(7),np.ones(7),.15,180,np.zeros(4))
+
+    def test_integrated_fallback_is_explicit_hole_only(self):
+        x=np.linspace(0,.15,5)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        with patch("Painting_Dynamics._optimize_once",side_effect=PlanRejected("timing")), \
+             patch("Integrated_Painting.optimize_integrated_hole",
+                   return_value=(seed,poses,np.zeros(len(x)))) as integrated:
+            with self.assertRaises(PlanRejected):
+                optimize_configurations(LinearModel(),targets,poses,seed,{},
+                    np.ones(7),np.ones(7),.15,45,180,candidate_validator=lambda *a:None)
+            integrated.assert_not_called()
+            optimize_configurations(LinearModel(),targets,poses,seed,{},
+                np.ones(7),np.ones(7),.15,45,180,corner_allowance=np.zeros(len(x)),
+                candidate_validator=lambda *a:None)
+            integrated.assert_called_once()
+
+    def test_conservative_seed_does_not_change_certification_limit(self):
+        x=np.linspace(0,.15,5)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        radii=np.array([0.,.001,.002,.001,0.])
+        limits=[]
+        def trial(*args):
+            limits.append(np.asarray(args[6]).copy())
+            if len(limits)<7:
+                raise PlanRejected("ordinary candidate rejected")
+            return seed,poses,np.zeros(len(x))
+        checks=[]
+        with patch("Painting_Dynamics._optimize_once",side_effect=trial), \
+             patch("Integrated_Painting.optimize_integrated_hole") as integrated:
+            optimize_configurations(LinearModel(),targets,poses,seed,{},
+                np.ones(7),np.full(7,20.),.15,45,180,corner_allowance=radii,
+                candidate_validator=lambda *a:checks.append(a))
+            integrated.assert_not_called()
+        # The small (5-point) source has six ordinary stages, then the
+        # conservative seed and its actual-limit refit. Every export is
+        # independently checked after refitting, never at the shaping limit.
+        self.assertEqual(len(checks),1)
+        self.assertTrue(any(np.all(a==2.) for a in limits))
+        np.testing.assert_array_equal(limits[-1],np.full(7,20.))
+
+    def test_adaptive_optimizer_retries_exact_preflight_rejection(self):
+        n=15
+        x=np.linspace(0,.2,n)**1.3
+        poses=np.column_stack((x,np.zeros((n,5)),np.ones(n)))
+        seed=np.column_stack((poses[:,:3],np.zeros((n,4))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        checked=[]
+        def validate(q,p,d,r):
+            checked.append(q.copy())
+            if len(checked)==1:
+                raise PlanRejected("Reject first timing candidate")
+        q,corrected,d=optimize_configurations(LinearModel(),targets,poses,seed,{},
+            np.ones(7)*2,np.ones(7)*2,.15,45,180,candidate_validator=validate)
+        self.assertGreaterEqual(len(checked),2)
+        np.testing.assert_allclose(corrected[:,:3],poses[:,:3],atol=1e-5)
+        np.testing.assert_allclose(corrected[[0,-1],:3],poses[[0,-1],:3],atol=1e-12)
+
+    def test_hole_local_corner_allowance_and_exact_corridor(self):
+        xyz=np.array([[0,0,0],[.01,0,0],[.02,0,0],[.024,0,0],
+                      [.024,.004,0],[.024,.014,0],[.024,.024,0]])
+        poses=np.column_stack((xyz,np.zeros((len(xyz),3)),np.ones(len(xyz))))
+        radius=hole_corner_allowance(poses)
+        self.assertEqual(radius[3],.002)
+        np.testing.assert_array_equal(radius[[0,1,-1]],0.)
+        self.assertGreater(radius[2],0.)
+        self.assertLess(radius[2],.002)
+        check=hole_sample_validator(poses,radius)
+        check(3,0.,None,xyz[3]+[0,0,.0019],np.eye(3))
+        with self.assertRaisesRegex(PlanRejected,"original TCP/axis corridor"):
+            check(3,0.,None,xyz[3]+[0,0,.0021],np.eye(3))
+        with self.assertRaises(PlanRejected):
+            check(0,0.,None,xyz[0]+[0,0,.001],np.eye(3))
+        from scipy.spatial.transform import Rotation
+        with self.assertRaises(PlanRejected):
+            check(3,0.,None,xyz[3],Rotation.from_euler("x",1.,degrees=True).as_matrix())
+
+    def test_hole_allowance_never_granted_to_surface_constraint(self):
+        poses=np.column_stack((np.linspace(0,.15,5),np.zeros((5,5)),np.ones(5)))
+        seed=np.column_stack((poses[:,:3],np.zeros((5,4))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        with self.assertRaisesRegex(PlanRejected,"Invalid hole-only"):
+            optimize_configurations(LinearModel(),targets,poses,seed,
+                confirmed_nominal_constraints(targets,50),np.ones(7),np.ones(7),.15,45,180,
+                corner_allowance=np.array([0,0,.002,0,0]))
 
     def test_source_seed_does_not_skip_to_second_loop(self):
         p=np.array([[0,0,0],[.1,0,0],[.2,0,0],[.1,0,0],[0,0,0]])

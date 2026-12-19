@@ -73,7 +73,7 @@ class Robot1AnalysisAccelerationTests(unittest.TestCase):
         builder.to_moveit_configs.return_value.to_dict.return_value = parameters
         xacro = Mock()
         xacro.process_file.return_value.toxml.return_value = "<robot/>"
-        namespace = dict(copy=copy, math=math, os=os, xacro=xacro,
+        namespace = dict(copy=copy, math=math, os=SimpleNamespace(path=os.path, environ={}), xacro=xacro,
             get_package_share_directory=lambda package: "/fake/" + package,
             MoveItConfigsBuilder=lambda *a, **kw: builder,
             Node=lambda **kw: SimpleNamespace(**kw),
@@ -91,7 +91,7 @@ class Robot1AnalysisAccelerationTests(unittest.TestCase):
         expected = copy.deepcopy(before["robot_description_planning"])
         for i in range(1,8):
             expected["joint_limits"][f"openarmx_left_joint{i}"].update(
-                has_acceleration_limits=True, max_acceleration=2.0)
+                has_acceleration_limits=True, max_acceleration=10.0)
         self.assertEqual(actual, expected)
         self.assertEqual(source, before)
         self.assertEqual(len(launched),3)
@@ -106,7 +106,28 @@ class Robot1AnalysisAccelerationTests(unittest.TestCase):
         actual = self.launch_namespace(source)["with_analysis_acceleration_limits"](source)
         limits = actual["robot_description_planning"]["joint_limits"]
         self.assertEqual([limits[f"openarmx_left_joint{i}"]["max_acceleration"]
-                          for i in (1,2,3)], [0.75,2.0,1.25])
+                          for i in (1,2,3)], [0.75,5.0,1.25])
+
+    def test_opt_in_20_is_analysis_only_and_stricter_limits_remain(self):
+        source = self.parameters()
+        source["robot_description_planning"]["joint_limits"]["openarmx_left_joint2"].update(
+            has_acceleration_limits=True,max_acceleration=6.0)
+        original = copy.deepcopy(source)
+        ns = self.launch_namespace(source)
+        ns["os"].environ["OPENARMX_ANALYSIS_ACCELERATION_LIMIT"]="20"
+        result=ns["with_analysis_acceleration_limits"](source)
+        limits=result["robot_description_planning"]["joint_limits"]
+        self.assertEqual(limits["openarmx_left_joint1"]["max_acceleration"],20.0)
+        self.assertEqual(limits["openarmx_left_joint2"]["max_acceleration"],6.0)
+        self.assertEqual(source,original)
+
+    def test_invalid_analysis_override_fails_closed(self):
+        for raw in ("0","-1","20.01","nan","inf","invalid"):
+            with self.subTest(raw=raw):
+                ns=self.launch_namespace(self.parameters())
+                ns["os"].environ["OPENARMX_ANALYSIS_ACCELERATION_LIMIT"]=raw
+                with self.assertRaisesRegex(ValueError,"OPENARMX_ANALYSIS_ACCELERATION_LIMIT"):
+                    ns["with_analysis_acceleration_limits"](self.parameters())
 
     def test_invalid_explicit_limits_are_not_silently_replaced(self):
         for enabled, acceleration in ((True,0.0),(False,-1.0),(True,float("nan")),

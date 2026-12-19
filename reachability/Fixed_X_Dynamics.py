@@ -6,7 +6,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
                              validate_paint_geometry, checked_transfer)
-from Painting_Dynamics import optimize_configurations
+from Painting_Dynamics import optimize_configurations, hole_corner_allowance
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Waypoint_Alternatives import (pose_geometry, valid_replacement, SurfaceConstraint,
                                    axial_roll_deg, validate_alternative_path)
@@ -88,6 +88,12 @@ def get_limits(node):
     values=node.call(node.move_group_param_client,req,timeout=10.).values
     velocity,acceleration,jerk,_=resolve_joint_limits(model,values,ParameterType,
         node.args.fixed_x_velocity_scale,node.args.fixed_x_acceleration_scale)
+    node.get_logger().info("[FIXED X DYNAMICS] Effective joint velocity limits (rad/s): "+
+                           ", ".join(f"{v:.6g}" for v in velocity))
+    node.get_logger().info("[FIXED X DYNAMICS] Effective joint acceleration limits (rad/s²): "+
+                           ", ".join(f"{a:.6g}" for a in acceleration))
+    node.get_logger().info("[FIXED X DYNAMICS] Effective joint jerk limits (rad/s³; inf=disabled): "+
+                           ", ".join(f"{j:.6g}" for j in jerk))
     return model,velocity,acceleration,jerk
 
 
@@ -131,6 +137,24 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                              log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
 
 
+def hole_sample_validator(reference,allowance):
+    """Enforce the original hole TCP/axis corridor, not just new poses."""
+    reference=np.asarray(reference,float)
+    allowance=np.asarray(allowance,float)
+    rotation=Rotation.from_quat(reference[:,3:])
+    edges=[Slerp([0.,1.],rotation[i:i+2]) for i in range(len(reference)-1)]
+    def check(i,alpha,joints,p,r):
+        hit=(1-alpha)*reference[i,:3]+alpha*reference[i+1,:3]
+        radius=max(.0005,(1-alpha)*allowance[i]+alpha*allowance[i+1])
+        axis=edges[i](alpha).as_matrix()[:,2]
+        error=float(np.linalg.norm(p-hit))
+        angle=float(np.degrees(np.arccos(np.clip(axis@r[:,2],-1.,1.))))
+        if error>radius or angle>.5:
+            raise PlanRejected(f"Retimed hole path violates original TCP/axis corridor on edge {i+1}: "
+                               f"{error*1000:.4f} mm (max {radius*1000:.4f}), {angle:.4f} deg")
+    return check
+
+
 def certify_or_optimize(node,start,targets,result,method=None):
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
     speed=node.args.fixed_x_paint_speed_mm_s/1000.
@@ -152,9 +176,28 @@ def certify_or_optimize(node,start,targets,result,method=None):
         constraints=node.alternative_constraints
         seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
                            node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
-        q,poses,distance=optimize_configurations(model,targets,section["poses"],seeds,
+        reference=np.asarray(section["poses"],float)
+        hole=bool(targets) and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
+                                  and t.row_index not in constraints for t in targets)
+        allowance=hole_corner_allowance(reference) if hole else None
+        chosen={}
+        def numerical_preflight(q,poses,distance,radius):
+            plan=retime(q,model,v,a,paint_speed=speed,jerk=j)
+            if plan is None:
+                raise PlanRejected("Empty optimized painting segment")
+            validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                sample_validator=hole_sample_validator(reference,radius) if hole else None)
+            chosen["radius"]=radius.copy()
+        q,poses,distance=optimize_configurations(model,targets,reference,seeds,
             constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
-            node.check_stop)
+            node.check_stop,corner_allowance=allowance,candidate_validator=numerical_preflight,
+            log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+        hole_check=hole_sample_validator(reference,chosen["radius"]) if hole else None
+        if hole and np.any(chosen["radius"]>0.):
+            deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
+            node.get_logger().info(f"[FIXED X DYNAMICS] Explicit HOLE corner adjustment: "
+                                   f"max TCP deviation {np.max(deviation)*1000:.4f} mm; "
+                                   f"{np.count_nonzero(deviation>1e-5)} changed points")
         selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
                   for t,p in zip(targets,poses)]
         path=[(x,0.,0.,0.) for x in q]
@@ -177,6 +220,8 @@ def certify_or_optimize(node,start,targets,result,method=None):
             if ca is None or cb is None:
                 if ca is not None or cb is not None:
                     raise PlanRejected("Mixed surface/pose-only edge cannot certify changed geometry")
+                if hole_check is not None:
+                    hole_check(i,alpha,joints,p,r)
                 return
             ha,ra=pose_geometry(ta,ca); hb,rb=pose_geometry(tb,cb)
             hit=(1-alpha)*ha+alpha*hb

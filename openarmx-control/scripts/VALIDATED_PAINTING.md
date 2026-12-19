@@ -44,14 +44,26 @@ The existing TCP controller and nine-column CSV remain unchanged.
 ## Analyse Trajectory 2 acceleration-aware preflight
 
 The dedicated hardware-free `robot1_reachability.launch.py` supplies the
-operator-approved 2.0 rad/s² analysis acceleration ceiling for each of the
+operator-approved analysis acceleration ceiling (10 rad/s² by default,
+optionally up to 20 rad/s²) for each of the
 seven left-arm joints. It replaces the vendor YAML's disabled/zero sentinel
 only in the standalone launch's in-memory parameter map, retaining any lower
 positive configured acceleration. It does **not** modify the common joint-limit
-YAML, hardware or Control Station launch. The controller still verifies its
+YAML or hardware launch. The controller still verifies its
 own live joint limits. Restart the Painting Robot after rebuilding
 `openarmx_bimanual_moveit_config` to load the new launch definition; an existing
-external MoveIt runtime is not modified.
+external MoveIt runtime is not modified. To opt in to the higher hardware-free
+analysis ceiling, start Painting Robot from a shell with
+`OPENARMX_ANALYSIS_ACCELERATION_LIMIT=20` exported. The environment override
+is private to this dedicated launch, accepts values in (0, 20], and cannot
+widen a positive lower vendor limit. To use the same opt-in limit for both isolated analysis and Robot 1 fake
+hardware in Control Station, launch both applications from shells with
+`export OPENARMX_SIMULATION_ACCELERATION_LIMIT=20`. The saved real-robot
+settings, Robot 2/3 limits, and the real-robot launcher are unchanged. The
+Robot 1 simulation launch explicitly requires fake hardware and retains
+stricter positive configured limits. The live controller must still pass
+its independent preflight at its actual limits; a numerical pass is not
+permission to execute on physical hardware.
 
 The stationary analysis uses the configured painting speed (e.g. 150 mm/s)
 and the stored Robot 1 Control Station motion scales. The original Cartesian
@@ -60,7 +72,9 @@ with the same strict retimer used by the simulator. If it fails, a bounded
 whole-stroke spline optimization searches redundant joint configurations and,
 where recorded surface geometry permits it, approved spray-axis tilt/roll
 while retaining the selected standoff and intended surface hit. Pose-only and
-hole trajectories keep their selected TCP and spray direction.
+hole trajectories keep their selected spray direction. Explicit hole-method
+corner rounding permits up to 2 mm TCP deviation locally, preserves endpoints,
+and is independently checked against the original route corridor.
 
 Optimized source joint knots are retained rather than time-fitting hundreds of
 piecewise-linear samples. Both the original dense geometry/collision checks

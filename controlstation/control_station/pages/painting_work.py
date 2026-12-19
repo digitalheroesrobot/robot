@@ -3337,8 +3337,15 @@ class PaintingWorkPage(QFrame):
             2: acceleration_settings.value("robot2/motion/joint_acceleration_limit", 1),
             3: acceleration_settings.value("robot3/motion/joint_acceleration_limit", 1),
         }
+        # An explicit, session-local override is available ONLY for Robot 1
+        # fake-hardware simulation. Never save it to the shared real settings.
+        simulation_override = (os.environ.get("OPENARMX_SIMULATION_ACCELERATION_LIMIT")
+                               if mode == "simulation" else None)
+        if simulation_override is not None:
+            raw_acceleration_limits[1] = simulation_override
         joint_acceleration_limits = {}
         for robot_number, raw_value in raw_acceleration_limits.items():
+            maximum = 20 if robot_number == 1 and simulation_override is not None else 10
             try:
                 value = int(str(raw_value).strip())
             except (TypeError, ValueError):
@@ -3347,16 +3354,16 @@ class PaintingWorkPage(QFrame):
                     translate("INVALID JOINT ACCELERATION LIMIT"),
                     translate(
                         f"Robot {robot_number} joint acceleration limit is invalid. "
-                        "Open that robot's PARAMETERS page and select a value from 1 to 10."
+                        f"Select an integer from 1 to {maximum}."
                     ),
                 )
                 return
-            if not 1 <= value <= 10:
+            if not 1 <= value <= maximum:
                 QMessageBox.warning(
                     self,
                     translate("INVALID JOINT ACCELERATION LIMIT"),
                     translate(
-                        f"Robot {robot_number} joint acceleration limit must be from 1 to 10."
+                        f"Robot {robot_number} joint acceleration limit must be from 1 to {maximum}."
                     ),
                 )
                 return

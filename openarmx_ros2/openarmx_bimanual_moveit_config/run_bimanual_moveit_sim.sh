@@ -52,13 +52,19 @@ fi
 
 echo ""
 
-JOINT_ACCELERATION_LIMIT="${OPENARMX_JOINT_ACCELERATION_LIMIT:-${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-1}}"
+JOINT_ACCELERATION_LIMIT="${OPENARMX_SIMULATION_ACCELERATION_LIMIT:-${OPENARMX_JOINT_ACCELERATION_LIMIT:-1}}"
 ROBOT2_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT2_JOINT_ACCELERATION_LIMIT:-1}"
 ROBOT3_JOINT_ACCELERATION_LIMIT="${OPENARMX_ROBOT3_JOINT_ACCELERATION_LIMIT:-1}"
 for entry in "Robot 1:${JOINT_ACCELERATION_LIMIT}" "Robot 2:${ROBOT2_JOINT_ACCELERATION_LIMIT}" "Robot 3:${ROBOT3_JOINT_ACCELERATION_LIMIT}"; do
     value="${entry#*:}"
-    if [[ ! "${value}" =~ ^([1-9]|10)$ ]]; then
-        echo "ERROR: ${entry%%:*} joint acceleration limit must be an integer from 1 to 10." >&2
+    maximum=10
+    pattern='^([1-9]|10)$'
+    if [[ "${entry%%:*}" == "Robot 1" ]]; then
+        maximum=20
+        pattern='^([1-9]|1[0-9]|20)$'
+    fi
+    if [[ ! "${value}" =~ ${pattern} ]]; then
+        echo "ERROR: ${entry%%:*} joint acceleration limit must be an integer from 1 to ${maximum}." >&2
         exit 1
     fi
 done
@@ -71,7 +77,7 @@ echo "  - Robot 1 joint acceleration limit: ${JOINT_ACCELERATION_LIMIT} rad/s^2"
 echo "  - Robot 2 joint acceleration limit: ${ROBOT2_JOINT_ACCELERATION_LIMIT} rad/s^2"
 echo "  - Robot 3 joint acceleration limit: ${ROBOT3_JOINT_ACCELERATION_LIMIT} rad/s^2"
 echo ""
-echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
+echo "Launch command: ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py use_fake_hardware:=true joint_acceleration_limit:=${JOINT_ACCELERATION_LIMIT}"
 echo ""
 
 # Check if package exists
@@ -98,9 +104,9 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
 
     # Launch the existing Robot 1 simulation without changing its configuration.
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py use_fake_hardware:=true start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
     else
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py use_fake_hardware:=true joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
     fi
 else
     echo "✗ Error: Package 'openarmx_bimanual_moveit_config' not found"

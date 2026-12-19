@@ -873,6 +873,9 @@ def main():
         node.conveyor_settings = settings_from_rows(rows)
         from Waypoint_Alternatives import constraints_from_rows
         node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
+        # Preserve explicit route provenance separately from pose-only targets.
+        node.fixed_x_hole_rows = {i for i,row in enumerate(rows,1)
+                                  if row.get("route_method")=="HOLE"}
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
         if args.fixed_x_filter:

@@ -1,0 +1,191 @@
+"""Stationary hole-only numerical trajectory optimization.
+
+The natural-cubic joint path, actual FK chord lengths and the controller's
+sinusoidal time profile are optimized together. The result is a hypothesis:
+the existing retimer, geometry checks and MoveIt collision checks still own
+certification. No speed or limit relaxation is permitted.
+"""
+import time
+import numpy as np
+from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.optimize import least_squares
+from scipy.sparse import csr_matrix, kron, eye, block_diag, vstack
+from scipy.spatial.transform import Rotation
+from Painting_Timing import PlanRejected, _profile
+from Waypoint_Alternatives import axial_roll_deg
+
+
+def _profile_inverse(fraction):
+    # Unit length and speed; scaling to actual length/speed is exact.
+    ramp=float(fraction)
+    t=np.linspace(0.,1.+ramp,4097)
+    s,_,_=_profile(t,1.+ramp,ramp,1.)
+    s[0],s[-1]=0.,1.
+    return PchipInterpolator(s,t)
+
+
+def _timed_derivatives(lengths,speed,ramp_fraction,values,inverse):
+    """Natural-cubic derivatives at ordered subinterval collocation points."""
+    s=np.r_[0.,np.cumsum(lengths)]
+    # Include endpoints on both sides of each knot for consistency.
+    u=(s[:-1,None]+lengths[:,None]*np.linspace(0.,1.,5)).ravel()
+    total=s[-1]
+    unit_t=inverse(np.clip(u/total,0.,1.))
+    _,v,a=_profile(unit_t,1.+ramp_fraction,ramp_fraction,1.)
+    v=v*speed
+    a=a*speed**2/total
+    path=CubicSpline(s,values,axis=0,bc_type="natural")
+    d=path(u,1)
+    return d*v[:,None],path(u,2)*v[:,None]**2+d*a[:,None]
+
+
+def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration,
+                             speed, roll_limit, allowance, *, stop=lambda:None,
+                             budget=20., log=lambda _:None, candidate_validator=None):
+    """Optimize q and its FK-dependent retiming, without changing cruise speed."""
+    p=np.asarray(poses,float)
+    q0=np.asarray(seed,float)
+    allowance=np.asarray(allowance,float)
+    n=len(p)
+    if candidate_validator is None:
+        raise PlanRejected("Integrated candidate requires independent certification")
+    if (n<4 or n>120 or p.shape!=(n,7) or len(targets)!=n or q0.shape!=(n,7) or allowance.shape!=(n,)
+            or not np.isfinite(p).all() or not np.isfinite(q0).all()
+            or not np.isfinite(allowance).all() or np.any(allowance<0.)
+            or np.any(allowance>.002) or allowance[0]!=0. or allowance[-1]!=0.
+            or not np.isfinite(speed) or speed<=0.):
+        raise PlanRejected("Invalid integrated hole optimization input")
+    velocity=np.asarray(velocity,float); acceleration=np.asarray(acceleration,float)
+    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+           for x in (velocity,acceleration)):
+        raise PlanRejected("Invalid dynamic limits")
+    original=np.array([Rotation.from_quat([x.qx,x.qy,x.qz,x.qw]).as_matrix() for x in targets])
+    axes=Rotation.from_quat(p[:,3:]).as_matrix()[:,:,2]
+    radius=np.maximum(1e-5,allowance)
+    safe_radius=radius*.8
+    deadline=time.monotonic()+budget
+    inverse=_profile_inverse(.9)
+    lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
+    q0=np.clip(q0.ravel(),lo,hi).reshape(n,7)
+    errors=[]
+    # Stronger geometry penalties on subsequent passes; warm-start the actual
+    # coupled solver, rather than discarding the improved dynamic solution.
+    current=q0.ravel()
+    # Retain feasible endpoint configurations exactly. The remaining
+    # interior joints and all FK-dependent timing knots remain variables.
+    free=np.ones(n*7,dtype=bool)
+    for i in (0,n-1):
+        xyz,r,_,_=model.fk(q0[i])
+        if (np.linalg.norm(xyz-p[i,:3])<=1e-5
+                and np.linalg.norm(r[:,2]-axes[i])<=1e-4
+                and abs(axial_roll_deg(original[i],r))<=roll_limit+1e-6):
+            free[i*7:(i+1)*7]=False
+    def expand(x):
+        full=q0.ravel().copy()
+        full[free]=x
+        return full
+    for weight in (1.,4.,12.):
+        cache={}
+        if time.monotonic()>=deadline:
+            break
+        trial_deadline=time.monotonic()+max(0.,(deadline-time.monotonic())/(1 if weight==12 else 3 if weight==1 else 2))
+        def evaluate(flat):
+            stop()
+            if time.monotonic()>trial_deadline:
+                raise TimeoutError("Integrated optimization time budget")
+            if 'x' in cache and np.array_equal(flat,cache['x']):
+                return cache['r'],cache['j']
+            q=flat.reshape(n,7)
+            fk=[model.fk(x) for x in q]
+            xyz=np.array([x[0] for x in fk])
+            jp=np.array([x[2] for x in fk])
+            ja=np.array([x[3] for x in fk])
+            axis=np.array([x[1][:,2] for x in fk])
+            e=xyz-p[:,:3]
+            aim=e*100.
+            j_aim=jp*100.
+            # Radial corridor, not independent coordinate boxes.
+            for i in range(n):
+                norm=np.linalg.norm(e[i])
+                if norm>safe_radius[i]:
+                    gain=weight/1e-5
+                    aim[i]+=gain*(1.-safe_radius[i]/norm)*e[i]
+                    j_aim[i]+=gain*((1.-safe_radius[i]/norm)*np.eye(3)
+                           +safe_radius[i]*np.outer(e[i],e[i])/norm**3)@jp[i]
+            axis_error=(axis-axes)*(weight/2e-5)
+            j_axis=ja*(weight/2e-5)
+            j_geom=block_diag([np.vstack((a,b)) for a,b in zip(j_aim,j_axis)],format="csr")
+            geom=np.column_stack((aim,axis_error)).ravel()
+            edges=np.diff(xyz,axis=0)
+            actual=np.linalg.norm(edges,axis=1)
+            lengths=np.maximum(actual,1e-7)
+            # d(log chord length)/dq, through the exact FK Jacobians.
+            j_len=np.zeros((n-1,n*7))
+            for i,edge in enumerate(edges):
+                if actual[i]>1e-7:
+                    j_len[i,i*7:(i+1)*7]=-edge@jp[i]/lengths[i]**2
+                    j_len[i,(i+1)*7:(i+2)*7]=edge@jp[i+1]/lengths[i]**2
+            def dynamics(l,z):
+                return _timed_derivatives(l,speed,.9,z,inverse)
+            vv,aa=dynamics(lengths,q)
+            v=vv/velocity; a=aa/acceleration
+            # Full chain rule: fixed chord derivative + derivative of the
+            # retiming knots themselves. Finite differences only on n-1
+            # scalar lengths, not on all seven joint configurations.
+            Mv,Ma=dynamics(lengths,np.eye(n))
+            Jv=kron(csr_matrix(Mv),eye(7),format="csr")
+            Ja=kron(csr_matrix(Ma),eye(7),format="csr")
+            dv=np.empty((vv.size,n-1)); da=np.empty((aa.size,n-1))
+            eps=1e-5
+            for i in range(n-1):
+                trial=lengths.copy(); trial[i]*=np.exp(eps)
+                vp,ap=dynamics(trial,q)
+                dv[:,i]=(vp-vv).ravel()/eps
+                da[:,i]=(ap-aa).ravel()/eps
+            Jv=Jv+csr_matrix(dv@j_len)
+            Ja=Ja+csr_matrix(da@j_len)
+            def excess(x): return np.sign(x)*np.maximum(np.abs(x)-.85,0.)
+            vs=10.; accs=20.
+            rv=vs*excess(v).ravel(); ra=accs*excess(a).ravel()
+            Jv=Jv.multiply((vs*(np.abs(v)>.85)/velocity).ravel()[:,None])
+            Ja=Ja.multiply((accs*(np.abs(a)>.85)/acceleration).ravel()[:,None])
+            # Tiny regularizer discourages branch changes but cannot authorize
+            # one; live collision and geometry gates remain mandatory.
+            reg=.02*(flat-q0.ravel())
+            r=np.r_[geom,rv,ra,reg]
+            jac=vstack((j_geom,Jv,Ja,eye(n*7,format="csr")*.02),format="csr")
+            cache.update(x=flat.copy(),r=r,j=jac,max_a=float(np.max(np.abs(a))))
+            return r,jac
+        try:
+            fit=least_squares(lambda x:evaluate(expand(x))[0],np.clip(current,lo,hi)[free],
+                     jac=lambda x:evaluate(expand(x))[1][:,free],bounds=(lo[free],hi[free]),max_nfev=80,
+                     ftol=1e-6,gtol=1e-6,xtol=1e-7, x_scale="jac")
+            current=expand(fit.x)
+        except TimeoutError:
+            if 'x' in cache:
+                current=cache['x']
+        q=current.reshape(n,7)
+        corrected=[]
+        bad=None
+        for i,joints in enumerate(q):
+            xyz,r,_,_=model.fk(joints)
+            error=np.linalg.norm(xyz-p[i,:3])
+            axis_error=np.linalg.norm(r[:,2]-axes[i])
+            if (error>radius[i] or axis_error>1e-4
+                or abs(axial_roll_deg(original[i],r))>roll_limit+1e-6):
+                bad=f"waypoint {targets[i].row_index}: TCP {error*1000:.4f}/{radius[i]*1000:.4f} mm, axis chord {axis_error:.6g}"
+                break
+            corrected.append([*xyz,*Rotation.from_matrix(r).as_quat()])
+        if bad:
+            errors.append(bad)
+            log(f"Integrated weight {weight:g}: {bad}; sampled acceleration ratio {cache.get('max_a',float('nan')):.3f}")
+            continue
+        corrected=np.asarray(corrected)
+        try:
+            candidate_validator(q,corrected,np.zeros(n),allowance)
+            log(f"Integrated weight {weight:g}: independent numerical preflight accepted")
+            return q,corrected,np.zeros(n)
+        except PlanRejected as exc:
+            errors.append(str(exc))
+            log(f"Integrated weight {weight:g}: {exc}; sampled acceleration ratio {cache.get('max_a',float('nan')):.3f}")
+    raise PlanRejected("Integrated hole candidate not certified: "+"; ".join(errors))
