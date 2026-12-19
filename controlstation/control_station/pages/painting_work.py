@@ -1599,7 +1599,7 @@ class PaintingWorkPage(QFrame):
         )
         self.original_csv_button.setMinimumHeight(48)
         self.original_csv_button.setToolTip(
-            translate("Execute the loaded source CSV without MegaPose pose transformation.")
+            translate("Run the loaded Robot 1 CSV without transformation. In stationary simulation, a matching .plan.json uses the validated controller.")
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
         panel.add_widget(self.original_csv_button)
@@ -4076,6 +4076,17 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        # RUN ORIGINAL CSV explicitly selects the new controller only for a
+        # standalone stationary Robot 1 simulation. The same handler is also
+        # called by the three-robot conveyor sequence, which must stay legacy.
+        standalone = self._conveyor_sequence is None and self._conveyor_job_config is None
+        companion = Path(str(source_csv) + ".plan.json")
+        use_validated = standalone and self._environment_mode == "simulation" and companion.is_file()
+        if standalone and self._environment_mode == "real" and companion.is_file():
+            QMessageBox.warning(self, "Validated painting",
+                "The companion-plan controller is simulation-only. No real motion was started.")
+            return
+
         selected_mesh = None
         if self._environment_mode == "real":
             selected_mesh = self.product_stl_path
@@ -4091,6 +4102,17 @@ class PaintingWorkPage(QFrame):
             return
         self._csv_test_product_pose_ready_for = None
 
+        if standalone and self._environment_mode == "simulation" and not use_validated:
+            # Ordinary original CSVs still work, but never silently send an
+            # analysis export without a joint plan to the old IK controller.
+            if QMessageBox.question(
+                self, "No validated joint plan",
+                "No matching .plan.json exists. Export a complete Analyse Trajectory 2 "
+                "result to use the new controller. Run this CSV with the legacy TCP controller instead?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+
         self.csv_path = source_csv
         self._accepted_product_snapshot = None
         self.csv_waypoints = total
@@ -4105,6 +4127,18 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+        if use_validated:
+            # The new controller registers and reads back the exact exported
+            # product mesh in MoveIt before permitting motion. Do not require
+            # the legacy pump_A.STL acknowledge file or register a second
+            # default product. Keep visualization independent of collision.
+            self._start_csv_visualization(source_csv, product_x=initial_x,
+                                          register_collision=False)
+            self._log("RUN ORIGINAL CSV: validated Robot 1 controller selected; "
+                      "exported product collision and full-job preflight required.")
+            self._product_arrival_pending = True
+            self.toggle_painting(validated_csv=source_csv)
+            return
         collision_wait_started_at = time.time()
         robot1_local_pose = None
         if self._environment_mode == "real":
@@ -4732,7 +4766,7 @@ class PaintingWorkPage(QFrame):
                 self._conveyor_sequence_arrived(robot)
         )
 
-    def toggle_painting(self):
+    def toggle_painting(self, *, validated_csv=None):
         if not self._product_arrival_pending:
             return
         self._product_arrival_pending = False
@@ -4772,18 +4806,28 @@ class PaintingWorkPage(QFrame):
             )
             return
         script_name = self.PAINT_SCRIPT
-        # An explicit companion plan opts this stationary Robot 1 CSV into the
-        # new simulation-only controller. Never silently fall back on failure.
-        validated_plan = Path(str(self.csv_path)+".plan.json")
-        use_validated_plan = validated_plan.is_file() and self._conveyor_job_config is None
+        # Only RUN ORIGINAL CSV explicitly hands off a stationary source CSV.
+        # A missing/changed plan after dispatch must block rather than fall back.
+        use_validated_plan = validated_csv is not None
         if use_validated_plan:
-            if self._environment_mode != "simulation":
-                QMessageBox.warning(self, "Validated painting", "The new joint-plan controller is simulation-only.")
+            if (self._environment_mode != "simulation"
+                    or self._conveyor_sequence is not None
+                    or self._conveyor_job_config is not None
+                    or Path(validated_csv).resolve() != self.csv_path.resolve()):
+                QMessageBox.warning(self, "Validated painting",
+                    "Validated control requires the selected stationary Robot 1 simulation CSV.")
                 return
             try:
+                validated_plan = Path(str(validated_csv)+".plan.json")
                 plan_x = float(json.loads(validated_plan.read_text(encoding="utf-8"))["world_x_m"])
-                if not math.isfinite(plan_x):
+                settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+                settings.sync()
+                current_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+                if not math.isfinite(plan_x) or not math.isfinite(current_x):
                     raise ValueError("Invalid World X")
+                if abs(current_x - plan_x) > 1e-6:
+                    raise ValueError(f"Configured product World X={current_x:.6f} m differs from "
+                                     f"the analysed World X={plan_x:.6f} m. Set the product pose first.")
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 QMessageBox.warning(self, "Validated painting", f"Invalid companion plan: {exc}")
                 return
@@ -5074,7 +5118,8 @@ class PaintingWorkPage(QFrame):
         self._conveyor_mode_active = conveyor_mode
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR,
-            "CONVEYOR PAINTING" if conveyor_mode else "PAINTING",
+            "CONVEYOR PAINTING" if conveyor_mode else (
+                "VALIDATED PAINTING" if use_validated_plan else "PAINTING"),
             output_callback=self._handle_painting_output,
         )
         self._conveyor_job_config = None

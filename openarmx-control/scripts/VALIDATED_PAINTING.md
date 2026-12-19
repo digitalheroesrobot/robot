@@ -13,10 +13,14 @@ The existing TCP controller and nine-column CSV remain unchanged.
    **joint geometry, not an execution certificate**. If the export reports no
    companion plan, the ordinary CSV is still available.
 3. Start Robot 1 simulation in Control Station. Load the CSV. With its companion
-   present, single-robot Start Painting asks for confirmation of the stationary
-   product pose and then runs the new controller. Refusal or preflight failure
-   does not fall back to the legacy controller. Ordinary CSVs without a companion
-   continue to use the legacy workflow. Conveyor jobs are unchanged.
+   present, click **RUN ORIGINAL CSV**. The standalone Robot 1 simulation
+   dispatches directly to the new controller, checks the configured World X,
+   and asks for confirmation of the stationary product pose. The new controller
+   registers and validates the exported product mesh without waiting for the
+   legacy default-STL acknowledgement. Refusal or preflight failure does not
+   fall back to the legacy controller. Ordinary CSVs without a companion can
+   still run with the legacy controller after explicit confirmation. Conveyor
+   jobs and Robot 2/3 buttons retain the legacy workflow.
 4. For read-only motion preflight from a terminal (registers the product mesh in
    the fake-hardware MoveIt scene, **does not send motion**):
 
