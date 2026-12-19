@@ -90,7 +90,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._spray_kinematic_chain = None
 
         self.get_logger().info(
-            "Spray-paint SQP planner initialized: "
+            "Spray-paint fast sequential IK planner initialized: "
             f"continuous roll=[{roll_min_deg:.2f}, {roll_max_deg:.2f}] deg, "
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
@@ -634,12 +634,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         for i, q_map in enumerate(q_maps):
             if not self._state_is_valid(q_map, template):
                 raise SprayPaintPlanningError(
-                    f"SQP path collides at dense sample {i+1}/{count}; "
+                    f"Fast IK path collides at dense sample {i+1}/{count}; "
                     "no motion will be executed."
                 )
             if i and not self._collision_free_edge(q_maps[i-1], q_map, template):
                 raise SprayPaintPlanningError(
-                    f"SQP path edge {i}/{count-1} is in collision; no motion will be executed."
+                    f"Fast IK path edge {i}/{count-1} is in collision; no motion will be executed."
                 )
 
         trajectory = RobotTrajectory()
@@ -658,7 +658,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         self._validate_fixed_speed_group(group_id, trajectory, dense, distances)
         self.get_logger().info(
-            f"Whole-path SQP passed: samples={count}, knots={knot_count}, "
+            f"Fast sequential IK passed: samples={count}, "
             f"max TCP FK error={max_position_error*1000.0:.2f} mm/"
             f"{math.degrees(max_orientation_error):.3f} deg, "
             f"roll range=[{math.degrees(float(np.min(roll_dense))):.2f},"
@@ -768,10 +768,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 raise SprayPaintPlanningError("Could not construct the planned endpoint state.")
             self._emit_status(
                 "SPRAY_IK_GROUP_COMPLETED",
-                f"{label}: whole-path SQP, collision, FK and fixed-speed checks passed.",
+                f"{label}: sequential IK, collision, FK and fixed-speed checks passed.",
                 extra=(
                     f'{{"dense_waypoints":{len(dense)},'
-                    f'"solver":"SLSQP_SQP",'
+                    f'"solver":"SEQUENTIAL_DLS_IK",'
                     f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'
                 ),
             )
@@ -961,7 +961,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
 def main(args=None):
     parser = argparse.ArgumentParser(
-        description="OpenArmX spray-paint whole-path SQP planner."
+        description="OpenArmX spray-paint fast sequential IK planner."
     )
     parser.add_argument("--csv", dest="csv_file", default=None)
     parser.add_argument("--executed-csv", default=None)
