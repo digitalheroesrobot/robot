@@ -332,3 +332,54 @@ class HoleMethodRegressionTests(TestCase):
                     bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
                             **kwargs,fixed_x_filter=True)
                 self.assertEqual(process.call_count,1)
+
+class BalancedRecoveryTests(TestCase):
+    def test_long_failed_prefix_does_not_starve_suffix(self):
+        node=Node(lambda ts: any(t.row_index<=32 for t in ts))
+        ts=[Target(i,.2) for i in range(1,229)]
+        self.assertFalse(run_fixed_x(node,[ts],Stopped))
+        self.assertEqual([r["row_index"] for r in node.report_rows],list(range(1,229)))
+        self.assertEqual(node.report_rows[-1]["result"],"PASS")
+        self.assertEqual([r["path_status"] for r in node.report_rows[:32]].count(GEOMETRY_STATUS),0)
+        self.assertTrue(any(a[-1]==228 and len(a)<=16 for _,a in node.attempts))
+
+    def test_three_waypoint_failure_not_artificially_split_into_singleton(self):
+        node=Node(lambda ts:True)
+        self.assertFalse(run_fixed_x(node,[[Target(i,.2) for i in range(1,4)]],Stopped))
+        self.assertTrue(all(r["path_status"]==UNSOLVED_STATUS for r in node.report_rows))
+
+class ExpandedTiltScopeTests(TestCase):
+    def test_expanded_geometric_envelope_only_when_explicit(self):
+        target=Target(1,1.05)
+        c={1:SurfaceConstraint((0,0,.05),.05,.05,"PICKED_SURFACE")}
+        reach=(np.zeros(3),1.,0.)
+        # Larger tilt is still a conservative envelope, never a successful IK proof.
+        d10=geometry_diagnostics(target,reach,{},c)
+        d40=geometry_diagnostics(target,reach,{},c,40.)
+        self.assertEqual(d10["max_tilt_deg"],10.)
+        self.assertEqual(d40["max_tilt_deg"],40.)
+        self.assertGreater(d40["alternative_limit_mm"],d10["alternative_limit_mm"])
+    def test_non_fixed_route_cannot_enable_expanded_tilt(self):
+        bridge=HoleMethodRegressionTests.bridge()
+        records=[HoleMethodRegressionTests.record(50) for _ in range(2)]
+        with self.assertRaisesRegex(ValueError,"fixed-X analysis only"):
+            bridge.analyze_interactive_trajectory(records,np.eye(4),"mm","/tmp",fixed_x_max_tilt_deg=45.)
+
+    def test_expanded_continuation_runs_require_live_validation(self):
+        node=Node(lambda ts: len(ts)>2 or any(t.row_index==9 for t in ts))
+        node.args=SimpleNamespace(fixed_x_max_tilt_deg=45.)
+        ts=[Target(i,.2) for i in range(1,21)]
+        node.fixed_x_recovery_runs=lambda current,targets: [(targets[:8],["candidate 1"]),
+            (targets[8:9],None),(targets[9:],["candidate 2"])]
+        validations=[]
+        def validate(current,proposal):
+            validations.append((current,proposal))
+            if proposal==["candidate 1"]:
+                return (8,[],[0]*8,"SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE")
+            return None
+        node.validate_fixed_x_recovery_run=validate
+        self.assertFalse(run_fixed_x(node,[ts],Stopped))
+        self.assertEqual(validations,[(0,["candidate 1"]),(8,["candidate 2"])])
+        self.assertEqual([r["row_index"] for r in node.report_rows],list(range(1,21)))
+        self.assertEqual(node.report_rows[8]["path_status"],ISOLATED_STATUS)
+        self.assertTrue(all(r["path_status"]!=GEOMETRY_STATUS for r in node.report_rows))

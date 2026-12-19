@@ -13,6 +13,7 @@ from World_X_Search import hand_reach_bound
 from Standoff_Search import MIN_WORKING_DISTANCE_MM
 
 MAX_TILT_DEG = 10.0
+MAX_FIXED_X_TILT_DEG = 45.0  # explicit per-run opt-in; other planners stay at 10 degrees
 # A numerical aim tolerance, separate from mesh/paint process validation.
 AIM_TOL_M = 0.0001
 SURFACE_FIELDS = ("surface_tool_x_m", "surface_tool_y_m", "surface_tool_z_m")
@@ -112,8 +113,8 @@ def solve_replacement(model, target, constraint, seed, *, previous=None,
     independently measured advancement cap, that restricted interval is used.
     The cost prefers the original axis/distance and a smooth joint state.
     """
-    if not (math.isfinite(tilt_deg) and 0. <= tilt_deg <= MAX_TILT_DEG):
-        raise ValueError("Alternative tilt exceeds approved 10 degrees")
+    if not (math.isfinite(tilt_deg) and 0. <= tilt_deg <= MAX_FIXED_X_TILT_DEG):
+        raise ValueError("Alternative tilt exceeds supported 45-degree maximum")
     surface, original = pose_geometry(target, constraint)
     axis0 = original[:,2]
     cos_limit = math.cos(math.radians(tilt_deg))
@@ -246,7 +247,8 @@ def _audit(target, constraint, result):
                 roll_deg=float(axial_roll_deg(nominal,actual)))
 
 
-def validate_alternative_path(model, targets, constraints, selected, stop=lambda:None):
+def validate_alternative_path(model, targets, constraints, selected, stop=lambda:None,
+                              tilt_deg=MAX_TILT_DEG):
     """Sample edges against both selected TCP and the original intended hit path.
 
     This does not establish valve mesh clearance or correct physical coating.
@@ -274,7 +276,7 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
         interpolated=SurfaceConstraint((0.,0.,distance),
             ca.minimum_m*(1.-alpha)+cb.minimum_m*alpha,
             ca.maximum_m*(1.-alpha)+cb.maximum_m*alpha,"INTERPOLATED")
-        if valid_replacement(model,np.asarray(q),distance,point,original,interpolated) is None:
+        if valid_replacement(model,np.asarray(q),distance,point,original,interpolated,tilt_deg) is None:
             return False
     return True
 

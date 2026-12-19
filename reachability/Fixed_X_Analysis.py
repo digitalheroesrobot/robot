@@ -2,7 +2,6 @@
 import math
 import json
 from pathlib import Path
-import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 from Waypoint_Alternatives import MAX_TILT_DEG, AIM_TOL_M, pose_geometry
@@ -20,7 +19,7 @@ def segment_distance(p, axis, lo, hi):
     return float(np.linalg.norm(p + a*axis))
 
 
-def geometry_diagnostics(target, reach, bounds, constraints):
+def geometry_diagnostics(target, reach, bounds, constraints, tilt_deg=MAX_TILT_DEG):
     """Conservative rejection proof and its measurable lower-bound distances."""
     center, radius, axial = reach
     p = np.array([target.x, target.y, target.z])
@@ -51,12 +50,12 @@ def geometry_diagnostics(target, reach, bounds, constraints):
         raise ValueError("Invalid surface correction interval; cannot reject waypoint")
     # All allowed tilted wrist positions are inside this expanded envelope.
     alternative = segment_distance(surface-center, axis, -hi, -lo)
-    allowance = max(abs(lo), abs(hi))*2*math.sin(math.radians(MAX_TILT_DEG)/2)
+    allowance = max(abs(lo), abs(hi))*2*math.sin(math.radians(tilt_deg)/2)
     alternative_limit=radius+allowance+AIM_TOL_M+MARGIN_M
     outside=alternative > alternative_limit
     details.update(alternative_min_distance_mm=alternative*1000,
                    alternative_limit_mm=alternative_limit*1000,
-                   tilt_allowance_mm=allowance*1000, max_tilt_deg=MAX_TILT_DEG,
+                   tilt_allowance_mm=allowance*1000, max_tilt_deg=tilt_deg,
                    aim_tolerance_mm=AIM_TOL_M*1000,
                    allowed_distance_min_mm=constraint.minimum_m*1000,
                    allowed_distance_max_mm=constraint.maximum_m*1000,
@@ -139,11 +138,11 @@ def run_fixed_x(node, strokes, stopped_error):
     if not np.all(np.isfinite(np.r_[reach[0], reach[1:]])) or reach[1] < 0:
         raise ValueError("Invalid live robot geometry; no waypoints can be removed.")
     node.get_logger().info(f"[FIXED X] Stationary World X={node.world_x_context.current_x:.6f} m; no conveyor search")
+    tilt_deg = getattr(getattr(node,"args",None),"fixed_x_max_tilt_deg",MAX_TILT_DEG)
+    node.get_logger().info(f"[FIXED X] Approved spray-axis tilt limit: {tilt_deg:.1f} degrees")
     next_id = 0
     all_ok = True
     geometric_rejects = {}
-    extra_attempts = 16
-    split_deadline = time.monotonic()+120.
     def record(targets, result, method):
         nonlocal current, next_id, all_ok
         node.check_stop()
@@ -162,8 +161,7 @@ def run_fixed_x(node, strokes, stopped_error):
             f"{targets[0].row_index}-{targets[-1].row_index}: {method}; output section {next_id}")
         node.save_checkpoint()
 
-    def plan(targets):
-        nonlocal extra_attempts
+    def plan(targets, depth=0, allow_partition=True):
         node.check_stop()
         # A singleton does not define a painting stroke; don't certify a
         # stationary spray or fabricate a path to a neighboring point.
@@ -173,11 +171,35 @@ def run_fixed_x(node, strokes, stopped_error):
         result, method = try_local(node, current, targets)
         if result:
             record(targets, result, method)
-        elif len(targets) >= 3 and extra_attempts >= 2 and time.monotonic() < split_deadline:
-            extra_attempts -= 2
-            pivot = max(2, len(targets)//2)
-            plan(targets[:pivot])
-            plan(targets[pivot:])
+        elif len(targets)>16 and allow_partition and tilt_deg>MAX_TILT_DEG:
+            # The expanded-tilt continuation finds actual numerical gaps
+            # rather than splitting healthy long sections arbitrarily.
+            parts=node.fixed_x_recovery_runs(current,targets)
+            if len(parts)==1 and parts[0][1] is None:
+                plan(targets,depth,False)
+                return
+            for section,proposal in parts:
+                node.check_stop()
+                accepted=node.validate_fixed_x_recovery_run(current,proposal) if proposal else None
+                if accepted:
+                    record(section,accepted,accepted[3])
+                else:
+                    plan(section,depth,False)
+        elif len(targets) > 16:
+            # Every window gets its own recovery opportunity. The former
+            # shared recursion budget could starve the entire route suffix.
+            count = math.ceil(len(targets)/16)
+            size, extra = divmod(len(targets),count)
+            offset = 0
+            node.get_logger().info(f"[FIXED X RESCUE] Retesting {len(targets)} rows in {count} balanced windows")
+            for i in range(count):
+                length = size + (i < extra)
+                plan(targets[offset:offset+length], depth=0, allow_partition=False)
+                offset += length
+        elif len(targets) >= 4 and depth < 2:
+            pivot = len(targets)//2
+            plan(targets[:pivot], depth+1, False)
+            plan(targets[pivot:], depth+1, False)
         else:
             record(targets, None, method)
 
@@ -186,7 +208,7 @@ def run_fixed_x(node, strokes, stopped_error):
             node.check_stop()
             def reject(t):
                 node.check_stop()
-                diagnostic=geometry_diagnostics(t,reach,node.standoff_bounds,node.alternative_constraints)
+                diagnostic=geometry_diagnostics(t,reach,node.standoff_bounds,node.alternative_constraints,tilt_deg)
                 if diagnostic["outside"]:
                     geometric_rejects[t.row_index]=diagnostic
                     node.get_logger().info(format_geometry_rejection(diagnostic))

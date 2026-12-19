@@ -529,6 +529,25 @@ class CartesianAnalysis(SequentialPathBuilder):
             elapsed += previous
         self.schedule_time = elapsed
 
+    def fixed_x_recovery_runs(self, start, targets):
+        """Numerical partition of a failed expanded-tilt stroke; no scene changes."""
+        from Fixed_X_Rescue import partition_surface_runs
+        from Conveyor_Search import relative_times
+        limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        return partition_surface_runs(self.axial_model, targets,
+            relative_times(targets,.15,.005), left_positions(start), limits,
+            self.alternative_constraints, self.args.orientation_limit_deg,
+            self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
+            tilt_deg=self.args.fixed_x_max_tilt_deg)
+
+    def validate_fixed_x_recovery_run(self, start, selected):
+        poses = [v[0] for v in selected]
+        path = [(v[1],0.,v[3],0.) for v in selected]
+        result = self.sampled_axial_stroke(start, poses, path)
+        if result is not None:
+            return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+        return None
+
     def surface_alternative_stroke(self, start, targets):
         """Last local fallback: keep the scene/product X, validate in MoveIt."""
         constraints = getattr(self, "alternative_constraints", {})
@@ -549,16 +568,35 @@ class CartesianAnalysis(SequentialPathBuilder):
                 constraints, self.args.orientation_limit_deg,
                 self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, time.monotonic()+30.)
         except TimeoutError:
-            return None
-        if candidate is None:
-            return None
-        selected, audit = candidate
-        poses = [v[0] for v in selected]
-        path = [(v[1],0.,v[3],0.) for v in selected]
-        result = self.sampled_axial_stroke(start, poses, path)
-        if result is None:
-            return None
-        return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+            candidate = None
+        if candidate is not None:
+            selected, audit = candidate
+            poses = [v[0] for v in selected]
+            path = [(v[1],0.,v[3],0.) for v in selected]
+            result = self.sampled_axial_stroke(start, poses, path)
+            if result is not None:
+                return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+        if getattr(self.args, "fixed_x_filter", False):
+            from Fixed_X_Rescue import fixed_x_candidates
+            candidates = fixed_x_candidates(self.axial_model, targets,
+                relative_times(targets,*settings), left_positions(start), limits,
+                constraints, self.args.orientation_limit_deg, self.MAX_CARTESIAN_JUMP_RAD,
+                self.check_stop, time.monotonic()+30., self.get_logger().info,
+                tilt_deg=getattr(self.args,"fixed_x_max_tilt_deg",10.))
+            for selected, audit in candidates:
+                self.check_stop()
+                poses = [v[0] for v in selected]
+                path = [(v[1],0.,v[3],0.) for v in selected]
+                result = self.sampled_axial_stroke(start, poses, path)
+                if result is not None:
+                    self.get_logger().info(
+                        f"[FIXED X RESCUE] Validated {len(poses)} waypoints; "
+                        f"standoff {min(a['standoff_mm'] for a in audit):.3f}–"
+                        f"{max(a['standoff_mm'] for a in audit):.3f} mm; "
+                        f"maximum tilt {max(a['tilt_deg'] for a in audit):.3f} deg")
+                    return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+                self.get_logger().info("[FIXED X RESCUE] Live validation rejected hypothesis; trying next branch")
+        return None
 
     def record_stroke(self, targets, result, method):
         rolls = result[2] if result else [None] * len(targets)
@@ -773,6 +811,7 @@ def analysis_args():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--working-distance-mm", type=float, default=None)
     parser.add_argument("--fixed-x-filter", action="store_true")
+    parser.add_argument("--fixed-x-max-tilt-deg", type=float, default=10.)
     extra, remaining = parser.parse_known_args()
     old = sys.argv
     try:
@@ -782,6 +821,10 @@ def analysis_args():
         sys.argv = old
     args.working_distance_mm = extra.working_distance_mm
     args.fixed_x_filter = extra.fixed_x_filter
+    args.fixed_x_max_tilt_deg = extra.fixed_x_max_tilt_deg
+    if (not math.isfinite(args.fixed_x_max_tilt_deg) or not 10. <= args.fixed_x_max_tilt_deg <= 45.
+            or (not args.fixed_x_filter and args.fixed_x_max_tilt_deg != 10.)):
+        raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only")
     return args
 
 

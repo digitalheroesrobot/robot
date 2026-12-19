@@ -176,6 +176,7 @@ def analyze_interactive_trajectory(
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
     fixed_x_filter=False,
+    fixed_x_max_tilt_deg=10.,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -198,6 +199,10 @@ def analyze_interactive_trajectory(
     if fixed_x_filter and (not world_x_metadata or conveyor_paint_speed_mm_s is not None
                            or conveyor_spacing_mm is not None):
         raise ValueError("Fixed-X analysis requires stationary World X and no conveyor timing.")
+
+    if (not np.isfinite(fixed_x_max_tilt_deg) or not 10. <= fixed_x_max_tilt_deg <= 45.
+            or (not fixed_x_filter and fixed_x_max_tilt_deg != 10.)):
+        raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only.")
 
     timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m")
     timing_metadata = {}
@@ -385,7 +390,7 @@ def analyze_interactive_trajectory(
             "--stop-file", str(stop_file),
         ]
         if fixed_x_filter:
-            command.append("--fixed-x-filter")
+            command.extend(("--fixed-x-filter","--fixed-x-max-tilt-deg",str(float(fixed_x_max_tilt_deg))))
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
@@ -592,6 +597,7 @@ def analyze_interactive_trajectory(
         return {
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,
+            "fixed_x_max_tilt_deg": float(fixed_x_max_tilt_deg) if fixed_x_filter else None,
             "fixed_x_hole_indices": [i for i, row in enumerate(input_rows)
                                      if row["route_method"] == "HOLE"] if fixed_x_filter else [],
             "product_world_x_m": product_world_x_m,

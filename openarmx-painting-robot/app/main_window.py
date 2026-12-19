@@ -4994,6 +4994,7 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
         ) == QMessageBox.Yes
 
+        fixed_x_max_tilt_deg = 10.
         if fixed_x:
             # The existing exporter expands repeats and merges equal group IDs;
             # do not certify extra unplanned passes or legacy explicit OFF rows.
@@ -5033,6 +5034,19 @@ class MainWindow(QMainWindow):
                     if int(record.get("group_id", int(record.get("stroke_id", 0))+1)) == group:
                         record["_hole_route"] = True
                         record["surface_point_source"] = "HOLE_INSERTION_PLANE"
+        if fixed_x:
+            # Approval applies to this analysis only; never persist a wider
+            # process tolerance or change the original conveyor planner.
+            if QMessageBox.question(
+                self, "Optional expanded spray-axis tilt",
+                "Use up to 45° tilt for surface-painting corrections in this analysis? "
+                "The default is 10°. Standoff limits, the intended surface hit, "
+                "joint limits and collision checks remain unchanged. "
+                "Review coating quality before using a wider tilt on hardware. "
+                "Hole-method poses are not tilted.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) == QMessageBox.Yes:
+                fixed_x_max_tilt_deg = 45.
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
         self._conveyor_export_requested = conveyor_mode
@@ -5119,6 +5133,7 @@ class MainWindow(QMainWindow):
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
             fixed_x_filter=fixed_x,
+            fixed_x_max_tilt_deg=fixed_x_max_tilt_deg,
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
@@ -5192,6 +5207,7 @@ class MainWindow(QMainWindow):
         self._reachability_robot_name_snapshot = None
         self._finish_operation_ui(True)
         lines = [f"Stationary product World X: {result['product_world_x_m']:.6f} m",
+                 f"Approved maximum surface tilt: {result.get('fixed_x_max_tilt_deg',10.):.1f}°",
                  f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
                  f"Geometrically unreachable and removed: {len(removed)}",
                  f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
