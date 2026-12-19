@@ -609,15 +609,20 @@ def analyze_interactive_trajectory(
         dynamics = (json.loads(dynamics_path.read_text(encoding="utf-8"))
                     if fixed_x_filter and not stopped and dynamics_path.is_file() else None)
         painting_plan = None
+        painting_plan_error = (dynamics or {}).get("joint_candidate_error")
         candidate_path = Path(str(report_csv) + ".painting-plan.json")
         if fixed_x_filter and not stopped and candidate_path.is_file():
             try:
                 painting_plan = json.loads(candidate_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                painting_plan_error = f"Joint candidate could not be read: {exc}"
                 if progress_callback:
-                    progress_callback("[PAINT PLAN] Candidate could not be read; CSV still available.")
+                    progress_callback(f"[PAINT PLAN] {painting_plan_error}; CSV still available.")
+        if fixed_x_filter and not stopped and painting_plan is None and not painting_plan_error:
+            painting_plan_error = "No joint candidate was produced; review Analyse Trajectory 2 logs."
         return {
             "painting_plan": painting_plan,
+            "painting_plan_error": painting_plan_error,
             "fixed_x_dynamics": dynamics,
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,

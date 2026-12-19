@@ -43,6 +43,16 @@ The existing TCP controller and nine-column CSV remain unchanged.
 
 ## Analyse Trajectory 2 acceleration-aware preflight
 
+The dedicated hardware-free `robot1_reachability.launch.py` supplies the
+operator-approved 2.0 rad/s² analysis acceleration ceiling for each of the
+seven left-arm joints. It replaces the vendor YAML's disabled/zero sentinel
+only in the standalone launch's in-memory parameter map, retaining any lower
+positive configured acceleration. It does **not** modify the common joint-limit
+YAML, hardware or Control Station launch. The controller still verifies its
+own live joint limits. Restart the Painting Robot after rebuilding
+`openarmx_bimanual_moveit_config` to load the new launch definition; an existing
+external MoveIt runtime is not modified.
+
 The stationary analysis uses the configured painting speed (e.g. 150 mm/s)
 and the stored Robot 1 Control Station motion scales. The original Cartesian
 and correction hierarchy still runs first. A complete geometry path is tested

@@ -646,7 +646,9 @@ class MainWindow(QMainWindow):
             if plan is not None:
                 return self.viewer._export_interactive_trajectory_csv(
                     painting_plan=plan)
-            return self._export_current_route_csv()
+            reason = state.get("painting_plan_error") or "No joint candidate was produced by Analyse Trajectory 2."
+            return self._export_current_route_csv(
+                f"Joint candidate not exported: {reason}")
         if not getattr(self, "_conveyor_export_requested", False):
             return self._export_current_route_csv("No current analysis validation is available.")
         state = getattr(self, "_conveyor_export_state", None)
@@ -5257,6 +5259,7 @@ class MainWindow(QMainWindow):
             # numerical failure or isolated point prevents a validated export designation.
             "complete": bool(route_ready and not unresolved),
             "painting_plan": result.get("painting_plan"),
+            "painting_plan_error": result.get("painting_plan_error"),
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),
@@ -5275,14 +5278,16 @@ class MainWindow(QMainWindow):
                  f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
                  "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "current retained waypoints available as unvalidated CSV"), ""]
         dynamics = result.get("fixed_x_dynamics")
-        if dynamics:
+        if dynamics and dynamics.get("speed_mm_s") is not None:
             lines.append(f"Controller preflight at {dynamics['speed_mm_s']:.1f} mm/s:")
             for section in dynamics["sections"]:
                 lines.append(f"  Section {section['section']}: {section['status']}"
                              + (f" — {section['reason']}" if section["reason"] else ""))
-            if not result.get("painting_plan"):
-                lines.append("No validated joint companion; geometry-only CSV remains available.")
             lines.append("")
+        if not result.get("painting_plan"):
+            lines.append("No validated joint companion; geometry-only CSV remains available.")
+            if result.get("painting_plan_error"):
+                lines.append(f"Reason: {result['painting_plan_error']}")
         for group, counts in groups.items():
             lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
                          f"{counts['corrected']} corrected; {counts['removed']} geometric rejects removed; "

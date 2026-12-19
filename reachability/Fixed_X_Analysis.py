@@ -261,10 +261,6 @@ def run_fixed_x(node, strokes, stopped_error):
     if getattr(getattr(node,"args",None),"report_csv",None):
         path=Path(str(node.args.report_csv)+".geometry.json")
         path.write_text(json.dumps(geometric_rejects,allow_nan=False),encoding="utf-8")
-        if dynamics:
-            Path(str(node.args.report_csv)+".dynamics.json").write_text(
-                json.dumps(dict(speed_mm_s=node.args.fixed_x_paint_speed_mm_s,sections=dynamics),
-                           allow_nan=False),encoding="utf-8")
         candidate_path = Path(str(node.args.report_csv)+".painting-plan.json")
         if plan_capture_error or not plan_sections:
             candidate_path.unlink(missing_ok=True)
@@ -273,8 +269,16 @@ def run_fixed_x(node, strokes, stopped_error):
                 from Painting_Plan import write_candidate
                 write_candidate(node, plan_sections, candidate_path)
             except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
-                node.get_logger().info(f"[PAINT PLAN] Candidate unavailable: {exc}")
-        elif plan_capture_error:
+                candidate_path.unlink(missing_ok=True)
+                plan_capture_error = str(exc)
+        if not plan_sections and not plan_capture_error:
+            plan_capture_error = "No complete joint section was captured"
+        if plan_capture_error:
             node.get_logger().info(f"[PAINT PLAN] Candidate unavailable: {plan_capture_error}")
+        if dynamics or plan_capture_error:
+            Path(str(node.args.report_csv)+".dynamics.json").write_text(
+                json.dumps(dict(speed_mm_s=getattr(node.args,"fixed_x_paint_speed_mm_s",None),
+                                sections=dynamics, joint_candidate_error=plan_capture_error),
+                           allow_nan=False),encoding="utf-8")
     node.make_markers(node.selected_points)
     return all_ok

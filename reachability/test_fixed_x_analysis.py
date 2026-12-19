@@ -413,3 +413,4 @@ class FixedXDynamicsIntegrationTests(TestCase):
             data=json.loads(Path(str(report)+".dynamics.json").read_text())
             self.assertEqual(data["speed_mm_s"],150.)
             self.assertEqual(data["sections"][0]["status"],"GEOMETRY_ONLY")
+            self.assertEqual(data["joint_candidate_error"],"acceleration infeasible")

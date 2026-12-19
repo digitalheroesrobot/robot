@@ -79,10 +79,17 @@ class ExportTests(unittest.TestCase):
             settings=w._conveyor_motion_settings_snapshot(), tilt_setting=45.,
             signature=route_signature(w.viewer._interactive_spray_records), transform=np.eye(4))
 
-    def test_fresh_fixed_route_remains_normal_export(self):
+    def test_fresh_fixed_route_without_joint_candidate_exports_with_reason(self):
         self.fixed_snapshot()
+        self.window._fixed_x_export_state["painting_plan_error"] = "Acceleration limit exceeded"
+        self.assert_raw("Joint candidate not exported: Acceleration limit exceeded")
+
+    def test_fresh_fixed_route_with_joint_candidate_exports_both(self):
+        self.fixed_snapshot()
+        plan = {"status": "JOINT_GEOMETRY_ONLY"}
+        self.window._fixed_x_export_state["painting_plan"] = plan
         self.assertTrue(self.window._export_analysis_route_csv())
-        self.window.viewer._export_interactive_trajectory_csv.assert_called_once_with(unvalidated_reason=None)
+        self.window.viewer._export_interactive_trajectory_csv.assert_called_once_with(painting_plan=plan)
 
     def test_edited_fixed_route_still_exports_but_is_unvalidated(self):
         self.fixed_snapshot()
