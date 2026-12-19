@@ -725,9 +725,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "SPRAY_IK_GROUP_COMPLETED",
                 f"{label}: roll-redundant IK and fixed-speed joint checks passed.",
                 extra=(
-                    f"{{\\"dense_waypoints\\":{len(dense)},"
-                    f"\\"roll_candidates\\":{len(self._spray_roll_values)},"
-                    f"\\"tcp_speed_m_s\\":{self.tcp_speed:.6f}}}"
+                    f'{{"dense_waypoints":{len(dense)},'
+                    f'"roll_candidates":{len(self._spray_roll_values)},'
+                    f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'
                 ),
             )
             return [{
