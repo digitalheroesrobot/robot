@@ -467,10 +467,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q = result[0].copy()
         for index in range(1, len(dense)):
             target = self._target_matrix(dense[index], 0.0)
-            for _ in range(24):
+            converged = False
+            for _ in range(60):
                 position, rotation, jacobian = self._fk_and_jacobian(q)
                 error = self._pose_residual(position, rotation, target)
                 if np.linalg.norm(error[:3]) < 0.0005 and np.linalg.norm(error[3:]) < 0.005:
+                    converged = True
                     break
                 damping = 0.025
                 system = jacobian @ jacobian.T + damping*damping*np.eye(6)
@@ -482,6 +484,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 for joint_index, name in enumerate(JOINT_NAMES):
                     lower, upper = position_limits[name]
                     q[joint_index] = min(max(q[joint_index], lower + 1.0e-5), upper - 1.0e-5)
+            if not converged:
+                position, rotation, _ = self._fk_and_jacobian(q)
+                error = self._pose_residual(position, rotation, target)
+                raise SprayPaintPlanningError(
+                    f"Differential IK did not converge at dense sample {index+1}/"
+                    f"{len(dense)}: position error={np.linalg.norm(error[:3])*1000.0:.3f} mm, "
+                    f"orientation error={math.degrees(np.linalg.norm(error[3:])):.3f} deg."
+                )
             result.append(q.copy())
         return np.asarray(result, dtype=float)
 
@@ -576,14 +586,18 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         # path. Joint limits may reduce that one global speed, but must never
         # introduce per-segment slowdowns.
         segment_durations = []
+        minimum_segment = (float("inf"), -1, 0.0)
         for index, distance in enumerate(segment_distances):
-            if distance <= 1.0e-9:
-                joint_delta = float(np.max(np.abs(q_dense[index + 1] - q_dense[index])))
+            joint_delta = float(np.max(np.abs(q_dense[index + 1] - q_dense[index])))
+            if distance < minimum_segment[0]:
+                minimum_segment = (distance, index, joint_delta)
+            if distance <= 1.0e-6:
                 raise SprayPaintPlanningError(
-                    f"Group {group_id}: consecutive dense TCP samples have no "
-                    f"translational distance but joint motion is {joint_delta:.6g} rad. "
-                    "A nonzero constant linear TCP speed cannot be maintained "
-                    "through a pure-rotation or zero-distance segment."
+                    f"Group {group_id}: dense TCP segment {index+1}/{len(segment_distances)} "
+                    f"has only {distance*1.0e6:.3f} micrometers of translation while "
+                    f"maximum joint change is {joint_delta:.6g} rad. Constant nonzero "
+                    "linear TCP speed is undefined for this segment; inspect duplicate "
+                    "or rotation-only consecutive CSV poses."
                 )
             segment_durations.append(distance / self.tcp_speed)
         times = np.concatenate(([0.0], np.cumsum(np.asarray(segment_durations, dtype=float))))
@@ -1004,7 +1018,7 @@ def main(args=None):
     parser.add_argument("--ready-file", default=None)
     parser.add_argument("--trigger-file", default=None)
     parser.add_argument("--velocity-scale", type=float, default=0.20)
-    parser.add_argument("--tcp-speed", type=float, default=0.25)
+    parser.add_argument("--tcp-speed", type=float, default=0.50)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
     parser.add_argument("--beam-width", type=int, default=8, help="Legacy compatibility option; ignored by the sequential IK solver.")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
