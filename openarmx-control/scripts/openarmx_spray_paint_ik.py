@@ -66,7 +66,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
         self._requested_tcp_speed = self.tcp_speed
-        self._minimum_tcp_speed = min(0.01, self._requested_tcp_speed)
+        # Do not accept a painting speed at or below half the requested speed.
+        self._minimum_tcp_speed = 0.5 * self._requested_tcp_speed
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
@@ -965,21 +966,22 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return any(marker in message for marker in speed_markers)
 
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Search for the highest feasible uniform TCP speed for this group."""
+        """Search for the highest feasible uniform TCP speed above the 50% threshold."""
         target_speed = float(self._requested_tcp_speed)
-        floor_speed = float(self._minimum_tcp_speed)
+        floor_speed = 0.5 * target_speed
         failed_speed = None
         candidate_speed = target_speed
         last_error = None
         self._speed_search_iterations = 0
 
-        while True:
+        while candidate_speed > floor_speed + 1.0e-9:
             self.tcp_speed = candidate_speed
             self._speed_search_iterations += 1
             self.get_logger().info(
                 f"Group {group_id}: testing uniform TCP speed "
                 f"{candidate_speed:.4f} m/s "
-                f"(attempt {self._speed_search_iterations})."
+                f"(attempt {self._speed_search_iterations}); "
+                f"minimum acceptable speed is strictly above {floor_speed:.4f} m/s."
             )
             try:
                 result = self._compute_group_joint_path_at_speed(
@@ -991,6 +993,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     high = failed_speed
                     for _ in range(10):
                         trial = 0.5 * (low + high)
+                        if trial <= floor_speed + 1.0e-9:
+                            high = trial
+                            continue
                         self.tcp_speed = trial
                         self._speed_search_iterations += 1
                         try:
@@ -1004,6 +1009,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                             if not self._is_speed_limited_planning_error(refine_error):
                                 raise
                             high = trial
+                if selected_speed <= floor_speed + 1.0e-9:
+                    raise SprayPaintPlanningError(
+                        f"Group {group_id}: selected TCP speed {selected_speed:.4f} m/s "
+                        f"is at or below the 50% acceptance threshold "
+                        f"({floor_speed:.4f} m/s)."
+                    )
                 self.tcp_speed = selected_speed
                 self.get_logger().info(
                     f"Group {group_id}: selected highest tested feasible TCP speed "
@@ -1018,15 +1029,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     self.tcp_speed = target_speed
                     raise
                 failed_speed = candidate_speed
-                if candidate_speed <= floor_speed + 1.0e-9:
-                    break
-                candidate_speed = max(floor_speed, candidate_speed * 0.75)
+                candidate_speed *= 0.75
 
         self.tcp_speed = target_speed
         raise SprayPaintPlanningError(
-            f"Group {group_id}: no dynamically feasible TCP speed was found "
-            f"between {floor_speed:.4f} and {target_speed:.4f} m/s. "
-            f"Last speed-related failure: {last_error}"
+            f"Group {group_id}: no feasible uniform TCP speed above the 50% "
+            f"acceptance threshold was found. Requested={target_speed:.4f} m/s; "
+            f"minimum acceptable speed must be strictly greater than "
+            f"{floor_speed:.4f} m/s. Last speed-related failure: {last_error}"
         )
 
     def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
