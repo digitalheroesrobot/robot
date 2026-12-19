@@ -95,9 +95,15 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
   transfers. If smooth transfer retiming is infeasible, retry the same joint
   edges with rest-to-rest quintic interpolation that cannot round corners;
   this fallback can take longer and still requires all live collision checks.
-  If the recorded transfer is infeasible, try up to three fresh spray-off
-  joint plans to the exact first painting state. No painting geometry is
-  replanned. A genuinely colliding edge remains a hard rejection.
+  If the recorded transfer is live-infeasible, try up to three fresh spray-off
+  joint plans to the exact next painting state, both for initial entry and
+  between consecutive groups. The entire rejected inter-group transfer is
+  discarded, including any individually valid prefix, and planning restarts
+  from the previous group's exact endpoint. A reverse-search candidate is
+  independently retimed and checked in the actual forward direction.
+  Disconnected exported paths, service/cancellation failures and failed
+  painting preflights remain hard rejections. No painting geometry is
+  replanned and no motion starts until the entire job passes.
 - Verify the CSV hash, ordered poses, model TCP chain, live enabled limits,
   active fake hardware and spline trajectory controller.
 - Register the selected STL at the configured Robot 1 base pose and read it

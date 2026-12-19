@@ -391,7 +391,7 @@ def exact_q(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=1e-8
 
 
-def first_group_entry(section, initial, approach, prepare):
+def first_group_entry(section, initial, approach, prepare, *, initial_group=True):
     """Reuse the recorded spray-off geometry before asking MoveIt to replan.
 
     Only a short, live-validated connection or a new spray-off path is allowed.
@@ -401,9 +401,14 @@ def first_group_entry(section, initial, approach, prepare):
     gid=section["group_id"]
     segments=section["segments"]
     target=clean_positions(segments[-1]["positions"])[0]
-    if exact_q(initial,target):
-        return [],np.asarray(initial)
     paths=[clean_positions(seg["positions"]) for seg in segments[:-1]]
+    # Subsequent groups must have a structurally continuous exported path.
+    # Replanning repairs only live-infeasible spray-off geometry, never a
+    # disconnected or malformed job. Only the initial live entry may differ.
+    if not initial_group and not exact_q(initial,paths[0][0] if paths else target):
+        raise PlanRejected(f"Group {gid}: disconnected selected joint path")
+    if exact_q(initial,target) and (initial_group or not paths):
+        return [],np.asarray(initial)
     for first,second in zip(paths,paths[1:]+[np.asarray([target])]):
         if not exact_q(first[-1],second[0]):
             raise PlanRejected(f"Group {gid}: disconnected recorded approach")
@@ -428,7 +433,7 @@ def first_group_entry(section, initial, approach, prepare):
             points=list(reversed(points))
         if points is None:
             raise ApproachCandidateRejected("MoveIt did not return an exact joint approach")
-        return append(queue,"approach",np.asarray(points),start,end)
+        return append(queue,"approach" if initial_group else "transfer",np.asarray(points),start,end)
 
     if paths:
         try:
@@ -438,7 +443,11 @@ def first_group_entry(section, initial, approach, prepare):
                      for k,q in enumerate(path) if same(initial,q)]
             queue=[]
             current=np.asarray(initial)
-            if matches:
+            if not initial_group:
+                # Preserve the complete recorded inter-group transfer unless
+                # live validation rejects it. Never skip ahead on a later loop.
+                remaining=paths
+            elif matches:
                 i,k=matches[-1]
                 remaining=[paths[i][k:],*paths[i+1:]]
                 if not exact_q(current,remaining[0][0]):
@@ -455,9 +464,11 @@ def first_group_entry(section, initial, approach, prepare):
                 raise ApproachCandidateRejected("Recorded path does not end at painting start")
             return queue,current
         except ApproachCandidateRejected as exc:
-            print(f"[APPROACH] Recorded approach rejected: {exc}; trying direct joint planning.",flush=True)
+            label="APPROACH" if initial_group else f"TRANSFER TO GROUP {gid}"
+            print(f"[{label}] Recorded spray-off path rejected: {exc}; trying direct joint planning.",flush=True)
     # Retain the former direct-to-painting-start option as a fallback only.
-    print("[APPROACH] Planning spray-off motion to exact first painting joint state.",flush=True)
+    label="APPROACH" if initial_group else f"TRANSFER TO GROUP {gid}"
+    print(f"[{label}] Planning spray-off motion to exact next painting joint state.",flush=True)
     # A valid OMPL response can still fail the stricter interpolation checks.
     # Try bounded fresh spray-off plans, never a different painting joint state.
     for attempt in range(3):
@@ -468,25 +479,25 @@ def first_group_entry(section, initial, approach, prepare):
             # must still pass the same endpoint, timing and collision checks.
             reverse=attempt==1
             if reverse:
-                print("[APPROACH] Planning reverse spray-off path, then validating forward motion.",flush=True)
+                print(f"[{label}] Planning reverse spray-off path, then validating forward motion.",flush=True)
             current=connector(queue,np.asarray(initial),target,reverse=reverse)
             return queue,current
         except ApproachCandidateRejected as exc:
             last_error=exc
-            print(f"[APPROACH] Direct joint candidate {attempt+1}/3 rejected: {exc}",flush=True)
-    raise PlanRejected(f"Initial joint-space approach failed: {last_error}") from last_error
+            print(f"[{label}] Direct joint candidate {attempt+1}/3 rejected: {exc}",flush=True)
+    failure="Initial joint-space approach" if initial_group else f"Group {gid} spray-off transfer"
+    raise PlanRejected(f"{failure} failed: {last_error}") from last_error
 
 
 def make_queue(job, initial, approach, prepare):
-    """No motion here. Only the first spray-off approach may be replanned."""
+    """No motion here. Only spray-off approaches/transfers may be replanned."""
     queue=[]
     current=np.asarray(initial)
     for i,section in enumerate(job["sections"]):
         segments=section["segments"]
-        if i==0:
-            entry,current=first_group_entry(section,current,approach,prepare)
-            queue.extend(entry)
-            segments=segments[-1:]
+        entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0))
+        queue.extend(entry)
+        segments=segments[-1:]
         for segment in segments:
             points=clean_positions(segment["positions"])
             if not exact_q(current,points[0]):

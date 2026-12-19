@@ -540,6 +540,96 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"Initial joint-space approach failed"):
             control.make_queue(job,path([-.3])[0],lambda a,b:None,prepare)
 
+    def two_group_transfer_job(self):
+        self.export()
+        job=control.load_job(self.csv)
+        first=job["sections"][0]
+        end=np.asarray(first["segments"][-1]["positions"][-1])
+        mid=end.copy(); mid[1]=.10
+        target=end.copy(); target[0]+=.15
+        finish=target.copy(); finish[0]+=.05
+        second={"group_id":"2","poses":first["poses"],
+                "segments":[{"kind":"transfer","positions":[end.tolist(),mid.tolist()]},
+                            {"kind":"transfer","positions":[mid.tolist(),target.tolist()]},
+                            {"kind":"paint","positions":[target.tolist(),finish.tolist()]}]}
+        job["sections"].append(second)
+        return job,end,mid,target
+
+    def test_valid_intergroup_transfer_is_reused(self):
+        job,_,_,_=self.two_group_transfer_job()
+        queue=control.make_queue(job,np.zeros(7),lambda *_:self.fail("Unexpected replan"),
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        self.assertEqual([kind for kind,_,_ in queue],["paint","transfer","transfer","paint"])
+
+    def test_intergroup_replan_discards_partial_recorded_transfer(self):
+        job,end,mid,target=self.two_group_transfer_job()
+        calls=[]
+        def approach(a,b):
+            calls.append((a.copy(),b.copy()))
+            return [a,b]
+        def prepare(p,pose):
+            if pose is None and np.array_equal(p[0],mid):
+                raise control.ApproachCandidateRejected("collision at saved intergroup edge")
+            return {"positions":np.asarray(p)}
+        queue=control.make_queue(job,np.zeros(7),approach,prepare)
+        self.assertEqual([kind for kind,_,_ in queue],["paint","transfer","paint"])
+        self.assertEqual(len(calls),1)
+        np.testing.assert_array_equal(calls[0][0],end)
+        np.testing.assert_array_equal(calls[0][1],target)
+        np.testing.assert_array_equal(queue[1][2]["positions"],[end,target])
+        for item,section in [(queue[0],job["sections"][0]),(queue[2],job["sections"][1])]:
+            np.testing.assert_array_equal(item[2]["positions"],section["segments"][-1]["positions"])
+
+    def test_intergroup_reverse_retry_is_validated_forward(self):
+        job,end,_,target=self.two_group_transfer_job()
+        calls=[]; checked=[]
+        def approach(a,b):
+            calls.append((a.copy(),b.copy()))
+            return [a,b]
+        def prepare(p,pose):
+            if pose is None:
+                checked.append(np.asarray(p))
+                if len(calls)<2:
+                    raise control.ApproachCandidateRejected("collision")
+            return {"positions":np.asarray(p)}
+        queue=control.make_queue(job,np.zeros(7),approach,prepare)
+        self.assertEqual(len(calls),2)
+        np.testing.assert_array_equal(calls[1],[target,end])
+        np.testing.assert_array_equal(checked[-1],[end,target])
+        self.assertEqual([kind for kind,_,_ in queue],["paint","transfer","paint"])
+
+    def test_all_intergroup_replans_fail_closed(self):
+        job,_,_,_=self.two_group_transfer_job()
+        calls=[]
+        def approach(a,b):
+            calls.append((a,b))
+            return [a,b]
+        def prepare(p,pose):
+            if pose is None:
+                raise control.ApproachCandidateRejected("collision")
+            return {"positions":np.asarray(p)}
+        with self.assertRaisesRegex(PlanRejected,"Group 2 spray-off transfer failed"):
+            control.make_queue(job,np.zeros(7),approach,prepare)
+        self.assertEqual(len(calls),3)
+
+    def test_intergroup_service_failure_is_not_replanned(self):
+        job,_,_,_=self.two_group_transfer_job()
+        def prepare(p,pose):
+            if pose is None:
+                raise PlanRejected("Service timeout")
+            return {"positions":np.asarray(p)}
+        with self.assertRaisesRegex(PlanRejected,"Service timeout"):
+            control.make_queue(job,np.zeros(7),lambda *_:self.fail("Unexpected replan"),prepare)
+
+    def test_intergroup_paint_failure_is_not_replanned(self):
+        job,_,_,_=self.two_group_transfer_job()
+        def prepare(p,pose):
+            if pose is not None and np.array_equal(p[0],job["sections"][1]["segments"][-1]["positions"][0]):
+                raise PlanRejected("Acceleration limit exceeded")
+            return {"positions":np.asarray(p)}
+        with self.assertRaisesRegex(PlanRejected,"Acceleration limit exceeded"):
+            control.make_queue(job,np.zeros(7),lambda *_:self.fail("Unexpected replan"),prepare)
+
     def test_disconnected_second_group_blocks_job(self):
         self.export()
         job=control.load_job(self.csv)
