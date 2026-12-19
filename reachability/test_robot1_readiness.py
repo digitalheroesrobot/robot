@@ -116,5 +116,90 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 launch.return_value.poll.return_value=0
                 runtime.stop()
 
+    @staticmethod
+    def ready():
+        return dict(trajectory_ready=True,workspace_ready=True,
+                    trajectory_reason="Ready",workspace_reason="Ready")
+
+    def test_retry_healthy_does_not_restart(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            with patch.object(runtime,"readiness",return_value=self.ready()), \
+                 patch.object(runtime,"start") as start, patch.object(runtime,"stop") as stop:
+                self.assertTrue(runtime.retry(allow_restart=True)["trajectory_ready"])
+                start.assert_not_called()
+                stop.assert_not_called()
+
+    def test_retry_owned_duplicate_stops_only_owned_and_reuses_external(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            owned=SimpleNamespace(pid=12345,poll=lambda:None,wait=lambda **_:0)
+            runtime._process=owned
+            bad=runtime.blocked("2 global /move_group nodes found; resolve duplicate nodes.")
+            with patch.object(runtime,"_probe",side_effect=[bad,{"move_group_count":1,"services":[]},self.ready()]), \
+                 patch("core.robot1_reachability_runtime.os.killpg") as kill, \
+                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+                self.assertTrue(runtime.retry(allow_restart=True,attempts=1)["trajectory_ready"])
+                kill.assert_called_once_with(12345,__import__("signal").SIGTERM)
+                launch.assert_not_called()
+                self.assertIsNone(runtime._process)
+
+    def test_retry_external_duplicates_never_kill_or_launch(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            bad=runtime.blocked("2 global /move_group nodes found; resolve duplicate nodes.")
+            with patch.object(runtime,"_probe",side_effect=[bad,{"move_group_count":2,"services":[]},bad.copy()]), \
+                 patch("core.robot1_reachability_runtime.os.killpg") as kill, \
+                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+                result=runtime.retry(allow_restart=True,attempts=1)
+                self.assertFalse(result["trajectory_ready"])
+                self.assertIn("External ROS nodes were left untouched",result["trajectory_reason"])
+                kill.assert_not_called()
+                launch.assert_not_called()
+
+    def test_retry_empty_graph_starts_and_verifies(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            bad=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"_probe",side_effect=[bad,{"move_group_count":0,"services":[]},self.ready()]), \
+                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+                self.assertTrue(runtime.retry(attempts=1)["workspace_ready"])
+                launch.assert_called_once()
+                launch.return_value.poll.return_value=0
+                runtime.stop()
+
+    def test_retry_owned_unhealthy_requires_restart_consent(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            runtime._process=SimpleNamespace(poll=lambda:None)
+            bad=runtime.blocked("Service timeout")
+            with patch.object(runtime,"readiness",return_value=bad), \
+                 patch.object(runtime,"stop") as stop,patch.object(runtime,"start") as start:
+                self.assertFalse(runtime.retry(allow_restart=False)["trajectory_ready"])
+                stop.assert_not_called()
+                start.assert_not_called()
+
+    def test_retry_cancelled_does_not_touch_runtime(self):
+        import threading
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            cancellation=threading.Event();cancellation.set()
+            with patch.object(runtime,"readiness") as probe,patch.object(runtime,"start") as start:
+                self.assertFalse(runtime.retry(cancel_event=cancellation)["trajectory_ready"])
+                probe.assert_not_called()
+                start.assert_not_called()
+
+    def test_readiness_uses_fresh_sourced_probe(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            ready=self.ready()
+            with patch("core.robot1_reachability_runtime.subprocess.run",return_value=SimpleNamespace(
+                    returncode=0,stdout="ROBOT1_READINESS_JSON="+json.dumps(ready),stderr="")) as probe:
+                self.assertTrue(runtime.readiness()["workspace_ready"])
+                command=probe.call_args.args[0][-1]
+                self.assertNotIn("--discover",command)
+                self.assertIn("source ",command)
+
+
 if __name__=="__main__":
     unittest.main()

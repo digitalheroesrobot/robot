@@ -475,6 +475,7 @@ class MainWindow(QMainWindow):
         self._operation_running = False
         self._trajectory_runtime_ready = False
         self._workspace_runtime_ready = False
+        self._runtime_retry_busy = False
         self._trajectory_runtime_reason = "Waiting for MoveIt readiness check."
         self._workspace_runtime_reason = "Waiting for MoveIt readiness check."
         self._simulation_loading = False
@@ -1264,7 +1265,15 @@ class MainWindow(QMainWindow):
 
         self.runtime_readiness_label = QLabel("MOVEIT: CHECKING READINESS")
         self.runtime_readiness_label.setWordWrap(True)
-        csv_layout.addWidget(self.runtime_readiness_label)
+        readiness_row = QHBoxLayout()
+        readiness_row.addWidget(self.runtime_readiness_label, 1)
+        self.runtime_retry_button = QPushButton("RETRY")
+        self.runtime_retry_button.setFixedWidth(76)
+        self.runtime_retry_button.setToolTip(
+            "Recheck Robot 1 ROS/MoveIt and recover the application-owned reachability runtime if needed. "
+            "External ROS nodes will not be stopped.")
+        readiness_row.addWidget(self.runtime_retry_button, 0, Qt.AlignTop)
+        csv_layout.addLayout(readiness_row)
         self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
         self.analyse_trajectory_button.setToolTip(
             "Check every recorded spray pose in the selected robot base frame using the existing left-arm MoveIt model."
@@ -4764,6 +4773,15 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_button.setEnabled(enabled and self._trajectory_runtime_ready)
         self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1" and self._trajectory_runtime_ready)
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1" and self._workspace_runtime_ready)
+        if hasattr(self, "runtime_retry_button"):
+            self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
+
+    def set_runtime_retry_busy(self, busy):
+        self._runtime_retry_busy = bool(busy)
+        self.runtime_retry_button.setText("RETRYING…" if busy else "RETRY")
+        self.runtime_retry_button.setVisible(busy or not (
+            self._trajectory_runtime_ready and self._workspace_runtime_ready))
+        self._refresh_analysis_buttons()
 
     def set_runtime_readiness(self, trajectory_ready, workspace_ready, trajectory_reason, workspace_reason):
         self._trajectory_runtime_ready = bool(trajectory_ready)
@@ -4784,6 +4802,8 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_2_button.setToolTip(trajectory_reason if not trajectory_ready else
             "Stationary product at current World X; remove geometric rejects and finally unsolved points.")
         self.analyse_workspace_button.setToolTip(workspace_reason)
+        self.runtime_retry_button.setVisible(self._runtime_retry_busy or not (
+            trajectory_ready and workspace_ready))
         self._refresh_analysis_buttons()
 
     def _analyse_painting_workspace(self):

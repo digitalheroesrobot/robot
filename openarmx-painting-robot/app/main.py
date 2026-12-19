@@ -4,9 +4,10 @@
 from pathlib import Path
 import json
 import sys
+import threading
 
-from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QObject, QProcess, QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QObject, QProcess, QTimer, QThread
 
 from app.main_window import MainWindow
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -16,15 +17,36 @@ from ui.hud import load_local_fonts, apply_hud_style
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+class RuntimeRetryWorker(QThread):
+    """Bounded runtime recovery outside the GUI thread."""
+    def __init__(self, runtime, allow_restart, parent=None):
+        super().__init__(parent)
+        self.runtime=runtime
+        self.allow_restart=allow_restart
+        self.cancel_event=threading.Event()
+        self.result=runtime.blocked("MoveIt retry did not complete.")
+
+    def run(self):
+        try:
+            self.result=self.runtime.retry(allow_restart=self.allow_restart,
+                                           cancel_event=self.cancel_event)
+        except Exception as exc:
+            self.result=self.runtime.blocked(f"MoveIt retry failed: {exc}")
+
+
 class RuntimeReadinessMonitor(QObject):
     """Run the read-only health check asynchronously in the app's ROS environment."""
-    def __init__(self, window, probe_path):
+    def __init__(self, window, runtime):
         super().__init__(window)
         self.window=window
+        self.runtime=runtime
+        self.retry_worker=None
         self.stopping=False
+        self.window.runtime_retry_button.clicked.connect(self.retry)
         self.process=QProcess(self)
-        self.process.setProgram(sys.executable)
-        self.process.setArguments([str(probe_path)])
+        self.process.setProgram("bash")
+        self.process.setArguments(["-lc",runtime.probe_command()])
+        self.process.setWorkingDirectory(str(runtime.workspace_root))
         self.process.finished.connect(self._finished)
         self.process.errorOccurred.connect(self._error)
         self.timer=QTimer(self)
@@ -40,13 +62,51 @@ class RuntimeReadinessMonitor(QObject):
         self.check()
 
     def check(self):
-        if self.stopping or self.window._operation_running or self.process.state()!=QProcess.ProcessState.NotRunning:
+        if self.stopping or self.retry_worker is not None or self.window._operation_running or self.process.state()!=QProcess.ProcessState.NotRunning:
             return
         self.process.start()
         self.watchdog.start()
 
-    def _blocked(self, reason):
+    def _publish(self, result):
+        self.window.set_runtime_readiness(
+            result["trajectory_ready"] is True,result["workspace_ready"] is True,
+            str(result["trajectory_reason"]),str(result["workspace_reason"]))
+
+    def retry(self):
+        if self.stopping or self.retry_worker is not None or self.window._operation_running:
+            return
+        allow_restart=self.runtime.owns_running_runtime()
+        if allow_restart:
+            answer=QMessageBox.question(
+                self.window,"Retry ROS / MoveIt",
+                "Retry may restart the application-owned Robot 1 reachability launch. "
+                "Only continue when the robot is idle and you are using the simulation runtime. "
+                "External ROS nodes, including other robots, will not be stopped.\n\nContinue?",
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
+            if answer!=QMessageBox.Yes or self.window._operation_running:
+                return
+        self.retry_worker=RuntimeRetryWorker(self.runtime,allow_restart,self)
+        self.window.set_runtime_retry_busy(True)
+        self.window.set_runtime_readiness(False,False,"Retrying ROS / MoveIt…","Retrying ROS / MoveIt…")
+        self.watchdog.stop()
+        # Suppress any stale probe result while recovery is in progress.
+        if self.process.state()!=QProcess.ProcessState.NotRunning:
+            self.process.kill()
+        self.retry_worker.finished.connect(self._retry_finished)
+        self.retry_worker.start()
+
+    def _retry_finished(self):
+        worker=self.retry_worker
+        if worker is None:
+            return
+        self.retry_worker=None
         if not self.stopping:
+            self._publish(worker.result)
+            self.window.set_runtime_retry_busy(False)
+        worker.deleteLater()
+
+    def _blocked(self, reason):
+        if not self.stopping and self.retry_worker is None:
             self.window.set_runtime_readiness(False,False,reason,reason)
 
     def _timeout(self):
@@ -62,7 +122,7 @@ class RuntimeReadinessMonitor(QObject):
         self.watchdog.stop()
         stdout=bytes(self.process.readAllStandardOutput()).decode("utf-8","replace")
         stderr=bytes(self.process.readAllStandardError()).decode("utf-8","replace")
-        if self.stopping:
+        if self.stopping or self.retry_worker is not None:
             return
         prefix="ROBOT1_READINESS_JSON="
         rows=[line[len(prefix):] for line in stdout.splitlines() if line.startswith(prefix)]
@@ -71,9 +131,7 @@ class RuntimeReadinessMonitor(QObject):
             return
         try:
             result=json.loads(rows[-1])
-            self.window.set_runtime_readiness(
-                result["trajectory_ready"] is True,result["workspace_ready"] is True,
-                str(result["trajectory_reason"]),str(result["workspace_reason"]))
+            self._publish(result)
         except (ValueError,KeyError,TypeError):
             self._blocked("Invalid MoveIt readiness response.")
 
@@ -84,6 +142,14 @@ class RuntimeReadinessMonitor(QObject):
         if self.process.state()!=QProcess.ProcessState.NotRunning:
             self.process.kill()
             self.process.waitForFinished(2000)
+        worker=self.retry_worker
+        if worker is not None:
+            worker.cancel_event.set()
+            # The ROS subprocess calls have finite timeouts. Do not destroy a
+            # running QThread or race application shutdown with a new launch.
+            worker.wait()
+            self.retry_worker=None
+            worker.deleteLater()
 
 
 def main():
@@ -113,7 +179,7 @@ def main():
         fonts=fonts,
     )
 
-    monitor=RuntimeReadinessMonitor(window,reachability_runtime.probe_path)
+    monitor=RuntimeReadinessMonitor(window,reachability_runtime)
     app.aboutToQuit.connect(monitor.stop)
     app.aboutToQuit.connect(reachability_runtime.stop)
     window.show()
