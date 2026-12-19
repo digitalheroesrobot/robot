@@ -86,22 +86,29 @@ def pose_geometry(target, constraint):
     return p + rotation @ np.asarray(constraint.tool_offset_m), rotation
 
 
-def valid_replacement(model, joint_values, distance, surface, rotation, constraint,
-                      tilt_deg=MAX_TILT_DEG):
-    """Check the actual forward kinematics, never a solver success flag alone."""
-    if (not np.all(np.isfinite(joint_values)) or not math.isfinite(distance)
-            or distance < constraint.minimum_m-1e-10
-            or distance > constraint.maximum_m+1e-10
-            or np.any(joint_values < model.lower-1e-10)
-            or np.any(joint_values > model.upper+1e-10)):
-        return None
-    p, r, _, _ = model.fk(joint_values)
+def _valid_joint_distance(model, joint_values, distance, constraint):
+    return (np.all(np.isfinite(joint_values)) and math.isfinite(distance)
+            and constraint.minimum_m-1e-10 <= distance <= constraint.maximum_m+1e-10
+            and np.all(joint_values >= model.lower-1e-10)
+            and np.all(joint_values <= model.upper+1e-10))
+
+
+def _valid_surface_pose(p, r, distance, surface, rotation, tilt_deg):
     axis = r[:,2]
     aim_error = float(np.linalg.norm(p + distance*axis - surface))
     tilt = math.degrees(math.acos(float(np.clip(rotation[:,2]@axis,-1.,1.))))
     if aim_error > AIM_TOL_M or tilt > tilt_deg+1e-6:
         return None
     return p, r, aim_error, tilt
+
+
+def valid_replacement(model, joint_values, distance, surface, rotation, constraint,
+                      tilt_deg=MAX_TILT_DEG):
+    """Check the actual forward kinematics, never a solver success flag alone."""
+    if not _valid_joint_distance(model,joint_values,distance,constraint):
+        return None
+    p, r, _, _ = model.fk(joint_values)
+    return _valid_surface_pose(p,r,distance,surface,rotation,tilt_deg)
 
 
 def solve_replacement(model, target, constraint, seed, *, previous=None,
@@ -257,12 +264,13 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
     """
     poses=[z[0] for z in selected]
     values=[(z[1],0.,z[3],0.) for z in selected]
-    sampled=model.checked_samples(poses,values,stop=stop)
-    if sampled is None:
-        return False
     source=[pose_geometry(t,constraints[t.row_index]) for t in targets]
     from scipy.spatial.transform import Slerp
-    for index,alpha,q in sampled:
+    # Every sample uses exactly the original interpolation and tolerances.
+    # Reuse each edge's rotation interpolator and the FK pose already
+    # evaluated by AxialIK rather than computing it again for the spray hit.
+    edge_interpolators={}
+    def validate_sample(index,alpha,q,p,r):
         stop()
         a=max(0,index-1);b=index
         ca,cb=constraints[targets[a].row_index],constraints[targets[b].row_index]
@@ -270,13 +278,28 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
         if a==b:
             original=source[a][1]
         else:
-            original=Slerp([0.,1.],Rotation.from_matrix([source[a][1],source[b][1]]))([alpha]).as_matrix()[0]
+            if index not in edge_interpolators:
+                edge_interpolators[index]=Slerp([0.,1.],Rotation.from_matrix([source[a][1],source[b][1]]))
+            original=edge_interpolators[index]([alpha]).as_matrix()[0]
         distance=selected[a][2]*(1.-alpha)+selected[b][2]*alpha
-        # Interpolate the approved distance limits, not an unrestricted value.
         interpolated=SurfaceConstraint((0.,0.,distance),
             ca.minimum_m*(1.-alpha)+cb.minimum_m*alpha,
             ca.maximum_m*(1.-alpha)+cb.maximum_m*alpha,"INTERPOLATED")
-        if valid_replacement(model,np.asarray(q),distance,point,original,interpolated,tilt_deg) is None:
+        return (_valid_joint_distance(model,np.asarray(q),distance,interpolated)
+                and _valid_surface_pose(p,r,distance,point,original,tilt_deg) is not None)
+
+    # Existing generic/test model interface remains supported. Only the real
+    # AxialIK implementation can share its actual FK evaluations.
+    shared=getattr(model,"checked_samples_with_pose",None)
+    if callable(shared):
+        return shared(poses,values,stop=stop,sample_validator=validate_sample) is not None
+    sampled=model.checked_samples(poses,values,stop=stop)
+    if sampled is None:
+        return False
+    for index,alpha,q in sampled:
+        stop()
+        p,r,_,_=model.fk(q)
+        if not validate_sample(index,alpha,q,p,r):
             return False
     return True
 

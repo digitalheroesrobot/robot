@@ -1,5 +1,6 @@
 """Stationary-product analysis. No conveyor search, scene motion or execution."""
 import math
+import time
 import json
 from pathlib import Path
 import numpy as np
@@ -113,7 +114,11 @@ def try_local(node, current, targets):
         ("surface_alternative_stroke", "SURFACE_ALTERNATIVE_COMPLETE"),
     ):
         node.check_stop()
+        started = time.perf_counter()
         result = getattr(node, name)(current, targets)
+        node.get_logger().info(
+            f"[FIXED X TIMING] {name} rows {targets[0].row_index}-{targets[-1].row_index}: "
+            f"{time.perf_counter()-started:.3f}s ({'PASS' if result else 'NO PATH'})")
         if result:
             return result, result[3] if len(result)>3 else method
     return None, UNSOLVED_STATUS
@@ -161,33 +166,10 @@ def run_fixed_x(node, strokes, stopped_error):
             f"{targets[0].row_index}-{targets[-1].row_index}: {method}; output section {next_id}")
         node.save_checkpoint()
 
-    def plan(targets, depth=0, allow_partition=True):
-        node.check_stop()
-        # A singleton does not define a painting stroke; don't certify a
-        # stationary spray or fabricate a path to a neighboring point.
-        if len(targets) == 1:
-            record(targets, None, ISOLATED_STATUS)
-            return
-        result, method = try_local(node, current, targets)
-        if result:
-            record(targets, result, method)
-        elif len(targets)>16 and allow_partition and tilt_deg>MAX_TILT_DEG:
-            # The expanded-tilt continuation finds actual numerical gaps
-            # rather than splitting healthy long sections arbitrarily.
-            parts=node.fixed_x_recovery_runs(current,targets)
-            if len(parts)==1 and parts[0][1] is None:
-                plan(targets,depth,False)
-                return
-            for section,proposal in parts:
-                node.check_stop()
-                accepted=node.validate_fixed_x_recovery_run(current,proposal) if proposal else None
-                if accepted:
-                    record(section,accepted,accepted[3])
-                else:
-                    plan(section,depth,False)
-        elif len(targets) > 16:
-            # Every window gets its own recovery opportunity. The former
-            # shared recursion budget could starve the entire route suffix.
+    def subdivide(targets, depth, failure_method):
+        if len(targets) > 16:
+            # Every window gets its own recovery opportunity. Do not repeat
+            # the same full-stroke hierarchy before splitting it again.
             count = math.ceil(len(targets)/16)
             size, extra = divmod(len(targets),count)
             offset = 0
@@ -201,7 +183,41 @@ def run_fixed_x(node, strokes, stopped_error):
             plan(targets[:pivot], depth+1, False)
             plan(targets[pivot:], depth+1, False)
         else:
-            record(targets, None, method)
+            record(targets, None, failure_method)
+
+    def plan(targets, depth=0, allow_partition=True):
+        node.check_stop()
+        # A singleton does not define a painting stroke.
+        if len(targets) == 1:
+            record(targets, None, ISOLATED_STATUS)
+            return
+        result, method = try_local(node, current, targets)
+        if result:
+            record(targets, result, method)
+            return
+        if len(targets)>16 and allow_partition and tilt_deg>MAX_TILT_DEG:
+            started=time.perf_counter()
+            parts=node.fixed_x_recovery_runs(current,targets)
+            node.get_logger().info(f"[FIXED X TIMING] continuation partition: {time.perf_counter()-started:.3f}s")
+            for section,proposal in parts:
+                node.check_stop()
+                started=time.perf_counter()
+                accepted=node.validate_fixed_x_recovery_run(current,proposal) if proposal else None
+                if proposal:
+                    node.get_logger().info(
+                        f"[FIXED X TIMING] continuation live validation rows "
+                        f"{section[0].row_index}-{section[-1].row_index}: "
+                        f"{time.perf_counter()-started:.3f}s ({'PASS' if accepted else 'NO PATH'})")
+                if accepted:
+                    record(section,accepted,accepted[3])
+                elif len(parts)==1 and len(section)==len(targets):
+                    # All full-stroke methods and this continuation have
+                    # already been tried on the same input. Refine locally.
+                    subdivide(section,depth,method)
+                else:
+                    plan(section,depth,False)
+            return
+        subdivide(targets,depth,method)
 
     try:
         for stroke in strokes:

@@ -111,3 +111,39 @@ class FixedXRescueTests(unittest.TestCase):
             np.array([.01,0.,0.,0.]),[1.]*4,c,180.,.3,lambda:None,lambda _:None,tilt_deg=10.)
         self.assertEqual([(list(t.row_index for t in section),bool(path)) for section,path in parts],
             [([1,2],True),([3],False),([4,5],True)])
+
+
+    def test_tilted_warm_start_avoids_repeated_exact_axis_ik(self):
+        model=TiltModel()
+        targets=[Target(1,0.),Target(2,.0002),Target(3,.0004)]
+        c={t.row_index:SurfaceConstraint((0,0,.05),.05,.05,"PICKED_SURFACE") for t in targets}
+        with patch.object(model,"solve",wraps=model.solve) as exact:
+            result=next(fixed_x_candidates(model,targets,[0.,.1,.2],
+                np.array([.004,0.,0.,-.08]),[1.]*4,c,180.,.3,lambda:None,
+                time.monotonic()+5.,lambda _:None,seed_count=1),None)
+            self.assertIsNotNone(result)
+            self.assertEqual(len(result[0]),3)
+            self.assertEqual(exact.call_count,1)
+            self.assertTrue(all(0.<a["tilt_deg"]<=10.000001 for a in result[1]))
+            self.assertTrue(all(abs(a["standoff_mm"]-50.)<1e-8 for a in result[1]))
+
+    def test_warm_start_tries_exact_axis_if_constrained_candidate_fails(self):
+        from Waypoint_Alternatives import solve_replacement
+        model=TiltModel()
+        targets=[Target(1,0.),Target(2,.004)]
+        c={t.row_index:SurfaceConstraint((0,0,.05),.05,.05,"PICKED_SURFACE") for t in targets}
+        initial=np.array([.004,0.,0.,-.08])
+        original=solve_replacement(model,targets[0],c[1],initial)
+        self.assertIsNotNone(original)
+        def exact(p,r,seed):
+            if p[0]<model.lower[0]:
+                return None
+            return np.r_[p,0.],0.,0.,0.
+        model.solve=exact
+        with patch("Fixed_X_Rescue.solve_replacement",side_effect=[original,None]):
+            result=next(fixed_x_candidates(model,targets,[0.,.1],initial,
+                [1.]*4,c,180.,.3,lambda:None,time.monotonic()+5.,lambda _:None,
+                seed_count=1),None)
+        self.assertIsNotNone(result)
+        self.assertGreater(result[1][0]["tilt_deg"],0.)
+        self.assertAlmostEqual(result[1][1]["tilt_deg"],0.)

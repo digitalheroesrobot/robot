@@ -1,6 +1,7 @@
 """Offline regression for axial IK, generated synthetic poses (not customer routes)."""
 import math
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -60,6 +61,32 @@ class AxialTests(unittest.TestCase):
         self.assertIsNotNone(self.m.checked_samples(targets,path))
         targets[1].x+=.01
         self.assertIsNone(self.m.checked_samples(targets,path))
+
+    def test_shared_pose_samples_preserve_density_and_reject_invalid_samples(self):
+        qs=[self.q,self.q+np.array([.003,0,0,0,0,0,0])]
+        targets=[];path=[]
+        for q in qs:
+            p,r,_,_=self.m.fk(q)
+            targets.append(SimpleNamespace(**dict(zip(['x','y','z','qx','qy','qz','qw'],[*p,*Rotation.from_matrix(r).as_quat()]))))
+            path.append((q,0.,0.,0.))
+        expected=self.m.checked_samples(targets,path)
+        calls=[]
+        with patch.object(self.m,"fk",wraps=self.m.fk) as fk:
+            actual=self.m.checked_samples_with_pose(targets,path,stop=lambda:None,
+                sample_validator=lambda i,a,q,p,r: calls.append((i,a,q.copy(),p.copy(),r.copy())) or True)
+            self.assertEqual(fk.call_count,len(expected))
+        self.assertEqual(len(actual),len(expected))
+        self.assertEqual(len(calls),len(expected))
+        for (i,a,q),(ei,ea,eq),callback in zip(actual,expected,calls):
+            self.assertEqual((i,a),(ei,ea))
+            np.testing.assert_array_equal(q,eq)
+            np.testing.assert_array_equal(q,callback[2])
+        self.assertIsNone(self.m.checked_samples_with_pose(targets,path,
+            sample_validator=lambda i,a,*_: i==0 or a>=1.))
+        # The added callback cannot turn a failed Cartesian check into a pass.
+        targets[1].x+=.01
+        self.assertIsNone(self.m.checked_samples_with_pose(targets,path,
+            sample_validator=lambda *_:True))
 
     def test_collision_rejections_do_not_create_path(self):
         p,r,_,_=self.m.fk(self.q)

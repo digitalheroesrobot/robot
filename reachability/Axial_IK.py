@@ -143,7 +143,8 @@ class AxialIK:
 
 
     def checked_samples(self, targets, path, *, position_tol=0.0001,
-                        orientation_tol=math.radians(0.1), stop=lambda: None):
+                        orientation_tol=math.radians(0.1), stop=lambda: None,
+                        sample_validator=None):
         """Sample each selected joint-space edge against the desired Cartesian
         line and slerped orientation. Return dense joint samples or None.
         This is sampled geometric validation, not continuous collision proof.
@@ -158,6 +159,8 @@ class AxialIK:
         if (np.linalg.norm(p0-positions[0]) > position_tol
                 or (rotations[0].inv()*Rotation.from_matrix(r0)).magnitude() > orientation_tol
                 or np.any(path[0][0]<self.lower) or np.any(path[0][0]>self.upper)):
+            return None
+        if sample_validator is not None and not sample_validator(0,0.,path[0][0],p0,r0):
             return None
         samples = [(0, 0., path[0][0])]
         for i in range(1,len(path)):
@@ -175,5 +178,11 @@ class AxialIK:
                 if (np.linalg.norm(p-desired)>position_tol or error>orientation_tol
                         or np.any(q<self.lower) or np.any(q>self.upper)):
                     return None
+                if sample_validator is not None and not sample_validator(i,alpha,q,p,r):
+                    return None
                 samples.append((i,alpha,q))
         return samples
+
+    def checked_samples_with_pose(self, targets, path, *, sample_validator, stop=lambda:None):
+        """Validate additional sample constraints using the same actual FK pose."""
+        return self.checked_samples(targets,path,stop=stop,sample_validator=sample_validator)

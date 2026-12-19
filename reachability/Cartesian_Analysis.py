@@ -562,39 +562,37 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return None
         settings = getattr(self,"conveyor_settings",None) or (.15,.005)
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        times = relative_times(targets,*settings)
+        seed = left_positions(start)
         try:
             candidate = alternative_candidate(self.axial_model, targets,
-                relative_times(targets,*settings), left_positions(start), limits,
+                times, seed, limits,
                 constraints, self.args.orientation_limit_deg,
                 self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, time.monotonic()+30.)
         except TimeoutError:
             candidate = None
         if candidate is not None:
             selected, audit = candidate
-            poses = [v[0] for v in selected]
-            path = [(v[1],0.,v[3],0.) for v in selected]
-            result = self.sampled_axial_stroke(start, poses, path)
+            result = self.validate_fixed_x_recovery_run(start, selected)
             if result is not None:
-                return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+                return result
         if getattr(self.args, "fixed_x_filter", False):
             from Fixed_X_Rescue import fixed_x_candidates
             candidates = fixed_x_candidates(self.axial_model, targets,
-                relative_times(targets,*settings), left_positions(start), limits,
+                times, seed, limits,
                 constraints, self.args.orientation_limit_deg, self.MAX_CARTESIAN_JUMP_RAD,
                 self.check_stop, time.monotonic()+30., self.get_logger().info,
                 tilt_deg=getattr(self.args,"fixed_x_max_tilt_deg",10.))
             for selected, audit in candidates:
                 self.check_stop()
-                poses = [v[0] for v in selected]
-                path = [(v[1],0.,v[3],0.) for v in selected]
-                result = self.sampled_axial_stroke(start, poses, path)
+                result = self.validate_fixed_x_recovery_run(start, selected)
                 if result is not None:
                     self.get_logger().info(
                         f"[FIXED X RESCUE] Validated {len(poses)} waypoints; "
                         f"standoff {min(a['standoff_mm'] for a in audit):.3f}–"
                         f"{max(a['standoff_mm'] for a in audit):.3f} mm; "
                         f"maximum tilt {max(a['tilt_deg'] for a in audit):.3f} deg")
-                    return (*result[:3], "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", poses)
+                    return result
                 self.get_logger().info("[FIXED X RESCUE] Live validation rejected hypothesis; trying next branch")
         return None
 

@@ -383,3 +383,15 @@ class ExpandedTiltScopeTests(TestCase):
         self.assertEqual([r["row_index"] for r in node.report_rows],list(range(1,21)))
         self.assertEqual(node.report_rows[8]["path_status"],ISOLATED_STATUS)
         self.assertTrue(all(r["path_status"]!=GEOMETRY_STATUS for r in node.report_rows))
+
+
+    def test_failed_whole_partition_does_not_repeat_identical_full_search(self):
+        node=Node(lambda ts: len(ts)>16)
+        node.args=SimpleNamespace(fixed_x_max_tilt_deg=45.)
+        ts=[Target(i,.2) for i in range(1,33)]
+        node.fixed_x_recovery_runs=lambda current,targets: [(targets,None)]
+        self.assertTrue(run_fixed_x(node,[ts],Stopped))
+        self.assertEqual(sum(len(rows)==32 for _,rows in node.attempts),1)
+        self.assertEqual([r["row_index"] for r in node.report_rows],list(range(1,33)))
+        self.assertTrue(all(r["result"]=="PASS" for r in node.report_rows))
+        self.assertTrue(any("[FIXED X TIMING]" in log for log in node.logs))

@@ -115,3 +115,29 @@ class ReplacementTests(unittest.TestCase):
                 stream.write("0,0,0,0,0,0,0,1,1\n")
             with self.assertRaises(ValueError):
                 m.read_route_files(files)
+
+
+class SharedSampleValidationTests(unittest.TestCase):
+    def test_shared_fk_and_separate_fk_paths_are_equivalent(self):
+        from test_axial_ik import make_model
+        from Waypoint_Alternatives import validate_alternative_path
+        from types import SimpleNamespace
+        model=make_model()
+        q0=np.array([-.2,-.5,.2,.7,.1,.1,.2])
+        qs=[q0,q0+np.array([.003,0,0,0,0,0,0])]
+        targets=[];selected=[];constraints={}
+        for i,q in enumerate(qs,1):
+            p,r,_,_=model.fk(q)
+            t=Target(i,*p,*Rotation.from_matrix(r).as_quat())
+            targets.append(t)
+            selected.append((t,q,.05,0.,0.))
+            constraints[i]=SurfaceConstraint((0,0,.05),.05,.05,"PICKED_SURFACE")
+        separate=SimpleNamespace(lower=model.lower,upper=model.upper,
+            checked_samples=model.checked_samples,fk=model.fk)
+        self.assertTrue(validate_alternative_path(model,targets,constraints,selected))
+        self.assertTrue(validate_alternative_path(separate,targets,constraints,selected))
+        # Original hit target is wrong by 1 mm even though the selected
+        # Cartesian positions are still geometrically valid.
+        bad=[replace(targets[0],x=targets[0].x+.001),targets[1]]
+        self.assertFalse(validate_alternative_path(model,bad,constraints,selected))
+        self.assertFalse(validate_alternative_path(separate,bad,constraints,selected))

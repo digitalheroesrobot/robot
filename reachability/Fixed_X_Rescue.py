@@ -48,7 +48,7 @@ def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
                         qx=float(quat[0]),qy=float(quat[1]),qz=float(quat[2]),qw=float(quat[3])),
                 q,distance,error,tilt)
 
-    def hypotheses(index, initial, previous=None, delta=None):
+    def hypotheses(index, initial, previous=None, delta=None, prefer_constrained=False):
         check()
         t=targets[index]; c=constraints[t.row_index]
         surface, original = pose_geometry(t,c)
@@ -59,18 +59,24 @@ def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
             if result is not None:
                 return make_solution(t,c,surface,original,result[0],d,previous,delta)
             return None
-        # Original pose first. Constrained optimizer may also find a distinct
-        # redundant posture; explicit cone samples rescue local optimizer misses.
-        item=exact(original,nominal)
-        if item is not None:
-            yield item
-        check()
-        optimized=solve_replacement(model,t,c,initial,previous=previous,
-            delta_limit=delta,tilt_deg=tilt_deg,stop=check,deadline=deadline)
-        if optimized is not None:
-            candidate=make_solution(t,c,surface,original,optimized[1],optimized[2],previous,delta)
-            if candidate is not None:
-                yield candidate
+        def constrained():
+            check()
+            optimized=solve_replacement(model,t,c,initial,previous=previous,
+                delta_limit=delta,tilt_deg=tilt_deg,stop=check,deadline=deadline)
+            if optimized is not None:
+                return make_solution(t,c,surface,original,optimized[1],optimized[2],previous,delta)
+            return None
+
+        # A previously tilted adjacent pose is a strong continuation seed.
+        # Avoid paying for a likely failed exact-axis solve at every row.
+        # The constrained objective still minimizes tilt; exact-axis IK and
+        # polar samples remain available if the warm-start edge is rejected.
+        methods=(constrained, lambda:exact(original,nominal)) if prefer_constrained else (
+            lambda:exact(original,nominal), constrained)
+        for method in methods:
+            item=method()
+            if item is not None:
+                yield item
         # Deterministic polar samples around the recorded spray axis, keeping
         # the same surface target and the exact approved distance interval.
         distances = list(dict.fromkeys((nominal,c.minimum_m,c.maximum_m)))
@@ -111,7 +117,7 @@ def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
                     previous=path[-1][1]
                     dt=abs(float(relative_s[b]-relative_s[a]))
                     delta=np.minimum(velocity*dt,jump_limit)
-                    item=next((v for v in hypotheses(b,previous,previous,delta)
+                    item=next((v for v in hypotheses(b,previous,previous,delta,prefer_constrained=path[-1][4]>.001)
                                if validate_alternative_path(model,[targets[a],targets[b]],constraints,
                                  [path[-1],v],stop=check,tilt_deg=tilt_deg)),None)
                     if item is None:
@@ -145,7 +151,7 @@ def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
                     accepted=0
                     # Keep the previous joint branch and try alternative
                     # surface orientations only if needed to make a valid edge.
-                    for item in hypotheses(b,previous,previous,delta):
+                    for item in hypotheses(b,previous,previous,delta,prefer_constrained=path[-1][4]>.001):
                         if not validate_alternative_path(model,[targets[a],targets[b]],constraints,
                                                          [path[-1],item],stop=check,tilt_deg=tilt_deg):
                             continue
