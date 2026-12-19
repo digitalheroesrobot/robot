@@ -21,14 +21,14 @@ class TransferPreview:
 def transfer_endpoints(records, first, second):
     """Only connect the end of a group to the next group's start, in route order."""
     if first is None or not (0 <= first < second < len(records)):
-        raise ValueError("Select a group's end first, then Ctrl-click the next group's start.")
+        raise ValueError("Invalid consecutive group endpoints.")
     def on(r):
         return bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0))
     def group(r):
         return int(r.get("group_id", int(r.get("stroke_id", 0))+1))
     a, b = records[first], records[second]
     if not on(a) or not on(b) or group(a) == group(b):
-        raise ValueError("Select endpoints of two different painting groups.")
+        raise ValueError("Endpoints must belong to different painting groups.")
     if any(on(r) for r in records[first+1:second]):
         raise ValueError("Transfer previews connect consecutive painting groups only.")
     if any(on(r) and group(r)==group(a) for r in records[first+1:]):
@@ -37,8 +37,55 @@ def transfer_endpoints(records, first, second):
         raise ValueError("The second selected point must be the start of its painting group.")
     if any(int(r.get("_repeat_count",1)) != 1 for r in records
            if on(r) and group(r) in (group(a),group(b))):
-        raise ValueError("Use single-pass groups for explicit transfer previews.")
+        raise ValueError("Automatic transfers currently require single-pass groups.")
     return first, second
+
+
+def ordered_group_connections(records):
+    """Boundary pairs in recorded order, skipping legacy spray-OFF markers."""
+    previous = None
+    pairs = []
+    for i, r in enumerate(records):
+        if not bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0)):
+            continue
+        group = int(r.get("group_id", int(r.get("stroke_id", 0))+1))
+        if previous is not None and previous[1] != group:
+            pairs.append((previous[0], i))
+        previous = (i, group)
+    return pairs
+
+
+def is_hole_record(record):
+    return bool(record.get("_hole_route", False) or
+                record.get("surface_point_source") == "HOLE_INSERTION_PLANE")
+
+
+def plan_group_connections(records, mesh, profile, spacing_mm, budget_s=20.):
+    """Plan independent preview-only boundary paths; report every failed pair."""
+    pairs = ordered_group_connections(records)
+    previews, failures = {}, {}
+    deadline = time.monotonic() + budget_s
+
+    def pose(r):
+        return (np.asarray(r["nozzle_point_product"], dtype=float)*mesh.mm_per_unit,
+                r["quaternion_product_xyzw"])
+
+    for first, second in pairs:
+        try:
+            transfer_endpoints(records, first, second)
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Automatic transfer batch time budget exceeded.")
+            a, b = records[first], records[second]
+            preview = plan_transfer(pose(a), pose(b), mesh, profile, spacing_mm,
+                                    min(8., remaining), start_hole=is_hole_record(a),
+                                    end_hole=is_hole_record(b))
+            if preview is None:
+                raise ValueError("No smooth transfer passed CAD clearance checks.")
+            previews[first, second] = preview
+        except (ValueError, TypeError, KeyError, RuntimeError, TimeoutError) as exc:
+            failures[first, second] = str(exc)
+    return previews, failures
 
 
 def gun_spheres(profile, mm_per_unit=1.):
@@ -234,29 +281,77 @@ def outside_route(a,b,lo,hi):
     return None
 
 
-def plan_transfer(start,end,mesh,profile,spacing_mm,budget_s=8.):
-    """Try direct interpolation, then withdraw, route outside box, and approach."""
+def rounded_polyline(points, radius, spacing):
+    """Sample tangent quadratic fillets, preserving the two end positions."""
+    unique = []
+    for p in points:
+        p = np.asarray(p, dtype=float)
+        if not unique or np.linalg.norm(p-unique[-1]) > 1e-8:
+            unique.append(p)
+    if len(unique) < 3:
+        return unique
+    out = [unique[0]]
+    for a, b, c in zip(unique, unique[1:], unique[2:]):
+        incoming, outgoing = b-a, c-b
+        l0, l1 = np.linalg.norm(incoming), np.linalg.norm(outgoing)
+        trim = min(radius, .25*l0, .25*l1)
+        x = b-incoming/l0*trim
+        y = b+outgoing/l1*trim
+        n = max(8, math.ceil(2*trim/min(spacing, 2.)))
+        for t in np.linspace(0., 1., n+1):
+            out.append((1-t)**2*x+2*t*(1-t)*b+t*t*y)
+    out.append(unique[-1])
+    return out
+
+
+def plan_transfer(start,end,mesh,profile,spacing_mm,budget_s=8., *,
+                  start_hole=False,end_hole=False):
+    """Check direct motion or a rounded exterior route with axial bore motion."""
     p0,q0=start;p1,q1=end
     p0,p1=np.asarray(p0,dtype=float),np.asarray(p1,dtype=float)
     q0,q1=Rotation.from_quat(q0).as_quat(),Rotation.from_quat(q1).as_quat()
     if not np.all(np.isfinite([p0,p1])) or p0.shape!=(3,) or p1.shape!=(3,):
         raise ValueError("Invalid transfer endpoints.")
+    if not math.isfinite(spacing_mm) or spacing_mm <= 0:
+        raise ValueError("Invalid waypoint resolution.")
     spheres,clearance=gun_spheres(profile,getattr(mesh,"mm_per_unit",1.))
     deadline=time.monotonic()+budget_s
     direct=[(p0,q0),(p1,q1)]
-    if swept_clear(direct,mesh,spheres,clearance,spacing_mm,deadline):
+    if not (start_hole or end_hole) and swept_clear(direct,mesh,spheres,clearance,spacing_mm,deadline):
         p,q=interpolate_poses(direct,spacing_mm)
         return TransferPreview(p,q,"DIRECT",collision_mode=mesh.collision_mode)
     extent=float(np.max(spheres[:,0]+spheres[:,1]))+clearance+4.
     lo,hi=mesh.lo-extent,mesh.hi+extent
-    a=outside_point(p0,-Rotation.from_quat(q0).as_matrix()[:,2],lo,hi)
-    b=outside_point(p1,-Rotation.from_quat(q1).as_matrix()[:,2],lo,hi)
-    path=outside_route(a,b,lo,hi)
+    d0=-Rotation.from_quat(q0).as_matrix()[:,2]
+    d1=-Rotation.from_quat(q1).as_matrix()[:,2]
+    a=outside_point(p0,d0,lo,hi)
+    b=outside_point(p1,d1,lo,hi)
+    # Extend the straight axial legs to give the curve room to turn.
+    # Never turn inside the conservative clearance envelope.
+    a2=a+20*d0
+    b2=b+20*d1
+    if not avoids_box(a,a2,lo,hi): a2=a
+    if not avoids_box(b,b2,lo,hi): b2=b
+    path=outside_route(a2,b2,lo,hi)
     if path is None:return None
-    # Keep insertion orientation during withdrawal and approach; rotate only
-    # outside the expanded box. A duplicate-position control means rotation in place.
-    controls=[(p0,q0),(a,q0),(a,q1),*[(p,q1) for p in path[1:]],(p1,q1)]
-    if not swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
-        return None
-    p,q=interpolate_poses(controls,spacing_mm)
-    return TransferPreview(p,q,"OUTSIDE_PRODUCT_DETOUR",collision_mode=mesh.collision_mode)
+    # Reject obstructed withdrawal/insertion early. Keep the original
+    # orientation throughout both axial legs (including hole-method poses).
+    for controls in ([(p0,q0),(a,q0)],[(b,q1),(p1,q1)]):
+        if not swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
+            return None
+    for radius in (20.,10.,5.,2.):
+        outer=rounded_polyline([a,*path,b],radius,spacing_mm)
+        lengths=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(outer,axis=0),axis=1))]
+        if lengths[-1]>1e-8:
+            rotations=Slerp([0,1],Rotation.from_quat([q0,q1]))(lengths/lengths[-1]).as_quat()
+            middle=list(zip(outer,rotations))
+        else:
+            middle=[(a,q0),(a,q1)]
+        controls=[(p0,q0),*middle,(p1,q1)]
+        # Validate the exact piecewise-linear/SLERP curve that will be drawn,
+        # not the unsmoothed visibility-graph path.
+        if swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
+            p,q=interpolate_poses(controls,spacing_mm)
+            method="HOLE_AXIS_TRANSFER" if start_hole or end_hole else "OUTSIDE_PRODUCT_DETOUR"
+            return TransferPreview(p,q,method,collision_mode=mesh.collision_mode)
+    return None

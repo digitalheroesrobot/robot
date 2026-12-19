@@ -29,6 +29,10 @@ class SelectionTests(unittest.TestCase):
         for a,b in [(0,2),(1,3),(2,1),(1,4),(0,1),(None,2)]:
             with self.subTest(a=a,b=b),self.assertRaises(ValueError):
                 transfer.transfer_endpoints(rows,a,b)
+    def test_recorded_order_not_numeric_id_order(self):
+        rows=[record(9),record(9),record(4,spray_on=False),record(4),record(4),record(2)]
+        self.assertEqual(transfer.ordered_group_connections(rows),[(1,3),(4,5)])
+        self.assertEqual(transfer.ordered_group_connections([record(1),record(1)]),[])
     def test_repeats_not_supported(self):
         with self.assertRaises(ValueError):
             transfer.transfer_endpoints([record(1,_repeat_count=2),record(2)],0,1)
@@ -43,6 +47,12 @@ class MathTests(unittest.TestCase):
         self.assertLessEqual(np.linalg.norm(np.diff(p,axis=0),axis=1).max(),5.)
         np.testing.assert_allclose(np.linalg.norm(q,axis=1),1.)
         self.assertAlmostEqual((Rotation.from_quat(q[0]).inv()*Rotation.from_quat(q[-1])).magnitude(),np.pi/2)
+    def test_corner_is_rounded_and_endpoints_unchanged(self):
+        points=[np.array(p,dtype=float) for p in [[0,0,0],[20,0,0],[20,20,0]]]
+        rounded=np.asarray(transfer.rounded_polyline(points,10,5))
+        np.testing.assert_allclose(rounded[[0,-1]], [points[0],points[-1]])
+        self.assertFalse(np.any(np.all(rounded==points[1],axis=1)))
+        self.assertTrue(np.any((rounded[:,0]<20)&(rounded[:,1]>0)))
     def test_rotation_only(self):
         p,q=transfer.interpolate_poses([pose([1,2,3]),pose([1,2,3],180)],5)
         self.assertTrue(np.all(p==[1,2,3]))
@@ -77,6 +87,68 @@ class MeshTests(unittest.TestCase):
         spheres,clearance=transfer.gun_spheres(PROFILE)
         controls=list(zip(result.positions_mm,result.quaternions_xyzw))
         self.assertTrue(transfer.swept_clear(controls,self.mesh,spheres,clearance,5,time.monotonic()+8))
+    def test_batch_reports_partial_failure_without_changing_records(self):
+        def row(g,p,angle):
+            pos,q=pose(p,angle)
+            return record(g,nozzle_point_product=pos.tolist(),quaternion_product_xyzw=q.tolist())
+        import copy
+        rows=[row(7,[-20,-20,0],90),row(7,[-20,-10,0],90),
+              row(2,[-20,20,0],90),row(3,[0,0,0],90)]
+        original=copy.deepcopy(rows)
+        previews,failures=transfer.plan_group_connections(rows,self.mesh,PROFILE,5)
+        self.assertEqual(list(previews),[(1,2)])
+        self.assertEqual(list(failures),[(2,3)])
+        self.assertEqual(rows,original)
+        self.assertFalse(previews[1,2].spray_on)
+
+    def test_batch_budget_reports_all_pending_pairs(self):
+        rows=[record(1),record(2),record(3)]
+        previews,failures=transfer.plan_group_connections(rows,self.mesh,PROFILE,5,budget_s=0)
+        self.assertEqual(previews,{})
+        self.assertEqual(len(failures),2)
+
+    def test_actual_hollow_product_axial_entry_and_exit(self):
+        # Closed square tube: outer half-width 10 mm, inner half-width 5 mm.
+        from vtkmodules.vtkCommonCore import vtkPoints
+        from vtkmodules.vtkCommonDataModel import vtkPolyData,vtkCellArray
+        points=vtkPoints()
+        for radius,z in [(10,-10),(10,10),(5,-10),(5,10)]:
+            for x,y in [(-1,-1),(1,-1),(1,1),(-1,1)]:
+                points.InsertNextPoint(x*radius,y*radius,z)
+        cells=vtkCellArray()
+        for i in range(4):
+            j=(i+1)%4
+            for face in [(i,j,j+4,i+4),(i+8,i+12,j+12,j+8),
+                         (i,i+8,j+8,j),(i+4,j+4,j+12,i+12)]:
+                cells.InsertNextCell(4)
+                for k in face: cells.InsertCellPoint(k)
+        poly=vtkPolyData();poly.SetPoints(points);poly.SetPolys(cells)
+        mesh=transfer.MeshClearance(poly,1.)
+        try:
+            self.assertEqual(mesh.collision_mode,"SOLID")
+            hole=pose([0,0,0])
+            outside=pose([30,0,0],-90)
+            for start,end,flags in [(hole,outside,dict(start_hole=True)),
+                                    (outside,hole,dict(end_hole=True))]:
+                result=transfer.plan_transfer(start,end,mesh,PROFILE,5,**flags)
+                self.assertIsNotNone(result)
+                self.assertEqual(result.method,"HOLE_AXIS_TRANSFER")
+                p,q=result.positions_mm,result.quaternions_xyzw
+                np.testing.assert_allclose(p[[0,-1]],[start[0],end[0]])
+                # While the nozzle is in/near the bore the stroke is axial,
+                # with no tilt. Reverse traversal must satisfy the same check.
+                if "end_hole" in flags: p,q=p[::-1],q[::-1]
+                axial=np.flatnonzero(p[:,2]<-12)
+                self.assertGreater(len(axial),0)
+                i=axial[0]
+                np.testing.assert_allclose(p[:i+1,:2],0,atol=1e-9)
+                axes=Rotation.from_quat(q[:i+1]).as_matrix()[:,:,2]
+                np.testing.assert_allclose(axes,np.tile([0,0,1],(i+1,1)),atol=1e-9)
+                spheres,margin=transfer.gun_spheres(PROFILE)
+                self.assertTrue(transfer.swept_clear(list(zip(p,q)),mesh,spheres,margin,5,time.monotonic()+8))
+        finally:
+            mesh.close()
+
     def test_collision_between_sparse_endpoints_not_missed(self):
         spheres,clearance=transfer.gun_spheres(PROFILE)
         controls=[pose([-30,0,0],90),pose([30,0,0],90)]
