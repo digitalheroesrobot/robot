@@ -525,7 +525,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
         anchored = [self.copy_pose(start_pose)] + [self.copy_pose(p) for p in waypoints[1:]]
         dense = self._densify_group(anchored)
-        if len(dense) < 2:
+        count = len(dense)
+        if count < 2:
             raise SprayPaintPlanningError("The densified painting path has fewer than two samples.")
 
         distances = [0.0]
