@@ -154,10 +154,78 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             finally:
                 self.tcp_speed = original_speed
 
+            joint_state = self.get_stable_joint_state(timeout_sec=5.0)
+            if joint_state is None:
+                raise SprayPaintPlanningError(
+                    f"{label}: fresh joint state unavailable for TCP-speed verification."
+                )
+            full_joint_map = {
+                name: float(value)
+                for name, value in zip(joint_state.name, joint_state.position)
+                if math.isfinite(float(value))
+            }
+            tcp_poses = []
+            for point_index, point in enumerate(trajectory.joint_trajectory.points):
+                merged = dict(full_joint_map)
+                merged.update(dict(zip(
+                    trajectory.joint_trajectory.joint_names, point.positions
+                )))
+                state = RobotState()
+                state.joint_state.name = list(merged.keys())
+                state.joint_state.position = [
+                    merged[name] for name in state.joint_state.name
+                ]
+                state.is_diff = True
+                pose = self._get_tcp_fk(
+                    state, f"{label} speed verification {point_index + 1}"
+                )
+                if pose is None:
+                    raise SprayPaintPlanningError(
+                        f"{label}: TCP FK failed during approach speed verification."
+                    )
+                tcp_poses.append(pose)
+
+            segment_speeds = []
+            points = trajectory.joint_trajectory.points
+            for index in range(1, len(points)):
+                dt = (
+                    points[index].time_from_start.sec
+                    + points[index].time_from_start.nanosec * 1.0e-9
+                    - points[index - 1].time_from_start.sec
+                    - points[index - 1].time_from_start.nanosec * 1.0e-9
+                )
+                distance = self._distance(tcp_poses[index - 1], tcp_poses[index])
+                if distance > 1.0e-5:
+                    if dt <= 0.0:
+                        raise SprayPaintPlanningError(
+                            f"{label}: non-positive duration in a TCP translation segment."
+                        )
+                    segment_speeds.append(distance / dt)
+
+            if not segment_speeds:
+                raise SprayPaintPlanningError(
+                    f"{label}: MoveGroup path contains no translational TCP segments."
+                )
+            minimum_speed = min(segment_speeds)
+            maximum_speed = max(segment_speeds)
+            speed_tolerance = max(0.005, requested_speed * 0.02)
+            if any(
+                abs(speed - requested_speed) > speed_tolerance
+                for speed in segment_speeds
+            ):
+                raise SprayPaintPlanningError(
+                    f"{label}: MoveGroup path cannot maintain the requested "
+                    f"constant TCP speed. Requested={requested_speed:.4f} m/s; "
+                    f"observed segment range={minimum_speed:.4f}.."
+                    f"{maximum_speed:.4f} m/s after joint velocity, "
+                    "acceleration, and jerk retiming. No approach motion will execute."
+                )
+
             self.get_logger().info(
-                f"{label}: MoveGroup path retimed and checked against joint "
-                f"velocity, acceleration, and jerk limits for TCP target "
-                f"{requested_speed:.4f} m/s."
+                f"{label}: MoveGroup approach verified at constant TCP speed "
+                f"{requested_speed:.4f} m/s (segment range "
+                f"{minimum_speed:.4f}..{maximum_speed:.4f} m/s); joint velocity, "
+                "acceleration, and jerk limits also passed."
             )
             return trajectory
         except Exception as error:
