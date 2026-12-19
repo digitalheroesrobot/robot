@@ -778,6 +778,66 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     f"Local QP returned a non-finite result at sample {index+1}."
                 )
 
+            # Correct the first-order QP step against the nonlinear FK model.
+            # The differential QP is locally linear; a small Newton correction
+            # prevents accumulated linearization error from rejecting an otherwise
+            # feasible TCP sample.
+            for _ in range(12):
+                actual_position, actual_rotation, jacobian = self._fk_and_jacobian(q_next)
+                target_matrix = self._target_matrix(dense[index], roll_next)
+                actual_error = self._pose_residual(
+                    actual_position, actual_rotation, target_matrix
+                )
+                position_error_norm = float(np.linalg.norm(actual_error[:3]))
+                orientation_error_norm = float(np.linalg.norm(actual_error[3:]))
+                if (
+                    position_error_norm <= 1.0e-5
+                    and orientation_error_norm <= math.radians(0.01)
+                ):
+                    break
+
+                correction_jacobian = np.zeros((6, 8), dtype=float)
+                correction_jacobian[:, :7] = jacobian
+                correction_jacobian[3:, 7] = -target_matrix[:3, 3]
+                correction, *_ = np.linalg.lstsq(
+                    correction_jacobian, -actual_error, rcond=1.0e-8
+                )
+                if not np.all(np.isfinite(correction)):
+                    break
+
+                current_merit = position_error_norm + 0.1 * orientation_error_norm
+                accepted = False
+                for line_search in range(8):
+                    scale = 0.5 ** line_search
+                    candidate_q = q_next + scale * correction[:7]
+                    candidate_roll = roll_next + scale * float(correction[7])
+                    if (
+                        np.any(candidate_q < joint_lower)
+                        or np.any(candidate_q > joint_upper)
+                        or candidate_roll < self.roll_min
+                        or candidate_roll > self.roll_max
+                    ):
+                        continue
+                    candidate_position, candidate_rotation, _ = self._fk_and_jacobian(
+                        candidate_q
+                    )
+                    candidate_error = self._pose_residual(
+                        candidate_position,
+                        candidate_rotation,
+                        self._target_matrix(dense[index], candidate_roll),
+                    )
+                    candidate_merit = (
+                        float(np.linalg.norm(candidate_error[:3]))
+                        + 0.1 * float(np.linalg.norm(candidate_error[3:]))
+                    )
+                    if candidate_merit < current_merit - 1.0e-10:
+                        q_next = candidate_q
+                        roll_next = candidate_roll
+                        accepted = True
+                        break
+                if not accepted:
+                    break
+
             actual_position, actual_rotation, _ = self._fk_and_jacobian(q_next)
             actual_error = self._pose_residual(
                 actual_position, actual_rotation,
