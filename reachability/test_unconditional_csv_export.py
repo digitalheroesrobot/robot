@@ -152,7 +152,7 @@ class ExportTests(unittest.TestCase):
 
     def test_real_static_csv_preserves_format_and_snapshot_frame(self):
         src = APP / "ui/viewer_3d.py"
-        import Coordinate_Transform
+        from core.trajectory_csv_transform import transform_csv_rows
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "waypoints.csv"
             viewer = types.SimpleNamespace(
@@ -171,7 +171,7 @@ class ExportTests(unittest.TestCase):
             methods = load_methods(src, {"_export_interactive_trajectory_csv"},
                 dict(np=np, csv=csv, Rotation=Rotation, Path=Path, tempfile=tempfile,
                      QFileDialog=self.dialog, QMessageBox=self.messages,
-                     _load_coordinate_transform_module=lambda *_: Coordinate_Transform))
+                     transform_csv_rows=transform_csv_rows))
             self.assertTrue(methods["_export_interactive_trajectory_csv"](
                 viewer, unvalidated_reason="MoveIt unavailable."))
             with path.open() as stream:

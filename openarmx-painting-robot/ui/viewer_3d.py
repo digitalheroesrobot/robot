@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import copy
 import csv
-import importlib.util
 import math
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -27,6 +25,7 @@ from core.coating_deposition import (
 from core.coating_process import coating_model_readiness
 from core.coating_process import DEFAULT_COATING_PROCESS
 from core.world_pose import build_cad_to_world_transform
+from core.trajectory_csv_transform import transform_csv_rows, inverse_transform_pose
 from core.spray_coverage_optimizer import (
     append_correction_strokes_to_trajectory,
     build_coverage_correction_plan,
@@ -63,29 +62,6 @@ from PySide6.QtWidgets import (
 from pyvistaqt import QtInteractor
 from vtkmodules.vtkRenderingCore import vtkCellPicker, vtkPointPicker
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleUser
-
-
-def _load_coordinate_transform_module(reachability_dir, module_name):
-    """Load the shared coordinate-transform implementation safely."""
-    reachability_dir = Path(reachability_dir).expanduser().resolve()
-    transform_script = reachability_dir / "Coordinate_Transform.py"
-    if not transform_script.is_file():
-        raise FileNotFoundError(
-            f"Coordinate_Transform.py was not found: {transform_script}"
-        )
-
-    search_path = str(reachability_dir)
-    sys.path.insert(0, search_path)
-    try:
-        spec = importlib.util.spec_from_file_location(module_name, transform_script)
-        if spec is None or spec.loader is None:
-            raise ImportError("Could not load Coordinate_Transform.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        if sys.path and sys.path[0] == search_path:
-            sys.path.pop(0)
 
 
 def _build_spray_footprint_overlay(
@@ -1808,43 +1784,9 @@ class ProductViewer(QWidget):
             filename += ".csv"
 
         try:
-            # Convert every CAD-frame pose using the active Robot Settings transform.
-            robot_product_rpy = Rotation.from_matrix(
-                robot_product_transform[:3, :3]
-            ).as_euler("xyz", degrees=True)
-            reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
-            transform_module = _load_coordinate_transform_module(
-                reachability_dir, "openarmx_coordinate_transform"
-            )
-
-            with tempfile.TemporaryDirectory(
-                prefix=f"openarmx_{robot_name}_csv_export_"
-            ) as temp_dir:
-                input_path = Path(temp_dir) / "product_frame.csv"
-                transformed_path = Path(temp_dir) / f"{robot_name}_base_frame.csv"
-                with input_path.open(
-                    "w", newline="", encoding="utf-8"
-                ) as stream:
-                    writer = csv.DictWriter(
-                        stream,
-                        fieldnames=[
-                            "t", "x", "y", "z",
-                            "qx", "qy", "qz", "qw", "group_id",
-                        ],
-                    )
-                    writer.writeheader()
-                    writer.writerows(output_rows)
-
-                transform_module.coordinate_transform(
-                    input_path,
-                    transformed_path,
-                    robot_product_transform[:3, 3],
-                    robot_product_rpy,
-                )
-                with transformed_path.open(
-                    "r", newline="", encoding="utf-8-sig"
-                ) as stream:
-                    output_rows = list(csv.DictReader(stream))
+            # Convert in-app, using the snapshotted Robot Settings frame.
+            # No ROS workspace, sibling script, or intermediate CSV is needed.
+            output_rows = list(transform_csv_rows(output_rows, robot_product_transform))
 
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
@@ -1855,7 +1797,7 @@ class ProductViewer(QWidget):
                 writer.writerows(output_rows)
         except (OSError, csv.Error, ValueError, ImportError, RuntimeError) as exc:
             QMessageBox.critical(
-                self, "Export trajectory", f"Could not write CSV file:\\n{exc}"
+                self, "Export trajectory", f"Could not write CSV file:\n{exc}"
             )
             return False
 
@@ -1934,17 +1876,12 @@ class ProductViewer(QWidget):
 
         # Imported CSV poses use the currently selected robot base frame.
         # Reverse the same Robot Settings transform used by analysis and export.
-        reachability_dir = Path(__file__).resolve().parents[2] / "reachability"
         try:
-            transform_module = _load_coordinate_transform_module(
-                reachability_dir, "openarmx_coordinate_transform_import"
-            )
             T_BT = self.get_robot_product_transform()
-            robot_name = self._selected_robot_name
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             QMessageBox.critical(
                 self, "Import trajectory",
-                f"Could not load the selected robot coordinate transform:\\n{exc}"
+                f"Could not load the selected robot coordinate transform:\n{exc}"
             )
             return False
 
@@ -1986,7 +1923,7 @@ class ProductViewer(QWidget):
                     # CSV positions are meters; the inverse selected-robot
                     # transform returns the pose in product CAD coordinates.
                     nozzle_product_m, quaternion_product = (
-                        transform_module.inverse_transform_pose(
+                        inverse_transform_pose(
                             T_BT, pose_values[:3], quaternion_robot
                         )
                     )
