@@ -1204,8 +1204,9 @@ class OpenArmXCSVCircle(Node):
         start_state=None, recovery_scaling=False,
     ):
         self.get_logger().info(f'Planning TCP pose goal: {label}')
+        is_initial_approach = label.startswith('Initial approach')
 
-        if not self.collision_checking_enabled:
+        if not self.collision_checking_enabled and not is_initial_approach:
             self.get_logger().info(
                 f'{label}: using collision-check-free Cartesian planning in simulation.'
             )
@@ -1229,7 +1230,6 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error('/move_action server is unavailable.')
             return None
 
-        is_initial_approach = label.startswith('Initial approach')
         if is_initial_approach:
             # Try distinct OMPL planners and progressively larger search budgets.
             # Empty planner_id lets MoveIt use the configured pipeline default.
