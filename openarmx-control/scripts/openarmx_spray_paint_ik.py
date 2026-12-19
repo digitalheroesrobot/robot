@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""OpenArmX spray-paint planner using whole-path sequential quadratic programming.
+"""OpenArmX spray-paint planner using constrained sequential nullspace QPs.
 
-The planner keeps the existing ROS 2 execution workflow but solves each complete
-painting group jointly for seven arm joints and TCP-local-Z roll redundancy.
+The planner retains every dense TCP sample and optimizes the seven arm joints
+together with TCP-local-Z roll redundancy under hard dynamic constraints.
 MoveIt state-validity checks remain mandatory before a trajectory is accepted.
 """
 
@@ -46,7 +46,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with fast sequential differential IK."""
+    """CSV painting executor with constrained sequential nullspace QP."""
 
     def __init__(
         self,
@@ -783,7 +783,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return first, second, third
 
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Build and verify a fast sequential differential-IK path."""
+        """Build and verify a fixed-speed path using constrained sequential QPs."""
         if not waypoints:
             raise SprayPaintPlanningError(f"Group {group_id} has no TCP waypoints.")
         if not self._joint_velocity_limits:
@@ -1054,7 +1054,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         final_ratios = limit_ratios
         self.get_logger().info(
-            f"Group {group_id}: FAST_SEQUENTIAL_IK completed for all {count} "
+            f"Group {group_id}: SEQUENTIAL_NULLSPACE_QP completed for all {count} "
             f"samples; fixed painting TCP speed={self.tcp_speed:.4f} m/s; "
             f"orientation-only intervals={len(rotation_only_indices)}, "
             f"stationary intervals={len(stationary_indices)}, "
@@ -1242,7 +1242,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"{label}: sequential IK, collision, FK and fixed-speed checks passed.",
                 extra=(
                     f'{{"dense_waypoints":{len(dense)},'
-                    f'"solver":"SEQUENTIAL_DLS_IK",'
+                    f'"solver":"SEQUENTIAL_NULLSPACE_QP",'
                     f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'
                 ),
             )
