@@ -638,11 +638,35 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         limit_ratios = None
         for iteration in range(41):
             first, second, third = self._difference_operators(segment_durations)
+            velocity_matrix = np.abs(first @ q_dense) / vmax[None, :]
+            acceleration_matrix = np.abs(second @ q_dense) / amax[None, :]
+            jerk_matrix = np.abs(third @ q_dense) / jmax[None, :]
             limit_ratios = (
-                float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
-                float(np.max(np.abs(second @ q_dense) / amax[None, :])),
-                float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
+                float(np.max(velocity_matrix)),
+                float(np.max(acceleration_matrix)) if acceleration_matrix.size else 0.0,
+                float(np.max(jerk_matrix)) if jerk_matrix.size else 0.0,
             )
+            fixed_translation = [
+                index for index in range(len(segment_durations))
+                if index not in adjustable_indices
+            ]
+            if fixed_translation:
+                fixed_velocity = velocity_matrix[fixed_translation, :]
+                local_index, joint_index = np.unravel_index(
+                    int(np.argmax(fixed_velocity)), fixed_velocity.shape
+                )
+                fixed_ratio = float(fixed_velocity[local_index, joint_index])
+                if fixed_ratio > 1.0 + 1.0e-6:
+                    segment_index = fixed_translation[local_index]
+                    raise SprayPaintPlanningError(
+                        f"Group {group_id}: requested {self.tcp_speed:.4f} m/s "
+                        f"requires joint {JOINT_NAMES[joint_index]} velocity "
+                        f"ratio {fixed_ratio:.3f} on translational segment "
+                        f"{segment_index+1}/{len(segment_durations)}. Its duration "
+                        "is fixed by TCP speed, so changing orientation-only "
+                        "timing cannot solve this violation. A different valid "
+                        "IK path is required; no motion will be executed."
+                    )
             if all(value <= 1.0 + 1.0e-6 for value in limit_ratios):
                 break
             if not adjustable_indices:
@@ -692,7 +716,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"Group {group_id}: joint dynamic limits could not be met by "
                 "lengthening orientation-only intervals while preserving the "
                 f"requested {self.tcp_speed:.4f} m/s translational painting "
-                "speed. Last ratios v/a/j={limit_ratios[0]:.3f}/"
+                f"speed. Last ratios v/a/j={limit_ratios[0]:.3f}/"
                 f"{limit_ratios[1]:.3f}/{limit_ratios[2]:.3f}. No motion will "
                 "be executed."
             )
