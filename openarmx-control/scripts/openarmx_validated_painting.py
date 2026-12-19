@@ -84,6 +84,63 @@ def compress_collinear_edges(points):
 
 
 
+def limit_parameter_snapshot(names,values,PT):
+    """ROS ParameterValue is variant storage; compare only the selected field.
+
+    Preserve every parameter's type and exact active value, including unset
+    flags. Inactive union fields are not valid parameter data. Nonfinite double
+    payloads are represented stably; resolve_joint_limits still rejects any
+    nonfinite active bound used for motion.
+    """
+    if len(names)!=len(values) or len(set(names))!=len(names):
+        raise PlanRejected("Incomplete or duplicate live joint-limit parameters")
+    snapshot={}
+    for name,value in zip(names,values):
+        typ=value.type
+        if typ==PT.PARAMETER_NOT_SET:
+            item=("NOT_SET",None)
+        elif typ==PT.PARAMETER_BOOL:
+            item=("BOOL",value.bool_value)
+        elif typ==PT.PARAMETER_INTEGER:
+            item=("INTEGER",value.integer_value)
+        elif typ==PT.PARAMETER_DOUBLE:
+            number=float(value.double_value)
+            item=("DOUBLE",number if math.isfinite(number) else repr(number))
+        else:
+            raise PlanRejected(f"{name}: unexpected live joint-limit parameter type {typ}")
+        snapshot[name]=item
+    return snapshot
+
+
+def robot_parameter_snapshot(names,values,PT):
+    """Read model and limits from one response, without weakening URDF checks."""
+    if len(values)!=len(names)+1:
+        raise PlanRejected("Incomplete live robot model/limit parameters")
+    description=values[0]
+    if description.type!=PT.PARAMETER_STRING or not description.string_value.strip():
+        raise PlanRejected("Missing or invalid live robot_description string")
+    urdf=description.string_value
+    return urdf,limit_parameter_snapshot(names,values[1:],PT)
+
+
+def assert_robot_parameters_unchanged(expected_urdf,expected_limits,actual_urdf,actual_limits):
+    # Full robot description, not just the TCP chain: collision link geometry
+    # or other joints must not change underneath the checked trajectory.
+    if actual_urdf!=expected_urdf:
+        digest=lambda value:hashlib.sha256(value.encode()).hexdigest()
+        raise PlanRejected("Live robot_description changed since preflight: "
+                           f"SHA256 {digest(expected_urdf)} -> {digest(actual_urdf)}")
+    changed=sorted(name for name in expected_limits.keys()|actual_limits.keys()
+                   if expected_limits.get(name)!=actual_limits.get(name))
+    if changed:
+        detail="; ".join(f"{name}: {expected_limits.get(name)} -> {actual_limits.get(name)}"
+                         for name in changed[:8])
+        if len(changed)>8:
+            detail+=f"; {len(changed)-8} more changed parameters"
+        raise PlanRejected("Live joint limits changed since preflight: "+detail)
+
+
+
 def _scene_fields(value):
     """Deterministic ROS field values, not CDR bytes (which include padding).
 
@@ -538,17 +595,17 @@ class Runtime:
 
     def load_model(self,job):
         from rcl_interfaces.msg import ParameterType as PT
-        urdf=self.parameters(["robot_description"])[0].string_value
+        self.parameter_names=[f"robot_description_planning.joint_limits.{j}.{k}"
+                              for j in JOINTS for k in LIMIT_KEYS]
+        values=self.parameters(["robot_description",*self.parameter_names])
+        urdf,limits=robot_parameter_snapshot(self.parameter_names,values,PT)
         model=AxialIK(urdf,FRAME,TIP,JOINTS)
         if model_signature(model)!=job["model_signature"]:
             raise PlanRejected("Robot TCP chain changed since analysis")
-        self.parameter_names=[f"robot_description_planning.joint_limits.{j}.{k}"
-                              for j in JOINTS for k in LIMIT_KEYS]
-        values=self.parameters(self.parameter_names)
         self.velocity,self.acceleration,self.jerk,inherited=resolve_joint_limits(
-            model,values,PT,self.args.velocity_scale,self.args.acceleration_scale)
+            model,values[1:],PT,self.args.velocity_scale,self.args.acceleration_scale)
         self.model=model
-        self.limit_parameters=values
+        self.limit_parameters=limits
         print(f"[JOINT LIMITS VERIFIED] URDF position bounds retained where MoveIt overrides "
               f"are unset ({len(inherited)}/{len(JOINTS)} joints). "
               f"Live velocity, acceleration and enabled jerk limits verified.",flush=True)
@@ -758,8 +815,11 @@ class Runtime:
                                "since preflight")
         if not same(self.joint_state(scene),expected):
             raise PlanRejected("Measured joint state differs from preflight start")
-        if self.parameters(self.parameter_names)!=self.limit_parameters or self.parameters(["robot_description"])[0].string_value!=self.robot_description:
-            raise PlanRejected("Live robot limits/model changed since preflight")
+        from rcl_interfaces.msg import ParameterType as PT
+        values=self.parameters(["robot_description",*self.parameter_names])
+        urdf,limits=robot_parameter_snapshot(self.parameter_names,values,PT)
+        assert_robot_parameters_unchanged(self.robot_description,self.limit_parameters,urdf,limits)
+        print("[LIVE MODEL VERIFIED] Robot description and all typed joint-limit values unchanged.",flush=True)
 
     def execute(self,plan):
         from moveit_msgs.msg import RobotTrajectory

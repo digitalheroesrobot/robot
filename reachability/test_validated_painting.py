@@ -740,5 +740,106 @@ class DenseApproachTests(unittest.TestCase):
         np.testing.assert_array_equal(result,path([0.,.4]))
 
 
+class LiveParameterSnapshotTests(unittest.TestCase):
+    PT=SimpleNamespace(PARAMETER_NOT_SET=0,PARAMETER_BOOL=1,PARAMETER_INTEGER=2,
+                       PARAMETER_DOUBLE=3,PARAMETER_STRING=4)
+
+    def setUp(self):
+        self.names=["joint.has_acceleration_limits","joint.max_acceleration",
+                    "joint.min_position","joint.max_velocity","joint.max_jerk"]
+        self.urdf="<robot name='robot'><link name='base'/></robot>"
+
+    def values(self):
+        N=SimpleNamespace
+        return [N(type=4,string_value=self.urdf,double_value=0.0),
+                N(type=1,bool_value=True,double_value=0.0),
+                N(type=3,double_value=2.0,integer_value=0),
+                N(type=0,double_value=0.0,bool_value=False),
+                N(type=2,integer_value=4,double_value=0.0),
+                N(type=0,double_value=0.0)]
+
+    def snapshot(self,values):
+        return control.robot_parameter_snapshot(self.names,values,self.PT)
+
+    def test_unselected_variant_storage_does_not_change_model(self):
+        first=self.values()
+        second=self.values()
+        second[0].double_value=float("nan")
+        second[1].double_value=float("nan")
+        second[2].integer_value=42
+        second[3].double_value=123.0
+        second[3].bool_value=True
+        second[4].double_value=-9.0
+        second[5].double_value=float("nan")
+        self.assertNotEqual(first,second)
+        self.assertEqual(self.snapshot(first),self.snapshot(second))
+        control.assert_robot_parameters_unchanged(*self.snapshot(first),*self.snapshot(second))
+
+    def test_every_real_limit_change_is_rejected_with_parameter_name_and_values(self):
+        for index,typ,field,new in [(1,1,"bool_value",False),(2,3,"double_value",1.9),
+                                    (3,3,"double_value",-1.1),(4,2,"integer_value",3),
+                                    (5,3,"double_value",1.0),(2,2,"integer_value",2)]:
+            with self.subTest(index=index,typ=typ):
+                changed=self.values()
+                changed[index].type=typ
+                setattr(changed[index],field,new)
+                with self.assertRaises(PlanRejected) as caught:
+                    control.assert_robot_parameters_unchanged(*self.snapshot(self.values()),*self.snapshot(changed))
+                self.assertIn(self.names[index-1],str(caught.exception))
+                self.assertIn(" -> ",str(caught.exception))
+
+    def test_full_robot_description_not_just_tcp_chain(self):
+        changed=self.values()
+        changed[0].string_value=self.urdf.replace("base","base2")
+        with self.assertRaisesRegex(PlanRejected,"robot_description changed.*SHA256"):
+            control.assert_robot_parameters_unchanged(*self.snapshot(self.values()),*self.snapshot(changed))
+
+    def test_missing_invalid_parameter_response_rejected(self):
+        variants=[self.values()[:-1],self.values(),self.values(),self.values()]
+        variants[1][0].type=0
+        variants[2][0].string_value=""
+        variants[3][2].type=4
+        for values in variants:
+            with self.assertRaises(PlanRejected):
+                self.snapshot(values)
+
+    def test_nonfinite_active_payload_is_not_equivalent_to_valid_limit(self):
+        changed=self.values()
+        changed[2].double_value=float("nan")
+        with self.assertRaisesRegex(PlanRejected,"max_acceleration"):
+            control.assert_robot_parameters_unchanged(*self.snapshot(self.values()),*self.snapshot(changed))
+        # Stable NaN representations are relevant for disabled, unused jerk
+        # parameters only; resolve_joint_limits still rejects active NaN.
+        disabled1=self.values()
+        disabled2=self.values()
+        for values in (disabled1,disabled2):
+            values[-1].type=3
+            values[-1].double_value=float("nan")
+        self.assertEqual(self.snapshot(disabled1),self.snapshot(disabled2))
+
+    def test_runtime_recheck_uses_single_read_and_rejects_real_changes(self):
+        from unittest.mock import patch
+        from types import ModuleType
+        msg=ModuleType("rcl_interfaces.msg")
+        msg.ParameterType=self.PT
+        expected=self.snapshot(self.values())
+        current=self.values()
+        calls=[]
+        def parameters(names):
+            calls.append(names)
+            return current
+        runtime=SimpleNamespace(verify_simulation=lambda:None,scene=lambda:None,
+                    scene_signature=lambda _:{"world":"same"},initial_scene_signature={"world":"same"},
+                    joint_state=lambda _:np.zeros(7),parameter_names=self.names,
+                    robot_description=expected[0],limit_parameters=expected[1],parameters=parameters)
+        with patch.dict(sys.modules,{"rcl_interfaces.msg":msg}):
+            current[3].double_value=10.0
+            control.Runtime.recheck(runtime,np.zeros(7))
+            self.assertEqual(calls,[["robot_description",*self.names]])
+            current[2].double_value=1.0
+            with self.assertRaisesRegex(PlanRejected,"max_acceleration"):
+                control.Runtime.recheck(runtime,np.zeros(7))
+
+
 if __name__=="__main__":
     unittest.main()

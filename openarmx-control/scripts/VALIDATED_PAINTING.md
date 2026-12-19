@@ -110,7 +110,11 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
 - A failed section rejects the entire job before execution. No skipped
   waypoints, alternative IK branch or automatic replan of painting sections.
 - Use MoveIt's existing ExecuteTrajectory action. Check the scene, limits and
-  measured joint state before each segment and after execution. During motion,
+  measured joint state before each segment and after execution. Read the full
+  robot description and joint limits in one service response; compare each
+  ROS parameter's declared type and active value rather than unrelated
+  variant-storage fields. Report changed limit names and old/new values or
+  full-URDF hashes, and reject any real change. During motion,
   check the live collision scene every 0.5 seconds. Scene fingerprints compare
   actual message fields (not serialized ROS padding or publication timestamps).
   Order-independent objects, named transforms, link settings and collision
