@@ -2447,6 +2447,30 @@ class ProductViewer(QWidget):
         route_colors = ["#246BFD", "#F04438"]
         sample_progress = np.zeros(len(records), dtype=np.float64)
 
+        statuses = np.asarray([item.get("_reachability_status", "") for item in records])
+        corrected_mask = statuses == "CORRECTED_REACHABLE"
+        corrected_color = "#00E5FF"
+
+        def add_spray_arrows(points, directions, color):
+            """One glyph per displayed spray axis, never a second pose triad."""
+            direction_lengths = np.linalg.norm(directions, axis=1)
+            valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
+            if not np.any(valid):
+                return
+            arrow_data = pv.PolyData(points[valid])
+            arrow_data["spray_direction"] = directions[valid] / direction_lengths[valid, None]
+            arrow_source = pv.Arrow(
+                scale=max(float(self._interactive_spray_sampling_spacing) * 1.25, 1.5),
+                tip_length=0.35, tip_radius=0.14, shaft_radius=0.045,
+            )
+            arrow_mesh = arrow_data.glyph(
+                orient="spray_direction", scale=False, geom=arrow_source,
+            )
+            actor = self.plotter.add_mesh(
+                arrow_mesh, color=color, lighting=False, pickable=False,
+            )
+            self._interactive_spray_route_actors.append(actor)
+
         for start_index, end_index in zip(starts, ends):
             points = np.asarray([
                 records[index]["nozzle_point_world"]
@@ -2487,46 +2511,14 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(actor)
 
-            # Every generated trajectory sample carries its own spray
-            # direction arrow. The same sample points are independently
-            # selectable in post-finish point-edit mode.
+            # Keep the original white spray arrows for other samples. Corrected
+            # samples get a single cyan arrow in a separate batched actor below.
             directions = np.asarray([
                 records[index]["spray_direction_world"]
                 for index in range(int(start_index), int(end_index))
             ], dtype=np.float64)
-            direction_lengths = np.linalg.norm(directions, axis=1)
-            valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
-            arrow_indices = np.flatnonzero(valid).astype(np.int64)
-            if len(arrow_indices):
-                arrow_directions = directions[arrow_indices] / direction_lengths[
-                    arrow_indices, None
-                ]
-                arrow_data = pv.PolyData(points[arrow_indices])
-                arrow_data["spray_direction"] = arrow_directions
-                # Keep adjacent arrows compact while retaining a visible
-                # direction cue at every closely spaced trajectory sample.
-                arrow_length = max(
-                    float(self._interactive_spray_sampling_spacing) * 1.25,
-                    1.5,
-                )
-                arrow_source = pv.Arrow(
-                    scale=arrow_length,
-                    tip_length=0.35,
-                    tip_radius=0.14,
-                    shaft_radius=0.045,
-                )
-                arrow_mesh = arrow_data.glyph(
-                    orient="spray_direction",
-                    scale=False,
-                    geom=arrow_source,
-                )
-                arrow_actor = self.plotter.add_mesh(
-                    arrow_mesh,
-                    color="#F5F5F5",
-                    lighting=False,
-                    pickable=False,
-                )
-                self._interactive_spray_route_actors.append(arrow_actor)
+            normal = ~corrected_mask[int(start_index):int(end_index)]
+            add_spray_arrows(points[normal], directions[normal], "#F5F5F5")
 
             # Compact endpoint spheres identify the route start and finish.
             # A single low-poly arrow actor inside both spheres shows the
@@ -2623,7 +2615,10 @@ class ProductViewer(QWidget):
             bool(item.get("_is_control_point", True)) for item in records
         ], dtype=bool)
         point_actors = []
-        for mask, point_size in ((control_mask, 15.0), (~control_mask, 6.0)):
+        original_mask = statuses == "ORIGINAL_REACHABLE"
+        ordinary_mask = ~(corrected_mask | original_mask)
+        for mask, point_size in ((control_mask & ordinary_mask, 15.0),
+                                 (~control_mask & ordinary_mask, 6.0)):
             if not np.any(mask):
                 continue
             point_data = pv.PolyData(route_positions[mask])
@@ -2646,9 +2641,37 @@ class ProductViewer(QWidget):
             )
             point_actors.append(point_actor)
             self._interactive_spray_route_actors.append(point_actor)
-        self._interactive_spray_points_actor = (
-            point_actors[0] if point_actors else None
-        )
+        # The status point itself is pickable; don't stack another point at
+        # the same TCP. A slightly smaller marker for interpolated samples
+        # preserves the original control-point visual hierarchy.
+        for status_mask, color in ((original_mask, "#00E676"),
+                                   (corrected_mask, corrected_color)):
+            for mask, point_size in ((status_mask & control_mask, 15.0),
+                                     (status_mask & ~control_mask, 9.0)):
+                if not np.any(mask):
+                    continue
+                data = pv.PolyData(route_positions[mask])
+                data.verts = np.column_stack((
+                    np.ones(int(np.count_nonzero(mask)), dtype=np.int64),
+                    np.arange(int(np.count_nonzero(mask)), dtype=np.int64),
+                )).ravel()
+                actor = self.plotter.add_mesh(
+                    data, color=color, point_size=point_size,
+                    render_points_as_spheres=True, lighting=False, pickable=True,
+                )
+                point_actors.append(actor)
+                self._interactive_spray_route_actors.append(actor)
+        self._interactive_spray_points_actor = point_actors[0] if point_actors else None
+
+        if np.any(corrected_mask):
+            # Draw the actual corrected spray direction, including roll-only
+            # corrections and single-waypoint strokes. Original poses remain
+            # in the records for diagnostics, but are not drawn over the result.
+            corrected_directions = np.asarray([
+                item["spray_direction_world"] for item, corrected in zip(records, corrected_mask)
+                if corrected
+            ], dtype=np.float64)
+            add_spray_arrows(route_positions[corrected_mask], corrected_directions, corrected_color)
 
         # Failed reachability samples remain at their original poses and are
         # overlaid as black spheres without rebuilding the product mesh.
@@ -2695,135 +2718,22 @@ class ProductViewer(QWidget):
                                         point_size=19.,render_points_as_spheres=True,
                                         lighting=False,pickable=False)
             self._interactive_spray_route_actors.append(actor)
-            legend=self.plotter.add_text("PURPLE: UNSOLVED · RETAINED FOR REANALYSIS",
-                                         position="upper_right",font_size=9,color="#FFFFFF",
-                                         name="fixed_x_unresolved_legend")
-            self._interactive_spray_route_actors.append(legend)
-
-        # Reachability status overlays are separate from the editable route actor.
-        original_reachable = np.asarray([
-            item["nozzle_point_world"] for item in records
-            if item.get("_reachability_status") == "ORIGINAL_REACHABLE"
-        ], dtype=np.float64).reshape(-1, 3)
-        if len(original_reachable):
-            data = pv.PolyData(original_reachable)
-            data.verts = np.column_stack((
-                np.ones(len(original_reachable), dtype=np.int64),
-                np.arange(len(original_reachable), dtype=np.int64),
-            )).ravel()
-            actor = self.plotter.add_mesh(
-                data, color="#00E676", point_size=16.0,
-                render_points_as_spheres=True, lighting=False, pickable=False,
-            )
-            self._interactive_spray_route_actors.append(actor)
-
-        corrected_records = [
-            item for item in records
-            if item.get("_reachability_status") == "CORRECTED_REACHABLE"
-            and "_reachability_original_nozzle_point_world" in item
-            and "_reachability_original_quaternion_product_xyzw" in item
+        # One analysis legend, present even when no waypoints needed correction.
+        # Show only applicable categories; unprocessed points keep route colors.
+        labels = (
+            ("ORIGINAL_REACHABLE", "GREEN · Unchanged"),
+            ("CORRECTED_REACHABLE", "CYAN · Updated by analysis"),
+            ("UNREACHABLE", "BLACK · Failed"),
+            ("UNRESOLVED", "PURPLE · Unsolved (retained)"),
+            ("NOT_ANALYZED", "ROUTE COLOR · Not analysed"),
+        )
+        legend_lines = [
+            f"{label}: {int(np.count_nonzero(statuses == status))}"
+            for status, label in labels if np.any(statuses == status)
         ]
-        if corrected_records:
-            original_positions = np.asarray([
-                item["_reachability_original_nozzle_point_world"]
-                for item in corrected_records
-            ], dtype=np.float64).reshape(-1, 3)
-            corrected_positions = np.asarray([
-                item["nozzle_point_world"] for item in corrected_records
-            ], dtype=np.float64).reshape(-1, 3)
-
-            # Orange input marker remains visible around the smaller cyan result.
-            original_data = pv.PolyData(original_positions)
-            original_data.verts = np.column_stack((
-                np.ones(len(original_positions), dtype=np.int64),
-                np.arange(len(original_positions), dtype=np.int64),
-            )).ravel()
-            original_actor = self.plotter.add_mesh(
-                original_data, color="#FFB000", point_size=19.0,
-                render_points_as_spheres=True, lighting=False, pickable=False,
-            )
-            self._interactive_spray_route_actors.append(original_actor)
-
-            corrected_data = pv.PolyData(corrected_positions)
-            corrected_data.verts = np.column_stack((
-                np.ones(len(corrected_positions), dtype=np.int64),
-                np.arange(len(corrected_positions), dtype=np.int64),
-            )).ravel()
-            corrected_actor = self.plotter.add_mesh(
-                corrected_data, color="#00E5FF", point_size=10.0,
-                render_points_as_spheres=True, lighting=False, pickable=False,
-            )
-            self._interactive_spray_route_actors.append(corrected_actor)
-
-            # Draw displacement links only when TCP position actually changed.
-            displaced = np.linalg.norm(
-                corrected_positions - original_positions, axis=1
-            ) > 1e-6
-            if np.any(displaced):
-                line_points = np.stack((
-                    original_positions[displaced],
-                    corrected_positions[displaced],
-                ), axis=1).reshape(-1, 3)
-                line_data = pv.PolyData(line_points)
-                line_data.lines = np.concatenate([
-                    np.asarray([2, 2 * i, 2 * i + 1], dtype=np.int64)
-                    for i in range(int(np.count_nonzero(displaced)))
-                ])
-                line_actor = self.plotter.add_mesh(
-                    line_data, color="#FFB000", line_width=2.5,
-                    lighting=False, pickable=False,
-                )
-                self._interactive_spray_route_actors.append(line_actor)
-
-            # Local X/Y axes show roll changes around TCP local Z, even when
-            # the nozzle position and spray-axis direction stay unchanged.
-            world_rotation = self._actor_matrix_array()[:3, :3]
-            axis_length = max(
-                float(self._interactive_spray_sampling_spacing) * 3.0, 4.0
-            )
-
-            def add_pose_axes(positions, quaternions, color):
-                origins = []
-                vectors = []
-                for point, quaternion in zip(positions, quaternions):
-                    local_rotation = self._csv_quaternion_rotation_xyzw(
-                        np.asarray(quaternion, dtype=np.float64)
-                    )
-                    pose_rotation_world = world_rotation @ local_rotation
-                    for axis_index in (0, 1):
-                        origins.append(point)
-                        vectors.append(pose_rotation_world[:, axis_index])
-                if not origins:
-                    return
-                axis_data = pv.PolyData(np.asarray(origins, dtype=np.float64))
-                axis_data["pose_axis"] = np.asarray(vectors, dtype=np.float64)
-                arrow_source = pv.Arrow(
-                    scale=axis_length, tip_length=0.28,
-                    tip_radius=0.13, shaft_radius=0.035,
-                )
-                axis_mesh = axis_data.glyph(
-                    orient="pose_axis", scale=False, geom=arrow_source
-                )
-                axis_actor = self.plotter.add_mesh(
-                    axis_mesh, color=color, lighting=False, pickable=False
-                )
-                self._interactive_spray_route_actors.append(axis_actor)
-
-            add_pose_axes(
-                original_positions,
-                [item["_reachability_original_quaternion_product_xyzw"]
-                 for item in corrected_records],
-                "#FFB000",
-            )
-            add_pose_axes(
-                corrected_positions,
-                [item["quaternion_product_xyzw"] for item in corrected_records],
-                "#00E5FF",
-            )
-
+        if legend_lines:
             legend = self.plotter.add_text(
-                "REACHABILITY | GREEN: ORIGINAL | ORANGE: INPUT POSE / AXES | "
-                "CYAN: CORRECTED POSE / AXES | BLACK: FAILED",
+                "TRAJECTORY ANALYSIS\n" + "\n".join(legend_lines),
                 position="upper_left", font_size=9, color="#FFFFFF",
                 name="reachability_status_legend",
             )
