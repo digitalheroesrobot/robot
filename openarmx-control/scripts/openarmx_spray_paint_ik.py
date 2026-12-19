@@ -497,7 +497,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             if (
                 name not in self.joint_acceleration_limits
                 or name not in self.joint_jerk_limits
+                or not math.isfinite(float(self.joint_acceleration_limits[name]))
                 or float(self.joint_acceleration_limits[name]) <= 0.0
+                or not math.isfinite(float(self.joint_jerk_limits[name]))
                 or float(self.joint_jerk_limits[name]) <= 0.0
             ):
                 raise SprayPaintPlanningError(
@@ -1072,7 +1074,7 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.25)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--beam-width", type=int, default=8)
+    parser.add_argument("--beam-width", type=int, default=8, help="Legacy compatibility option; ignored by the SQP solver.")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
     parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
@@ -1095,8 +1097,8 @@ def main(args=None):
         parser.error("--tcp-speed must be finite and positive.")
     if DEFAULT_ROLL_MIN_DEG > DEFAULT_ROLL_MAX_DEG:
         parser.error("DEFAULT_ROLL_MIN_DEG must not exceed DEFAULT_ROLL_MAX_DEG.")
-    if DEFAULT_ROLL_STEP_DEG <= 0.0 or options.beam_width < 1:
-        parser.error("DEFAULT_ROLL_STEP_DEG and beam width must be positive.")
+    if DEFAULT_ROLL_STEP_DEG <= 0.0:
+        parser.error("DEFAULT_ROLL_STEP_DEG must be positive.")
     if not 0.1 <= options.verify_position_tolerance_mm <= 50.0:
         parser.error("--verify-position-tolerance-mm must be between 0.1 and 50.")
     if not 0.1 <= options.verify_orientation_tolerance_deg <= 180.0:
