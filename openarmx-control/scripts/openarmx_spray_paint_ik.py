@@ -15,6 +15,7 @@ import argparse
 import copy
 import math
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 import rclpy
@@ -474,8 +475,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             cumulative_distance.append(cumulative_distance[-1] + distance)
 
             expanded = []
+            roll_values = (
+                [0.0] if index == len(dense) - 1 else self._spray_roll_values
+            )
             for parent in beam:
-                for roll in self._spray_roll_values:
+                for roll in roll_values:
                     rolled_pose = self._pose_with_roll(dense[index], roll)
                     q_values = self._request_spray_ik(
                         rolled_pose, parent["q"], template
@@ -678,7 +682,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if (
             current is None
             or self._joint_state_received_at is None
-            or __import__("time").monotonic() - self._joint_state_received_at > 0.5
+            or time.monotonic() - self._joint_state_received_at > 0.5
         ):
             current = self.get_stable_joint_state(timeout_sec=5.0)
         if current is None:
