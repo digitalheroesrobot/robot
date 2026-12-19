@@ -2879,18 +2879,19 @@ class ProductViewer(QWidget):
                                   shaft_radius=0.06, shaft_resolution=6,
                                   tip_resolution=8),
                 )
-                # Keep spray-OFF direction hints visually subordinate to
-                # the real painting waypoints, without changing status colors.
-                arrows = self.plotter.add_mesh(arrow_mesh, color=color,
+                # Neutral travel arrows remain visually subordinate to
+                # painting waypoints; the line retains the collision status.
+                arrows = self.plotter.add_mesh(arrow_mesh, color="#FFFFFF",
                                                opacity=0.45,
                                                lighting=False, pickable=False)
                 self._transfer_preview_actors.append(arrows)
                 self._interactive_spray_route_actors.append(arrows)
         legend_lines = []
         if any(p.collision_mode != "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("CYAN ARROWS: SPRAY-OFF DIRECTION · SOLID CAD PREVIEW")
+            legend_lines.append("CYAN LINE: SPRAY-OFF SOLID CAD PREVIEW")
         if any(p.collision_mode == "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("AMBER ARROWS: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
+            legend_lines.append("AMBER LINE: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
+        legend_lines.append("WHITE ARROWS: SPRAY-OFF TRAVEL DIRECTION")
         legend = self.plotter.add_text("\n".join(legend_lines),
                                       position="lower_left", font_size=9,
                                       color="#FFFFFF", name="spray_off_transfer_legend")
