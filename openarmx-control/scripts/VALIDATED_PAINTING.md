@@ -41,11 +41,35 @@ The existing TCP controller and nine-column CSV remain unchanged.
    Substitute the actual exported World X and actual saved motion scales. Add
    `--execute-simulation` only to execute in a stationary fake-hardware RViz job.
 
+## Analyse Trajectory 2 acceleration-aware preflight
+
+The stationary analysis uses the configured painting speed (e.g. 150 mm/s)
+and the stored Robot 1 Control Station motion scales. The original Cartesian
+and correction hierarchy still runs first. A complete geometry path is tested
+with the same strict retimer used by the simulator. If it fails, a bounded
+whole-stroke spline optimization searches redundant joint configurations and,
+where recorded surface geometry permits it, approved spray-axis tilt/roll
+while retaining the selected standoff and intended surface hit. Pose-only and
+hole trajectories keep their selected TCP and spray direction.
+
+Optimized source joint knots are retained rather than time-fitting hundreds of
+piecewise-linear samples. Both the original dense geometry/collision checks
+and the retimed controller-path checks still apply. The reported cruise speed
+is not automatically lowered; stationary start/end ramps are included in the
+duration. Numerical optimization is bounded and not guaranteed to solve every
+stroke. If it fails, the geometry remains available for editing/export, but the
+joint companion is withheld and the analysis dialog reports the reason. All
+live limits must be available; none are invented or widened. The controller
+independently rechecks the selected STL, joint limits, and every segment before
+simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
+
 ## Design
 
 - Preserve selected seven-joint geometry, section ordering, and earlier
-  spray-off transfer paths. The only new planning request is an initial
-  spray-off approach from the live state to the first selected joint state.
+  spray-off transfer paths. Reuse the first recorded entry when the live
+  state matches; otherwise connect to its entry and revalidate the remaining
+  transfers. If that candidate fails, try a fresh spray-off joint plan to
+  the exact first painting state. No painting geometry is replanned.
 - Verify the CSV hash, ordered poses, model TCP chain, live enabled limits,
   active fake hardware and spline trajectory controller.
 - Register the selected STL at the configured Robot 1 base pose and read it

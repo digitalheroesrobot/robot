@@ -22,6 +22,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"reachability"))
 from Axial_IK import AxialIK
 from Painting_Plan import model_signature
+from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import PlanRejected, clean_positions, retime, validation_samples, validate_paint_geometry
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
@@ -94,22 +95,60 @@ def expected_stl(path, job):
     return vertices@matrix[:3,:3].T+matrix[:3,3],faces
 
 
-def meshes_match(actual, actual_faces, expected, expected_faces):
+MESH_TOL_M=1e-7  # existing per-coordinate tolerance: 0.0001 mm
+
+
+def compare_meshes(actual, actual_faces, expected, expected_faces):
+    """Compare every live vertex and face without fragile float sorting.
+
+    MoveIt may reorder vertex indices. Match vertices within the original
+    per-coordinate tolerance, then compare integer triangle multisets. A
+    non-bijective mapping (including ambiguous coincident vertices) fails.
+    """
+    from scipy.spatial import cKDTree
     if (actual.shape!=expected.shape or actual_faces.shape!=expected_faces.shape
             or not np.issubdtype(actual_faces.dtype,np.integer)
             or not np.isfinite(actual).all() or np.any(actual_faces<0)
             or np.any(actual_faces>=len(actual))):
-        return False
-    if np.array_equal(actual_faces,expected_faces) and np.allclose(actual,expected,atol=1e-7,rtol=0):
-        return True
-    # Compare full triangles, not just bounds or a file name. Canonicalize their
-    # vertex order and triangle order to tolerate MoveIt index rearrangements.
-    def canonical(v,f):
-        t=v[f]
-        t=np.take_along_axis(t,np.lexsort((t[:,:,2],t[:,:,1],t[:,:,0]),axis=1)[:,:,None],axis=1)
-        t=t.reshape(-1,9)
-        return t[np.lexsort(t.T[::-1])]
-    return np.allclose(canonical(actual,actual_faces),canonical(expected,expected_faces),atol=1e-7,rtol=0)
+        return False,"invalid mesh dimensions, indices or coordinates"
+    if np.array_equal(actual_faces,expected_faces) and np.allclose(
+            actual,expected,atol=MESH_TOL_M,rtol=0):
+        return True,"identical vertex/triangle ordering within tolerance"
+    # Chebyshev distance matches the original numpy allclose coordinate test.
+    distances,mapping=cKDTree(expected).query(actual,k=1,p=np.inf)
+    worst=float(np.max(distances))
+    outside=int(np.count_nonzero(distances>MESH_TOL_M))
+    if outside:
+        return False,(f"{outside}/{len(actual)} vertices outside tolerance; "
+                      f"maximum nearest-vertex coordinate error {worst*1000:.6f} mm "
+                      f"(limit {MESH_TOL_M*1000:.6f} mm)")
+    if len(np.unique(mapping))!=len(expected):
+        return False,"non-bijective vertex mapping (duplicate or ambiguous geometry)"
+    def canonical_faces(faces):
+        ordered=np.sort(faces,axis=1)
+        return ordered[np.lexsort(ordered.T[::-1])]
+    if not np.array_equal(canonical_faces(mapping[actual_faces]),canonical_faces(expected_faces)):
+        return False,"vertices match but triangle connectivity/multiplicity differs"
+    return True,f"all vertices and triangles match; max coordinate error {worst*1000:.6f} mm"
+
+
+def meshes_match(actual, actual_faces, expected, expected_faces):
+    return compare_meshes(actual, actual_faces, expected, expected_faces)[0]
+
+
+def product_pose_diagnostics(expected_matrix, live_matrix):
+    """Report composed live and analysed transforms in the same robot frame."""
+    expected_matrix=np.asarray(expected_matrix,dtype=float)
+    translation=live_matrix[:3,3]-expected_matrix[:3,3]
+    angle=Rotation.from_matrix(expected_matrix[:3,:3].T@live_matrix[:3,:3]).magnitude()
+    expected_rpy=Rotation.from_matrix(expected_matrix[:3,:3]).as_euler("xyz",degrees=True)
+    live_rpy=Rotation.from_matrix(live_matrix[:3,:3]).as_euler("xyz",degrees=True)
+    return (f"Analysed XYZ={np.round(expected_matrix[:3,3],9).tolist()} m, "
+            f"RPY={np.round(expected_rpy,6).tolist()} deg; "
+            f"live mesh XYZ={np.round(live_matrix[:3,3],9).tolist()} m, "
+            f"RPY={np.round(live_rpy,6).tolist()} deg; "
+            f"frame translation delta={np.linalg.norm(translation)*1000:.6f} mm, "
+            f"rotation delta={np.degrees(angle):.6f} deg")
 
 
 def verify_fake_hardware_components(components):
@@ -138,79 +177,90 @@ def verify_fake_hardware_components(components):
         raise PlanRejected("Fake hardware does not expose all Robot 1 joints")
 
 
-LIMIT_KEYS=("has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration",
-            "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk")
-
-
-def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
-    """Use live URDF bounds plus explicit MoveIt position overrides.
-
-    Humble leaves optional min/max_position parameters unset when the URDF
-    already defines position limits. Dynamics must still be positive and
-    explicitly enabled; no replacement velocity/acceleration is invented.
-    """
-    if len(values)!=len(JOINTS)*len(LIMIT_KEYS):
-        raise PlanRejected("Incomplete live joint limits")
-    lower=np.asarray(model.lower,dtype=float).copy()
-    upper=np.asarray(model.upper,dtype=float).copy()
-    if (lower.shape!=(len(JOINTS),) or upper.shape!=lower.shape
-            or not np.isfinite(lower).all() or not np.isfinite(upper).all()
-            or np.any(lower>=upper)):
-        raise PlanRejected("Invalid live URDF joint position bounds")
-    if not 0<velocity_scale<=1 or not 0<acceleration_scale<=1:
-        raise PlanRejected("Motion scales must be in (0, 1]")
-    velocity,acceleration,jerk=[],[],[]
-    inherited=[]
-    for i,j in enumerate(JOINTS):
-        k=dict(zip(LIMIT_KEYS,values[i*len(LIMIT_KEYS):(i+1)*len(LIMIT_KEYS)]))
-        def flag(key, optional=False):
-            v=k[key]
-            if optional and v.type==PT.PARAMETER_NOT_SET:
-                return False
-            if v.type!=PT.PARAMETER_BOOL:
-                raise PlanRejected(f"{j}.{key}: missing or invalid Boolean limit flag")
-            return bool(v.bool_value)
-        def number(key, optional=False, positive=False):
-            v=k[key]
-            if optional and v.type==PT.PARAMETER_NOT_SET:
-                return None
-            if v.type==PT.PARAMETER_DOUBLE:
-                n=float(v.double_value)
-            elif v.type==PT.PARAMETER_INTEGER:
-                n=float(v.integer_value)
-            else:
-                raise PlanRejected(f"{j}.{key}: missing or invalid numeric joint limit")
-            if not math.isfinite(n) or (positive and n<=0.):
-                raise PlanRejected(f"{j}.{key}: invalid numeric joint limit {n}")
-            return n
-        if not flag("has_velocity_limits") or not flag("has_acceleration_limits"):
-            raise PlanRejected(f"{j}: enabled velocity/acceleration limits required")
-        velocity.append(number("max_velocity",positive=True)*velocity_scale)
-        acceleration.append(number("max_acceleration",positive=True)*acceleration_scale)
-
-        # MoveIt's robot model loader applies each explicit position override
-        # independently. Keep the URDF side wherever no override exists,
-        # and never widen a URDF bound, even if a YAML override is wider.
-        flag("has_position_limits",optional=True)
-        lo=number("min_position",optional=True)
-        hi=number("max_position",optional=True)
-        if lo is None or hi is None:
-            inherited.append(j)
-        if lo is not None:
-            lower[i]=max(lower[i],lo)
-        if hi is not None:
-            upper[i]=min(upper[i],hi)
-        if lower[i]>=upper[i]:
-            raise PlanRejected(f"{j}: incompatible URDF and MoveIt position bounds")
-        jerk.append(number("max_jerk",positive=True) if flag("has_jerk_limits",optional=True) else np.inf)
-
-    model.lower=lower
-    model.upper=upper
-    return np.asarray(velocity),np.asarray(acceleration),np.asarray(jerk),inherited
-
 
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
+
+
+class ApproachCandidateRejected(PlanRejected):
+    """A spray-off candidate was infeasible, not a service/cancellation failure."""
+
+
+def exact_q(a,b):
+    return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=1e-8
+
+
+def first_group_entry(section, initial, approach, prepare):
+    """Reuse the recorded spray-off geometry before asking MoveIt to replan.
+
+    Only a short, live-validated connection or a new spray-off path is allowed.
+    The selected painting joint branch is never replaced. All returned
+    segments still go through full preflight before any execution.
+    """
+    gid=section["group_id"]
+    segments=section["segments"]
+    target=clean_positions(segments[-1]["positions"])[0]
+    if exact_q(initial,target):
+        return [],np.asarray(initial)
+    paths=[clean_positions(seg["positions"]) for seg in segments[:-1]]
+    for first,second in zip(paths,paths[1:]+[np.asarray([target])]):
+        if not exact_q(first[-1],second[0]):
+            raise PlanRejected(f"Group {gid}: disconnected recorded approach")
+    def append(queue, kind, points, start, end):
+        if not exact_q(points[0],start) or not exact_q(points[-1],end):
+            raise ApproachCandidateRejected(f"{kind}: incorrect candidate endpoints")
+        item=prepare(points,None)
+        if item is None:
+            if exact_q(start,end):
+                return np.asarray(start)
+            raise ApproachCandidateRejected(f"{kind}: empty candidate")
+        if not exact_q(item["positions"][0],start) or not exact_q(item["positions"][-1],end):
+            raise ApproachCandidateRejected(f"{kind}: retimed endpoint mismatch")
+        queue.append((kind,gid,item))
+        return item["positions"][-1]
+
+    def connector(queue,start,end):
+        if exact_q(start,end):
+            return np.asarray(start)
+        points=approach(start,end)
+        if points is None:
+            raise ApproachCandidateRejected("MoveIt did not return an exact joint approach")
+        return append(queue,"approach",np.asarray(points),start,end)
+
+    if paths:
+        try:
+            # If the robot is already at or very close to a saved path point,
+            # resume the remaining spray-off path; validate the tiny bridge too.
+            matches=[(i,k) for i,path in enumerate(paths)
+                     for k,q in enumerate(path) if same(initial,q)]
+            queue=[]
+            current=np.asarray(initial)
+            if matches:
+                i,k=matches[-1]
+                remaining=[paths[i][k:],*paths[i+1:]]
+                if not exact_q(current,remaining[0][0]):
+                    remaining[0]=np.vstack([current,remaining[0]])
+                print(f"[APPROACH] Reusing recorded transfer {i+1}/{len(paths)} "
+                      f"from point {k+1}.",flush=True)
+            else:
+                print("[APPROACH] Connecting current state to recorded spray-off entry.",flush=True)
+                current=connector(queue,current,paths[0][0])
+                remaining=paths
+            for path in remaining:
+                current=append(queue,"transfer",path,current,path[-1])
+            if not exact_q(current,target):
+                raise ApproachCandidateRejected("Recorded path does not end at painting start")
+            return queue,current
+        except ApproachCandidateRejected as exc:
+            print(f"[APPROACH] Recorded approach rejected: {exc}; trying direct joint planning.",flush=True)
+    # Retain the former direct-to-painting-start option as a fallback only.
+    print("[APPROACH] Planning spray-off motion to exact first painting joint state.",flush=True)
+    queue=[]
+    try:
+        current=connector(queue,np.asarray(initial),target)
+    except ApproachCandidateRejected as exc:
+        raise PlanRejected(f"Initial joint-space approach failed: {exc}") from exc
+    return queue,current
 
 
 def make_queue(job, initial, approach, prepare):
@@ -220,26 +270,13 @@ def make_queue(job, initial, approach, prepare):
     for i,section in enumerate(job["sections"]):
         segments=section["segments"]
         if i==0:
-            # The saved offline start state need not equal actual simulation
-            # state. Approach the exact selected *joint* configuration.
-            target=clean_positions(segments[-1]["positions"])[0]
-            if np.max(np.abs(current-target))>1e-8:
-                candidate=approach(current,target)
-                if candidate is None:
-                    raise PlanRejected("Initial joint-space approach failed")
-                item=prepare(candidate,None)
-                if item is None:
-                    raise PlanRejected("Empty initial approach")
-                if not same(current,item["positions"][0]) or not same(item["positions"][-1],target):
-                    raise PlanRejected("Initial approach endpoint mismatch")
-                queue.append(("approach",section["group_id"],item))
-                current=item["positions"][-1]
+            entry,current=first_group_entry(section,current,approach,prepare)
+            queue.extend(entry)
             segments=segments[-1:]
         for segment in segments:
             points=clean_positions(segment["positions"])
-            if np.max(np.abs(current-points[0]))>1e-8:
+            if not exact_q(current,points[0]):
                 raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
-            # Preserve the analysed joint branch, including all spray-off paths.
             paint=segment["kind"]=="paint"
             item=prepare(points,section["poses"] if paint else None)
             if item is None:
@@ -421,7 +458,9 @@ class Runtime:
             raise PlanRejected("Product collision object missing in live planning scene")
         live=registered[0].meshes[0]
         if (len(live.vertices)!=len(vertices) or len(live.triangles)!=len(faces)):
-            raise PlanRejected("Live product mesh differs from selected STL")
+            raise PlanRejected(f"Live product mesh counts differ: "
+                               f"live {len(live.vertices)} vertices/{len(live.triangles)} triangles; "
+                               f"selected STL {len(vertices)} vertices/{len(faces)} triangles")
         # MoveIt can return geometry in its planning frame rather than FRAME.
         # Compare the complete actual mesh in Robot 1 base coordinates.
         o=registered[0]
@@ -447,8 +486,11 @@ class Runtime:
         tf=tf@pose_matrix(o.mesh_poses[0])
         actual=np.array([[p.x,p.y,p.z] for p in live.vertices])@tf[:3,:3].T+tf[:3,3]
         actual_faces=np.array([list(f.vertex_indices) for f in live.triangles])
-        if not meshes_match(actual,actual_faces,vertices,faces):
-            raise PlanRejected("Live product mesh pose or triangles differ from selected STL / analysed pose")
+        matched,detail=compare_meshes(actual,actual_faces,vertices,faces)
+        if not matched:
+            print(f"[COLLISION POSE DIAGNOSTICS] {product_pose_diagnostics(job['robot_product_transform'],tf)}",flush=True)
+            raise PlanRejected(f"Live product mesh pose or triangles differ: {detail}. "
+                               "Confirm the Control Station product pose and STL CAD origin match the analysed plan.")
         # Never use a collision allow-list exemption for the product.
         acm=scene.allowed_collision_matrix
         if MESH_ID in acm.entry_names:
@@ -483,33 +525,57 @@ class Runtime:
                            tolerance_below=.0001,weight=1.) for n,p in zip(JOINTS,target)])]
         res=self.call("/plan_kinematic_path",req,20.).motion_plan_response
         if res.error_code.val!=1:
+            from moveit_msgs.msg import MoveItErrorCodes
+            code=res.error_code.val
+            names=[n for n in dir(MoveItErrorCodes) if n.isupper()
+                   and getattr(MoveItErrorCodes,n,None)==code]
+            print(f"[APPROACH] MoveIt rejected joint plan: {code} "
+                  f"({', '.join(names) or 'unknown error'}).",flush=True)
             return None
         jt=res.trajectory.joint_trajectory
         idx=[list(jt.joint_names).index(n) for n in JOINTS]
         q=[start]+[[point.positions[i] for i in idx] for point in jt.points]
-        if not same(q[-1],target):
+        if not jt.points or not same(q[-1],target):
+            print(f"[APPROACH] MoveIt endpoint mismatch: "
+                  f"{np.max(np.abs(np.asarray(q[-1])-target)):.6f} rad.",flush=True)
             return None
         # Close tiny joint-target tolerance explicitly, then validate that bridge.
         return [*q,target]
 
-    def prepare(self,points,poses):
+    def validity(self,q,label,*,candidate=False):
         from moveit_msgs.srv import GetStateValidity
-        plan=retime(points,self.model,self.velocity,self.acceleration,
-                    paint_speed=self.speed if poses is not None else None,jerk=self.jerk)
+        self.check_cancel()
+        req=GetStateValidity.Request()
+        req.group_name=GROUP
+        req.robot_state=self.state_with(q)
+        response=self.call("/check_state_validity",req)
+        if not response.valid:
+            contacts=sorted({f"{c.contact_body_1} ↔ {c.contact_body_2}"
+                             for c in response.contacts})
+            detail="; ".join(contacts[:8]) or "no contact details returned"
+            error=ApproachCandidateRejected if candidate else PlanRejected
+            raise error(f"{label}: collision or invalid joint state ({detail}); "
+                        f"joints={np.round(q,6).tolist()}")
+
+    def prepare(self,points,poses):
+        try:
+            plan=retime(points,self.model,self.velocity,self.acceleration,
+                        paint_speed=self.speed if poses is not None else None,jerk=self.jerk)
+        except PlanRejected as exc:
+            if poses is None:
+                raise ApproachCandidateRejected(str(exc)) from exc
+            raise
         if plan is None:
             return None
         samples=list(validation_samples(plan))
         if poses is not None:
             validate_paint_geometry(plan,self.model,poses,samples)
-        for _,q in samples:
+        for t,q in samples:
             self.check_cancel()
             key=np.asarray(q,dtype=np.float64).tobytes()
             if key not in self.checked:
-                req=GetStateValidity.Request()
-                req.group_name=GROUP
-                req.robot_state=self.state_with(q)
-                if not self.call("/check_state_validity",req).valid:
-                    raise PlanRejected("Collision or invalid state in retimed trajectory")
+                self.validity(q,f"{'Painting' if poses is not None else 'Transfer'} sample at {t:.4f}s",
+                              candidate=poses is None)
                 self.checked.add(key)
         print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
               f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
@@ -579,6 +645,10 @@ class Runtime:
         self.speed=float(job["painting_speed_mm_s"])/1000.
         self.checked=set()
         start=self.joint_state(scene)
+        first_target=clean_positions(job["sections"][0]["segments"][-1]["positions"])[0]
+        self.validity(start,"Current simulation robot state")
+        self.validity(first_target,"First painting joint state")
+        print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
         queue=make_queue(job,start,self.approach,self.prepare)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")

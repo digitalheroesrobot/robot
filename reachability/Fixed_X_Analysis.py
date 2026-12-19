@@ -150,10 +150,21 @@ def run_fixed_x(node, strokes, stopped_error):
     geometric_rejects = {}
     plan_sections = []
     plan_capture_error = None
+    dynamics = []
     def record(targets, result, method):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
         next_id += 1
+        # Dynamics failure never turns a geometrically solvable row into a
+        # rejected waypoint. It only withholds the validated joint companion.
+        if result and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
+            result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
+            dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
+                source_rows=[t.row_index for t in targets],status="GEOMETRY_ONLY" if dynamic_error else "PREFLIGHT_PASSED",
+                method=method,reason=dynamic_error))
+            if dynamic_error:
+                plan_capture_error = dynamic_error
+                node.get_logger().info(f"[FIXED X DYNAMICS] Geometry retained; joint export blocked: {dynamic_error}")
         trajectory_start = len(node.trajectory_rows)
         node.record_stroke(targets, result, method)
         for row in (node.report_rows[-len(targets):] + node.reachability_rows[-len(targets):]
@@ -250,7 +261,13 @@ def run_fixed_x(node, strokes, stopped_error):
     if getattr(getattr(node,"args",None),"report_csv",None):
         path=Path(str(node.args.report_csv)+".geometry.json")
         path.write_text(json.dumps(geometric_rejects,allow_nan=False),encoding="utf-8")
+        if dynamics:
+            Path(str(node.args.report_csv)+".dynamics.json").write_text(
+                json.dumps(dict(speed_mm_s=node.args.fixed_x_paint_speed_mm_s,sections=dynamics),
+                           allow_nan=False),encoding="utf-8")
         candidate_path = Path(str(node.args.report_csv)+".painting-plan.json")
+        if plan_capture_error or not plan_sections:
+            candidate_path.unlink(missing_ok=True)
         if plan_sections and plan_capture_error is None:
             try:
                 from Painting_Plan import write_candidate

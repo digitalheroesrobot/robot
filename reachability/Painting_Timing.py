@@ -108,17 +108,26 @@ def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
     for order,lo,hi in [(0,lower,upper),(1,-velocity,velocity),(2,-acceleration,acceleration)] + (
             [(3,-jerk,jerk)] if jerk is not None else []):
         coeff=spline.derivative(order).c
-        if not np.isfinite(coeff).all() or np.any(coeff < lo-1e-9) or np.any(coeff > hi+1e-9):
-            raise PlanRejected(("Position","Velocity","Acceleration","Jerk")[order]+" limit exceeded")
+        label=("Position","Velocity","Acceleration","Jerk")[order]
+        if not np.isfinite(coeff).all():
+            raise PlanRejected(f"{label} interpolation contains a nonfinite coefficient")
+        if np.any(coeff < lo-1e-9) or np.any(coeff > hi+1e-9):
+            violation=np.maximum(lo-coeff,coeff-hi)
+            _,interval,joint=np.unravel_index(np.argmax(violation),violation.shape)
+            excess=float(np.max(violation))
+            raise PlanRejected(f"{label} limit exceeded in conservative spline bound: "
+                               f"joint {joint+1}, interval {interval+1}, "
+                               f"coefficient outside allowed range by {excess:.6g}")
 
 
 def validation_samples(plan):
     """Dense samples of the exact position/velocity/acceleration interpolation."""
     times=plan["times"]
     q=plan["positions"]
+    derivative=plan["spline"].derivative()
     for i,(a,b) in enumerate(zip(times,times[1:])):
         # Use derivative control polygon to cover excursion even with equal endpoints.
-        vbound=float(np.max(np.abs(plan["spline"].derivative().c[:,i,:])))
+        vbound=float(np.max(np.abs(derivative.c[:,i,:])))
         n=max(1,math.ceil((b-a)/.01),math.ceil(vbound*(b-a)/math.radians(.25)))
         for t in np.linspace(a,b,n+1)[:-1]:
             yield float(t),plan["spline"](t)
@@ -126,7 +135,7 @@ def validation_samples(plan):
 
 
 def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
-                            orientation_tol=math.radians(.5), speed_tol=.05):
+                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None):
     """Require ordered coverage, full pose corridor and cruise TCP speed.
 
     Match every source waypoint to a monotonically ordered sample, then validate
@@ -172,6 +181,9 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             np.max(np.linalg.norm(points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1))>position_tol or
             np.max((sl(fractions).inv()*rotations[a:b+1]).magnitude())>orientation_tol):
             raise PlanRejected(f"TCP corridor deviation on source segment {i+1}")
+        if sample_validator is not None:
+            for j,alpha in enumerate(fractions,a):
+                sample_validator(i,float(alpha),samples[j][1],fk[j][0],fk[j][1])
     target=plan["cruise_speed"]
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):

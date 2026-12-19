@@ -5171,6 +5171,7 @@ class MainWindow(QMainWindow):
         self._reachability_log_dialog.raise_()
         self._reachability_log_dialog.activateWindow()
 
+        motion = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         self._worker = OperationWorker(
             analyze_interactive_trajectory,
             records,
@@ -5190,6 +5191,9 @@ class MainWindow(QMainWindow):
             stop_event=self._reachability_stop_event,
             fixed_x_filter=fixed_x,
             fixed_x_max_tilt_deg=fixed_x_max_tilt_deg,
+            fixed_x_paint_speed_mm_s=(float(self.robot_settings["painting_speed_mm_s"]) if fixed_x else None),
+            fixed_x_velocity_scale=motion.value("painting_motion/velocity_scale",1.),
+            fixed_x_acceleration_scale=motion.value("painting_motion/acceleration_scale",.8),
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
@@ -5270,6 +5274,15 @@ class MainWindow(QMainWindow):
                  f"Geometrically unreachable and removed: {len(removed)}",
                  f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
                  "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "current retained waypoints available as unvalidated CSV"), ""]
+        dynamics = result.get("fixed_x_dynamics")
+        if dynamics:
+            lines.append(f"Controller preflight at {dynamics['speed_mm_s']:.1f} mm/s:")
+            for section in dynamics["sections"]:
+                lines.append(f"  Section {section['section']}: {section['status']}"
+                             + (f" — {section['reason']}" if section["reason"] else ""))
+            if not result.get("painting_plan"):
+                lines.append("No validated joint companion; geometry-only CSV remains available.")
+            lines.append("")
         for group, counts in groups.items():
             lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
                          f"{counts['corrected']} corrected; {counts['removed']} geometric rejects removed; "

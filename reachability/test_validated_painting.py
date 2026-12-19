@@ -266,6 +266,44 @@ class ContractTests(unittest.TestCase):
         mesh.export(stl)
         with self.assertRaises(PlanRejected): control.expected_stl(stl,job)
 
+    def test_mesh_permutation_with_nearly_equal_coordinates(self):
+        # Lexicographic float sorting can reorder triangles when a shared
+        # coordinate changes by floating-point noise. Match integer topology.
+        v=np.asarray(self.mesh.vertices,dtype=float)*.1
+        f=np.asarray(self.mesh.faces)
+        order=np.array([3,1,2,0])
+        inverse=np.argsort(order)
+        actual=v[order].copy()
+        actual[0,0]+=2e-9
+        actual[2,0]-=2e-9
+        ok,detail=control.compare_meshes(actual,inverse[f[::-1,::-1]],v,f)
+        self.assertTrue(ok,detail)
+
+    def test_mesh_same_vertices_wrong_triangle_rejected(self):
+        v=np.asarray(self.mesh.vertices,dtype=float)*.1
+        f=np.asarray(self.mesh.faces)
+        wrong=f.copy()
+        wrong[0]=wrong[1] # duplicates one triangle and removes another
+        ok,detail=control.compare_meshes(v,wrong,v,f)
+        self.assertFalse(ok)
+        self.assertIn("connectivity/multiplicity",detail)
+
+    def test_mesh_translation_rejected_with_quantified_error(self):
+        v=np.asarray(self.mesh.vertices,dtype=float)*.1
+        f=np.asarray(self.mesh.faces)
+        ok,detail=control.compare_meshes(v+[.0005,0,0],f,v,f)
+        self.assertFalse(ok)
+        self.assertIn("0.500000 mm",detail)
+
+    def test_pose_diagnostics_reports_rotation_and_translation(self):
+        expected=np.eye(4)
+        actual=np.eye(4)
+        actual[:3,:3]=Rotation.from_euler("z",.25,degrees=True).as_matrix()
+        actual[0,3]=.001
+        out=control.product_pose_diagnostics(expected,actual)
+        self.assertIn("translation delta=1.000000 mm",out)
+        self.assertIn("rotation delta=0.250000 deg",out)
+
     def test_runtime_checks_live_stl_and_rejects_wrong_pose_or_exemption(self):
         import trimesh
         stl=Path(self.tmp.name)/"product.stl"
@@ -324,6 +362,65 @@ class ContractTests(unittest.TestCase):
         self.assertEqual([x[0] for x in queue],["approach","paint"])
         self.assertEqual(len(calls),1)
         np.testing.assert_array_equal(calls[0][1],np.zeros(7))
+    def recorded_entry_job(self):
+        self.export()
+        job=control.load_job(self.csv)
+        job["sections"][0]["segments"][:0]=[
+            {"kind":"transfer","positions":path([-.3,-.2,-.1]).tolist()},
+            {"kind":"transfer","positions":path([-.1,0.]).tolist()}]
+        return job
+
+    def test_saved_approach_reused_without_replan(self):
+        job=self.recorded_entry_job()
+        queue=control.make_queue(job,path([-.3])[0],lambda *_:self.fail("Unexpected replan"),
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        self.assertEqual([x[0] for x in queue],["transfer","transfer","paint"])
+        np.testing.assert_allclose(queue[0][2]["positions"],path([-.3,-.2,-.1]))
+
+    def test_saved_approach_resumes_at_recorded_point(self):
+        job=self.recorded_entry_job()
+        queue=control.make_queue(job,path([-.2])[0],lambda *_:self.fail("Unexpected replan"),
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        np.testing.assert_allclose(queue[0][2]["positions"],path([-.2,-.1]))
+
+    def test_near_start_bridge_is_validated(self):
+        job=self.recorded_entry_job()
+        current=path([-.3005])[0]
+        queue=control.make_queue(job,current,lambda *_:self.fail("Unexpected replan"),
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        np.testing.assert_allclose(queue[0][2]["positions"],path([-.3005,-.3,-.2,-.1]))
+
+    def test_new_start_connects_to_saved_entry(self):
+        job=self.recorded_entry_job()
+        queue=control.make_queue(job,path([-.4])[0],lambda a,b:[a,b],
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        self.assertEqual([x[0] for x in queue],["approach","transfer","transfer","paint"])
+        np.testing.assert_allclose(queue[0][2]["positions"][-1],path([-.3])[0])
+
+    def test_rejected_saved_transfer_falls_back_to_exact_target(self):
+        job=self.recorded_entry_job()
+        def prepare(p,pose):
+            if pose is None and len(p)==3:
+                raise control.ApproachCandidateRejected("test collision")
+            return {"positions":np.asarray(p)}
+        queue=control.make_queue(job,path([-.3])[0],lambda a,b:[a,b],prepare)
+        self.assertEqual([x[0] for x in queue],["approach","paint"])
+        np.testing.assert_allclose(queue[0][2]["positions"][-1],path([0.])[0])
+
+    def test_service_or_cancel_error_is_not_retried(self):
+        job=self.recorded_entry_job()
+        def prepare(*_):
+            raise PlanRejected("Service timeout")
+        with self.assertRaisesRegex(PlanRejected,"Service timeout"):
+            control.make_queue(job,path([-.3])[0],lambda *_:self.fail("Unexpected replan"),prepare)
+
+    def test_both_approaches_fail_safely(self):
+        job=self.recorded_entry_job()
+        def prepare(*_):
+            raise control.ApproachCandidateRejected("test collision")
+        with self.assertRaisesRegex(PlanRejected,"Initial joint-space approach failed"):
+            control.make_queue(job,path([-.3])[0],lambda a,b:None,prepare)
+
     def test_disconnected_second_group_blocks_job(self):
         self.export()
         job=control.load_job(self.csv)

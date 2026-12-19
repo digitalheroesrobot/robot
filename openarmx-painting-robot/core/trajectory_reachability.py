@@ -177,6 +177,9 @@ def analyze_interactive_trajectory(
     conveyor_spacing_mm=None,
     fixed_x_filter=False,
     fixed_x_max_tilt_deg=10.,
+    fixed_x_paint_speed_mm_s=None,
+    fixed_x_velocity_scale=1.,
+    fixed_x_acceleration_scale=.8,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -391,6 +394,10 @@ def analyze_interactive_trajectory(
         ]
         if fixed_x_filter:
             command.extend(("--fixed-x-filter","--fixed-x-max-tilt-deg",str(float(fixed_x_max_tilt_deg))))
+        if fixed_x_filter and fixed_x_paint_speed_mm_s is not None:
+            command.extend(("--fixed-x-paint-speed-mm-s",str(float(fixed_x_paint_speed_mm_s)),
+                            "--fixed-x-velocity-scale",str(float(fixed_x_velocity_scale)),
+                            "--fixed-x-acceleration-scale",str(float(fixed_x_acceleration_scale))))
         # The painting editor can be started without sourcing ROS. Ensure
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -598,6 +605,9 @@ def analyze_interactive_trajectory(
         if timing_metadata and not stopped and preview_path.is_file():
             with preview_path.open(encoding="utf-8") as stream:
                 conveyor_preview = json.load(stream)
+        dynamics_path = Path(str(report_csv)+".dynamics.json")
+        dynamics = (json.loads(dynamics_path.read_text(encoding="utf-8"))
+                    if fixed_x_filter and not stopped and dynamics_path.is_file() else None)
         painting_plan = None
         candidate_path = Path(str(report_csv) + ".painting-plan.json")
         if fixed_x_filter and not stopped and candidate_path.is_file():
@@ -608,6 +618,7 @@ def analyze_interactive_trajectory(
                     progress_callback("[PAINT PLAN] Candidate could not be read; CSV still available.")
         return {
             "painting_plan": painting_plan,
+            "fixed_x_dynamics": dynamics,
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,
             "fixed_x_max_tilt_deg": float(fixed_x_max_tilt_deg) if fixed_x_filter else None,

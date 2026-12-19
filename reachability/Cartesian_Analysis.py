@@ -387,7 +387,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             previous = positions
         return trajectory
 
-    def sampled_axial_stroke(self, start, targets, path):
+    def sampled_axial_stroke(self, start, targets, path, *, source_knots=False):
         """Validate the selected Descartes-style joint path, not a fresh IK path.
         A pass here is a geometric/collision analysis result, not execution
         approval or acceleration/time parameterization.
@@ -438,7 +438,13 @@ class CartesianAnalysis(SequentialPathBuilder):
             t = float(targets[index-1].t) + alpha*(float(targets[index].t)-float(targets[index-1].t))
             times.append(max(0.,t-previous_t))
             previous_t = t
-        trajectory = self.preview_trajectory([q for _,_,q in samples], times)
+        if source_knots:
+            # Keep smooth source knots for the controller retimer. Dense geometry
+            # and collision checks above remain mandatory.
+            trajectory = self.preview_trajectory([v[0] for v in path],
+                [0.] + [max(0.,float(b.t)-float(a.t)) for a,b in zip(targets,targets[1:])])
+        else:
+            trajectory = self.preview_trajectory([q for _,_,q in samples], times)
         painting = [(state, trajectory, targets[-1])]
         if not self.validate_selected(painting):
             self.note_failure("AXIAL_GRAPH_FINAL_VALIDATION")
@@ -528,6 +534,11 @@ class CartesianAnalysis(SequentialPathBuilder):
                 previous = t
             elapsed += previous
         self.schedule_time = elapsed
+
+    def fixed_x_dynamics(self, start, targets, result, method):
+        """Keep a successful fast path; improve its configuration only if needed."""
+        from Fixed_X_Dynamics import certify_or_optimize
+        return certify_or_optimize(self,start,targets,result,method)
 
     def fixed_x_recovery_runs(self, start, targets):
         """Numerical partition of a failed expanded-tilt stroke; no scene changes."""
@@ -810,6 +821,9 @@ def analysis_args():
     parser.add_argument("--working-distance-mm", type=float, default=None)
     parser.add_argument("--fixed-x-filter", action="store_true")
     parser.add_argument("--fixed-x-max-tilt-deg", type=float, default=10.)
+    parser.add_argument("--fixed-x-paint-speed-mm-s", type=float, default=None)
+    parser.add_argument("--fixed-x-velocity-scale", type=float, default=1.)
+    parser.add_argument("--fixed-x-acceleration-scale", type=float, default=.8)
     extra, remaining = parser.parse_known_args()
     old = sys.argv
     try:
@@ -820,6 +834,15 @@ def analysis_args():
     args.working_distance_mm = extra.working_distance_mm
     args.fixed_x_filter = extra.fixed_x_filter
     args.fixed_x_max_tilt_deg = extra.fixed_x_max_tilt_deg
+    args.fixed_x_paint_speed_mm_s = extra.fixed_x_paint_speed_mm_s
+    args.fixed_x_velocity_scale = extra.fixed_x_velocity_scale
+    args.fixed_x_acceleration_scale = extra.fixed_x_acceleration_scale
+    if args.fixed_x_paint_speed_mm_s is not None and (
+            not args.fixed_x_filter or not math.isfinite(args.fixed_x_paint_speed_mm_s)
+            or args.fixed_x_paint_speed_mm_s <= 0
+            or not 0 < args.fixed_x_velocity_scale <= 1
+            or not 0 < args.fixed_x_acceleration_scale <= 1):
+        raise ValueError("Invalid stationary painting speed")
     if (not math.isfinite(args.fixed_x_max_tilt_deg) or not 10. <= args.fixed_x_max_tilt_deg <= 45.
             or (not args.fixed_x_filter and args.fixed_x_max_tilt_deg != 10.)):
         raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only")
