@@ -2721,15 +2721,17 @@ class OpenArmXCSVCircle(Node):
                         }
             return worst_velocity, worst_acceleration, worst_jerk
 
-        # Locally expand only the time intervals around violating waypoints.
-        # The influence window grows gradually when neighboring points also need
-        # more time; all point velocities/accelerations are then recomputed from
-        # the updated timestamps, preserving a continuous centered profile.
+        # Build one scale request per segment from all neighboring waypoints.
+        # A segment can be influenced by several violating waypoints; combine
+        # those requests with max(), never by multiplying them repeatedly.
         segment_durations = [
             times[index + 1] - times[index] for index in range(len(times) - 1)
         ]
         max_joint_velocity_ratio = 0.0
         max_acceleration_ratio = 0.0
+        max_jerk_ratio = 0.0
+        max_allowed_duration = max(initial_duration * 10.0, initial_duration + 1.0)
+        max_iteration_scale = 2.0
         for iteration in range(64):
             times = [0.0]
             for dt in segment_durations:
@@ -2753,7 +2755,9 @@ class OpenArmXCSVCircle(Node):
                     f'{worst_acceleration["limit"]:.5f}rad/s^2 '
                     f'({worst_acceleration["ratio"]:.4f}, '
                     f'{worst_acceleration["joint"]}, '
-                    f'waypoint={worst_acceleration["waypoint"]}).'
+                    f'waypoint={worst_acceleration["waypoint"]}); '
+                    f'max_jerk_ratio={worst_jerk["ratio"]:.4f} '
+                    f'({worst_jerk["joint"]}, segment={worst_jerk["segment"]}).'
                 )
             if (
                 max_joint_velocity_ratio <= 1.0 + 1e-9
@@ -2766,10 +2770,10 @@ class OpenArmXCSVCircle(Node):
                 )
                 break
 
-            # Start with a compact neighborhood and widen it every eight
-            # iterations if the local boundary transitions still violate limits.
+            # Accumulate the strongest tapered request for each segment.
+            # This prevents overlapping waypoint neighborhoods from compounding.
             radius = min(8, 2 + iteration // 8)
-            updates = 0
+            segment_scale_factors = [1.0] * len(segment_durations)
             for waypoint_index in range(1, len(qrows) - 1):
                 velocity_ratio = 0.0
                 acceleration_ratio = 0.0
@@ -2788,15 +2792,14 @@ class OpenArmXCSVCircle(Node):
                         abs(point_accelerations[waypoint_index][joint_index])
                         / acceleration_limits[name],
                     )
-                    for jerk_index in (
-                        waypoint_index - 1, waypoint_index
-                    ):
+                    for jerk_index in (waypoint_index - 1, waypoint_index):
                         if 0 <= jerk_index < len(point_jerks):
                             jerk_ratio = max(
                                 jerk_ratio,
                                 abs(point_jerks[jerk_index][joint_index])
                                 / jerk_limits[name],
                             )
+
                 local_factor = max(
                     velocity_ratio,
                     math.sqrt(acceleration_ratio),
@@ -2806,8 +2809,6 @@ class OpenArmXCSVCircle(Node):
                 if local_factor <= 1.001:
                     continue
 
-                # A waypoint is influenced by its two adjacent segments most.
-                # The influence tapers smoothly over the surrounding intervals.
                 for segment_index in range(len(segment_durations)):
                     distance = min(
                         abs(segment_index - (waypoint_index - 1)),
@@ -2816,9 +2817,23 @@ class OpenArmXCSVCircle(Node):
                     if distance > radius:
                         continue
                     weight = (radius + 1.0 - distance) / (radius + 1.0)
-                    segment_durations[segment_index] *= local_factor ** weight
-                    updates += 1
+                    requested_scale = local_factor ** weight
+                    segment_scale_factors[segment_index] = max(
+                        segment_scale_factors[segment_index],
+                        requested_scale,
+                    )
 
+            updates = 0
+            max_applied_scale = 1.0
+            for segment_index, requested_scale in enumerate(segment_scale_factors):
+                if requested_scale <= 1.001:
+                    continue
+                applied_scale = min(requested_scale, max_iteration_scale)
+                segment_durations[segment_index] *= applied_scale
+                max_applied_scale = max(max_applied_scale, applied_scale)
+                updates += 1
+
+            projected_duration = sum(segment_durations)
             self.get_logger().info(
                 f'{label}: RETIME_LOCAL_ITERATION {iteration + 1}: '
                 f'duration_before={times[-1]:.3f}s; '
@@ -2829,14 +2844,23 @@ class OpenArmXCSVCircle(Node):
                 f'worst_jerk_ratio={max_jerk_ratio:.4f} '
                 f'({worst_jerk["joint"]}, segment={worst_jerk["segment"]}); '
                 f'influence_radius={radius} segment(s); '
-                f'updated_intervals={updates}.'
+                f'updated_segments={updates}; '
+                f'max_applied_scale={max_applied_scale:.3f}; '
+                f'projected_duration={projected_duration:.3f}s.'
             )
             if updates == 0:
                 break
+            if projected_duration > max_allowed_duration:
+                raise RuntimeError(
+                    f'{label}: retiming stopped before execution because the '
+                    f'required duration exceeded the safety ceiling '
+                    f'({projected_duration:.3f}s > {max_allowed_duration:.3f}s, '
+                    f'{projected_duration / max(initial_duration, 1e-12):.2f}x baseline).'
+                )
         else:
             raise RuntimeError(
                 f'{label}: local trajectory retiming could not satisfy joint '
-                'velocity and acceleration limits after 64 iterations.'
+                'velocity, acceleration, and jerk limits after 64 iterations.'
             )
 
         times = [0.0]
