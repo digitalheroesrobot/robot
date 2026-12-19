@@ -66,7 +66,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
         self._requested_tcp_speed = self.tcp_speed
-        self._minimum_tcp_speed = min(0.05, self._requested_tcp_speed)
+        self._minimum_tcp_speed = min(0.01, self._requested_tcp_speed)
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
@@ -823,14 +823,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         """Return True only for failures that can plausibly improve at lower TCP speed."""
         message = str(error)
         if "Local QP infeasible" in message:
-            marker = "unadjusted joint-position violation="
-            if marker in message:
-                try:
-                    value = float(message.split(marker, 1)[1].split()[0])
-                    if value > 1.0e-7:
-                        return False
-                except (TypeError, ValueError):
-                    return False
+            # The reported unadjusted position offset is measured before the
+            # two nullspace variables are applied; it is not a feasibility test.
+            # Retry at lower uniform TCP speeds before classifying this as fatal.
             return True
         speed_markers = (
             "fixed-speed translational intervals",
@@ -867,7 +862,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 if failed_speed is not None:
                     low = selected_speed
                     high = failed_speed
-                    for _ in range(5):
+                    for _ in range(10):
                         trial = 0.5 * (low + high)
                         self.tcp_speed = trial
                         self._speed_search_iterations += 1
@@ -898,7 +893,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 failed_speed = candidate_speed
                 if candidate_speed <= floor_speed + 1.0e-9:
                     break
-                candidate_speed = max(floor_speed, candidate_speed * 0.80)
+                candidate_speed = max(floor_speed, candidate_speed * 0.75)
 
         self.tcp_speed = target_speed
         raise SprayPaintPlanningError(
