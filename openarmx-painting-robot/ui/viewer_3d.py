@@ -2858,8 +2858,10 @@ class ProductViewer(QWidget):
             points = (preview.positions_mm/factor) @ matrix[:3,:3].T + matrix[:3,3]
             poly = pv.PolyData(points)
             poly.lines = np.asarray([len(points), *range(len(points))], dtype=np.int64)
-            color = "#FFB547" if preview.collision_mode == "SURFACE_ONLY" else "#00D5FF"
-            line = self.plotter.add_mesh(poly, color=color, line_width=3,
+            # Both transfer lines and direction arrows are subdued white.
+            # Collision status remains available in the legend and group report.
+            line = self.plotter.add_mesh(poly, color="#FFFFFF", line_width=3,
+                                        opacity=0.45,
                                         lighting=False, pickable=False)
             self._transfer_preview_actors.append(line)
             self._interactive_spray_route_actors.append(line)
@@ -2879,19 +2881,22 @@ class ProductViewer(QWidget):
                                   shaft_radius=0.06, shaft_resolution=6,
                                   tip_resolution=8),
                 )
-                # Neutral travel arrows remain visually subordinate to
-                # painting waypoints; the line retains the collision status.
+                # Match the translucent transfer line, not painting waypoints.
                 arrows = self.plotter.add_mesh(arrow_mesh, color="#FFFFFF",
                                                opacity=0.45,
                                                lighting=False, pickable=False)
                 self._transfer_preview_actors.append(arrows)
                 self._interactive_spray_route_actors.append(arrows)
-        legend_lines = []
-        if any(p.collision_mode != "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("CYAN LINE: SPRAY-OFF SOLID CAD PREVIEW")
-        if any(p.collision_mode == "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("AMBER LINE: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
-        legend_lines.append("WHITE ARROWS: SPRAY-OFF TRAVEL DIRECTION")
+        solid_count = sum(p.collision_mode != "SURFACE_ONLY"
+                          for p in self._transfer_previews.values())
+        surface_count = len(self._transfer_previews) - solid_count
+        legend_lines = ["WHITE PATHS / ARROWS: SPRAY-OFF CAD PREVIEW"]
+        if solid_count:
+            legend_lines.append(f"{solid_count} SOLID CAD PREVIEW(S)")
+        if surface_count:
+            legend_lines.append(
+                f"{surface_count} OPEN MESH PREVIEW(S) · SURFACE ONLY · INTERIOR NOT CHECKED")
+        legend_lines.append("ROBOT MOTION NOT VALIDATED")
         legend = self.plotter.add_text("\n".join(legend_lines),
                                       position="lower_left", font_size=9,
                                       color="#FFFFFF", name="spray_off_transfer_legend")
