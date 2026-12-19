@@ -638,11 +638,18 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             # Minimize normalized velocity, acceleration, jerk and roll change.
             hessian = np.eye(2) * 1.0e-8
             gradient = np.zeros(2, dtype=float)
-            for weight, linear_map, offset, scale in (
+            objective_terms = [
                 (0.02, velocity_map, velocity_base, velocity_limits),
-                (1.0, acceleration_map, acceleration_base, acceleration_limits),
-                (2.0, jerk_map, jerk_base, jerk_limits),
-            ):
+            ]
+            if index >= 2:
+                objective_terms.append(
+                    (1.0, acceleration_map, acceleration_base, acceleration_limits)
+                )
+            if index >= 3:
+                objective_terms.append(
+                    (2.0, jerk_map, jerk_base, jerk_limits)
+                )
+            for weight, linear_map, offset, scale in objective_terms:
                 normalized_map = linear_map / scale[:, None]
                 normalized_offset = offset / scale
                 hessian += 2.0 * weight * (
@@ -677,11 +684,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 velocity_map, velocity_base,
                 -velocity_limits, velocity_limits,
             )
-            add_constraint(
-                acceleration_map, acceleration_base,
-                -acceleration_limits, acceleration_limits,
-            )
-            add_constraint(jerk_map, jerk_base, -jerk_limits, jerk_limits)
+            if index >= 2:
+                add_constraint(
+                    acceleration_map, acceleration_base,
+                    -acceleration_limits, acceleration_limits,
+                )
+            if index >= 3:
+                add_constraint(jerk_map, jerk_base, -jerk_limits, jerk_limits)
             add_constraint(
                 roll_map.reshape((1, 2)),
                 np.asarray([roll_base]),
