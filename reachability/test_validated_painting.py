@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
 from core.painting_plan_export import write_plan
 from Painting_Timing import (retime,validation_samples,validate_paint_geometry,PlanRejected,
-                             TransferPathRejected,retime_transfer_exact,checked_transfer,validate_bounds)
+                             TransferPathRejected,retime_transfer_exact,retime_transfer_blended,tighten_transfer_timing,checked_transfer,validate_bounds)
 spec=importlib.util.spec_from_file_location("validated",ROOT/"openarmx-control/scripts/openarmx_validated_painting.py")
 control=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
@@ -79,7 +79,7 @@ class ExactTransferTests(unittest.TestCase):
         def validity(q,label,*,candidate=False):
             self.assertTrue(candidate)
             visits.append(q)
-            if q[1]<-.001 or q[0]>.401:
+            if q[1]<-.001 or q[0]>.401 or (q[0]<.4-1e-10 and q[1]>1e-10):
                 raise control.ApproachCandidateRejected("simulated STL collision")
         runtime=SimpleNamespace(model=self.model,velocity=self.velocity,acceleration=self.acceleration,
                                 jerk=self.jerk,checked=set(),check_cancel=lambda:None,validity=validity)
@@ -87,6 +87,76 @@ class ExactTransferTests(unittest.TestCase):
         self.assertEqual(plan["transfer_mode"],"EXACT_JOINT_EDGES")
         self.assertTrue(visits)
         np.testing.assert_array_equal(plan["positions"][[0,-1]],self.corner[[0,-1]])
+
+    def test_local_blend_is_c2_bounded_and_faster_than_stopping_at_corner(self):
+        exact=retime_transfer_exact(self.corner,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        plan=retime_transfer_blended(self.corner,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        self.assertLess(plan["duration"],exact["duration"])
+        np.testing.assert_array_equal(plan["positions"][[0,-1]],self.corner[[0,-1]])
+        np.testing.assert_array_equal(plan["velocities"][[0,-1]],np.zeros((2,7)))
+        np.testing.assert_array_equal(plan["accelerations"][[0,-1]],np.zeros((2,7)))
+        self.assertTrue(np.all(np.linalg.norm(plan["velocities"][1:-1],axis=1)>0))
+        validate_bounds(plan["spline"],self.model.lower,self.model.upper,
+                        self.velocity,self.acceleration,self.jerk)
+        for _,q in validation_samples(plan):
+            self.assertTrue(-1e-10<=q[1]<=.4+1e-10)
+            self.assertTrue(-1e-10<=q[0]<=.4+1e-10)
+            self.assertLessEqual(min(abs(q[1]),abs(q[0]-.4)),.12+1e-10)
+        for t in plan["times"][1:-1]:
+            for derivative in (0,1,2):
+                np.testing.assert_allclose(plan["spline"](t-1e-8,derivative),
+                    plan["spline"](t+1e-8,derivative),atol=1e-6)
+
+    def test_tighten_transfer_uses_dynamic_headroom_without_changing_knots(self):
+        base=retime_transfer_exact(path([0.,.4]),self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        # Model a deliberately conservative controller candidate.
+        from scipy.interpolate import BPoly
+        times=base["times"]*2
+        v=base["velocities"]/2
+        a=base["accelerations"]/4
+        slow=dict(base,times=times,velocities=v,accelerations=a,duration=times[-1],
+                  spline=BPoly.from_derivatives(times,np.stack((base["positions"],v,a),axis=1)))
+        faster=tighten_transfer_timing(slow,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        self.assertLess(faster["duration"],slow["duration"]*.55)
+        np.testing.assert_array_equal(faster["positions"],slow["positions"])
+        validate_bounds(faster["spline"],self.model.lower,self.model.upper,self.velocity,self.acceleration,self.jerk)
+        self.assertIs(tighten_transfer_timing(dict(slow,paint=True),self.model,
+                    self.velocity,self.acceleration,jerk=self.jerk)["spline"],slow["spline"])
+
+    def test_controller_uses_local_blend_when_natural_spline_collides(self):
+        def validity(q,label,*,candidate=False):
+            self.assertTrue(candidate)
+            if q[1]<-.001 or q[0]>.401:
+                raise control.ApproachCandidateRejected("simulated STL collision")
+        runtime=SimpleNamespace(model=self.model,velocity=self.velocity,acceleration=self.acceleration,
+                                jerk=self.jerk,checked=set(),check_cancel=lambda:None,validity=validity)
+        plan=control.Runtime.prepare(runtime,self.corner,None)
+        self.assertEqual(plan["transfer_mode"],"LOCAL_C2_BLEND")
+        np.testing.assert_array_equal(plan["positions"][[0,-1]],self.corner[[0,-1]])
+
+    def test_runtime_blend_shrinks_when_clearance_is_tight(self):
+        attempts=[]
+        def check(plan):
+            attempts.append(plan.get("transfer_mode","SMOOTH"))
+            for _,q in validation_samples(plan):
+                if q[1]<-.001 or q[0]>.401 or min(.4-q[0],q[1])>.02:
+                    raise TransferPathRejected("tight corner")
+        plan=checked_transfer(self.corner,self.model,self.velocity,self.acceleration,jerk=self.jerk,
+                            check=check,smooth_corners=True)
+        self.assertEqual(attempts,["SMOOTH","LOCAL_C2_BLEND","LOCAL_C2_BLEND"])
+        self.assertEqual(plan["blend_radius"],.04)
+
+    def test_runtime_blend_does_not_retry_service_failure(self):
+        attempts=[]
+        def check(plan):
+            attempts.append(plan)
+            if len(attempts)==1:
+                raise TransferPathRejected("natural collision")
+            raise PlanRejected("Service timeout")
+        with self.assertRaisesRegex(PlanRejected,"Service timeout"):
+            checked_transfer(self.corner,self.model,self.velocity,self.acceleration,jerk=self.jerk,
+                             check=check,smooth_corners=True)
+        self.assertEqual(len(attempts),2)
 
     def test_actual_collision_on_joint_edges_still_rejects(self):
         def check(plan):

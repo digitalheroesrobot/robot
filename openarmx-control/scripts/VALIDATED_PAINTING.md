@@ -98,7 +98,13 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
   Legacy companion plans can still reuse their recorded transfer paths.
   Reuse the first recorded entry when the live
   state matches; otherwise connect to its entry and revalidate the remaining
-  transfers. If smooth transfer retiming is infeasible, retry the same joint
+  transfers. In the simulation controller, tighten certified spray-off timing
+  using remaining live dynamic headroom and revalidate the actual controller
+  spline. If natural smoothing is rejected, try local C2 corner blends with
+  successively smaller joint-space radius caps (0.12, 0.04 rad), local timing
+  and continuous velocity/acceleration. These are spray-off candidates only
+  and must pass the same live collision samples and conservative polynomial
+  joint-limit bounds. If both blends fail, retry the same joint
   edges with rest-to-rest quintic interpolation that cannot round corners;
   this fallback can take longer and still requires all live collision checks.
   If the recorded transfer is live-infeasible, try up to three fresh spray-off

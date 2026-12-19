@@ -816,7 +816,7 @@ class Runtime:
         if poses is None:
             try:
                 return checked_transfer(points,self.model,self.velocity,self.acceleration,
-                    jerk=self.jerk,check=check,
+                    jerk=self.jerk,check=check,smooth_corners=True,
                     log=lambda msg:print(f"[APPROACH] {msg}",flush=True))
             except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc

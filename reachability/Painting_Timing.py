@@ -197,11 +197,136 @@ def retime_transfer_exact(points, model, velocity, acceleration, *, jerk=None):
             "transfer_mode":"EXACT_JOINT_EDGES"}
 
 
-def checked_transfer(points, model, velocity, acceleration, *, jerk=None,
-                     check, log=lambda _:None):
-    """Prefer the smooth transfer; if infeasible preserve the original edges.
+def retime_transfer_blended(points, model, velocity, acceleration, *, jerk=None,
+                           blend_radius=.12):
+    """Locally round spray-off corners with continuously changing joint velocity.
 
-    The check callback raises TransferPathRejected only for infeasible samples.
+    Each corner's quintic is confined to the convex hull of its trimmed
+    incident edges. Straight pieces stay straight. The original path endpoints
+    and zero endpoint derivatives are exact; the modified path must still be
+    checked against the full live collision scene before use.
+    """
+    q=clean_positions(points)
+    if len(q)<3:
+        raise TransferPathRejected("No intermediate corner to blend")
+    velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
+    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+           for x in (velocity,acceleration)):
+        raise TransferPathRejected("Missing live velocity or acceleration limits")
+    if jerk is not None:
+        jerk=np.asarray(jerk)
+        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+            raise TransferPathRejected("Invalid live jerk limits")
+    if not math.isfinite(blend_radius) or blend_radius<=0 or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9):
+        raise TransferPathRejected("Invalid blend radius or source joint position")
+    delta=np.diff(q,axis=0)
+    length=np.linalg.norm(delta,axis=1)
+    direction=delta/length[:,None]
+    knots=[q[0]]
+    tangent=[np.zeros(7)]
+    # (maximum endpoint control displacement, weighted joint travel)
+    pieces=[]
+    previous=q[0]
+    for i in range(1,len(q)-1):
+        radius=min(blend_radius,.4*length[i-1],.4*length[i])
+        entry=q[i]-radius*direction[i-1]
+        leave=q[i]+radius*direction[i]
+        straight=float(np.linalg.norm(entry-previous))
+        pieces.append((1.25*straight,np.abs(entry-previous)))
+        knots.append(entry); tangent.append(direction[i-1])
+        pieces.append((2.5*radius,radius*(np.abs(direction[i-1])+np.abs(direction[i]))))
+        knots.append(leave); tangent.append(direction[i])
+        previous=leave
+    straight=float(np.linalg.norm(q[-1]-previous))
+    pieces.append((1.25*straight,np.abs(q[-1]-previous)))
+    knots.append(q[-1]); tangent.append(np.zeros(7))
+    knots,tangent=np.asarray(knots),np.asarray(tangent)
+    cap=np.asarray([p[0] for p in pieces])
+    travel=np.asarray([p[1] for p in pieces])
+    duration=np.maximum(.02,np.max(travel/velocity,axis=1))
+    duration=np.maximum(duration,np.sqrt(np.max(travel/acceleration,axis=1)))
+    if jerk is not None:
+        duration=np.maximum(duration,np.cbrt(np.max(travel/jerk,axis=1)))
+    if 4*(len(knots)-1)+1>30000:
+        raise TransferPathRejected("Blended transfer exceeds simulation sample budget")
+    # Local timing updates preserve speed on long straight portions instead
+    # of slowing the entire transfer to accommodate one tight corner.
+    for _ in range(16):
+        if not np.isfinite(duration).all() or duration.sum()>599.999:
+            raise TransferPathRejected("Blended transfer exceeds simulation sample budget")
+        ns=np.ceil(duration*1e9/4).astype(np.int64)*4
+        times=np.r_[0,np.cumsum(ns)]/1e9
+        dt=np.diff(times)
+        rate=np.zeros(len(knots))
+        rate[1:-1]=np.minimum((cap/dt)[:-1],(cap/dt)[1:])
+        # Both entering and leaving velocities share the same knot tangent.
+        vel=tangent*rate[:,None]
+        acc=np.zeros_like(knots)
+        curve=BPoly.from_derivatives(times,np.stack((knots,vel,acc),axis=1))
+        # Exact subdivision tightens derivative bounds without changing
+        # geometry or controller interpolation (same degree-five curve).
+        sample_times=np.r_[0,np.cumsum(np.repeat(ns//4,4))]/1e9
+        p,v,a=(curve(sample_times,k) for k in (0,1,2))
+        p[::4],v[::4],a[::4]=knots,vel,acc
+        spline=BPoly.from_derivatives(sample_times,np.stack((p,v,a),axis=1))
+        ratios=np.maximum(1.,np.max(np.abs(spline.derivative(1).c)/velocity,axis=(0,2)))
+        ratios=np.maximum(ratios,np.sqrt(np.max(np.abs(spline.derivative(2).c)/acceleration,axis=(0,2))))
+        if jerk is not None:
+            ratios=np.maximum(ratios,np.cbrt(np.max(np.abs(spline.derivative(3).c)/jerk,axis=(0,2))))
+        ratios=np.max(ratios.reshape(-1,4),axis=1)
+        if np.max(ratios)<=1.:
+            validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk)
+            return {"times":sample_times,"positions":p,"velocities":v,"accelerations":a,
+                    "spline":spline,"duration":sample_times[-1],"paint":False,
+                    "transfer_mode":"LOCAL_C2_BLEND","blend_radius":blend_radius}
+        duration=dt*np.where(ratios>1.,ratios*1.02,1.)
+    raise TransferPathRejected("Local corner blend did not converge to dynamic limits")
+
+
+def tighten_transfer_timing(plan, model, velocity, acceleration, *, jerk=None):
+    """Use remaining dynamic headroom on an already bounded spray-off spline.
+
+    The same knots and uniform time scaling retain its geometry; quantized
+    controller timestamps are independently re-certified. Never use for paint.
+    """
+    if plan is None or plan.get("paint"):
+        return plan
+    velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
+    spline=plan["spline"]
+    factor=max(float(np.max(np.abs(spline.derivative(1).c)/velocity)),
+               math.sqrt(float(np.max(np.abs(spline.derivative(2).c)/acceleration))))
+    if jerk is not None:
+        factor=max(factor,np.cbrt(np.max(np.abs(spline.derivative(3).c)/np.asarray(jerk))))
+    scale=max(.05,factor*1.005)
+    if not math.isfinite(scale) or scale>=.995:
+        return plan
+    times=np.round(plan["times"]*scale*1e9).astype(np.int64)/1e9
+    if np.any(np.diff(times)<=0):
+        return plan
+    vel=plan["velocities"]/scale
+    acc=plan["accelerations"]/scale**2
+    revised=BPoly.from_derivatives(times,np.stack((plan["positions"],vel,acc),axis=1))
+    try:
+        validate_bounds(revised,model.lower,model.upper,velocity,acceleration,jerk)
+    except PlanRejected:
+        # Nanosecond quantization or a tight position limit may defeat the
+        # faster candidate; fall back to the already certified original.
+        return plan
+    result=dict(plan,times=times,velocities=vel,accelerations=acc,spline=revised,
+                duration=times[-1])
+    if "ramp" in result:
+        result["ramp"]*=scale
+    if "cruise_speed" in result:
+        result["cruise_speed"]/=scale
+    return result
+
+
+def checked_transfer(points, model, velocity, acceleration, *, jerk=None,
+                     check, log=lambda _:None, smooth_corners=False):
+    """Prefer a smooth transfer, optionally try local blends, then exact edges.
+
+    The controller opts into the new timing and local blends; analysis retains
+    its original transfer certification path. The check callback raises TransferPathRejected only for infeasible samples.
     Service errors, cancellation and other PlanRejected failures propagate.
     Both candidates must pass the same actual interpolation collision checks.
     """
@@ -211,10 +336,31 @@ def checked_transfer(points, model, velocity, acceleration, *, jerk=None,
         except PlanRejected as exc:
             raise TransferPathRejected(str(exc)) from exc
         if candidate is not None:
+            if smooth_corners:
+                faster=tighten_transfer_timing(candidate,model,velocity,acceleration,jerk=jerk)
+                if faster is not candidate:
+                    log(f"Transfer time optimized: {candidate['duration']:.3f}s → {faster['duration']:.3f}s.")
+                    candidate=faster
             check(candidate)
         return candidate
     except TransferPathRejected as smooth_error:
-        log(f"Smooth transfer rejected: {smooth_error}; checking exact joint edges.")
+        log(f"Smooth transfer rejected: {smooth_error}.")
+        if smooth_corners and len(clean_positions(points))>2:
+            # Try bounded local rounds, shrinking toward the original joint
+            # edges when clearance is tight. Never relax a collision check.
+            for radius in (.12,.04):
+                try:
+                    try:
+                        candidate=retime_transfer_blended(points,model,velocity,acceleration,
+                                                          jerk=jerk,blend_radius=radius)
+                    except PlanRejected as exc:
+                        raise TransferPathRejected(str(exc)) from exc
+                    check(candidate)
+                    log(f"Local C2 blend passed: {candidate['duration']:.3f}s, radius cap {radius:.3f} rad.")
+                    return candidate
+                except TransferPathRejected as exc:
+                    log(f"Local C2 blend rejected ({radius:.3f} rad): {exc}")
+        log("Checking exact joint edges.")
         try:
             candidate=retime_transfer_exact(points,model,velocity,acceleration,jerk=jerk)
         except PlanRejected as exc:
