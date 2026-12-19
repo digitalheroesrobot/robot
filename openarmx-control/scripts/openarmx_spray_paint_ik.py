@@ -1436,12 +1436,21 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         self.tcp_speed = common_speed
         deficit = self._requested_tcp_speed - common_speed
+        painting_duration = sum(
+            (
+                float(item["trajectory"].joint_trajectory.points[-1].time_from_start.sec)
+                + float(item["trajectory"].joint_trajectory.points[-1].time_from_start.nanosec)
+                * 1.0e-9
+            )
+            for item in group_segments
+        )
         self.get_logger().info(
             f"{label}: common painting TCP speed={common_speed:.4f} m/s; "
             f"requested={self._requested_tcp_speed:.4f} m/s; "
             f"deficit={deficit:.4f} m/s "
             f"({100.0*deficit/self._requested_tcp_speed:.1f}%). "
-            f"All {len(group_segments)} painting group(s) use the same speed."
+            f"All {len(group_segments)} painting group(s) use the same speed; "
+            f"painting duration={painting_duration:.3f} s."
         )
         return self._combine_planned_trajectories_impl(plan_queue, label)
 
