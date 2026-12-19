@@ -697,11 +697,36 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         for value in segment_durations)
                 or max(segment_durations) > 1.0e8
             ):
+                if acceleration_matrix.size:
+                    accel_row, accel_joint = np.unravel_index(
+                        int(np.argmax(acceleration_matrix)),
+                        acceleration_matrix.shape,
+                    )
+                    accel_detail = (
+                        f"{JOINT_NAMES[accel_joint]} at acceleration sample "
+                        f"{accel_row+1}: {acceleration_matrix[accel_row, accel_joint]:.3f}"
+                    )
+                else:
+                    accel_detail = "n/a"
+                if jerk_matrix.size:
+                    jerk_row, jerk_joint = np.unravel_index(
+                        int(np.argmax(jerk_matrix)), jerk_matrix.shape
+                    )
+                    jerk_detail = (
+                        f"{JOINT_NAMES[jerk_joint]} at jerk sample "
+                        f"{jerk_row+1}: {jerk_matrix[jerk_row, jerk_joint]:.3f}"
+                    )
+                else:
+                    jerk_detail = "n/a"
                 raise SprayPaintPlanningError(
-                    f"Group {group_id}: orientation-only timing required an "
-                    "unbounded or non-finite interval to satisfy joint limits. "
-                    "The requested painting speed remains unchanged; no motion "
-                    "will be executed."
+                    f"Group {group_id}: orientation-only timing did not converge "
+                    f"after iteration {iteration+1}; ratios v/a/j="
+                    f"{limit_ratios[0]:.3f}/{limit_ratios[1]:.3f}/"
+                    f"{limit_ratios[2]:.3f}; worst acceleration={accel_detail}; "
+                    f"worst jerk={jerk_detail}; longest interval="
+                    f"{max(segment_durations):.3g}s. Translational segment "
+                    f"durations remain fixed for TCP speed {self.tcp_speed:.4f} m/s. "
+                    "No motion will be executed."
                 )
             times = np.concatenate((
                 [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
