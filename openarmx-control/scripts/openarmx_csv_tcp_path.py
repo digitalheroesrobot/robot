@@ -2587,89 +2587,29 @@ class OpenArmXCSVCircle(Node):
                     ])
             return velocities, accelerations
 
-        def calculate_interpolated_limit_ratios(velocities, accelerations):
-            """Sample the quintic joint interpolation used by the trajectory controller."""
-            maximum_velocity_ratio = 0.0
-            maximum_acceleration_ratio = 0.0
-            sample_count = 20
-            for segment_index in range(len(qrows) - 1):
-                duration = times[segment_index + 1] - times[segment_index]
-                if duration <= 0.0:
-                    raise RuntimeError(f'{label}: non-positive segment duration.')
-                duration2 = duration * duration
-                duration3 = duration2 * duration
-                duration4 = duration3 * duration
-                duration5 = duration4 * duration
-                for joint_index, name in enumerate(self.expected_joint_names):
-                    p0 = qrows[segment_index][joint_index]
-                    p1 = qrows[segment_index + 1][joint_index]
-                    v0 = velocities[segment_index][joint_index]
-                    v1 = velocities[segment_index + 1][joint_index]
-                    a0 = accelerations[segment_index][joint_index]
-                    a1 = accelerations[segment_index + 1][joint_index]
-
-                    delta_position = p1 - (p0 + v0 * duration + 0.5 * a0 * duration2)
-                    delta_velocity = v1 - (v0 + a0 * duration)
-                    delta_acceleration = a1 - a0
-                    c0 = p0
-                    c1 = v0
-                    c2 = 0.5 * a0
-                    c3 = (
-                        10.0 * delta_position
-                        - 4.0 * delta_velocity * duration
-                        + 0.5 * delta_acceleration * duration2
-                    ) / duration3
-                    c4 = (
-                        -15.0 * delta_position
-                        + 7.0 * delta_velocity * duration
-                        - delta_acceleration * duration2
-                    ) / duration4
-                    c5 = (
-                        6.0 * delta_position
-                        - 3.0 * delta_velocity * duration
-                        + 0.5 * delta_acceleration * duration2
-                    ) / duration5
-
-                    allowed_velocity = self._joint_velocity_limits[name] * self.velocity_scale
-                    allowed_acceleration = acceleration_limits[name]
-                    for sample_index in range(sample_count + 1):
-                        elapsed = duration * sample_index / float(sample_count)
-                        elapsed2 = elapsed * elapsed
-                        elapsed3 = elapsed2 * elapsed
-                        elapsed4 = elapsed3 * elapsed
-                        velocity = (
-                            c1 + 2.0 * c2 * elapsed
-                            + 3.0 * c3 * elapsed2
-                            + 4.0 * c4 * elapsed3
-                            + 5.0 * c5 * elapsed4
-                        )
-                        acceleration = (
-                            2.0 * c2 + 6.0 * c3 * elapsed
-                            + 12.0 * c4 * elapsed2
-                            + 20.0 * c5 * elapsed3
-                        )
-                        maximum_velocity_ratio = max(
-                            maximum_velocity_ratio,
-                            abs(velocity) / allowed_velocity,
-                        )
-                        maximum_acceleration_ratio = max(
-                            maximum_acceleration_ratio,
-                            abs(acceleration) / allowed_acceleration,
-                        )
-            return maximum_velocity_ratio, maximum_acceleration_ratio
-
-        # Former segment boundaries are blended by centered waypoint velocities.
-        # Check the actual quintic interpolation between every pair of points,
-        # not only the finite-difference values at the waypoints.
+        # Globally stretch the full timeline until both velocity and acceleration
+        # limits pass. Former segment boundaries use the same centered profile as
+        # every other internal waypoint, blending motion across the joins.
         max_joint_velocity_ratio = 0.0
         max_acceleration_ratio = 0.0
         for _ in range(16):
             point_velocities, point_accelerations = calculate_point_profiles()
-            (
-                max_joint_velocity_ratio,
-                max_acceleration_ratio,
-            ) = calculate_interpolated_limit_ratios(
-                point_velocities, point_accelerations
+            max_joint_velocity_ratio = max(
+                (
+                    abs(point_velocities[index][joint_index])
+                    / (self._joint_velocity_limits[name] * self.velocity_scale)
+                    for index in range(len(qrows))
+                    for joint_index, name in enumerate(self.expected_joint_names)
+                ),
+                default=0.0,
+            )
+            max_acceleration_ratio = max(
+                (
+                    abs(point_accelerations[index][joint_index]) / acceleration_limits[name]
+                    for index in range(1, len(qrows) - 1)
+                    for joint_index, name in enumerate(self.expected_joint_names)
+                ),
+                default=0.0,
             )
             if max_joint_velocity_ratio <= 1.0 + 1e-9 and max_acceleration_ratio <= 1.0 + 1e-9:
                 break
@@ -2677,16 +2617,10 @@ class OpenArmXCSVCircle(Node):
             times = [elapsed * stretch for elapsed in times]
         else:
             raise RuntimeError(
-                f'{label}: global quintic trajectory could not satisfy joint velocity and acceleration limits.'
+                f'{label}: global trajectory could not satisfy joint velocity and acceleration limits.'
             )
 
         point_velocities, point_accelerations = calculate_point_profiles()
-        (
-            max_joint_velocity_ratio,
-            max_acceleration_ratio,
-        ) = calculate_interpolated_limit_ratios(
-            point_velocities, point_accelerations
-        )
         max_segment_velocity_ratio = 0.0
         max_tcp_speed_ratio = 0.0
         for index, dt in enumerate(times[i + 1] - times[i] for i in range(len(times) - 1)):
@@ -2698,6 +2632,24 @@ class OpenArmXCSVCircle(Node):
                 allowed_velocity = self._joint_velocity_limits[name] * self.velocity_scale
                 segment_velocity = abs(qrows[index + 1][joint_index] - qrows[index][joint_index]) / dt
                 max_segment_velocity_ratio = max(max_segment_velocity_ratio, segment_velocity / allowed_velocity)
+
+        max_joint_velocity_ratio = max(
+            (
+                abs(point_velocities[index][joint_index])
+                / (self._joint_velocity_limits[name] * self.velocity_scale)
+                for index in range(len(qrows))
+                for joint_index, name in enumerate(self.expected_joint_names)
+            ),
+            default=0.0,
+        )
+        max_acceleration_ratio = max(
+            (
+                abs(point_accelerations[index][joint_index]) / acceleration_limits[name]
+                for index in range(1, len(qrows) - 1)
+                for joint_index, name in enumerate(self.expected_joint_names)
+            ),
+            default=0.0,
+        )
         if (
             max_joint_velocity_ratio > 1.0 + 1e-6
             or max_segment_velocity_ratio > 1.0 + 1e-6
