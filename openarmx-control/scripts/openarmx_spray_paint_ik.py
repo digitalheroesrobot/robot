@@ -712,9 +712,28 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             qp_matrix = np.vstack(constraint_maps)
             qp_lower = np.asarray(constraint_lower, dtype=float)
             qp_upper = np.asarray(constraint_upper, dtype=float)
-            solution = self._solve_two_variable_qp(
-                hessian, gradient, qp_matrix, qp_lower, qp_upper
-            )
+            try:
+                solution = self._solve_two_variable_qp(
+                    hessian, gradient, qp_matrix, qp_lower, qp_upper
+                )
+            except SprayPaintPlanningError as error:
+                velocity_ratio = np.abs(velocity_base) / velocity_limits
+                position_low_violation = np.maximum(joint_lower - q_base, 0.0)
+                position_high_violation = np.maximum(q_base - joint_upper, 0.0)
+                position_violation = float(max(
+                    np.max(position_low_violation),
+                    np.max(position_high_violation),
+                ))
+                worst_velocity_joint = JOINT_NAMES[int(np.argmax(velocity_ratio))]
+                raise SprayPaintPlanningError(
+                    f"Local QP infeasible at dense sample {index+1}/{count}: "
+                    f"TCP segment={distance*1000.0:.3f} mm, fixed dt={dt*1000.0:.3f} ms, "
+                    f"unadjusted peak joint-velocity ratio="
+                    f"{float(np.max(velocity_ratio)):.3f} "
+                    f"({worst_velocity_joint}), "
+                    f"unadjusted joint-position violation={position_violation:.6f} rad. "
+                    f"Original QP error: {error}"
+                )
 
             q_next = q_base + q_map @ solution
             roll_next = roll_base + float(roll_map @ solution)
