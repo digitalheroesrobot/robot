@@ -464,15 +464,91 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         )
         return np.concatenate((position_error, orientation_error))
 
-    def _differential_seed_path(self, dense, start_q, position_limits):
-        """Search continuous TCP-local-Z roll redundancy for a smooth joint path."""
-        # Search the configured TCP-local-Z roll range to use the redundant
-        # degree of freedom without changing any requested TCP position.
-        roll_values = np.arange(
-            self.roll_min,
-            self.roll_max + 0.5 * self.roll_step,
-            self.roll_step,
+    @staticmethod
+    def _solve_two_variable_qp(hessian, gradient, matrix, lower, upper):
+        """Solve a convex two-variable QP by enumerating its active boundaries."""
+        hessian = np.asarray(hessian, dtype=float)
+        gradient = np.asarray(gradient, dtype=float)
+        matrix = np.asarray(matrix, dtype=float).reshape((-1, 2))
+        lower = np.asarray(lower, dtype=float)
+        upper = np.asarray(upper, dtype=float)
+
+        hessian = 0.5 * (hessian + hessian.T)
+        hessian += 1.0e-10 * np.eye(2)
+        try:
+            unconstrained = -np.linalg.solve(hessian, gradient)
+            inverse = np.linalg.inv(hessian)
+        except np.linalg.LinAlgError as error:
+            raise SprayPaintPlanningError(
+                f"Local QP Hessian is singular: {error}"
+            )
+
+        inequalities = []
+        bounds = []
+        for row, lo, hi in zip(matrix, lower, upper):
+            if math.isfinite(float(hi)):
+                inequalities.append(row)
+                bounds.append(float(hi))
+            if math.isfinite(float(lo)):
+                inequalities.append(-row)
+                bounds.append(float(-lo))
+        if inequalities:
+            inequalities = np.asarray(inequalities, dtype=float)
+            bounds = np.asarray(bounds, dtype=float)
+        else:
+            inequalities = np.zeros((0, 2), dtype=float)
+            bounds = np.zeros(0, dtype=float)
+
+        def feasible(point):
+            return (
+                np.all(np.isfinite(point))
+                and (
+                    not len(bounds)
+                    or np.all(inequalities @ point <= bounds + 1.0e-8)
+                )
+            )
+
+        candidates = []
+        if feasible(unconstrained):
+            candidates.append(unconstrained)
+
+        # The constrained optimum is either on one active line or at an
+        # intersection of two active lines in this two-dimensional nullspace.
+        for row, bound in zip(inequalities, bounds):
+            denominator = float(row @ inverse @ row)
+            if denominator <= 1.0e-14:
+                continue
+            point = unconstrained - (inverse @ row) * (
+                (float(row @ unconstrained) - bound) / denominator
+            )
+            if feasible(point):
+                candidates.append(point)
+
+        for first in range(len(bounds)):
+            for second in range(first + 1, len(bounds)):
+                active = inequalities[[first, second], :]
+                determinant = float(np.linalg.det(active))
+                if abs(determinant) <= 1.0e-12:
+                    continue
+                point = np.linalg.solve(active, bounds[[first, second]])
+                if feasible(point):
+                    candidates.append(point)
+
+        if not candidates:
+            raise SprayPaintPlanningError(
+                "Local QP has no feasible solution under TCP-speed, joint "
+                "position, velocity, acceleration and jerk constraints."
+            )
+        return min(
+            candidates,
+            key=lambda point: float(
+                0.5 * point @ hessian @ point + gradient @ point
+            ),
         )
+
+    def _differential_seed_path(self, dense, start_q, position_limits):
+        """Track every TCP sample with a fast two-dimensional nullspace QP."""
+        count = len(dense)
         velocity_limits = np.asarray(
             [self._joint_velocity_limits[name] * self.velocity_scale
              for name in JOINT_NAMES],
@@ -487,126 +563,187 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             [self.joint_jerk_limits[name] for name in JOINT_NAMES],
             dtype=float,
         )
+        joint_lower = np.asarray(
+            [position_limits[name][0] + 1.0e-5 for name in JOINT_NAMES]
+        )
+        joint_upper = np.asarray(
+            [position_limits[name][1] - 1.0e-5 for name in JOINT_NAMES]
+        )
 
-        # Each beam entry stores the complete joint path and its last
-        # derivatives. Keeping several branches prevents a locally convenient
-        # IK solution from forcing a large acceleration/jerk later in the path.
-        beam = [{
-            "q": np.asarray(start_q, dtype=float),
-            "path": [np.asarray(start_q, dtype=float)],
-            "rolls": [0.0],
-            "velocity": np.zeros(7, dtype=float),
-            "acceleration": np.zeros(7, dtype=float),
-            "previous_dt": None,
-            "cost": 0.0,
-        }]
+        q_path = [np.asarray(start_q, dtype=float).copy()]
+        roll_path = [0.0]
+        previous_velocity = np.zeros(7, dtype=float)
+        previous_acceleration = np.zeros(7, dtype=float)
+        previous_dt = None
+        selected_durations = []
 
-        def solve_from_seed(seed, target):
-            q = np.asarray(seed, dtype=float).copy()
-            for _ in range(60):
-                position, rotation, jacobian = self._fk_and_jacobian(q)
-                error = self._pose_residual(position, rotation, target)
-                if (np.linalg.norm(error[:3]) < 0.0005
-                        and np.linalg.norm(error[3:]) < 0.005):
-                    return q
-                damping = 0.025
-                system = jacobian @ jacobian.T + damping*damping*np.eye(6)
-                delta = -jacobian.T @ np.linalg.solve(system, error)
-                magnitude = float(np.linalg.norm(delta))
-                if magnitude > 0.12:
-                    delta *= 0.12 / magnitude
-                q += delta
-                for joint_index, name in enumerate(JOINT_NAMES):
-                    lower, upper = position_limits[name]
-                    q[joint_index] = min(
-                        max(q[joint_index], lower + 1.0e-5),
-                        upper - 1.0e-5,
-                    )
-            position, rotation, _ = self._fk_and_jacobian(q)
-            error = self._pose_residual(position, rotation, target)
-            if (np.linalg.norm(error[:3]) < 0.0005
-                    and np.linalg.norm(error[3:]) < 0.005):
-                return q
-            return None
-
-        for index in range(1, len(dense)):
+        for index in range(1, count):
             distance = self._distance(dense[index - 1], dense[index])
             orientation_delta = self.quaternion_difference(
                 dense[index - 1].orientation, dense[index].orientation
             )
-            # Translational intervals use their exact requested-speed time.
-            # Orientation-only intervals use a conservative scoring time;
-            # final timing and all hard limits are checked independently below.
             dt = (
                 distance / self.tcp_speed
                 if distance > 1.0e-6
-                else max(0.01, orientation_delta / 0.5)
+                else max(0.02, orientation_delta / 0.5)
             )
-            candidates = []
-            for entry in beam:
-                for roll in roll_values:
-                    target = self._target_matrix(dense[index], float(roll))
-                    q = solve_from_seed(entry["q"], target)
-                    if q is None:
-                        continue
-                    delta_q = q - entry["q"]
-                    velocity = delta_q / dt
-                    previous_dt = entry["previous_dt"]
-                    if previous_dt is None:
-                        acceleration = velocity / max(dt, 1.0e-6)
-                        jerk = acceleration / max(dt, 1.0e-6)
-                    else:
-                        mean_dt = 0.5 * (dt + previous_dt)
-                        acceleration = (
-                            velocity - entry["velocity"]
-                        ) / max(mean_dt, 1.0e-6)
-                        jerk = (
-                            acceleration - entry["acceleration"]
-                        ) / max(mean_dt, 1.0e-6)
+            selected_durations.append(dt)
 
-                    velocity_ratio = np.abs(velocity) / velocity_limits
-                    acceleration_ratio = np.abs(acceleration) / acceleration_limits
-                    jerk_ratio = np.abs(jerk) / jerk_limits
-                    # Penalize peak and aggregate derivatives, with jerk and
-                    # acceleration weighted strongly to avoid sharp branch jumps.
-                    local_cost = (
-                        0.10 * float(np.dot(velocity_ratio, velocity_ratio))
-                        + 2.0 * float(np.dot(acceleration_ratio, acceleration_ratio))
-                        + 4.0 * float(np.dot(jerk_ratio, jerk_ratio))
-                        + 0.002 * (math.degrees(float(roll)) ** 2)
-                    )
-                    candidates.append({
-                        "q": q,
-                        "path": entry["path"] + [q.copy()],
-                        "rolls": entry["rolls"] + [float(roll)],
-                        "velocity": velocity,
-                        "acceleration": acceleration,
-                        "previous_dt": dt,
-                        "cost": entry["cost"] + local_cost,
-                    })
-            if not candidates:
+            q_previous = q_path[-1]
+            roll_previous = roll_path[-1]
+            position, rotation, jacobian = self._fk_and_jacobian(q_previous)
+            target = self._target_matrix(dense[index], roll_previous)
+            error = self._pose_residual(position, rotation, target)
+
+            # The augmented Jacobian includes the TCP-local-Z roll variable.
+            # Seven joint increments plus one roll increment leave exactly
+            # two nullspace variables after the six Cartesian constraints.
+            roll_axis = target[:3, 1:4][:, 2]
+            augmented = np.zeros((6, 8), dtype=float)
+            augmented[:, :7] = jacobian
+            augmented[3:, 7] = -roll_axis
+            singular_values = np.linalg.svd(augmented, compute_uv=False)
+            if singular_values[-1] < 1.0e-8:
                 raise SprayPaintPlanningError(
-                    f"Differential IK roll search found no converged solution at "
-                    f"dense sample {index+1}/{len(dense)} within the configured roll range. "
+                    f"Local QP Jacobian is rank deficient at TCP sample "
+                    f"{index+1}/{count}; no motion will be executed."
+                )
+            particular = np.linalg.lstsq(augmented, -error, rcond=1.0e-8)[0]
+            _, _, right_vectors = np.linalg.svd(augmented, full_matrices=True)
+            nullspace = right_vectors[6:, :].T
+            if nullspace.shape != (8, 2):
+                raise SprayPaintPlanningError(
+                    f"Unexpected IK nullspace dimension at sample {index+1}."
+                )
+
+            q_base = q_previous + particular[:7]
+            q_map = nullspace[:7, :]
+            roll_base = roll_previous + particular[7]
+            roll_map = nullspace[7, :]
+
+            mean_dt = (
+                dt if previous_dt is None
+                else 0.5 * (dt + previous_dt)
+            )
+            velocity_map = q_map / dt
+            velocity_base = (q_base - q_previous) / dt
+            acceleration_map = velocity_map / mean_dt
+            acceleration_base = (
+                velocity_base - previous_velocity
+            ) / mean_dt
+            jerk_map = acceleration_map / mean_dt
+            jerk_base = (
+                acceleration_base - previous_acceleration
+            ) / mean_dt
+
+            # Minimize normalized velocity, acceleration, jerk and roll change.
+            hessian = np.eye(2) * 1.0e-8
+            gradient = np.zeros(2, dtype=float)
+            for weight, linear_map, offset, scale in (
+                (0.02, velocity_map, velocity_base, velocity_limits),
+                (1.0, acceleration_map, acceleration_base, acceleration_limits),
+                (2.0, jerk_map, jerk_base, jerk_limits),
+            ):
+                normalized_map = linear_map / scale[:, None]
+                normalized_offset = offset / scale
+                hessian += 2.0 * weight * (
+                    normalized_map.T @ normalized_map
+                )
+                gradient += 2.0 * weight * (
+                    normalized_map.T @ normalized_offset
+                )
+            roll_scale = max(self.roll_step, math.radians(1.0))
+            normalized_roll_map = roll_map / roll_scale
+            normalized_roll_base = particular[7] / roll_scale
+            hessian += 0.2 * np.outer(
+                normalized_roll_map, normalized_roll_map
+            )
+            gradient += 0.2 * normalized_roll_map * normalized_roll_base
+
+            constraint_maps = []
+            constraint_lower = []
+            constraint_upper = []
+
+            def add_constraint(linear_map, offset, lower, upper):
+                constraint_maps.append(np.asarray(linear_map, dtype=float))
+                constraint_lower.extend(
+                    (np.asarray(lower, dtype=float) - np.asarray(offset, dtype=float)).tolist()
+                )
+                constraint_upper.extend(
+                    (np.asarray(upper, dtype=float) - np.asarray(offset, dtype=float)).tolist()
+                )
+
+            add_constraint(q_map, q_base, joint_lower, joint_upper)
+            add_constraint(
+                velocity_map, velocity_base,
+                -velocity_limits, velocity_limits,
+            )
+            add_constraint(
+                acceleration_map, acceleration_base,
+                -acceleration_limits, acceleration_limits,
+            )
+            add_constraint(jerk_map, jerk_base, -jerk_limits, jerk_limits)
+            add_constraint(
+                roll_map.reshape((1, 2)),
+                np.asarray([roll_base]),
+                np.asarray([self.roll_min]),
+                np.asarray([self.roll_max]),
+            )
+            qp_matrix = np.vstack(constraint_maps)
+            qp_lower = np.asarray(constraint_lower, dtype=float)
+            qp_upper = np.asarray(constraint_upper, dtype=float)
+            solution = self._solve_two_variable_qp(
+                hessian, gradient, qp_matrix, qp_lower, qp_upper
+            )
+
+            q_next = q_base + q_map @ solution
+            roll_next = roll_base + float(roll_map @ solution)
+            if not np.all(np.isfinite(q_next)) or not math.isfinite(roll_next):
+                raise SprayPaintPlanningError(
+                    f"Local QP returned a non-finite result at sample {index+1}."
+                )
+
+            actual_position, actual_rotation, _ = self._fk_and_jacobian(q_next)
+            actual_error = self._pose_residual(
+                actual_position, actual_rotation,
+                self._target_matrix(dense[index], roll_next),
+            )
+            if (
+                np.linalg.norm(actual_error[:3]) > 0.001
+                or np.linalg.norm(actual_error[3:]) > 0.01
+            ):
+                raise SprayPaintPlanningError(
+                    f"Local QP nonlinear FK residual at sample {index+1}/{count}: "
+                    f"position={np.linalg.norm(actual_error[:3])*1000.0:.3f} mm, "
+                    f"orientation={math.degrees(np.linalg.norm(actual_error[3:])):.3f} deg. "
                     "No motion will be executed."
                 )
-            candidates.sort(key=lambda item: item["cost"])
-            beam = candidates[:self.beam_width]
+
+            velocity = (q_next - q_previous) / dt
+            acceleration = (velocity - previous_velocity) / mean_dt
+            jerk = (acceleration - previous_acceleration) / mean_dt
+            q_path.append(q_next.copy())
+            roll_path.append(roll_next)
+            previous_velocity = velocity
+            previous_acceleration = acceleration
+            previous_dt = dt
+
             if index % 50 == 0:
                 self.get_logger().info(
-                    f"Roll-redundancy IK search: sample {index+1}/{len(dense)}; "
-                    f"retained {len(beam)} continuous candidates."
+                    f"Sequential nullspace QP: solved {index+1}/{count} TCP samples."
                 )
 
-        best = beam[0]
-        self._selected_roll_path = np.asarray(best["rolls"], dtype=float)
-        self.get_logger().info(
-            "Roll-redundancy search selected a continuous path: "
-            f"range={math.degrees(float(np.min(self._selected_roll_path))):.1f}.."
-            f"{math.degrees(float(np.max(self._selected_roll_path))):.1f} deg; "
-            f"beam width={self.beam_width}."
+        self._selected_roll_path = np.asarray(roll_path, dtype=float)
+        self._selected_segment_durations = np.asarray(
+            selected_durations, dtype=float
         )
-        return np.asarray(best["path"], dtype=float)
+        self.get_logger().info(
+            "Sequential nullspace QP completed: "
+            f"samples={count}, roll range="
+            f"{math.degrees(float(np.min(self._selected_roll_path))):.1f}.."
+            f"{math.degrees(float(np.max(self._selected_roll_path))):.1f} deg."
+        )
+        return np.asarray(q_path, dtype=float)
 
     @staticmethod
     def _difference_operators(segment_durations):
