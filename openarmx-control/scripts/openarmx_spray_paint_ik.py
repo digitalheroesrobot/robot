@@ -713,11 +713,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             objective_terms = [
                 (0.02, velocity_map, velocity_base, velocity_limits),
             ]
-            if index >= 2:
+            # Enforce the rest-to-motion boundary immediately. Without this,
+            # the first interval can consume the available nullspace freedom and
+            # make the next interval infeasible under acceleration limits.
+            if index >= 1:
                 objective_terms.append(
                     (1.0, acceleration_map, acceleration_base, acceleration_limits)
                 )
-            if index >= 3:
+            if index >= 2:
                 objective_terms.append(
                     (2.0, jerk_map, jerk_base, jerk_limits)
                 )
@@ -765,12 +768,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 velocity_map, velocity_base,
                 -velocity_limits, velocity_limits, "joint_velocity",
             )
-            if index >= 2:
+            if index >= 1:
                 add_constraint(
                     acceleration_map, acceleration_base,
                     -acceleration_limits, acceleration_limits, "joint_acceleration",
                 )
-            if index >= 3:
+            if index >= 2:
                 add_constraint(
                     jerk_map, jerk_base, -jerk_limits, jerk_limits, "joint_jerk",
                 )
