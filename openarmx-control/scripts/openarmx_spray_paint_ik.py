@@ -62,6 +62,15 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        # Apply the requested 2x dynamic-limit allowance only to this spray-planner instance.
+        self.joint_acceleration_limits = {
+            name: 2.0 * float(value)
+            for name, value in dict(self.joint_acceleration_limits).items()
+        }
+        self.joint_jerk_limits = {
+            name: 2.0 * float(value)
+            for name, value in dict(self.joint_jerk_limits).items()
+        }
         # Spray planning must never execute an approach-only partial job.
         self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
@@ -100,7 +109,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count = 0
 
         self.get_logger().info(
-            "Spray-paint multi-start whole-path IK planner initialized: "
+            "Spray-paint planner initialized: QP primary + DLS/Jacobian-transpose/SVD fallbacks; "
+            "acceleration and jerk limits x2; "
             f"TCP-local-Z roll bounds={math.degrees(self.roll_min):.1f}.."
             f"{math.degrees(self.roll_max):.1f} deg; "
             f"TCP speed={self.tcp_speed:.4f} m/s."
@@ -601,6 +611,145 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         )
         return np.concatenate((position_error, orientation_error))
 
+    def _fallback_ik_candidate(
+        self, target_pose, seed_q, seed_roll, position_limits, solver_name
+    ):
+        """Try one bounded numerical IK method; dynamic limits are checked globally later."""
+        lower = np.asarray(
+            [position_limits[name][0] + 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        upper = np.asarray(
+            [position_limits[name][1] - 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        q = np.clip(np.asarray(seed_q, dtype=float).copy(), lower, upper)
+        roll = float(np.clip(seed_roll, self.roll_min, self.roll_max))
+        target = self._target_matrix(target_pose, roll)
+        damping = 0.025 if solver_name == "DLS" else 0.08
+        best_merit = float("inf")
+        best = None
+
+        for iteration in range(100):
+            position, rotation, jacobian = self._fk_and_jacobian(q)
+            target = self._target_matrix(target_pose, roll)
+            error = self._pose_residual(position, rotation, target)
+            position_error = float(np.linalg.norm(error[:3]))
+            orientation_error = float(np.linalg.norm(error[3:]))
+            merit = position_error + 0.10 * orientation_error
+            if merit < best_merit:
+                best_merit = merit
+                best = (q.copy(), roll, position_error, orientation_error)
+            if position_error <= 5.0e-4 and orientation_error <= math.radians(0.5):
+                return q, roll
+
+            augmented = np.zeros((6, 8), dtype=float)
+            augmented[:, :7] = jacobian
+            augmented[3:, 7] = -target[:3, 2]
+            if solver_name == "DLS":
+                delta = augmented.T @ np.linalg.solve(
+                    augmented @ augmented.T + damping * damping * np.eye(6),
+                    -error,
+                )
+            elif solver_name == "JACOBIAN_TRANSPOSE":
+                gradient = augmented.T @ error
+                norm_sq = float(gradient @ gradient)
+                if norm_sq < 1.0e-16:
+                    break
+                delta = -(0.35 / max(1.0, float(np.linalg.norm(augmented)) ** 2)) * gradient
+            elif solver_name == "SVD_PINV":
+                u, singular, vt = np.linalg.svd(augmented, full_matrices=False)
+                gains = singular / (singular * singular + damping * damping)
+                delta = -(vt.T @ (gains * (u.T @ error)))
+            else:
+                raise SprayPaintPlanningError(f"Unknown fallback IK solver: {solver_name}")
+
+            if not np.all(np.isfinite(delta)):
+                break
+            delta_norm = float(np.linalg.norm(delta))
+            if delta_norm > 0.20:
+                delta *= 0.20 / delta_norm
+            accepted = False
+            for line_search in range(10):
+                scale = 0.5 ** line_search
+                candidate_q = np.clip(q + scale * delta[:7], lower, upper)
+                candidate_roll = float(np.clip(
+                    roll + scale * float(delta[7]), self.roll_min, self.roll_max
+                ))
+                candidate_position, candidate_rotation, _ = self._fk_and_jacobian(
+                    candidate_q
+                )
+                candidate_error = self._pose_residual(
+                    candidate_position,
+                    candidate_rotation,
+                    self._target_matrix(target_pose, candidate_roll),
+                )
+                candidate_merit = (
+                    float(np.linalg.norm(candidate_error[:3]))
+                    + 0.10 * float(np.linalg.norm(candidate_error[3:]))
+                )
+                if candidate_merit < merit - 1.0e-10:
+                    q = candidate_q
+                    roll = candidate_roll
+                    accepted = True
+                    break
+            if not accepted:
+                if solver_name == "DLS" and damping < 0.5:
+                    damping *= 2.0
+                    continue
+                break
+
+        if best is not None:
+            q_best, roll_best, p_error, r_error = best
+            if p_error <= 0.005 and r_error <= math.radians(5.0):
+                return q_best, roll_best
+        raise SprayPaintPlanningError(
+            f"{solver_name} did not converge within FK tolerance."
+        )
+
+    def _try_fallback_ik_solvers(
+        self, target_pose, seed_q, seed_roll, position_limits
+    ):
+        """Run three distinct numerical IK fallbacks and rank valid pose solutions."""
+        solvers = ("DLS", "JACOBIAN_TRANSPOSE", "SVD_PINV")
+        candidates = []
+        errors = []
+        midpoint = np.asarray([
+            0.5 * (position_limits[name][0] + position_limits[name][1])
+            for name in JOINT_NAMES
+        ])
+        half_range = np.asarray([
+            0.5 * (position_limits[name][1] - position_limits[name][0])
+            for name in JOINT_NAMES
+        ])
+        for solver_name in solvers:
+            try:
+                q_candidate, roll_candidate = self._fallback_ik_candidate(
+                    target_pose, seed_q, seed_roll, position_limits, solver_name
+                )
+                center_cost = float(np.sum(
+                    ((q_candidate - midpoint) / half_range) ** 2
+                ))
+                continuity_cost = float(np.sum((q_candidate - seed_q) ** 2))
+                score = continuity_cost + 0.02 * center_cost
+                candidates.append((
+                    score, q_candidate.copy(), float(roll_candidate), solver_name
+                ))
+            except Exception as error:
+                errors.append(f"{solver_name}: {error}")
+        if not candidates:
+            raise SprayPaintPlanningError(
+                "All three fallback IK solvers failed: " + " | ".join(errors)
+            )
+        candidates.sort(key=lambda item: item[0])
+        _, selected_q, selected_roll, selected_solver = candidates[0]
+        self.get_logger().warning(
+            f"QP fallback selected {selected_solver}; "
+            f"{len(candidates)}/3 numerical IK solvers produced a valid FK pose. "
+            "The complete path must still pass fixed-speed dynamics and collision checks."
+        )
+        return selected_q, selected_roll, selected_solver
+
     @staticmethod
     def _solve_two_variable_qp(
         hessian, gradient, matrix, lower, upper, constraint_labels=None
@@ -955,26 +1104,36 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     constraint_labels=constraint_labels,
                 )
             except SprayPaintPlanningError as error:
-                velocity_ratio = np.abs(velocity_base) / velocity_limits
-                position_low_violation = np.maximum(joint_lower - q_base, 0.0)
-                position_high_violation = np.maximum(q_base - joint_upper, 0.0)
-                position_violation = float(max(
-                    np.max(position_low_violation),
-                    np.max(position_high_violation),
-                ))
-                worst_velocity_joint = JOINT_NAMES[int(np.argmax(velocity_ratio))]
-                raise SprayPaintPlanningError(
-                    f"Local QP infeasible at dense sample {index+1}/{count}: "
-                    f"TCP segment={distance*1000.0:.3f} mm, fixed dt={dt*1000.0:.3f} ms, "
-                    f"unadjusted peak joint-velocity ratio="
-                    f"{float(np.max(velocity_ratio)):.3f} "
-                    f"({worst_velocity_joint}), "
-                    f"unadjusted joint-position violation={position_violation:.6f} rad. "
-                    f"QP constraint diagnostics: {error}"
-                )
-
-            q_next = q_base + q_map @ solution
-            roll_next = roll_base + float(roll_map @ solution)
+                try:
+                    q_next, roll_next, fallback_solver = self._try_fallback_ik_solvers(
+                        dense[index], q_previous, roll_previous, position_limits
+                    )
+                    self.get_logger().warning(
+                        f"Group sample {index+1}/{count}: primary QP infeasible; "
+                        f"recovered pose with {fallback_solver}. "
+                        "Joint dynamic constraints remain hard requirements."
+                    )
+                except SprayPaintPlanningError as fallback_error:
+                    velocity_ratio = np.abs(velocity_base) / velocity_limits
+                    position_low_violation = np.maximum(joint_lower - q_base, 0.0)
+                    position_high_violation = np.maximum(q_base - joint_upper, 0.0)
+                    position_violation = float(max(
+                        np.max(position_low_violation),
+                        np.max(position_high_violation),
+                    ))
+                    worst_velocity_joint = JOINT_NAMES[int(np.argmax(velocity_ratio))]
+                    raise SprayPaintPlanningError(
+                        f"Local QP infeasible at dense sample {index+1}/{count}: "
+                        f"TCP segment={distance*1000.0:.3f} mm, fixed dt={dt*1000.0:.3f} ms, "
+                        f"unadjusted peak joint-velocity ratio="
+                        f"{float(np.max(velocity_ratio)):.3f} "
+                        f"({worst_velocity_joint}), "
+                        f"unadjusted joint-position violation={position_violation:.6f} rad. "
+                        f"QP diagnostics: {error}; fallback diagnostics: {fallback_error}"
+                    )
+            else:
+                q_next = q_base + q_map @ solution
+                roll_next = roll_base + float(roll_map @ solution)
             if not np.all(np.isfinite(q_next)) or not math.isfinite(roll_next):
                 raise SprayPaintPlanningError(
                     f"Local QP returned a non-finite result at sample {index+1}."
