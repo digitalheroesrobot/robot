@@ -598,7 +598,16 @@ def analyze_interactive_trajectory(
         if timing_metadata and not stopped and preview_path.is_file():
             with preview_path.open(encoding="utf-8") as stream:
                 conveyor_preview = json.load(stream)
+        painting_plan = None
+        candidate_path = Path(str(report_csv) + ".painting-plan.json")
+        if fixed_x_filter and not stopped and candidate_path.is_file():
+            try:
+                painting_plan = json.loads(candidate_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                if progress_callback:
+                    progress_callback("[PAINT PLAN] Candidate could not be read; CSV still available.")
         return {
+            "painting_plan": painting_plan,
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,
             "fixed_x_max_tilt_deg": float(fixed_x_max_tilt_deg) if fixed_x_filter else None,

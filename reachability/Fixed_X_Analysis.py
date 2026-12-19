@@ -148,8 +148,10 @@ def run_fixed_x(node, strokes, stopped_error):
     next_id = 0
     all_ok = True
     geometric_rejects = {}
+    plan_sections = []
+    plan_capture_error = None
     def record(targets, result, method):
-        nonlocal current, next_id, all_ok
+        nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
         next_id += 1
         trajectory_start = len(node.trajectory_rows)
@@ -158,6 +160,13 @@ def run_fixed_x(node, strokes, stopped_error):
                     + node.trajectory_rows[trajectory_start:]):
             row["group_id"] = str(next_id)
         if result:
+            # Optional companion data must never change geometric analysis results.
+            if getattr(getattr(node, "args", None), "report_csv", None):
+                try:
+                    from Painting_Plan import capture_section
+                    plan_sections.append(capture_section(node, targets, result, next_id, method))
+                except (ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
+                    plan_capture_error = str(exc)
             current = result[0]
         else:
             all_ok = False
@@ -241,5 +250,14 @@ def run_fixed_x(node, strokes, stopped_error):
     if getattr(getattr(node,"args",None),"report_csv",None):
         path=Path(str(node.args.report_csv)+".geometry.json")
         path.write_text(json.dumps(geometric_rejects,allow_nan=False),encoding="utf-8")
+        candidate_path = Path(str(node.args.report_csv)+".painting-plan.json")
+        if plan_sections and plan_capture_error is None:
+            try:
+                from Painting_Plan import write_candidate
+                write_candidate(node, plan_sections, candidate_path)
+            except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
+                node.get_logger().info(f"[PAINT PLAN] Candidate unavailable: {exc}")
+        elif plan_capture_error:
+            node.get_logger().info(f"[PAINT PLAN] Candidate unavailable: {plan_capture_error}")
     node.make_markers(node.selected_points)
     return all_ok

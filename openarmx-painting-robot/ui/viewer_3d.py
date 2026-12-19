@@ -1629,7 +1629,7 @@ class ProductViewer(QWidget):
             [2.0 * (x*z - y*w), 2.0 * (y*z + x*w), 1.0 - 2.0 * (x*x + y*y)],
         ], dtype=np.float64)
 
-    def _export_interactive_trajectory_csv(self, *, unvalidated_reason=None):
+    def _export_interactive_trajectory_csv(self, *, unvalidated_reason=None, painting_plan=None):
         """Export recorded spray poses with a fixed 0.01-second time step.
 
         Every exported row receives an evenly spaced timestamp. The time
@@ -1820,6 +1820,19 @@ class ProductViewer(QWidget):
             )
             return False
 
+        plan_message = ""
+        # Invalidate a companion from an older export even if ordinary CSV
+        # export is requested. The CSV remains unconditional.
+        try:
+            Path(str(filename)+".plan.json").unlink(missing_ok=True)
+            if painting_plan is not None and not unvalidated_reason:
+                from core.painting_plan_export import write_plan
+                plan_path = write_plan(filename, output_rows, painting_plan, records,
+                    self.current_mesh, mm_factor*0.001, robot_product_transform,
+                    float(self._robot_motion_settings["painting_speed_mm_s"]))
+                plan_message = f"\n\nJoint candidate: {plan_path} (requires live simulation preflight)."
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
         recorded_duration = max(
             float(output_rows[-1]["t"]) if output_rows else 0.0,
             0.0,
@@ -1836,6 +1849,7 @@ class ProductViewer(QWidget):
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
             "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated."
+            + plan_message
             + (f"\n\nUNVALIDATED STATIC WAYPOINTS: {unvalidated_reason} "
                "Not approved for robot execution. Analyze and validate before painting."
                if unvalidated_reason else ""),

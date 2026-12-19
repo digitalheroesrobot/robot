@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""Robot 1 fixed-X simulation controller. Default is NO motion (preflight).
+
+The original CSV controller is unchanged. Never silently use a different IK
+branch, skip a group, or fall back to the original controller on rejection.
+"""
+import argparse
+import copy
+import csv
+import hashlib
+import json
+import math
+from pathlib import Path
+from scipy.spatial.transform import Rotation
+import signal
+import sys
+import time
+
+import numpy as np
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/"reachability"))
+from Axial_IK import AxialIK
+from Painting_Plan import model_signature
+from Painting_Timing import PlanRejected, clean_positions, retime, validation_samples, validate_paint_geometry
+
+JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
+FRAME="openarmx_body_link0"
+TIP="openarmx_left_hand_tcp"
+GROUP="left_arm"
+MESH_ID="openarmx_fixed_x_painting_product"
+START_TOL=0.001  # rad; conservative simulation start-state gate
+
+
+def load_job(csv_path):
+    csv_path=Path(csv_path)
+    data=json.loads(Path(str(csv_path)+".plan.json").read_text(encoding="utf-8"))
+    if (data.get("schema")!=1 or data.get("status")!="JOINT_GEOMETRY_ONLY"
+            or data.get("frame")!=FRAME or data.get("joint_names")!=JOINTS
+            or data.get("robot")!="robot1"
+            or data.get("csv_sha256")!=hashlib.sha256(csv_path.read_bytes()).hexdigest()):
+        raise PlanRejected("Stale or incompatible plan; reanalyse and export the exact CSV")
+    with csv_path.open(newline="",encoding="utf-8-sig") as f:
+        rows=list(csv.DictReader(f))
+    groups={}
+    previous=None
+    for r in rows:
+        gid=r["group_id"]
+        if gid!=previous and gid in groups:
+            raise PlanRejected("Non-contiguous CSV group")
+        groups.setdefault(gid,[]).append([float(r[k]) for k in ("x","y","z","qx","qy","qz","qw")])
+        previous=gid
+    sections=data["sections"]
+    if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
+        raise PlanRejected("CSV group order/count mismatch")
+    for section in sections:
+        p=np.asarray(groups[str(section["group_id"])])
+        q=np.asarray(section["poses"])
+        if (p.shape!=q.shape or len(p)<2 or not np.isfinite(p).all()
+                or not np.isfinite(q).all() or np.max(np.linalg.norm(p[:,:3]-q[:,:3],axis=1))>1e-6
+                or np.min(np.abs(np.sum(p[:,3:]*q[:,3:],axis=1)))<1-1e-7):
+            raise PlanRejected("CSV pose mismatch")
+        segments=section["segments"]
+        if not segments or [s["kind"] for s in segments]!=["transfer"]*(len(segments)-1)+["paint"]:
+            raise PlanRejected("Missing painting or invalid transfer sequence")
+        for segment in segments:
+            clean_positions(segment["positions"])
+    speed=float(data["painting_speed_mm_s"])
+    if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
+        raise PlanRejected("Invalid painting speed or product position")
+    return data
+
+
+def same(a,b):
+    return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
+
+
+def make_queue(job, initial, approach, prepare):
+    """No motion here. Only the first spray-off approach may be replanned."""
+    queue=[]
+    current=np.asarray(initial)
+    for i,section in enumerate(job["sections"]):
+        segments=section["segments"]
+        if i==0:
+            # The saved offline start state need not equal actual simulation
+            # state. Approach the exact selected *joint* configuration.
+            target=clean_positions(segments[-1]["positions"])[0]
+            if np.max(np.abs(current-target))>1e-8:
+                candidate=approach(current,target)
+                if candidate is None:
+                    raise PlanRejected("Initial joint-space approach failed")
+                item=prepare(candidate,None)
+                if item is None:
+                    raise PlanRejected("Empty initial approach")
+                if not same(current,item["positions"][0]) or not same(item["positions"][-1],target):
+                    raise PlanRejected("Initial approach endpoint mismatch")
+                queue.append(("approach",section["group_id"],item))
+                current=item["positions"][-1]
+            segments=segments[-1:]
+        for segment in segments:
+            points=clean_positions(segment["positions"])
+            if np.max(np.abs(current-points[0]))>1e-8:
+                raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
+            # Preserve the analysed joint branch, including all spray-off paths.
+            paint=segment["kind"]=="paint"
+            item=prepare(points,section["poses"] if paint else None)
+            if item is None:
+                if paint:
+                    raise PlanRejected("Empty painting trajectory")
+                continue
+            queue.append((segment["kind"],section["group_id"],item))
+            current=item["positions"][-1]
+    if sum(k=="paint" for k,_,_ in queue)!=len(job["sections"]):
+        raise PlanRejected("Incomplete painting plan")
+    return queue
+
+
+class Runtime:
+    def __init__(self, args):
+        import rclpy
+        from rclpy.action import ActionClient
+        from rclpy.serialization import serialize_message
+        from controller_manager_msgs.srv import ListHardwareComponents, ListControllers
+        from rcl_interfaces.srv import GetParameters
+        from moveit_msgs.srv import GetPlanningScene, ApplyPlanningScene, GetStateValidity, GetMotionPlan
+        from moveit_msgs.action import ExecuteTrajectory
+        from moveit_msgs.msg import RobotTrajectory
+        from std_msgs.msg import String
+        self.ros=rclpy
+        self.node=rclpy.create_node("openarmx_validated_painting")
+        self.args=args
+        self.serialize=serialize_message
+        self.cancel=False
+        self.active=None
+        self.clients={}
+        for typ,name in [(ListHardwareComponents,"/controller_manager/list_hardware_components"),
+                         (GetParameters,"/move_group/get_parameters"),
+                         (GetParameters,"/left_joint_trajectory_controller/get_parameters"),
+                         (ListControllers,"/controller_manager/list_controllers"),
+                         (GetPlanningScene,"/get_planning_scene"),
+                         (ApplyPlanningScene,"/apply_planning_scene"),
+                         (GetStateValidity,"/check_state_validity"),
+                         (GetMotionPlan,"/plan_kinematic_path")]:
+            self.clients[name]=self.node.create_client(typ,name)
+        self.executor=ActionClient(self.node,ExecuteTrajectory,"/execute_trajectory")
+        self.status=self.node.create_publisher(String,"/monitor_status",10)
+        self.monitor=self.node.create_publisher(RobotTrajectory,"/monitored_trajectory",10)
+        from tf2_ros import Buffer, TransformListener
+        self.tf=Buffer()
+        self.tf_listener=TransformListener(self.tf,self.node)
+
+    def emit(self,event,message,extra=None):
+        from std_msgs.msg import String
+        print(f"[MONITOR] {event}: {message}",flush=True)
+        m=String()
+        m.data=json.dumps(dict(event=event,message=message,extra=json.dumps(extra or {}),
+                               stamp=self.node.get_clock().now().nanoseconds*1e-9))
+        self.status.publish(m)
+
+    def check_cancel(self):
+        if self.cancel or not self.ros.ok():
+            raise PlanRejected("Cancelled")
+
+    def call(self,name,request,timeout=15.):
+        self.check_cancel()
+        client=self.clients[name]
+        if not client.wait_for_service(timeout_sec=timeout):
+            raise PlanRejected(f"Service unavailable: {name}")
+        future=client.call_async(request)
+        deadline=time.monotonic()+timeout
+        while not future.done():
+            self.check_cancel()
+            if time.monotonic()>deadline:
+                raise PlanRejected(f"Service timeout: {name}")
+            self.ros.spin_once(self.node,timeout_sec=.05)
+        value=future.result()
+        if value is None:
+            raise PlanRejected(f"No response: {name}")
+        return value
+
+    def verify_simulation(self):
+        from controller_manager_msgs.srv import ListHardwareComponents
+        components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
+        if (not components or any(c.plugin_name not in ("fake_components/GenericSystem","mock_components/GenericSystem")
+                                  or c.state.label!="active" for c in components)):
+            raise PlanRejected("Simulation-only: active fake hardware could not be verified")
+        names={i.name.split("/")[0] for c in components for i in c.command_interfaces}
+        if not set(JOINTS)<=names:
+            raise PlanRejected("Fake hardware does not expose all Robot 1 joints")
+        from controller_manager_msgs.srv import ListControllers
+        from rcl_interfaces.srv import GetParameters
+        controllers=self.call("/controller_manager/list_controllers",ListControllers.Request()).controller
+        if not any(c.name=="left_joint_trajectory_controller" and c.state=="active"
+                   and c.type=="joint_trajectory_controller/JointTrajectoryController" for c in controllers):
+            raise PlanRejected("Expected active Robot 1 joint trajectory controller")
+        req=GetParameters.Request()
+        req.names=["interpolation_method"]
+        vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
+        if len(vals)!=1 or vals[0].string_value not in ("splines","spline"):
+            raise PlanRejected("Controller must use validated spline interpolation")
+        if self.node.get_node_names_and_namespaces().count(("move_group","/"))!=1:
+            raise PlanRejected("Expected exactly one global MoveIt instance")
+
+    def parameters(self,names):
+        from rcl_interfaces.srv import GetParameters
+        req=GetParameters.Request()
+        req.names=list(names)
+        result=self.call("/move_group/get_parameters",req).values
+        if len(result)!=len(names):
+            raise PlanRejected("Incomplete live MoveIt parameters")
+        return result
+
+    def load_model(self,job):
+        from rcl_interfaces.msg import ParameterType as PT
+        urdf=self.parameters(["robot_description"])[0].string_value
+        model=AxialIK(urdf,FRAME,TIP,JOINTS)
+        if model_signature(model)!=job["model_signature"]:
+            raise PlanRejected("Robot TCP chain changed since analysis")
+        keys=["has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration",
+              "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk"]
+        values=self.parameters([f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in keys])
+        def number(v):
+            if v.type==PT.PARAMETER_DOUBLE: return v.double_value
+            if v.type==PT.PARAMETER_INTEGER: return float(v.integer_value)
+            raise PlanRejected("Missing numeric joint limit")
+        velocity,acceleration,jerk=[],[],[]
+        for i,j in enumerate(JOINTS):
+            k=dict(zip(keys,values[i*len(keys):(i+1)*len(keys)]))
+            if not k["has_velocity_limits"].bool_value or not k["has_acceleration_limits"].bool_value:
+                raise PlanRejected(f"{j}: enabled velocity/acceleration limits required")
+            velocity.append(number(k["max_velocity"])*self.args.velocity_scale)
+            acceleration.append(number(k["max_acceleration"])*self.args.acceleration_scale)
+            if k["has_position_limits"].bool_value:
+                model.lower[i]=max(model.lower[i],number(k["min_position"]))
+                model.upper[i]=min(model.upper[i],number(k["max_position"]))
+            jerk.append(number(k["max_jerk"]) if k["has_jerk_limits"].bool_value else np.inf)
+        self.model=model
+        self.velocity=np.asarray(velocity)
+        self.acceleration=np.asarray(acceleration)
+        self.jerk=np.asarray(jerk)
+        if np.any(self.jerk<=0):
+            raise PlanRejected("Invalid live jerk limit")
+        self.limit_parameters=values
+        self.parameter_names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in keys]
+        self.robot_description=urdf
+
+    def scene(self):
+        from moveit_msgs.msg import PlanningSceneComponents as C
+        from moveit_msgs.srv import GetPlanningScene
+        req=GetPlanningScene.Request()
+        req.components.components=(C.ROBOT_STATE|C.ROBOT_STATE_ATTACHED_OBJECTS|
+            C.WORLD_OBJECT_GEOMETRY|C.ALLOWED_COLLISION_MATRIX|C.TRANSFORMS|C.OCTOMAP|
+            C.LINK_PADDING_AND_SCALING)
+        return self.call("/get_planning_scene",req).scene
+
+    def scene_signature(self, scene):
+        # Exclude changing joint-state timestamps/left joints; include world,
+        # attached bodies, other joints and allowed collision matrix.
+        other=sorted((n,p) for n,p in zip(scene.robot_state.joint_state.name,scene.robot_state.joint_state.position)
+                     if n not in JOINTS)
+        parts=[scene.world,scene.allowed_collision_matrix,scene.robot_state.multi_dof_joint_state]
+        parts+=list(scene.fixed_frame_transforms)+list(scene.link_padding)+list(scene.link_scale)
+        parts+=list(scene.robot_state.attached_collision_objects)
+        # Strip header timestamps, but never discard frame IDs or geometry.
+        def clear_stamps(msg):
+            if hasattr(msg,"header"):
+                msg.header.stamp.sec=msg.header.stamp.nanosec=0
+            if hasattr(msg,"get_fields_and_field_types"):
+                for name in msg.get_fields_and_field_types():
+                    value=getattr(msg,name)
+                    if hasattr(value,"get_fields_and_field_types"):
+                        clear_stamps(value)
+                    elif isinstance(value,(list,tuple)):
+                        for elem in value:
+                            if hasattr(elem,"get_fields_and_field_types"):
+                                clear_stamps(elem)
+        serial=[]
+        for msg in parts:
+            msg=copy.deepcopy(msg)
+            clear_stamps(msg)
+            serial.append(self.serialize(msg))
+        return hashlib.sha256(b"".join(serial)+json.dumps(other).encode()).hexdigest()
+
+    def joint_state(self,scene):
+        s=scene.robot_state.joint_state
+        if len(s.name)!=len(s.position) or len(set(s.name))!=len(s.name):
+            raise PlanRejected("Invalid live robot state")
+        try:
+            p=np.array([s.position[s.name.index(n)] for n in JOINTS])
+        except ValueError as exc:
+            raise PlanRejected("Live joint state incomplete") from exc
+        if not np.isfinite(p).all():
+            raise PlanRejected("Nonfinite live state")
+        return p
+
+    def register_mesh(self,job):
+        from geometry_msgs.msg import Point,Pose
+        from shape_msgs.msg import Mesh,MeshTriangle
+        from moveit_msgs.msg import CollisionObject
+        from moveit_msgs.srv import ApplyPlanningScene
+        vertices=np.asarray(job["product_mesh"]["vertices"],dtype=float)
+        faces=np.asarray(job["product_mesh"]["triangles"])
+        if (vertices.ndim!=2 or vertices.shape[1]!=3 or not len(vertices)
+            or not np.isfinite(vertices).all() or faces.ndim!=2 or faces.shape[1]!=3
+            or not len(faces) or not np.issubdtype(faces.dtype,np.integer)
+            or np.any(faces<0) or np.any(faces>=len(vertices))):
+            raise PlanRejected("Invalid collision mesh")
+        # Each undirected edge must be shared by two faces (closed boundary).
+        edges=np.sort(np.concatenate([faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]]]),axis=1)
+        if np.any(np.unique(edges,axis=0,return_counts=True)[1]!=2):
+            raise PlanRejected("Product mesh is not closed")
+        mesh=Mesh(vertices=[Point(x=float(x),y=float(y),z=float(z)) for x,y,z in vertices],
+                  triangles=[MeshTriangle(vertex_indices=[int(v) for v in f]) for f in faces])
+        obj=CollisionObject()
+        obj.id=MESH_ID
+        obj.header.frame_id=FRAME
+        obj.operation=CollisionObject.ADD
+        pose=Pose()
+        pose.orientation.w=1.
+        if hasattr(obj,"pose"):
+            obj.pose.orientation.w=1.
+        obj.meshes=[mesh]
+        obj.mesh_poses=[pose]
+        req=ApplyPlanningScene.Request()
+        req.scene.is_diff=True
+        req.scene.robot_state.is_diff=True
+        req.scene.world.collision_objects=[obj]
+        if not self.call("/apply_planning_scene",req).success:
+            raise PlanRejected("Product collision registration failed")
+        scene=self.scene()
+        registered=[o for o in scene.world.collision_objects if o.id==MESH_ID]
+        if len(registered)!=1 or len(registered[0].meshes)!=1:
+            raise PlanRejected("Product collision object missing in live planning scene")
+        live=registered[0].meshes[0]
+        if (len(live.vertices)!=len(vertices) or len(live.triangles)!=len(faces)):
+            raise PlanRejected("Live product mesh differs from exported product")
+        # MoveIt can return geometry in its planning frame rather than FRAME.
+        # Compare the complete actual mesh in Robot 1 base coordinates.
+        o=registered[0]
+        def pose_matrix(p):
+            t=np.eye(4)
+            t[:3,:3]=Rotation.from_quat([p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w]).as_matrix()
+            t[:3,3]=[p.position.x,p.position.y,p.position.z]
+            return t
+        tf=np.eye(4)
+        if o.header.frame_id!=FRAME:
+            from rclpy.time import Time
+            deadline=time.monotonic()+5.
+            while not self.tf.can_transform(FRAME,o.header.frame_id,Time()):
+                self.check_cancel()
+                if time.monotonic()>deadline:
+                    raise PlanRejected("Product collision frame transform unavailable")
+                self.ros.spin_once(self.node,timeout_sec=.05)
+            value=self.tf.lookup_transform(FRAME,o.header.frame_id,Time()).transform
+            tf[:3,:3]=Rotation.from_quat([value.rotation.x,value.rotation.y,value.rotation.z,value.rotation.w]).as_matrix()
+            tf[:3,3]=[value.translation.x,value.translation.y,value.translation.z]
+        if hasattr(o,"pose"):
+            tf=tf@pose_matrix(o.pose)
+        tf=tf@pose_matrix(o.mesh_poses[0])
+        actual=np.array([[p.x,p.y,p.z] for p in live.vertices])@tf[:3,:3].T+tf[:3,3]
+        actual_faces=np.array([list(f.vertex_indices) for f in live.triangles])
+        if not np.allclose(actual,vertices,atol=1e-7,rtol=0) or not np.array_equal(actual_faces,faces):
+            raise PlanRejected("Live product mesh pose or triangles differ from export")
+        # Never use a collision allow-list exemption for the product.
+        acm=scene.allowed_collision_matrix
+        if MESH_ID in acm.entry_names:
+            i=acm.entry_names.index(MESH_ID)
+            if any(acm.entry_values[i].enabled):
+                raise PlanRejected("Product collision exemptions present")
+        if any(acm.default_entry_values):
+            raise PlanRejected("Default collision exemptions prevent strict product validation")
+        return scene
+
+    def state_with(self,q):
+        state=copy.deepcopy(self.base_state)
+        state.is_diff=False
+        for n,p in zip(JOINTS,q):
+            state.joint_state.position[state.joint_state.name.index(n)]=float(p)
+        return state
+
+    def approach(self,start,target):
+        from moveit_msgs.msg import Constraints,JointConstraint
+        from moveit_msgs.srv import GetMotionPlan
+        req=GetMotionPlan.Request()
+        m=req.motion_plan_request
+        m.group_name=GROUP
+        m.start_state=self.state_with(start)
+        m.num_planning_attempts=3
+        m.allowed_planning_time=10.
+        m.max_velocity_scaling_factor=self.args.velocity_scale
+        m.max_acceleration_scaling_factor=self.args.acceleration_scale
+        m.goal_constraints=[Constraints(joint_constraints=[
+            JointConstraint(joint_name=n,position=float(p),tolerance_above=.0001,
+                           tolerance_below=.0001,weight=1.) for n,p in zip(JOINTS,target)])]
+        res=self.call("/plan_kinematic_path",req,20.).motion_plan_response
+        if res.error_code.val!=1:
+            return None
+        jt=res.trajectory.joint_trajectory
+        idx=[list(jt.joint_names).index(n) for n in JOINTS]
+        q=[start]+[[point.positions[i] for i in idx] for point in jt.points]
+        if not same(q[-1],target):
+            return None
+        # Close tiny joint-target tolerance explicitly, then validate that bridge.
+        return [*q,target]
+
+    def prepare(self,points,poses):
+        from moveit_msgs.srv import GetStateValidity
+        plan=retime(points,self.model,self.velocity,self.acceleration,
+                    paint_speed=self.speed if poses is not None else None,jerk=self.jerk)
+        if plan is None:
+            return None
+        samples=list(validation_samples(plan))
+        if poses is not None:
+            validate_paint_geometry(plan,self.model,poses,samples)
+        for _,q in samples:
+            self.check_cancel()
+            key=np.asarray(q,dtype=np.float64).tobytes()
+            if key not in self.checked:
+                req=GetStateValidity.Request()
+                req.group_name=GROUP
+                req.robot_state=self.state_with(q)
+                if not self.call("/check_state_validity",req).valid:
+                    raise PlanRejected("Collision or invalid state in retimed trajectory")
+                self.checked.add(key)
+        print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
+              f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
+        return plan
+
+    def recheck(self, expected):
+        self.verify_simulation()
+        scene=self.scene()
+        if self.scene_signature(scene)!=self.initial_scene_signature:
+            raise PlanRejected("Planning scene changed since preflight")
+        if not same(self.joint_state(scene),expected):
+            raise PlanRejected("Measured joint state differs from preflight start")
+        if self.parameters(self.parameter_names)!=self.limit_parameters or self.parameters(["robot_description"])[0].string_value!=self.robot_description:
+            raise PlanRejected("Live robot limits/model changed since preflight")
+
+    def execute(self,plan):
+        from moveit_msgs.msg import RobotTrajectory
+        from moveit_msgs.action import ExecuteTrajectory
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        from action_msgs.msg import GoalStatus
+        trajectory=RobotTrajectory()
+        trajectory.joint_trajectory.joint_names=JOINTS
+        for t,p,v,a in zip(plan["times"],plan["positions"],plan["velocities"],plan["accelerations"]):
+            point=JointTrajectoryPoint(positions=p.tolist(),velocities=v.tolist(),accelerations=a.tolist())
+            point.time_from_start.sec,point.time_from_start.nanosec=divmod(round(t*1e9),10**9)
+            trajectory.joint_trajectory.points.append(point)
+        if not self.executor.wait_for_server(timeout_sec=5.):
+            raise PlanRejected("MoveIt execution action unavailable")
+        self.monitor.publish(trajectory)
+        goal=ExecuteTrajectory.Goal(trajectory=trajectory)
+        future=self.executor.send_goal_async(goal)
+        # Do not abandon a pending action request on cancellation: obtain its
+        # handle first, then cancel the accepted goal.
+        deadline=time.monotonic()+10.
+        while not future.done():
+            if time.monotonic()>deadline:
+                raise PlanRejected("Execution goal acknowledgement timed out")
+            self.ros.spin_once(self.node,timeout_sec=.05)
+        self.active=future.result()
+        if self.active is None or not self.active.accepted:
+            raise PlanRejected("Execution goal rejected")
+        result=self.active.get_result_async()
+        deadline=time.monotonic()+plan["duration"]+15.
+        next_scene_check=time.monotonic()+.5
+        while not result.done():
+            self.check_cancel()
+            if time.monotonic()>deadline:
+                raise PlanRejected("Execution timed out")
+            self.ros.spin_once(self.node,timeout_sec=.05)
+            if time.monotonic()>=next_scene_check:
+                if self.scene_signature(self.scene())!=self.initial_scene_signature:
+                    raise PlanRejected("Scene changed during simulated execution")
+                next_scene_check=time.monotonic()+.5
+        response=result.result()
+        self.active=None
+        if response.status!=GoalStatus.STATUS_SUCCEEDED or response.result.error_code.val!=1:
+            raise PlanRejected("MoveIt execution failed")
+        self.recheck(plan["positions"][-1])
+
+    def run(self,job):
+        self.verify_simulation()
+        self.load_model(job)
+        scene=self.register_mesh(job)
+        self.base_state=scene.robot_state
+        self.initial_scene_signature=self.scene_signature(scene)
+        self.speed=float(job["painting_speed_mm_s"])/1000.
+        self.checked=set()
+        start=self.joint_state(scene)
+        queue=make_queue(job,start,self.approach,self.prepare)
+        self.recheck(start)
+        self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
+        if not self.args.execute_simulation:
+            return
+        self.emit("RECORD_START","Starting validated simulation recording")
+        first=True
+        for kind,gid,plan in queue:
+            self.recheck(plan["positions"][0])
+            if kind=="paint":
+                if first:
+                    self.emit("PAINTING_START","Starting validated simulation painting")
+                    first=False
+                self.emit("GROUP_START",f"Group {gid}",{"group_id":gid})
+            self.execute(plan)
+            if kind=="paint":
+                self.emit("GROUP_END",f"Group {gid} completed",{"group_id":gid})
+        self.emit("RECORD_STOP","Simulation recording completed")
+        self.emit("PROGRAM_END","CSV TCP PATH COMPLETED")
+
+    def close(self):
+        if self.active is not None:
+            future=self.active.cancel_goal_async()
+            self.ros.spin_until_future_complete(self.node,future,timeout_sec=5.)
+        self.node.destroy_node()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv",required=True)
+    parser.add_argument("--velocity-scale",type=float,required=True)
+    parser.add_argument("--acceleration-scale",type=float,required=True)
+    parser.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")
+    parser.add_argument("--stationary-world-x",type=float,required=True,
+                        help="Operator-confirmed stationary product World X (m)")
+    args=parser.parse_args()
+    if not 0<args.velocity_scale<=1 or not 0<args.acceleration_scale<=1:
+        parser.error("Motion scales must be in (0, 1]")
+    import rclpy
+    from rclpy.signals import SignalHandlerOptions
+    runtime=None
+    try:
+        job=load_job(args.csv)
+        if not math.isfinite(args.stationary_world_x) or abs(args.stationary_world_x-float(job["world_x_m"]))>1e-6:
+            raise PlanRejected("Stationary product X must match exported plan")
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        runtime=Runtime(args)
+        def stop(*_):
+            runtime.cancel=True
+        signal.signal(signal.SIGINT,stop)
+        signal.signal(signal.SIGTERM,stop)
+        runtime.run(job)
+        return 0
+    except (ValueError,RuntimeError,OSError,KeyError,TypeError,IndexError) as exc:
+        if runtime is not None:
+            runtime.emit("ROBOT_STOP",str(exc))
+        else:
+            print(f"[PREFLIGHT FAILED] {exc}",file=sys.stderr)
+        return 2
+    finally:
+        if runtime is not None:
+            runtime.close()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__=="__main__":
+    sys.exit(main())

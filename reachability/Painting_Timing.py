@@ -1,0 +1,184 @@
+"""Path-preserving candidate retiming and sampled controller-path validation.
+
+All joints use radians and TCP geometry uses metres. No ROS dependencies.
+A candidate that cannot meet the requested cruise speed is rejected; no
+automatic painting speed reduction or relaxed collision tolerances.
+"""
+import math
+import numpy as np
+from scipy.interpolate import CubicSpline, BPoly
+from scipy.spatial.transform import Rotation, Slerp
+
+
+class PlanRejected(ValueError):
+    pass
+
+
+def clean_positions(points):
+    q = np.asarray(points, dtype=float)
+    if q.ndim != 2 or q.shape[1] != 7 or not len(q) or not np.isfinite(q).all():
+        raise PlanRejected("Invalid seven-joint path")
+    return q[np.r_[True,np.max(np.abs(np.diff(q,axis=0)),axis=1)>1e-10]]
+
+
+def _profile(t, duration, ramp, speed):
+    """Continuous acceleration, zero endpoint velocity; sinusoidal ramps."""
+    elapsed = np.minimum(t, duration-t)
+    a = np.minimum(elapsed/ramp, 1.)
+    v = speed*.5*(1-np.cos(np.pi*a))
+    acc = np.where(elapsed < ramp, speed*.5*np.pi/ramp*np.sin(np.pi*a), 0.)
+    acc = np.where(t<=duration*.5,acc,-acc)
+    progress = np.where(t<ramp, speed*.5*(t-ramp/np.pi*np.sin(np.pi*t/ramp)),
+                        speed*(t-ramp*.5))
+    tail = duration-t
+    progress = np.where(t>duration-ramp,
+        speed*(duration-ramp)-speed*.5*(tail-ramp/np.pi*np.sin(np.pi*tail/ramp)),progress)
+    return progress,v,acc
+
+
+def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None):
+    """Fit the selected geometry; validate exact quintic controller interpolation.
+
+    For painting use measured TCP chord lengths, then verify actual TCP speed
+    and the reference poses separately. For spray-off transfers choose a slower
+    duration if necessary. No claim of globally time-optimal motion.
+    """
+    q = clean_positions(points)
+    if len(q)<2:
+        return None
+    velocity, acceleration = np.asarray(velocity),np.asarray(acceleration)
+    if any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+           for a in (velocity,acceleration)):
+        raise PlanRejected("Missing live velocity or acceleration limits")
+    if paint_speed is not None:
+        p = np.array([model.fk(x)[0] for x in q])
+        lengths = np.linalg.norm(np.diff(p,axis=0),axis=1)
+        if np.any(lengths<1e-8):
+            raise PlanRejected("Pure rotation/zero TCP translation requires a separately designed stroke")
+    else:
+        lengths = np.linalg.norm(np.diff(q,axis=0),axis=1)
+    s = np.r_[0.,np.cumsum(lengths)]
+    path = CubicSpline(s,q,axis=0,bc_type="natural")
+    length = s[-1]
+    if paint_speed is not None:
+        if not math.isfinite(paint_speed) or paint_speed<=0:
+            raise PlanRejected("Invalid painting speed")
+        # Candidate ramp lengths: preserve requested cruise speed, require a
+        # nonempty cruise region, and reject rather than silently slowing down.
+        ramps = np.geomspace(.025, max(.025,.9*length/paint_speed), 18)
+        trials = [(paint_speed,float(r)) for r in ramps if r<length/paint_speed]
+    else:
+        # Transfer only: progressively lower joint-path speed.
+        trials = [(length/d, .3*d) for d in np.geomspace(.25, max(60.,length*30.),24)]
+    last_error = "No feasible acceleration ramp"
+    for speed,ramp in trials:
+        duration = length/speed+ramp
+        n = max(2,int(math.ceil(duration/.02)))
+        if n>30000:
+            raise PlanRejected("Trajectory exceeds simulation sample budget")
+        times = np.linspace(0.,duration,n+1)
+        # Incorporate exact spline breakpoints and ramp boundaries in time.
+        from scipy.optimize import brentq
+        knots = [brentq(lambda t: float(_profile(t,duration,ramp,speed)[0])-x,0.,duration)
+                 for x in s[1:-1]]
+        times = np.unique(np.round(np.r_[times,knots,ramp,duration-ramp]*1e9).astype(np.int64))/1e9
+        times[-1]=round(duration*1e9)/1e9
+        u,v,a = _profile(np.clip(times,0.,duration),duration,ramp,speed)
+        u=np.clip(u,0.,length)
+        u[0],u[-1]=0.,length
+        v[0]=v[-1]=a[0]=a[-1]=0.
+        pos=path(u)
+        vel=path(u,1)*v[:,None]
+        acc=path(u,2)*v[:,None]**2+path(u,1)*a[:,None]
+        spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+        try:
+            validate_bounds(spline, model.lower,model.upper,velocity,acceleration,jerk)
+        except PlanRejected as exc:
+            last_error=str(exc)
+            continue
+        return {"times":times,"positions":pos,"velocities":vel,"accelerations":acc,
+                "spline":spline,"ramp":ramp,"duration":times[-1],"cruise_speed":speed,
+                "paint":paint_speed is not None}
+    raise PlanRejected(last_error+"; requested painting speed preserved" if paint_speed is not None else last_error)
+
+
+def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
+    # Bernstein control points bound the full polynomial on each interval,
+    # including between trajectory points. Conservative rejection is intentional.
+    for order,lo,hi in [(0,lower,upper),(1,-velocity,velocity),(2,-acceleration,acceleration)] + (
+            [(3,-jerk,jerk)] if jerk is not None else []):
+        coeff=spline.derivative(order).c
+        if not np.isfinite(coeff).all() or np.any(coeff < lo-1e-9) or np.any(coeff > hi+1e-9):
+            raise PlanRejected(("Position","Velocity","Acceleration","Jerk")[order]+" limit exceeded")
+
+
+def validation_samples(plan):
+    """Dense samples of the exact position/velocity/acceleration interpolation."""
+    times=plan["times"]
+    q=plan["positions"]
+    for i,(a,b) in enumerate(zip(times,times[1:])):
+        # Use derivative control polygon to cover excursion even with equal endpoints.
+        vbound=float(np.max(np.abs(plan["spline"].derivative().c[:,i,:])))
+        n=max(1,math.ceil((b-a)/.01),math.ceil(vbound*(b-a)/math.radians(.25)))
+        for t in np.linspace(a,b,n+1)[:-1]:
+            yield float(t),plan["spline"](t)
+    yield float(times[-1]),q[-1]
+
+
+def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
+                            orientation_tol=math.radians(.5), speed_tol=.05):
+    """Require ordered coverage, full pose corridor and cruise TCP speed.
+
+    Match every source waypoint to a monotonically ordered sample, then validate
+    every intervening sample against its *own* source segment (not another
+    nearby loop or hole). Zero-length/rotation-only segments are rejected.
+    """
+    poses=np.asarray(poses,dtype=float)
+    if poses.ndim!=2 or poses.shape[1]!=7 or len(poses)<2 or not np.isfinite(poses).all():
+        raise PlanRejected("Invalid source poses")
+    xyz=poses[:,:3]
+    orientations=Rotation.from_quat(poses[:,3:])
+    fk=[model.fk(q) for _,q in samples]
+    points=np.array([x[0] for x in fk])
+    rotations=Rotation.from_matrix(np.array([x[1] for x in fk]))
+    matched=[0]
+    def match(index, sample):
+        return (np.linalg.norm(points[sample]-xyz[index])<=position_tol and
+                (orientations[index].inv()*rotations[sample]).magnitude()<=orientation_tol)
+    if not match(0,0) or not match(len(xyz)-1,len(points)-1):
+        raise PlanRejected("Painting endpoints do not match selected poses")
+    for i in range(1,len(xyz)-1):
+        # First chronological local match, selecting the nearest within its
+        # contiguous matching window. Avoid searching ahead across a loop.
+        start=matched[-1]+1
+        window=[]
+        for j in range(start,len(points)-1):
+            if match(i,j):
+                window.append(j)
+            elif window:
+                break
+        if not window:
+            raise PlanRejected(f"Missing ordered source waypoint {i+1}")
+        matched.append(min(window,key=lambda j: np.linalg.norm(points[j]-xyz[i])))
+    matched.append(len(points)-1)
+    for i,(a,b) in enumerate(zip(matched,matched[1:])):
+        edge=xyz[i+1]-xyz[i]
+        norm=float(edge@edge)
+        if norm<1e-16 or b<=a:
+            raise PlanRejected("Degenerate source segment")
+        sl=Slerp([0.,1.],orientations[i:i+2])
+        fractions=np.clip((points[a:b+1]-xyz[i])@edge/norm,0.,1.)
+        if (np.any(np.diff(fractions)<-.05) or
+            np.max(np.linalg.norm(points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1))>position_tol or
+            np.max((sl(fractions).inv()*rotations[a:b+1]).magnitude())>orientation_tol):
+            raise PlanRejected(f"TCP corridor deviation on source segment {i+1}")
+    target=plan["cruise_speed"]
+    cruise=0
+    for (t,q),(_,_,jac,_) in zip(samples,fk):
+        if plan["ramp"] <= t <= plan["duration"]-plan["ramp"]:
+            actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
+            cruise+=1
+            if abs(actual-target)>speed_tol*target:
+                raise PlanRejected(f"TCP cruise speed {actual*1000:.2f} mm/s outside target tolerance")
+    if not cruise:
+        raise PlanRejected("No measurable constant-speed section")

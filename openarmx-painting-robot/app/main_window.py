@@ -641,6 +641,11 @@ class MainWindow(QMainWindow):
             if not valid:
                 return self._export_current_route_csv(
                     "No current complete fixed-X analysis; unsolved waypoints may be present.")
+            # Only pass the candidate for the exact current fixed-X snapshot.
+            plan = state.get("painting_plan")
+            if plan is not None:
+                return self.viewer._export_interactive_trajectory_csv(
+                    painting_plan=plan)
             return self._export_current_route_csv()
         if not getattr(self, "_conveyor_export_requested", False):
             return self._export_current_route_csv("No current analysis validation is available.")
@@ -5247,6 +5252,7 @@ class MainWindow(QMainWindow):
             # Only proven geometric rejects are removed. Any retained
             # numerical failure or isolated point prevents a validated export designation.
             "complete": bool(route_ready and not unresolved),
+            "painting_plan": result.get("painting_plan"),
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),

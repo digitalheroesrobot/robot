@@ -4772,6 +4772,30 @@ class PaintingWorkPage(QFrame):
             )
             return
         script_name = self.PAINT_SCRIPT
+        # An explicit companion plan opts this stationary Robot 1 CSV into the
+        # new simulation-only controller. Never silently fall back on failure.
+        validated_plan = Path(str(self.csv_path)+".plan.json")
+        use_validated_plan = validated_plan.is_file() and self._conveyor_job_config is None
+        if use_validated_plan:
+            if self._environment_mode != "simulation":
+                QMessageBox.warning(self, "Validated painting", "The new joint-plan controller is simulation-only.")
+                return
+            try:
+                plan_x = float(json.loads(validated_plan.read_text(encoding="utf-8"))["world_x_m"])
+                if not math.isfinite(plan_x):
+                    raise ValueError("Invalid World X")
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                QMessageBox.warning(self, "Validated painting", f"Invalid companion plan: {exc}")
+                return
+            if QMessageBox.question(
+                self, "Validated painting — simulation only",
+                f"Confirm the product is stationary at World X={plan_x:.6f} m with the exported pose. "
+                "The full plan will be collision- and timing-checked before any simulated motion. "
+                "No physical spray control will be issued. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+            script_name = "openarmx_validated_painting.py"
         script_path = self.PAINT_DIR / script_name
         if not script_path.is_file():
             QMessageBox.critical(
@@ -5011,6 +5035,15 @@ class PaintingWorkPage(QFrame):
                 + ". Conveyor stops at each station until its CSV completes."
             )
         else:
+            arguments = (
+                f"--velocity-scale {velocity_scale!r} --acceleration-scale {acceleration_scale!r} "
+                f"--stationary-world-x {plan_x!r} --execute-simulation"
+                if use_validated_plan else
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
             command = (
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
@@ -5018,10 +5051,7 @@ class PaintingWorkPage(QFrame):
                 "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
-                f"--velocity-scale {velocity_scale:.2f} "
-                f"--acceleration-scale {acceleration_scale:.2f} "
-                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+                + arguments
             )
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
