@@ -1229,167 +1229,184 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().error('/move_action server is unavailable.')
             return None
 
-        goal = MoveGroup.Goal()
-        goal.request.group_name = self.group_name
         is_initial_approach = label.startswith('Initial approach')
         if is_initial_approach:
-            # Use a fast-connect planner for the one-time entry motion.
-            goal.request.planner_id = 'RRTConnectkConfigDefault'
-            goal.request.num_planning_attempts = 2
-            goal.request.allowed_planning_time = 6.0
+            # Try distinct OMPL planners and progressively larger search budgets.
+            # Empty planner_id lets MoveIt use the configured pipeline default.
+            planning_profiles = [
+                ('RRTConnectkConfigDefault', 5, 8.0),
+                ('RRTConnectkConfigDefault', 15, 15.0),
+                ('RRTkConfigDefault', 12, 15.0),
+                ('PRMkConfigDefault', 12, 15.0),
+                ('', 20, 20.0),
+            ]
         else:
-            goal.request.num_planning_attempts = self.planning_attempts
-            goal.request.allowed_planning_time = self.planning_time
-        if use_measured_start_state or recovery_scaling:
-            goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
-            goal.request.max_acceleration_scaling_factor = min(
-                self.acceleration_scale, 0.10
-            )
+            planning_profiles = [
+                ('', self.planning_attempts, self.planning_time),
+            ]
+
+        last_failure_stage = 'move_group_planning_failed'
+        last_moveit_result = None
+        last_action_status = None
+
+        for profile_index, (planner_id, attempts, allowed_time) in enumerate(
+            planning_profiles, start=1
+        ):
+            goal = MoveGroup.Goal()
+            goal.request.group_name = self.group_name
+            goal.request.planner_id = planner_id
+            goal.request.num_planning_attempts = attempts
+            goal.request.allowed_planning_time = allowed_time
+
+            if use_measured_start_state or recovery_scaling:
+                goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
+                goal.request.max_acceleration_scaling_factor = min(
+                    self.acceleration_scale, 0.10
+                )
+            else:
+                goal.request.max_velocity_scaling_factor = self.velocity_scale
+                goal.request.max_acceleration_scaling_factor = self.acceleration_scale
+
+            if start_state is not None:
+                goal.request.start_state = copy.deepcopy(start_state)
+            elif use_measured_start_state:
+                measured_state = self.build_measured_start_state()
+                if measured_state is None:
+                    self._emit_status(
+                        'RECOVERY_ABORT',
+                        f'{label}: measured start state is not safe or current.'
+                    )
+                    return None
+                goal.request.start_state = measured_state
+            else:
+                goal.request.start_state = RobotState()
+                goal.request.start_state.is_diff = True
+
+            constraints = Constraints()
+
+            pc = PositionConstraint()
+            pc.header.frame_id = self.base_frame
+            pc.link_name = self.tcp_link
+            pc.weight = 1.0
+
+            sphere = SolidPrimitive()
+            sphere.type = SolidPrimitive.SPHERE
+            sphere.dimensions = [self.approach_position_tolerance]
+
+            sphere_pose = Pose()
+            sphere_pose.position.x = target_pose.position.x
+            sphere_pose.position.y = target_pose.position.y
+            sphere_pose.position.z = target_pose.position.z
+            sphere_pose.orientation.w = 1.0
+
+            volume = BoundingVolume()
+            volume.primitives.append(sphere)
+            volume.primitive_poses.append(sphere_pose)
+            pc.constraint_region = volume
+            constraints.position_constraints.append(pc)
+
+            oc = OrientationConstraint()
+            oc.header.frame_id = self.base_frame
+            oc.link_name = self.tcp_link
+            oc.orientation = target_pose.orientation
+            oc.absolute_x_axis_tolerance = self.approach_orientation_tolerance
+            oc.absolute_y_axis_tolerance = self.approach_orientation_tolerance
+            oc.absolute_z_axis_tolerance = self.approach_orientation_tolerance
+            oc.weight = 1.0
+            constraints.orientation_constraints.append(oc)
+
+            goal.request.goal_constraints.append(constraints)
+            goal.planning_options.plan_only = True
+            goal.planning_options.look_around = False
+            goal.planning_options.replan = False
+
+            planner_label = planner_id or 'MoveIt pipeline default'
             self.get_logger().info(
-                f'{label}: recovery scaling velocity=0.30, acceleration=0.10.'
+                f'{label}: MoveGroup attempt {profile_index}/{len(planning_profiles)}; '
+                f'planner={planner_label}, attempts={attempts}, '
+                f'allowed_time={allowed_time:.1f}s.'
             )
-        else:
-            goal.request.max_velocity_scaling_factor = self.velocity_scale
-            goal.request.max_acceleration_scaling_factor = self.acceleration_scale
-        if start_state is not None:
-            goal.request.start_state = start_state
-        elif use_measured_start_state:
-            measured_state = self.build_measured_start_state()
-            if measured_state is None:
-                self._emit_status(
-                    'RECOVERY_ABORT',
-                    f'{label}: measured start state is not safe or current.'
-                )
-                return None
-            goal.request.start_state = measured_state
-        else:
-            goal.request.start_state = RobotState()
-            goal.request.start_state.is_diff = True
 
-        constraints = Constraints()
-
-        pc = PositionConstraint()
-        pc.header.frame_id = self.base_frame
-        pc.link_name = self.tcp_link
-        pc.weight = 1.0
-
-        sphere = SolidPrimitive()
-        sphere.type = SolidPrimitive.SPHERE
-        sphere.dimensions = [self.approach_position_tolerance]
-
-        sphere_pose = Pose()
-        sphere_pose.position.x = target_pose.position.x
-        sphere_pose.position.y = target_pose.position.y
-        sphere_pose.position.z = target_pose.position.z
-        sphere_pose.orientation.w = 1.0
-
-        volume = BoundingVolume()
-        volume.primitives.append(sphere)
-        volume.primitive_poses.append(sphere_pose)
-        pc.constraint_region = volume
-        constraints.position_constraints.append(pc)
-
-        oc = OrientationConstraint()
-        oc.header.frame_id = self.base_frame
-        oc.link_name = self.tcp_link
-        oc.orientation = target_pose.orientation
-        oc.absolute_x_axis_tolerance = self.approach_orientation_tolerance
-        oc.absolute_y_axis_tolerance = self.approach_orientation_tolerance
-        oc.absolute_z_axis_tolerance = self.approach_orientation_tolerance
-        oc.weight = 1.0
-        constraints.orientation_constraints.append(oc)
-
-        goal.request.goal_constraints.append(constraints)
-        goal.planning_options.plan_only = True
-        goal.planning_options.look_around = False
-        goal.planning_options.replan = False
-
-        send_future = self.move_group_client.send_goal_async(goal)
-
-        rclpy.spin_until_future_complete(self, send_future, timeout_sec=30.0)
-        if not send_future.done():
-            if label.startswith('Initial approach'):
-                self._diagnose_initial_approach_failure(
-                    label, target_pose, 'goal_submission_timeout'
-                )
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: goal submission timed out (30s).'
-            )
-            self.get_logger().error(f'{label}: goal submission timed out.')
-            return None
-
-        goal_handle = send_future.result()
-        if goal_handle is None or not goal_handle.accepted:
-            if label.startswith('Initial approach'):
-                self._diagnose_initial_approach_failure(
-                    label, target_pose, 'move_group_goal_rejected'
-                )
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: MoveGroup goal rejected by server.'
-            )
-            self.get_logger().error(f'{label}: MoveGroup goal rejected.')
-            return None
-
-        result_future = goal_handle.get_result_async()
-        result_timeout = 12.0 if is_initial_approach else 60.0
-        rclpy.spin_until_future_complete(
-            self, result_future, timeout_sec=result_timeout
-        )
-        if not result_future.done():
-            if is_initial_approach:
-                self._diagnose_initial_approach_failure(
-                    label, target_pose, 'planning_result_timeout',
-                    action_status=getattr(goal_handle, 'status', None),
-                )
+            send_future = self.move_group_client.send_goal_async(goal)
+            rclpy.spin_until_future_complete(self, send_future, timeout_sec=30.0)
+            if not send_future.done():
+                last_failure_stage = 'goal_submission_timeout'
                 self.get_logger().warning(
-                    f'{label}: cancelling the unfinished MoveGroup request '
-                    f'after {result_timeout:.1f}s.'
+                    f'{label}: {planner_label} goal submission timed out; '
+                    'trying the next MoveGroup profile.'
+                )
+                continue
+
+            goal_handle = send_future.result()
+            if goal_handle is None or not goal_handle.accepted:
+                last_failure_stage = 'move_group_goal_rejected'
+                self.get_logger().warning(
+                    f'{label}: {planner_label} goal rejected; '
+                    'trying the next MoveGroup profile.'
+                )
+                continue
+
+            result_future = goal_handle.get_result_async()
+            result_timeout = max(allowed_time + 8.0, 12.0)
+            rclpy.spin_until_future_complete(
+                self, result_future, timeout_sec=result_timeout
+            )
+            if not result_future.done():
+                last_failure_stage = 'planning_result_timeout'
+                last_action_status = getattr(goal_handle, 'status', None)
+                self.get_logger().warning(
+                    f'{label}: {planner_label} exceeded {result_timeout:.1f}s; '
+                    'cancelling this attempt and trying the next profile.'
                 )
                 cancel_future = goal_handle.cancel_goal_async()
                 rclpy.spin_until_future_complete(
-                    self, cancel_future, timeout_sec=2.0
+                    self, cancel_future, timeout_sec=3.0
                 )
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: planning timed out ({result_timeout:.1f}s).'
-            )
-            self.get_logger().error(
-                f'{label}: planning timed out ({result_timeout:.1f}s).'
-            )
-            return None
+                continue
 
-        result = result_future.result()
-        moveit_result = result.result
+            result = result_future.result()
+            moveit_result = result.result
+            last_moveit_result = moveit_result
+            last_action_status = getattr(result, 'status', None)
 
-        if moveit_result.error_code.val != 1:
-            if label.startswith('Initial approach'):
-                self._diagnose_initial_approach_failure(
-                    label, target_pose, 'move_group_planning_failed',
-                    moveit_result=moveit_result,
-                    action_status=getattr(result, 'status', None),
+            if moveit_result.error_code.val != 1:
+                self.get_logger().warning(
+                    f'{label}: {planner_label} failed with '
+                    f'{self._moveit_error_name(moveit_result.error_code.val)} '
+                    f'({moveit_result.error_code.val}); trying next profile.'
                 )
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: MoveGroup planning failed with '
-                f'error_code={moveit_result.error_code.val} '
-                f'(see moveit_msgs/MoveItErrorCodes).'
-            )
-            self.get_logger().error(
-                f'{label}: planning failed; '
-                f'error={moveit_result.error_code.val}'
-            )
-            return None
+                continue
 
-        trajectory = moveit_result.planned_trajectory
-        if not self.validate_trajectory(trajectory, label):
-            self._emit_status(
-                'PLAN_FAIL',
-                f'{label}: trajectory validation failed.'
+            trajectory = moveit_result.planned_trajectory
+            if self.validate_trajectory(
+                trajectory, f'{label} [{planner_label}]'
+            ):
+                self.get_logger().info(
+                    f'{label}: MoveGroup succeeded with {planner_label} '
+                    f'on attempt profile {profile_index}/{len(planning_profiles)}.'
+                )
+                return trajectory
+
+            last_failure_stage = 'planned_trajectory_validation_failed'
+            self.get_logger().warning(
+                f'{label}: {planner_label} returned an invalid trajectory; '
+                'trying the next MoveGroup profile.'
             )
-            return None
-        return trajectory
+
+        if is_initial_approach:
+            self._diagnose_initial_approach_failure(
+                label, target_pose, last_failure_stage,
+                moveit_result=last_moveit_result,
+                action_status=last_action_status,
+            )
+        self._emit_status(
+            'PLAN_FAIL',
+            f'{label}: all {len(planning_profiles)} MoveGroup planning profiles failed.'
+        )
+        self.get_logger().error(
+            f'{label}: all {len(planning_profiles)} MoveGroup planning profiles failed.'
+        )
+        return None
 
     # ------------------------------------------------------------------
     # Cartesian path planning
