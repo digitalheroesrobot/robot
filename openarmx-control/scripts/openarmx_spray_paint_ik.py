@@ -68,7 +68,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._requested_tcp_speed = self.tcp_speed
         # Do not accept a painting speed at or below half the requested speed.
         self._minimum_tcp_speed = 0.5 * self._requested_tcp_speed
-        # The CSV path begins at rest; accelerate before entering constant-speed painting.
+        # Use a separate pre-paint lead-in to reach constant TCP speed before the first CSV point.
         self._startup_tcp_acceleration = 0.50
         self._startup_ramp_segment_count = 0
         self._initial_lead_in_pose = None
@@ -712,7 +712,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         return ramp_time + (distance - ramp_distance) / target_speed
 
-    def _differential_seed_path(self, dense, start_q, position_limits):
+    def _differential_seed_path(
+        self, dense, start_q, position_limits, apply_startup_ramp=False
+    ):
         """Track every TCP sample with a fast two-dimensional nullspace QP."""
         count = len(dense)
         velocity_limits = np.asarray(
@@ -746,6 +748,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         startup_ramp_distance = (
             0.9375 * self.tcp_speed * self.tcp_speed
             / self._startup_tcp_acceleration
+            if apply_startup_ramp else 0.0
         )
         self._startup_ramp_segment_count = 0
 
@@ -756,14 +759,17 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
             if distance > 1.0e-6:
                 next_distance = cumulative_tcp_distance + distance
-                dt = (
-                    self._startup_time_at_distance(next_distance, self.tcp_speed)
-                    - self._startup_time_at_distance(
-                        cumulative_tcp_distance, self.tcp_speed
+                if apply_startup_ramp:
+                    dt = (
+                        self._startup_time_at_distance(next_distance, self.tcp_speed)
+                        - self._startup_time_at_distance(
+                            cumulative_tcp_distance, self.tcp_speed
+                        )
                     )
-                )
-                if cumulative_tcp_distance < startup_ramp_distance - 1.0e-9:
-                    self._startup_ramp_segment_count += 1
+                    if cumulative_tcp_distance < startup_ramp_distance - 1.0e-9:
+                        self._startup_ramp_segment_count += 1
+                else:
+                    dt = distance / self.tcp_speed
                 cumulative_tcp_distance = next_distance
             else:
                 dt = max(0.02, orientation_delta / 0.5)
@@ -1237,7 +1243,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         # Solve a small constrained QP in the two-dimensional IK nullspace
         # at each dense sample. No discrete roll candidates are enumerated.
-        seed_dense = self._differential_seed_path(dense, start_q, limits)
+        seed_dense = self._differential_seed_path(
+            dense, start_q, limits, apply_startup_ramp=is_initial_lead_in
+        )
         q_dense = seed_dense.copy()
         roll_dense = self._selected_roll_path.copy()
         if len(roll_dense) != count:
@@ -1245,9 +1253,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "Nullspace QP returned an incomplete path."
             )
 
-        # The startup ramp accelerates from rest; remaining translational
-        # segments retain the selected constant TCP speed. Near-zero translation
-        # segments receive independently validated durations.
+        # Only the separate initial lead-in uses an acceleration profile.
+        # Every CSV painting translation segment is timed at distance / tcp_speed.
+        # Near-zero translation segments receive independently validated durations.
         segment_durations = []
         rotation_only_indices = []
         stationary_indices = []
@@ -1646,7 +1654,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 raise SprayPaintPlanningError("Could not construct the planned endpoint state.")
             self._emit_status(
                 "SPRAY_IK_GROUP_COMPLETED",
-                f"{label}: sequential IK, collision, FK and fixed-speed checks passed.",
+                f"{label}: IK, collision, FK and fixed-speed checks passed.",
                 extra=(
                     f'{{"dense_waypoints":{len(dense)},'
                     f'"solver":"SEQUENTIAL_NULLSPACE_QP",'
