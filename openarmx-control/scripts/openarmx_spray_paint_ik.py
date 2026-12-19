@@ -1228,7 +1228,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
-            f"{label}: solving all dense TCP samples with fast sequential differential IK.",
+            f"{label}: solving all dense TCP samples with constrained sequential nullspace QP.",
         )
         try:
             trajectory, dense = self._compute_group_joint_path(
@@ -1441,7 +1441,7 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.50)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--beam-width", type=int, default=8, help="Number of continuous roll-redundancy IK branches retained at each TCP sample.")
+    parser.add_argument("--beam-width", type=int, default=8, help="Deprecated compatibility option; the QP solver does not enumerate roll candidates.")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
     parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
