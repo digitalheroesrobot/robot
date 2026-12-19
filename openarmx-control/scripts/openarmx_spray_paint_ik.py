@@ -18,6 +18,9 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+import numpy as np
+from scipy.optimize import Bounds, minimize
+
 import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped
@@ -92,6 +95,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             GetParameters, "/move_group/get_parameters"
         )
         self._spray_position_limits = None
+        self._spray_urdf_xml = None
+        self._spray_kinematic_chain = None
         self._spray_roll_values = self._build_roll_values()
 
         self.get_logger().info(
@@ -163,6 +168,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if len(values) != 1 or not values[0].string_value:
             raise SprayPaintPlanningError("MoveIt robot_description is empty.")
 
+        self._spray_urdf_xml = values[0].string_value
         try:
             root = ET.fromstring(values[0].string_value)
         except ET.ParseError as error:
@@ -473,212 +479,489 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         return True
 
+    @staticmethod
+    def _rpy_matrix(rpy):
+        roll, pitch, yaw = rpy
+        cr, sr = math.cos(roll), math.sin(roll)
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        return np.array([
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ], dtype=float)
+
+    @staticmethod
+    def _axis_rotation(axis, angle):
+        axis = np.asarray(axis, dtype=float)
+        norm = float(np.linalg.norm(axis))
+        if norm < 1.0e-12:
+            raise SprayPaintPlanningError("URDF joint has a zero rotation axis.")
+        x, y, z = axis / norm
+        c, s, one = math.cos(angle), math.sin(angle), 1.0 - math.cos(angle)
+        return np.array([
+            [c + x*x*one, x*y*one - z*s, x*z*one + y*s],
+            [y*x*one + z*s, c + y*y*one, y*z*one - x*s],
+            [z*x*one - y*s, z*y*one + x*s, c + z*z*one],
+        ], dtype=float)
+
+    def _load_spray_kinematic_chain(self):
+        if self._spray_kinematic_chain is not None:
+            return self._spray_kinematic_chain
+        self._load_spray_position_limits()
+        root = ET.fromstring(self._spray_urdf_xml)
+        child_map = {}
+        for element in root.findall("joint"):
+            parent = element.find("parent")
+            child = element.find("child")
+            if parent is None or child is None:
+                continue
+            child_map[child.get("link")] = element
+
+        reverse_chain = []
+        link = self.tcp_link
+        while link != self.base_frame:
+            joint = child_map.get(link)
+            if joint is None:
+                raise SprayPaintPlanningError(
+                    f"URDF has no kinematic path from {self.base_frame} to {self.tcp_link}."
+                )
+            reverse_chain.append(joint)
+            parent = joint.find("parent")
+            link = parent.get("link")
+        chain = []
+        moving_names = []
+        for joint in reversed(reverse_chain):
+            origin = joint.find("origin")
+            xyz = [0.0, 0.0, 0.0]
+            rpy = [0.0, 0.0, 0.0]
+            if origin is not None:
+                if origin.get("xyz"):
+                    xyz = [float(v) for v in origin.get("xyz").split()]
+                if origin.get("rpy"):
+                    rpy = [float(v) for v in origin.get("rpy").split()]
+            axis_element = joint.find("axis")
+            axis = [0.0, 0.0, 1.0]
+            if axis_element is not None and axis_element.get("xyz"):
+                axis = [float(v) for v in axis_element.get("xyz").split()]
+            item = {
+                "name": joint.get("name"),
+                "type": joint.get("type"),
+                "xyz": np.asarray(xyz, dtype=float),
+                "rpy": np.asarray(rpy, dtype=float),
+                "axis": np.asarray(axis, dtype=float),
+            }
+            chain.append(item)
+            if item["type"] in ("revolute", "continuous", "prismatic"):
+                moving_names.append(item["name"])
+        if moving_names != JOINT_NAMES:
+            raise SprayPaintPlanningError(
+                "URDF TCP chain does not contain the seven OpenArmX joints "
+                f"in expected order: {moving_names}"
+            )
+        self._spray_kinematic_chain = chain
+        self.get_logger().info(
+            f"Loaded URDF kinematic chain {self.base_frame} -> {self.tcp_link} "
+            f"({len(chain)} joints; seven actuated joints)."
+        )
+        return chain
+
+    def _fk_and_jacobian(self, q_vector):
+        chain = self._load_spray_kinematic_chain()
+        q_map = dict(zip(JOINT_NAMES, [float(v) for v in q_vector]))
+        transform = np.eye(4, dtype=float)
+        joint_origins = {}
+        joint_axes = {}
+        joint_types = {}
+        for item in chain:
+            origin = np.eye(4, dtype=float)
+            origin[:3, :3] = self._rpy_matrix(item["rpy"])
+            origin[:3, 3] = item["xyz"]
+            transform = transform @ origin
+            name = item["name"]
+            kind = item["type"]
+            if kind in ("revolute", "continuous", "prismatic"):
+                axis_world = transform[:3, :3] @ item["axis"]
+                joint_origins[name] = transform[:3, 3].copy()
+                joint_axes[name] = axis_world
+                joint_types[name] = kind
+                value = q_map[name]
+                motion = np.eye(4, dtype=float)
+                if kind in ("revolute", "continuous"):
+                    motion[:3, :3] = self._axis_rotation(item["axis"], value)
+                else:
+                    motion[:3, 3] = item["axis"] * value
+                transform = transform @ motion
+        position = transform[:3, 3].copy()
+        jacobian = np.zeros((6, 7), dtype=float)
+        for index, name in enumerate(JOINT_NAMES):
+            axis = joint_axes[name]
+            if joint_types[name] in ("revolute", "continuous"):
+                jacobian[:3, index] = np.cross(axis, position - joint_origins[name])
+                jacobian[3:, index] = axis
+            else:
+                jacobian[:3, index] = axis
+        return position, transform[:3, :3].copy(), jacobian
+
+    @staticmethod
+    def _quaternion_matrix(quaternion):
+        x, y, z, w = [float(v) for v in quaternion]
+        norm = math.sqrt(x*x + y*y + z*z + w*w)
+        if norm < 1.0e-12:
+            raise SprayPaintPlanningError("Target pose contains a zero quaternion.")
+        x, y, z, w = x/norm, y/norm, z/norm, w/norm
+        return np.array([
+            [1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)],
+            [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
+            [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)],
+        ], dtype=float)
+
+    def _target_matrix(self, pose, roll):
+        q = self._pose_quaternion(pose)
+        rotation = self._quaternion_matrix(q)
+        rotation = rotation @ self._axis_rotation((0.0, 0.0, 1.0), roll)
+        return np.asarray([
+            [pose.position.x, rotation[0, 0], rotation[0, 1], rotation[0, 2]],
+            [pose.position.y, rotation[1, 0], rotation[1, 1], rotation[1, 2]],
+            [pose.position.z, rotation[2, 0], rotation[2, 1], rotation[2, 2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ], dtype=float)
+
+    @staticmethod
+    def _pose_residual(actual_position, actual_rotation, target):
+        target_position = target[:3, 0]
+        target_rotation = target[:3, 1:4]
+        position_error = actual_position - target_position
+        orientation_error = 0.5 * sum(
+            (np.cross(target_rotation[:, axis], actual_rotation[:, axis])
+             for axis in range(3)),
+            np.zeros(3, dtype=float),
+        )
+        return np.concatenate((position_error, orientation_error))
+
+    def _differential_seed_path(self, dense, start_q, position_limits):
+        result = [np.asarray(start_q, dtype=float)]
+        q = result[0].copy()
+        for index in range(1, len(dense)):
+            target = self._target_matrix(dense[index], 0.0)
+            for _ in range(24):
+                position, rotation, jacobian = self._fk_and_jacobian(q)
+                error = self._pose_residual(position, rotation, target)
+                if np.linalg.norm(error[:3]) < 0.0005 and np.linalg.norm(error[3:]) < 0.005:
+                    break
+                damping = 0.025
+                system = jacobian @ jacobian.T + damping*damping*np.eye(6)
+                delta = -jacobian.T @ np.linalg.solve(system, error)
+                magnitude = float(np.linalg.norm(delta))
+                if magnitude > 0.12:
+                    delta *= 0.12 / magnitude
+                q = q + delta
+                for joint_index, name in enumerate(JOINT_NAMES):
+                    lower, upper = position_limits[name]
+                    q[joint_index] = min(max(q[joint_index], lower + 1.0e-5), upper - 1.0e-5)
+            result.append(q.copy())
+        return np.asarray(result, dtype=float)
+
+    @staticmethod
+    def _difference_operators(times):
+        count = len(times)
+        first = np.zeros((count - 1, count), dtype=float)
+        for i in range(count - 1):
+            dt = times[i + 1] - times[i]
+            first[i, i] = -1.0 / dt
+            first[i, i + 1] = 1.0 / dt
+        second = np.zeros((max(0, count - 2), count), dtype=float)
+        for i in range(count - 2):
+            dt = 0.5 * ((times[i + 1] - times[i]) + (times[i + 2] - times[i + 1]))
+            second[i] = (first[i + 1] - first[i]) / dt
+        third = np.zeros((max(0, count - 3), count), dtype=float)
+        for i in range(count - 3):
+            dt = 0.5 * ((times[i + 2] - times[i + 1]) + (times[i + 3] - times[i + 2]))
+            third[i] = (second[i + 1] - second[i]) / dt
+        return first, second, third
+
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
+        """Optimize all painting samples together with an SQP/QP solver."""
         if not waypoints:
             raise SprayPaintPlanningError(f"Group {group_id} has no TCP waypoints.")
+        try:
+            from scipy.optimize import Bounds, minimize
+        except Exception as error:
+            raise SprayPaintPlanningError(
+                f"SciPy SLSQP is required for the SQP planner: {error}"
+            )
         if not self._joint_velocity_limits:
             self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
+        self._load_spray_kinematic_chain()
         for name in JOINT_NAMES:
             if (
                 name not in self.joint_acceleration_limits
                 or name not in self.joint_jerk_limits
-                or not math.isfinite(float(self.joint_acceleration_limits[name]))
                 or float(self.joint_acceleration_limits[name]) <= 0.0
-                or not math.isfinite(float(self.joint_jerk_limits[name]))
                 or float(self.joint_jerk_limits[name]) <= 0.0
             ):
                 raise SprayPaintPlanningError(
-                    f"{name}: acceleration/jerk limits are missing or invalid "
-                    "in openarmx_csv_tcp_path.py."
+                    f"{name}: valid acceleration and jerk limits are required."
                 )
 
-        template = start_state
-        if template is None:
-            template = self.build_measured_start_state()
+        template = start_state or self.build_measured_start_state()
         if template is None:
             raise SprayPaintPlanningError("No measured start state is available.")
-
-        start_map = {
-            name: float(value)
-            for name, value in zip(
-                template.joint_state.name, template.joint_state.position
-            )
-        }
+        start_map = dict(zip(template.joint_state.name, template.joint_state.position))
         if any(name not in start_map for name in JOINT_NAMES):
             raise SprayPaintPlanningError("Start state does not contain all seven arm joints.")
-        start_q = {name: start_map[name] for name in JOINT_NAMES}
-        for name in JOINT_NAMES:
+        start_q = np.asarray([float(start_map[name]) for name in JOINT_NAMES])
+        for j, name in enumerate(JOINT_NAMES):
             lower, upper = limits[name]
-            if not lower <= start_q[name] <= upper:
-                raise SprayPaintPlanningError(
-                    f"Measured start {name}={start_q[name]:.5f} is outside URDF limits."
-                )
+            if not lower <= start_q[j] <= upper:
+                raise SprayPaintPlanningError(f"Measured start {name} violates URDF limits.")
 
         start_pose = self._get_tcp_fk(template, f"Group {group_id} start FK")
         if start_pose is None:
+            raise SprayPaintPlanningError("Could not calculate the initial-approach endpoint FK.")
+        position_error = self._distance(start_pose, waypoints[0])
+        orientation_error = self.quaternion_difference(start_pose.orientation, waypoints[0].orientation)
+        if position_error > self.verify_position_tolerance or orientation_error > self.verify_orientation_tolerance:
             raise SprayPaintPlanningError(
-                "Could not calculate the TCP FK of the planned initial-approach endpoint."
+                "Initial approach does not reach the first CSV pose: "
+                f"position={position_error*1000.0:.2f} mm, "
+                f"orientation={math.degrees(orientation_error):.3f} deg."
             )
-
-        start_position_error = self._distance(start_pose, waypoints[0])
-        start_orientation_error = self.quaternion_difference(
-            start_pose.orientation, waypoints[0].orientation
-        )
-        if (
-            start_position_error > self.verify_position_tolerance
-            or start_orientation_error > self.verify_orientation_tolerance
-        ):
-            raise SprayPaintPlanningError(
-                "The planned initial-approach endpoint does not reach the first CSV pose: "
-                f"position error={start_position_error * 1000.0:.2f} mm "
-                f"(limit={self.verify_position_tolerance * 1000.0:.2f} mm), "
-                f"orientation error={math.degrees(start_orientation_error):.3f} deg "
-                f"(limit={math.degrees(self.verify_orientation_tolerance):.3f} deg)."
-            )
-
-        anchored_waypoints = [self.copy_pose(start_pose)] + [
-            self.copy_pose(pose) for pose in waypoints[1:]
-        ]
-        dense = self._densify_group(anchored_waypoints)
+        anchored = [self.copy_pose(start_pose)] + [self.copy_pose(p) for p in waypoints[1:]]
+        dense = self._densify_group(anchored)
         if len(dense) < 2:
-            raise SprayPaintPlanningError("The densified painting path has fewer than two points.")
+            raise SprayPaintPlanningError("The densified painting path has fewer than two samples.")
 
-        # Anchor the spray path at the exact FK pose of the planned approach endpoint.
-        # This avoids treating the requested CSV pose as reached when MoveIt only
-        # satisfied its pose goal within tolerance.
-        if start_position_error > 1.0e-6 or start_orientation_error > math.radians(0.01):
-            self.get_logger().warning(
-                f"Spray IK group {group_id}: anchoring its first sample to the "
-                f"planned approach FK pose (position delta={start_position_error * 1000.0:.2f} mm, "
-                f"orientation delta={math.degrees(start_orientation_error):.3f} deg)."
-            )
-
-        beam = [{
-            "path": [{
-                "q": start_q,
-                "roll": 0.0,
-                "dt": 0.0,
-                "cost": 0.0,
-            }],
-            "q": start_q,
-            "cost": 0.0,
-        }]
-
-        cumulative_distance = [0.0]
-        for index in range(1, len(dense)):
-            distance = self._distance(dense[index - 1], dense[index])
-            if distance <= 1.0e-8:
+        distances = [0.0]
+        for i in range(1, len(dense)):
+            step = self._distance(dense[i-1], dense[i])
+            if step <= 1.0e-8:
                 raise SprayPaintPlanningError(
-                    f"Group {group_id}: adjacent TCP samples have no translation; "
-                    "a constant translational spray speed cannot be assigned."
+                    f"Group {group_id}: zero translational distance between samples {i} and {i+1}; "
+                    "constant TCP speed cannot be defined."
                 )
-            cumulative_distance.append(cumulative_distance[-1] + distance)
+            distances.append(distances[-1] + step)
+        times = np.asarray([distance / self.tcp_speed for distance in distances], dtype=float)
+        first, second, third = self._difference_operators(times)
+        vmax = np.asarray([self._joint_velocity_limits[n] * self.velocity_scale for n in JOINT_NAMES])
+        amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
+        jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
 
-            expanded = []
-            roll_values = (
-                [0.0] if index == len(dense) - 1 else self._spray_roll_values
+        # Use a bounded number of optimization knots; every original dense sample
+        # remains a hard Cartesian and dynamic constraint through interpolation.
+        count = len(dense)
+        knot_indices = np.unique(np.r_[np.arange(0, count, max(1, int(math.ceil(count / 44.0)))), count - 1])
+        knot_count = len(knot_indices)
+        interpolation = np.zeros((count, knot_count), dtype=float)
+        for i in range(count):
+            right = int(np.searchsorted(knot_indices, i, side="right"))
+            if right == 0:
+                interpolation[i, 0] = 1.0
+            elif right >= knot_count:
+                interpolation[i, -1] = 1.0
+            else:
+                left = right - 1
+                span = float(knot_indices[right] - knot_indices[left])
+                ratio = (i - knot_indices[left]) / span
+                interpolation[i, left] = 1.0 - ratio
+                interpolation[i, right] = ratio
+
+        seed_dense = self._differential_seed_path(dense, start_q, limits)
+        seed_knots = seed_dense[knot_indices]
+        seed_roll = np.zeros(knot_count, dtype=float)
+        variable_count = knot_count * 8
+
+        lower_bounds = np.empty(variable_count, dtype=float)
+        upper_bounds = np.empty(variable_count, dtype=float)
+        for k in range(knot_count):
+            for j, name in enumerate(JOINT_NAMES):
+                lower_bounds[k*8+j], upper_bounds[k*8+j] = limits[name]
+            lower_bounds[k*8+7] = self.roll_min
+            upper_bounds[k*8+7] = self.roll_max
+        lower_bounds[:7] = start_q
+        upper_bounds[:7] = start_q
+        lower_bounds[(knot_count-1)*8+7] = 0.0
+        upper_bounds[(knot_count-1)*8+7] = 0.0
+        initial = np.empty(variable_count, dtype=float)
+        initial.reshape(knot_count, 8)[:, :7] = seed_knots
+        initial.reshape(knot_count, 8)[:, 7] = seed_roll
+        initial = np.minimum(np.maximum(initial, lower_bounds), upper_bounds)
+
+        def unpack(vector):
+            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
+            return interpolation @ knots[:, :7], interpolation @ knots[:, 7]
+
+        def objective(vector):
+            q_dense, roll_dense = unpack(vector)
+            q_cost = (
+                0.02 * np.sum((first @ q_dense) ** 2)
+                + 1.0 * np.sum((second @ q_dense) ** 2)
+                + 0.08 * np.sum((third @ q_dense) ** 2)
+                + 0.002 * np.sum((q_dense - interpolation @ seed_knots) ** 2)
             )
-            rejection_counts = {
-                "ik_failed": 0,
-                "edge_collision": 0,
-                "joint_dynamics": 0,
-            }
-            ik_diagnostics = []
-            for parent_index, parent in enumerate(beam):
-                for roll in roll_values:
-                    rolled_pose = self._pose_with_roll(dense[index], roll)
-                    q_values = self._request_spray_ik(
-                        rolled_pose, parent["q"], template
-                    )
-                    if q_values is None:
-                        rejection_counts["ik_failed"] += 1
-                        ik_diagnostics.append(
-                            f"parent={parent_index},roll={math.degrees(roll):+.1f}deg,"
-                            f"{self._last_spray_ik_diagnostic}"
-                        )
-                        continue
-                    if not self._collision_free_edge(
-                        parent["q"], q_values, template
-                    ):
-                        rejection_counts["edge_collision"] += 1
-                        continue
-                    if not self._candidate_within_limits(
-                        parent["path"], q_values, distance
-                    ):
-                        rejection_counts["joint_dynamics"] += 1
-                        continue
+            roll_cost = (
+                0.2 * np.sum((first @ roll_dense) ** 2)
+                + 0.5 * np.sum((second @ roll_dense) ** 2)
+                + 0.01 * np.sum(roll_dense ** 2)
+            )
+            return float(q_cost + roll_cost)
 
-                    dt = distance / self.tcp_speed
-                    cost = self._candidate_cost(
-                        parent["path"], q_values, roll, distance
-                    )
-                    path = list(parent["path"])
-                    path.append({
-                        "q": q_values,
-                        "roll": roll,
-                        "dt": dt,
-                        "cost": cost,
-                    })
-                    duplicate = any(
-                        max(
-                            abs(item["q"][name] - q_values[name])
-                            for name in JOINT_NAMES
-                        ) < 0.005
-                        for item in expanded
-                    )
-                    if not duplicate:
-                        expanded.append({
-                            "path": path,
-                            "q": q_values,
-                            "cost": cost,
-                        })
+        def objective_jac(vector):
+            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
+            q_dense, roll_dense = unpack(vector)
+            q_gradient = (
+                0.04 * first.T @ (first @ q_dense)
+                + 2.0 * second.T @ (second @ q_dense)
+                + 0.16 * third.T @ (third @ q_dense)
+                + 0.004 * (q_dense - interpolation @ seed_knots)
+            )
+            roll_gradient = (
+                0.4 * first.T @ (first @ roll_dense)
+                + 1.0 * second.T @ (second @ roll_dense)
+                + 0.02 * roll_dense
+            )
+            knot_gradient = np.zeros((knot_count, 8), dtype=float)
+            knot_gradient[:, :7] = interpolation.T @ q_gradient
+            knot_gradient[:, 7] = interpolation.T @ roll_gradient
+            return knot_gradient.ravel()
 
-            if not expanded:
-                diagnostic_text = "; ".join(ik_diagnostics[:12])
+        target_positions = np.asarray([[p.position.x, p.position.y, p.position.z] for p in dense])
+        target_rotations = [self._quaternion_matrix(self._pose_quaternion(p)) for p in dense]
+
+        def pose_constraint(vector):
+            q_dense, roll_dense = unpack(vector)
+            values = np.empty((count, 6), dtype=float)
+            for i in range(count):
+                position, rotation, _ = self._fk_and_jacobian(q_dense[i])
+                target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
+                target = np.eye(4)
+                target[:3, 0] = target_positions[i]
+                target[:3, 1:4] = target_rotation
+                values[i] = self._pose_residual(position, rotation, target)
+            return values.ravel()
+
+        def pose_constraint_jac(vector):
+            q_dense, roll_dense = unpack(vector)
+            jacobian = np.zeros((count * 6, variable_count), dtype=float)
+            for i in range(count):
+                _, rotation, spatial_jac = self._fk_and_jacobian(q_dense[i])
+                target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
+                roll_axis = target_rotation[:, 2]
+                row = i * 6
+                for k in np.nonzero(interpolation[i])[0]:
+                    weight = interpolation[i, k]
+                    jacobian[row:row+6, k*8:k*8+7] += spatial_jac * weight
+                    jacobian[row+3:row+6, k*8+7] += -roll_axis * weight
+            return jacobian
+
+        dynamic_operators = [
+            (first @ interpolation, vmax, "velocity"),
+            (second @ interpolation, amax, "acceleration"),
+            (third @ interpolation, jmax, "jerk"),
+        ]
+
+        def dynamic_constraint(vector):
+            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
+            chunks = []
+            for operator, limits_vector, _ in dynamic_operators:
+                values = operator @ knots[:, :7]
+                chunks.extend((limits_vector[None, :] - values, limits_vector[None, :] + values))
+            return np.concatenate([chunk.ravel() for chunk in chunks])
+
+        def dynamic_constraint_jac(vector):
+            rows = sum(operator.shape[0] * 7 * 2 for operator, _, _ in dynamic_operators)
+            jacobian = np.zeros((rows, variable_count), dtype=float)
+            offset = 0
+            for operator, _, _ in dynamic_operators:
+                for sign in (-1.0, 1.0):
+                    for joint in range(7):
+                        size = operator.shape[0]
+                        jacobian[offset:offset+size, joint:variable_count:8] = sign * operator
+                        offset += size
+            return jacobian
+
+        self.get_logger().info(
+            f"SQP whole-path optimization: {count} Cartesian samples, "
+            f"{knot_count} joint/roll knots, {variable_count} variables; "
+            "constraints include TCP pose, joint velocity, acceleration and jerk."
+        )
+        solution = minimize(
+            objective,
+            initial,
+            method="SLSQP",
+            jac=objective_jac,
+            bounds=Bounds(lower_bounds, upper_bounds),
+            constraints=[
+                {"type": "eq", "fun": pose_constraint, "jac": pose_constraint_jac},
+                {"type": "ineq", "fun": dynamic_constraint, "jac": dynamic_constraint_jac},
+            ],
+            options={"maxiter": 180, "ftol": 2.0e-7, "disp": False},
+        )
+        if not solution.success:
+            raise SprayPaintPlanningError(
+                f"Whole-path SQP did not converge: {solution.message}; "
+                f"iterations={getattr(solution, 'nit', 0)}. No motion will be executed."
+            )
+
+        q_dense, roll_dense = unpack(solution.x)
+        cartesian_errors = []
+        for i in range(count):
+            position, rotation, _ = self._fk_and_jacobian(q_dense[i])
+            target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
+            target = np.eye(4)
+            target[:3, 0] = target_positions[i]
+            target[:3, 1:4] = target_rotation
+            error = self._pose_residual(position, rotation, target)
+            cartesian_errors.append((float(np.linalg.norm(error[:3])), float(np.linalg.norm(error[3:]))))
+        max_position_error = max(item[0] for item in cartesian_errors)
+        max_orientation_error = max(item[1] for item in cartesian_errors)
+        if max_position_error > 0.002 or max_orientation_error > math.radians(1.0):
+            raise SprayPaintPlanningError(
+                "SQP result failed Cartesian FK verification: "
+                f"max position error={max_position_error*1000.0:.2f} mm, "
+                f"max orientation error={math.degrees(max_orientation_error):.3f} deg."
+            )
+
+        # Collision validity is a hard acceptance condition; no unchecked solution
+        # is ever passed to the existing execution pipeline.
+        q_maps = [
+            {name: float(q_dense[i, j]) for j, name in enumerate(JOINT_NAMES)}
+            for i in range(count)
+        ]
+        for i, q_map in enumerate(q_maps):
+            if not self._state_is_valid(q_map, template):
                 raise SprayPaintPlanningError(
-                    f"Group {group_id}, dense sample {index + 1}/{len(dense)}: "
-                    "no feasible IK candidate. "
-                    f"Rejected: IK={rejection_counts['ik_failed']}, "
-                    f"edge_collision={rejection_counts['edge_collision']}, "
-                    f"joint_dynamics={rejection_counts['joint_dynamics']}. "
-                    f"IK details: {diagnostic_text or 'none'}"
+                    f"SQP path collides at dense sample {i+1}/{count}; "
+                    "no motion will be executed."
                 )
-            expanded.sort(key=lambda item: item["cost"])
-            beam = expanded[:self.beam_width]
-            self.get_logger().info(
-                f"Spray IK group {group_id}: sample {index + 1}/{len(dense)}, "
-                f"{len(expanded)} candidates, {len(beam)} retained."
-            )
-
-        selected = beam[0]["path"]
-        if len(selected) != len(dense):
-            raise SprayPaintPlanningError("Internal path reconstruction length mismatch.")
+            if i and not self._collision_free_edge(q_maps[i-1], q_map, template):
+                raise SprayPaintPlanningError(
+                    f"SQP path edge {i}/{count-1} is in collision; no motion will be executed."
+                )
 
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
         jt.joint_names = list(JOINT_NAMES)
         jt.header.stamp = self.get_clock().now().to_msg()
-
-        for index, item in enumerate(selected):
+        for i in range(count):
             point = JointTrajectoryPoint()
-            point.positions = self._joint_vector(item["q"])
-            seconds = cumulative_distance[index] / self.tcp_speed
+            point.positions = [float(value) for value in q_dense[i]]
+            seconds = float(times[i])
             whole = int(math.floor(seconds))
             point.time_from_start = Duration(
-                sec=whole,
-                nanosec=int((seconds - whole) * 1_000_000_000),
+                sec=whole, nanosec=int((seconds - whole) * 1_000_000_000)
             )
             jt.points.append(point)
 
-        self._validate_fixed_speed_group(
-            group_id, trajectory, dense, cumulative_distance
-        )
+        self._validate_fixed_speed_group(group_id, trajectory, dense, distances)
         self.get_logger().info(
-            f"Spray IK group {group_id}: {len(dense)} samples, "
-            f"path={cumulative_distance[-1]:.4f} m, "
-            f"requested speed={self.tcp_speed:.4f} m/s, "
-            f"duration={cumulative_distance[-1] / self.tcp_speed:.3f} s."
+            f"Whole-path SQP passed: samples={count}, knots={knot_count}, "
+            f"max TCP FK error={max_position_error*1000.0:.2f} mm/"
+            f"{math.degrees(max_orientation_error):.3f} deg, "
+            f"roll range=[{math.degrees(float(np.min(roll_dense))):.2f},"
+            f"{math.degrees(float(np.max(roll_dense))):.2f}] deg, "
+            f"duration={times[-1]:.3f} s."
         )
         return trajectory, dense
 
@@ -772,7 +1055,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
-            f"{label}: optimizing the CSV path and local spray-axis roll.",
+            f"{label}: solving the complete TCP path with SQP and local-Z roll redundancy.",
         )
         try:
             trajectory, dense = self._compute_group_joint_path(
@@ -783,10 +1066,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 raise SprayPaintPlanningError("Could not construct the planned endpoint state.")
             self._emit_status(
                 "SPRAY_IK_GROUP_COMPLETED",
-                f"{label}: roll-redundant IK and fixed-speed joint checks passed.",
+                f"{label}: whole-path SQP, collision, FK and fixed-speed checks passed.",
                 extra=(
                     f'{{"dense_waypoints":{len(dense)},'
-                    f'"roll_candidates":{len(self._spray_roll_values)},'
+                    f'"solver":"SLSQP_SQP",'
                     f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'
                 ),
             )
@@ -976,7 +1259,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
 def main(args=None):
     parser = argparse.ArgumentParser(
-        description="OpenArmX spray-paint functional-redundancy IK planner."
+        description="OpenArmX spray-paint whole-path SQP planner."
     )
     parser.add_argument("--csv", dest="csv_file", default=None)
     parser.add_argument("--executed-csv", default=None)
