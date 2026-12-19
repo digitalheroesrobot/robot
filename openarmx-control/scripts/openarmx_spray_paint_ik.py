@@ -1214,6 +1214,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         previous_velocity = np.zeros(7, dtype=float)
         previous_acceleration = np.zeros(7, dtype=float)
         previous_dt = None
+        initial_velocity_initialized = False
         selected_durations = []
         cumulative_tcp_distance = 0.0
         startup_ramp_distance = (
@@ -1253,6 +1254,57 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             q_previous = q_path[-1]
             roll_previous = roll_path[-1]
             position, rotation, jacobian = self._fk_and_jacobian(q_previous)
+
+            # The approach reaches the first painting pose at the painting
+            # speed. Seed the first joint velocity from the first TCP segment
+            # instead of incorrectly imposing a rest-to-motion boundary.
+            if not initial_velocity_initialized:
+                first_pose = dense[0]
+                second_pose = dense[1]
+                linear_velocity = np.asarray([
+                    second_pose.position.x - first_pose.position.x,
+                    second_pose.position.y - first_pose.position.y,
+                    second_pose.position.z - first_pose.position.z,
+                ], dtype=float) / dt
+                first_q = self._pose_quaternion(first_pose)
+                second_q = self._pose_quaternion(second_pose)
+                inverse_first_q = (
+                    -first_q[0], -first_q[1], -first_q[2], first_q[3]
+                )
+                relative_q = self._q_multiply(second_q, inverse_first_q)
+                relative_q = self.normalize_quaternion(relative_q)
+                relative_vector = np.asarray(relative_q[:3], dtype=float)
+                relative_norm = float(np.linalg.norm(relative_vector))
+                if relative_norm > 1.0e-12:
+                    relative_angle = 2.0 * math.atan2(
+                        relative_norm, max(-1.0, min(1.0, float(relative_q[3])))
+                    )
+                    angular_velocity = (
+                        relative_vector * (relative_angle / (relative_norm * dt))
+                    )
+                else:
+                    angular_velocity = np.zeros(3, dtype=float)
+                first_target = self._target_matrix(first_pose, roll_previous)
+                first_roll_axis = first_target[:3, 1:4][:, 2]
+                first_augmented = np.zeros((6, 8), dtype=float)
+                first_augmented[:, :7] = jacobian
+                first_augmented[3:, 7] = -first_roll_axis
+                initial_twist = np.concatenate((linear_velocity, angular_velocity))
+                initial_rate, *_ = np.linalg.lstsq(
+                    first_augmented, initial_twist, rcond=1.0e-8
+                )
+                if not np.all(np.isfinite(initial_rate)):
+                    raise SprayPaintPlanningError(
+                        "Could not derive a finite joint-velocity boundary "
+                        "from the first fixed-speed TCP segment."
+                    )
+                previous_velocity = initial_rate[:7].copy()
+                initial_velocity_initialized = True
+                self.get_logger().info(
+                    "Painting boundary velocity initialized from the first "
+                    f"TCP segment ({self.tcp_speed:.4f} m/s); the first QP "
+                    "will not assume the robot is stationary."
+                )
             target = self._target_matrix(dense[index], roll_previous)
             error = self._pose_residual(position, rotation, target)
 
