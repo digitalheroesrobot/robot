@@ -84,6 +84,71 @@ class ReportTests(unittest.TestCase):
             self.assertEqual([g["group_id"] for g in audit["groups"]],["1","2"])
             self.assertEqual(len(load_preview(path).groups),2)
 
+    def test_dual_export_freezes_each_group_and_uses_static_clock(self):
+        robot=np.diag([-1.,-1.,1.,1.])
+        product=np.eye(4); product[0,3]=.59
+        self.preview["frame_context"]={"world_robot":robot.tolist(),
+                                       "world_product_reference":product.tolist()}
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"moving.csv"
+            fixed=Path(tmp)/"moving_fixed.csv"
+            write_conveyor_preview_csv(path,self.preview,"robot1",fixed_path=fixed)
+            with path.open() as stream:
+                moving=list(csv.DictReader(stream))
+            with fixed.open() as stream:
+                reader=csv.DictReader(stream)
+                self.assertEqual(tuple(reader.fieldnames),FIELDS)
+                stationary=list(reader)
+            self.assertEqual([r["group_id"] for r in stationary],["1","1","2","2"])
+            self.assertEqual([r["t"] for r in stationary],["0.00","0.01","0.02","0.03"])
+            np.testing.assert_allclose([float(r["x"]) for r in stationary],
+                                       [-.05,-.05,-.155,-.155],atol=1e-12)
+            self.assertAlmostEqual(float(stationary[-1]["z"]),.581)
+            self.assertNotEqual(float(moving[1]["x"]),float(stationary[1]["x"]))
+            for a,b in zip(moving,stationary):
+                for field in ("qx","qy","qz","qw"):
+                    self.assertEqual(a[field],b[field])
+            self.assertEqual(len(load_preview(path).groups),2)
+            audit=json.loads(Path(str(fixed)+".analysis.json").read_text())
+            self.assertEqual(audit["status"],"FIXED_GROUP_KINEMATIC_PREVIEW")
+            self.assertTrue(audit["analysis_only"])
+            self.assertEqual(audit["conveyor_speed_mm_s"],0.)
+            self.assertEqual([g["start_world_x_m"] for g in audit["groups"]],[.94,1.045])
+            self.assertEqual([g["end_world_x_m"] for g in audit["groups"]],[.94,1.045])
+            with self.assertRaises(ValueError):
+                load_preview(fixed)  # Moving viewer must not misinterpret fixed CSV.
+
+    def test_fixed_export_resolves_world_x_into_robot_y(self):
+        from scipy.spatial.transform import Rotation
+        robot=np.eye(4); robot[:3,:3]=Rotation.from_euler("z",90,degrees=True).as_matrix()
+        product=np.eye(4); product[0,3]=.59
+        self.preview["frame_context"]={"world_robot":robot.tolist(),
+                                       "world_product_reference":product.tolist()}
+        # Retarget the fixture to this robot's -Y conveyor direction.
+        for g in self.preview["groups"]:
+            for x,target in zip(g["world_x_m"],g["targets"]):
+                target["x"]=.3
+                target["y"]=.64-(x-.59)
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"moving.csv"; fixed=Path(tmp)/"fixed.csv"
+            write_conveyor_preview_csv(path,self.preview,"robot1",fixed_path=fixed)
+            with fixed.open() as stream:
+                rows=list(csv.DictReader(stream))
+            np.testing.assert_allclose([float(r["x"]) for r in rows],[.3]*4,atol=1e-12)
+            np.testing.assert_allclose([float(r["y"]) for r in rows],[.29,.29,.185,.185],atol=1e-12)
+
+    def test_invalid_fixed_context_never_writes_partial_pair(self):
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"moving.csv"; fixed=Path(tmp)/"fixed.csv"
+            with self.assertRaises(ValueError):
+                write_conveyor_preview_csv(path,self.preview,"robot1",fixed_path=fixed)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+            self.preview["frame_context"]={"world_robot":np.eye(4).tolist(),
+                                          "world_product_reference":np.eye(4).tolist()}
+            with self.assertRaises(ValueError):
+                write_conveyor_preview_csv(path,self.preview,"robot1",fixed_path=fixed)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+
     def test_reject_overlapping_group_windows(self):
         self.preview["groups"][0]["world_x_m"][0]=1.04
         self.preview["groups"][0]["times_s"][0]=(1.04-.59)/.03

@@ -643,13 +643,23 @@ class MainWindow(QMainWindow):
                 return
             if not path.lower().endswith(".csv"):
                 path += ".csv"
-            write_conveyor_preview_csv(path,state["preview"],state["robot"])
+            fixed_path = Path(path).with_name(Path(path).stem + "_fixed.csv")
+            if fixed_path.exists() or Path(str(fixed_path)+".analysis.json").exists():
+                if QMessageBox.question(self, "Replace fixed CSV?",
+                        f"Replace the existing fixed export?\n{fixed_path}",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+            write_conveyor_preview_csv(path,state["preview"],state["robot"],fixed_path=fixed_path)
             self._append_reachability_log("[CONVEYOR] Exported " + path)
-            self._append_reachability_log("[CONVEYOR] Preview audit: " + path + ".analysis.json")
-            QMessageBox.information(self,"Conveyor CSV exported",
-                f"Exported {state['preview']['input_count']} scheduled waypoints in ascending product World X.\n"
-                "Original nine-column CSV preserved. Keep the matching .analysis.json with the CSV and use OPEN CONVEYOR PREVIEW.\n"
-                "Kinematic preview only: moving-product collision checks and spray-off transfers are not validated.")
+            self._append_reachability_log("[CONVEYOR] Fixed-group CSV: " + str(fixed_path))
+            self._append_reachability_log("[CONVEYOR] Preview audits: matching .analysis.json files")
+            QMessageBox.information(self,"Conveyor CSVs exported",
+                f"Exported {state['preview']['input_count']} waypoints in each file, in ascending group World X.\n"
+                f"Moving conveyor: {path}\n"
+                f"Fixed groups: {fixed_path}\n\n"
+                "The fixed file holds each group at its own starting World X, listed in its .analysis.json. "
+                "Reposition the product between groups. Original nine-column CSV format preserved.\n"
+                "Both are kinematic previews only: fixed and moving collision checks and transfers have not been validated.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Export conveyor CSV",str(exc))
 

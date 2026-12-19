@@ -504,8 +504,12 @@ def analyze_interactive_trajectory(
 
 
 
-def write_conveyor_preview_csv(path, preview, robot_name):
-    """Export a complete offline preview in the original pose CSV schema."""
+def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
+    """Export the unchanged moving preview, optionally with a fixed-group CSV.
+
+    The fixed export removes only each waypoint's within-group conveyor
+    translation. It is not a separate reachability/collision certificate.
+    """
     if (not preview or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
             or preview.get("failures") or not preview.get("analysis_only")):
         raise ValueError("Incomplete conveyor preview cannot be exported")
@@ -555,17 +559,87 @@ def write_conveyor_preview_csv(path, preview, robot_name):
             rows.append(row)
     if not rows or seen != set(range(1, int(preview["input_count"])+1)):
         raise ValueError("Missing conveyor waypoint")
-    # Publish the warning/audit before publishing a legacy-schema preview;
-    # an invalid JSON payload must never leave an unlabelled CSV behind.
-    audit_path = str(path)+".analysis.json"
-    audit_text = json.dumps({**preview, "groups": groups, "robot": robot_name,
+    # Prepare both outputs completely before writing any final file.
+    moving_path = Path(path)
+    moving_audit = json.dumps({**preview, "groups": groups, "robot": robot_name,
         "warning": "OFFLINE PREVIEW ONLY; moving collision and transfers not validated. Do not execute or re-import as a product-local path."},
         indent=2, allow_nan=False)
-    with open(audit_path+".tmp", "w", encoding="utf-8") as stream:
-        stream.write(audit_text)
-    os.replace(audit_path+".tmp",audit_path)
-    with open(str(path)+".tmp", "w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-    os.replace(str(path)+".tmp",path)
+    outputs = [(Path(str(moving_path)+".analysis.json"), moving_audit, False)]
+    csv_outputs = [(moving_path, rows, True)]
+    if fixed_path is not None:
+        fixed_path = Path(fixed_path)
+        destinations = [moving_path, Path(str(moving_path)+".analysis.json"),
+                        fixed_path, Path(str(fixed_path)+".analysis.json")]
+        if len(set(p.resolve() for p in destinations)) != len(destinations):
+            raise ValueError("Moving and fixed export destinations must be different.")
+        fixed_rows, fixed_audit = _fixed_group_export(preview, groups, robot_name)
+        outputs.append((Path(str(fixed_path)+".analysis.json"),
+                        json.dumps(fixed_audit, indent=2, allow_nan=False), False))
+        csv_outputs.append((fixed_path, fixed_rows, True))
+
+    # Stage all files first; publish audits before CSVs. A temporary-file
+    # write failure must not leave a partially prepared output.
+    staged = []
+    try:
+        for destination, content, is_csv in outputs + csv_outputs:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                    newline="" if is_csv else None, dir=destination.parent,
+                    prefix="."+destination.name+".", suffix=".tmp", delete=False) as stream:
+                staged.append((Path(stream.name), destination))
+                if is_csv:
+                    writer = csv.DictWriter(stream, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(content)
+                else:
+                    stream.write(content)
+        for temporary, destination in staged:
+            os.replace(temporary, destination)
+    finally:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+
+
+def _fixed_group_export(preview, groups, robot_name):
+    """Freeze each group at its own planned starting World X in robot space."""
+    from core.conveyor_preview import rigid_transform
+    context = preview.get("frame_context")
+    if not context:
+        raise ValueError("Fixed CSV requires the robot World transform from analysis.")
+    world_robot = rigid_transform(context["world_robot"])
+    world_product = rigid_transform(context["world_product_reference"])
+    if not np.isclose(world_product[0, 3], float(preview["reference_world_x_m"]),
+                      rtol=0, atol=1e-8):
+        raise ValueError("Product reference X differs from its saved World transform.")
+    # A factory World X translation must be expressed in robot coordinates.
+    direction = world_robot[:3, :3].T @ np.array([1., 0., 0.])
+    rows, group_reports = [], []
+    for group in groups:
+        start_x = float(group["world_x_m"][0])
+        first_row = len(rows)
+        fixed_targets = []
+        for x, target in zip(group["world_x_m"], group["targets"]):
+            shift = (float(x)-start_x)*direction
+            xyz = np.asarray([target[k] for k in ("x","y","z")], dtype=float)-shift
+            # Match the original static CSV's legacy 0.01 s placeholder clock.
+            # No conveyor waiting time is included; this is NOT transfer timing.
+            row = {"t": f"{len(rows)*.01:.2f}", "group_id": group["group_id"],
+                   **dict(zip(("x","y","z"), map(float, xyz))),
+                   **{k: target[k] for k in ("qx","qy","qz","qw")}}
+            rows.append(row)
+            fixed_targets.append(row.copy())
+        group_reports.append({"group_id": group["group_id"],
+            "start_world_x_m": start_x, "end_world_x_m": start_x,
+            "source_row_indices": list(group["row_indices"]),
+            "csv_row_start": first_row+1, "csv_row_end": len(rows),
+            "targets": fixed_targets})
+    audit = dict(status="FIXED_GROUP_KINEMATIC_PREVIEW", analysis_only=True,
+        collision_status="FIXED_GROUP_COLLISIONS_NOT_VALIDATED",
+        conveyor_speed_mm_s=0., source_conveyor_speed_mm_s=preview["conveyor_speed_mm_s"],
+        input_count=len(rows), reference_world_x_m=preview["reference_world_x_m"],
+        robot=robot_name, frame_context=context, groups=group_reports,
+        clock_basis="LEGACY_STATIC_0.01S_PLACEHOLDER",
+        warning="OFFLINE PREVIEW ONLY. Hold the product at the listed World X for each group. "
+                "Reposition the product between groups; those transfers and fixed-pose "
+                "reachability/collision checks have not been validated. Do not execute "
+                "as a synchronized conveyor job or re-import as a product-local path.")
+    return rows, audit
