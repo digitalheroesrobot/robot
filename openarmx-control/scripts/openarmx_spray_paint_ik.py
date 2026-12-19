@@ -249,7 +249,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             abs(second[name] - first[name]) for name in JOINT_NAMES
         )
         steps = max(1, int(math.ceil(maximum_delta / self.max_joint_collision_step)))
-        for step in range(1, steps + 1):
+        # Both edge endpoints are checked by the dense-sample loop. Check only
+        # interior states here to avoid duplicate MoveIt validity requests.
+        for step in range(1, steps):
             ratio = step / float(steps)
             q_values = {
                 name: first[name] + ratio * (second[name] - first[name])
