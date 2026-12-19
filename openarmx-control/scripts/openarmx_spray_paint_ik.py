@@ -679,12 +679,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             offset = 0
             for operator, limits_vector, _ in dynamic_operators:
                 size = operator.shape[0]
-                normalized_operator = operator / limits_vector[None, :]
                 for sign in (-1.0, 1.0):
                     for sample in range(size):
                         for joint in range(7):
                             row = offset + sample * 7 + joint
-                            jacobian[row, joint:variable_count:8] = sign * normalized_operator[sample, joint]
+                            jacobian[row, joint:variable_count:8] = (
+                                sign * operator[sample, :] / limits_vector[joint]
+                            )
                     offset += size * 7
             return jacobian
 
