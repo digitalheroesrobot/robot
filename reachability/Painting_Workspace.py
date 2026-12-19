@@ -82,6 +82,71 @@ def intervals(samples, status, travel, *, key="status"):
     return result
 
 
+def coarse_order(points, reference, step):
+    """Explore the whole envelope at ~50 mm before filling the original grid."""
+    if not points:
+        return []
+    stride=max(1,int(round(.05/step)))
+    nearest=min(range(len(points)),key=lambda i:abs(points[i]-reference))
+    coarse=set(range(0,len(points),stride)) | {len(points)-1,nearest}
+    order=[nearest]
+    coarse.remove(nearest)
+    while coarse:
+        # Farthest-first covers distant, potentially useful positions early.
+        # Ties prefer the interior of the envelope.
+        mid=(len(points)-1)/2
+        item=max(coarse,key=lambda i:(min(abs(i-j) for j in order),-abs(i-mid),-i))
+        order.append(item)
+        coarse.remove(item)
+    return [points[i] for i in order]
+
+
+class WorkspaceCandidateTimeout(TimeoutError):
+    def __init__(self,longest,total):
+        super().__init__(f"candidate budget; longest IK chain {longest}/{total} (not a validated path)")
+        self.longest=longest
+
+
+def fast_axial_solve(model, position, orientation, seed, check):
+    """Workspace-only warm-start predictor; never relax the existing IK tolerances.
+
+    A bounded damped Newton step avoids launching a full least-squares solve
+    for every small neighboring TCP displacement. Fall back to the original
+    solver when the predictor cannot meet the original pose tolerances.
+    """
+    if not hasattr(model,"fk"):
+        return None
+    q=np.clip(np.asarray(seed,dtype=float),model.lower,model.upper)
+    axis=orientation[:,2]
+    for _ in range(8):
+        check()
+        p,r,jp,ja=model.fk(q)
+        delta_p=position-p
+        delta_a=axis-r[:,2]
+        ep=float(np.linalg.norm(delta_p))
+        ea=float(np.linalg.norm(delta_a))
+        if ep<=1e-5 and ea<=1e-4:
+            roll=math.degrees(math.atan2((orientation.T@r)[1,0],(orientation.T@r)[0,0]))
+            return q.copy(),roll,ep,ea
+        J=np.vstack((jp,.25*ja))
+        residual=np.r_[delta_p,.25*delta_a]
+        # Damp the inverse near singular configurations and clip to joint
+        # bounds. The final FK check, not the predictor, establishes accuracy.
+        try:
+            dq=J.T @ np.linalg.solve(J@J.T + 1e-8*np.eye(6),residual)
+        except np.linalg.LinAlgError:
+            return None
+        if not np.all(np.isfinite(dq)):
+            return None
+        largest=float(np.max(np.abs(dq)))
+        if largest>.15: dq*=.15/largest
+        proposal=np.clip(q+dq,model.lower,model.upper)
+        if np.max(np.abs(proposal-q))<1e-10:
+            return None
+        q=proposal
+    return None
+
+
 def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop, deadline, *, dynamic_only=False):
     """Trace connected IK first; optionally seek a separate dynamically screened branch.
 
@@ -94,15 +159,19 @@ def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop,
     seeds=list(model.seeds(seed,12))
     acceleration_rejected=False
     velocity_rejected=False
+    longest=0
 
     def check():
         stop()
         if time.monotonic()>=deadline:
-            raise TimeoutError("workspace candidate budget")
+            raise WorkspaceCandidateTimeout(longest,len(targets))
 
-    def solve(i, q):
+    def solve(i, q, warm=False):
         check()
-        item=model.solve(p[i],r[i],q)
+        item=fast_axial_solve(model,p[i],r[i],q,check) if warm else None
+        if item is None:
+            check()
+            item=model.solve(p[i],r[i],q)
         if item is None or not np.all(np.isfinite(item[0])) or not math.isfinite(item[1]):
             return None
         if abs(item[1])>180.+1e-6 or np.any(item[0]<model.lower) or np.any(item[0]>model.upper):
@@ -120,10 +189,11 @@ def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop,
                 continue
             distinct.append(first[0])
             path=[first]
+            longest=max(longest,1)
             last_rate=None
             last_dt=None
             for a,b in zip(order,order[1:]):
-                item=solve(b,path[-1][0])
+                item=solve(b,path[-1][0],warm=True)
                 if item is None:
                     break
                 dt=abs(float(rel[b]-rel[a]))
@@ -138,6 +208,7 @@ def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop,
                     acceleration_rejected=True
                     break
                 path.append(item)
+                longest=max(longest,len(path))
                 last_rate,last_dt=rate,dt
             if len(path)!=len(targets):
                 continue
@@ -172,7 +243,7 @@ def screen_motion(path, rel, velocity, acceleration):
 
 def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
                direction, speed, paint_speed, spacing, step, x_limits=None,
-               budget_s=120., candidate_budget_s=3., stop=lambda:None,
+               budget_s=120., candidate_budget_s=5., stop=lambda:None,
                progress=lambda _:None, validate_scene=None, candidate_solver=None):
     if len(targets) < 2:
         raise ValueError("Each painted group must contain at least two waypoints.")
@@ -213,12 +284,17 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
         report["status"]="NO_GRID_SAMPLE"
         return report
     deadline=time.monotonic()+budget_s
-    previous=None
     retries=[]
-    # Prioritize current product X in both directions. First cover the grid
-    # with kinematic paths, then try alternate branches for dynamics if time
-    # remains. A dynamic rejection or timeout never erases level 2 evidence.
-    points.sort(key=lambda x:(abs(x-reference_x),x))
+    # Coarse samples are still genuine points on the configured grid. A
+    # measured pass is never inferred at an untested neighboring position.
+    coarse=coarse_order(points,reference_x,step)
+    pending=set(points)
+    samples={}
+    warm_seeds={}
+    report["coarse_sample_count"]=len(coarse)
+    report["candidate_budget_s"]=candidate_budget_s
+    progress(f"Group {targets[0].group_id}: broad scan {len(coarse)} of {len(points)} grid samples, "
+             f"then {step*1000:g} mm refinement; {candidate_budget_s:g}s/candidate, {budget_s:g}s/group")
 
     def shifted_at(x):
         shifted=[]
@@ -247,18 +323,16 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
                 sample["status"]="KINEMATIC_ONLY" # legacy numerical-pass alias
         return q[0]
 
-    for i,x in enumerate(points):
+    def evaluate_x(x, extra_budget=None):
         stop()
-        if time.monotonic()>=deadline:
-            report["samples"].extend(dict(x=y,status="UNTESTED_BUDGET",
-                kinematic_status="UNTESTED_BUDGET",dynamic_status="NOT_TESTED") for y in points[i:])
-            break
         shifted=shifted_at(x)
         sample=dict(x=x,status="NO_NUMERICAL_CANDIDATE",
                     kinematic_status="NO_NUMERICAL_CANDIDATE",dynamic_status="NOT_TESTED")
         try:
-            start_seed=seed if previous is None else previous
-            candidate_deadline=min(deadline,time.monotonic()+candidate_budget_s)
+            # Reuse a validated nearby branch, never a partial failed chain.
+            nearest=min(warm_seeds,key=lambda a:abs(a-x)) if warm_seeds else None
+            start_seed=seed if nearest is None else warm_seeds[nearest]
+            candidate_deadline=min(deadline,time.monotonic()+(extra_budget or candidate_budget_s))
             if candidate_solver is None:
                 path, _=workspace_candidate(
                     model,shifted,rel,start_seed,velocity,acceleration,stop,candidate_deadline)
@@ -266,22 +340,59 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
                 path=candidate_solver(model,shifted,rel,start_seed,velocity,180.,math.radians(15),
                                       stop,candidate_deadline,12)
             if path is not None:
-                previous=record_path(sample,path,shifted)
+                branch_seed=record_path(sample,path,shifted)
+                warm_seeds[x]=branch_seed.copy()
                 if sample["dynamic_status"]!="DYNAMIC_PASS" and candidate_solver is None:
-                    retries.append((sample,previous.copy()))
-        except TimeoutError:
+                    retries.append((sample,branch_seed.copy()))
+        except TimeoutError as exc:
             if sample["kinematic_status"]!="KINEMATIC_PASS":
                 sample["status"]=sample["kinematic_status"]="TIMEOUT"
+                sample["timeout_detail"]=str(exc)
+                sample["longest_ik_chain"]=getattr(exc,"longest",0)
             else:
                 sample["status"]="DYNAMIC_SEARCH_TIMEOUT"
-        report["samples"].append(sample)
+        samples[x]=sample
+        pending.discard(x)
         ratios = (f" velocity={sample['velocity_limit_ratio']:.2f}x limit"
                   f" (J{sample['peak_velocity_joint']})"
                   f" acceleration={sample['acceleration_limit_ratio']:.2f}x limit"
                   f" (J{sample['peak_acceleration_joint'] or '—'})"
                   if "velocity_limit_ratio" in sample else "")
-        progress(f"Group {targets[0].group_id}: {i+1}/{len(points)} X={x:.4f} m "
-                 f"IK={sample['kinematic_status']} timing={sample['dynamic_status']}{ratios}")
+        progress(f"Group {targets[0].group_id}: {len(samples)}/{len(points)} X={x:.4f} m "
+                 f"IK={sample['kinematic_status']} timing={sample['dynamic_status']}{ratios}"
+                 + (f" — {sample['timeout_detail']}" if "timeout_detail" in sample else ""))
+
+    for x in coarse:
+        if time.monotonic()>=deadline:
+            break
+        evaluate_x(x)
+
+    # If broad exploration yielded no pass, revisit the most promising
+    # timed-out chains once with a longer cap before dense refinement.
+    # Existing test/injection callers retain their explicit solver policy.
+    if not warm_seeds and candidate_solver is None:
+        timed_out=sorted((s for s in samples.values() if s["kinematic_status"]=="TIMEOUT"),
+                         key=lambda s:(-s.get("longest_ik_chain",0),abs(s["x"]-reference_x)))
+        for sample in timed_out[:3]:
+            if time.monotonic()+candidate_budget_s*.5>=deadline:
+                break
+            progress(f"Group {targets[0].group_id}: retry X={sample['x']:.4f} m with longer IK budget")
+            evaluate_x(sample["x"],extra_budget=candidate_budget_s*2)
+            if warm_seeds:
+                break
+
+    # Fill actual 5 mm (or user-configured) neighbors of confirmed passes
+    # first. If no pass exists, use the most isolated remaining grid points.
+    while pending and time.monotonic()<deadline:
+        if warm_seeds:
+            x=min(pending,key=lambda a:(min(abs(a-b) for b in warm_seeds),abs(a-reference_x),a))
+        elif samples:
+            x=max(pending,key=lambda a:(min(abs(a-b) for b in samples),-abs(a-reference_x),-a))
+        else:
+            x=min(pending,key=lambda a:abs(a-reference_x))
+        evaluate_x(x)
+    report["samples"]=list(samples.values())+[dict(x=y,status="UNTESTED_BUDGET",
+            kinematic_status="UNTESTED_BUDGET",dynamic_status="NOT_TESTED") for y in pending]
 
     # Try other branches only after the primary kinematic scan. A failed
     # branch is not evidence that every IK branch must violate dynamics.

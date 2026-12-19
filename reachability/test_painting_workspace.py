@@ -8,7 +8,7 @@ import tempfile
 import types
 import numpy as np
 
-from Painting_Workspace import Target, scan_group, grid, intervals, geometry_envelope, read_ros_service, live_model, JOINTS, BASE, TIP
+from Painting_Workspace import Target, scan_group, grid, intervals, geometry_envelope, coarse_order, fast_axial_solve, read_ros_service, live_model, JOINTS, BASE, TIP
 from test_conveyor_search import Model
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
@@ -93,6 +93,47 @@ class WorkspaceTests(unittest.TestCase):
                  dict(x=.11,kinematic_status="KINEMATIC_PASS",dynamic_status="DYNAMIC_PASS",margin=.1)]
         self.assertEqual(len(intervals(samples,"KINEMATIC_PASS",.03,key="kinematic_status")),1)
         self.assertEqual(len(intervals(samples,"DYNAMIC_PASS",.03,key="dynamic_status")),2)
+    def test_coarse_order_broad_and_on_original_grid(self):
+        points=grid(.27,1.135,.005,.59)
+        order=coarse_order(points,.59,.005)
+        self.assertAlmostEqual(order[0],.59)
+        self.assertLess(len(order),len(points))
+        self.assertGreater(max(order[:4])-min(order[:4]),.5)
+        self.assertTrue(set(order).issubset(points))
+        self.assertEqual(len(set(order)),len(order))
+
+    def test_coarse_pass_does_not_join_failed_fine_samples(self):
+        opts={**self.kw,"x_limits":(.59,.705),"step":.005}
+        seen=[]
+        def solve(model,targets,*a):
+            x=targets[0].x-.2+.59
+            seen.append(x)
+            if round(x,3) in (.59,.69):
+                return [(np.array([v]),0.,0.,0.) for v in (.1,.11)]
+            return None
+        r=scan_group(self.model,self.targets,[.2],[1.],[1.],**opts,candidate_solver=solve)
+        self.assertGreater(max(seen[:3])-min(seen[:3]),.08)
+        self.assertEqual(len(r["kinematic_intervals"]),2)
+        self.assertTrue(all(i["sample_count"]==1 for i in r["kinematic_intervals"]))
+
+    def test_fast_predictor_preserves_original_fk_tolerances(self):
+        from test_axial_ik import make_model
+        model=make_model()
+        q=np.array([-.2,-.5,.2,.7,.1,.1,.2])
+        position,rotation,_,_=model.fk(q)
+        result=fast_axial_solve(model,position,rotation,q+.002,lambda:None)
+        self.assertIsNotNone(result)
+        actual,actual_rotation,_,_=model.fk(result[0])
+        self.assertLessEqual(np.linalg.norm(actual-position),1e-5)
+        self.assertLessEqual(np.linalg.norm(actual_rotation[:,2]-rotation[:,2]),1e-4)
+        self.assertTrue(np.all(result[0]>=model.lower) and np.all(result[0]<=model.upper))
+
+    def test_fast_predictor_does_not_accept_unreachable_pose(self):
+        from test_axial_ik import make_model
+        model=make_model()
+        result=fast_axial_solve(model,np.array([10.,10.,10.]),np.eye(3),model.center,lambda:None)
+        self.assertIsNone(result)
+
     def test_grid_aligned_to_current_product_pose(self):
         np.testing.assert_allclose(grid(.58,.60,.005,.59),[.58,.585,.59,.595,.60])
     def test_geometry_envelope_with_speed(self):
