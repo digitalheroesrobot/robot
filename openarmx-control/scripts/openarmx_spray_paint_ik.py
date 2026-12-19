@@ -118,11 +118,20 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
+    def run(self):
+        """Apply one shared wall-clock budget to the complete preflight job."""
+        self._begin_planning_budget()
+        try:
+            return super().run()
+        finally:
+            self._planning_deadline = None
+
     def compute_pose_goal_plan(
         self, target_pose, label, use_measured_start_state=False,
         start_state=None, recovery_scaling=False,
     ):
         """Plan the approach to the actual first CSV pose, then retime it."""
+        self._check_planning_deadline(f"{label}: before MoveGroup planning")
         if not label.startswith("Initial approach"):
             return super().compute_pose_goal_plan(
                 target_pose,
@@ -148,6 +157,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 start_state=start_state,
                 recovery_scaling=recovery_scaling,
             )
+            self._check_planning_deadline(f"{label}: after MoveGroup planning")
             if trajectory is None:
                 return None
 
@@ -1595,81 +1605,26 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return any(marker in message for marker in speed_markers)
 
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Search for the highest feasible uniform TCP speed within one hard time budget."""
-        self._check_planning_deadline("uniform TCP speed search")
+        """Plan once at the requested painting speed; never slow the CSV path."""
+        self._check_planning_deadline("fixed requested TCP speed planning")
         target_speed = float(self._requested_tcp_speed)
-        floor_speed = 0.5 * target_speed
-        failed_speed = None
-        candidate_speed = target_speed
-        last_error = None
-        self._speed_search_iterations = 0
-
-        while candidate_speed > floor_speed + 1.0e-9:
-            self._check_planning_deadline("uniform TCP speed retry")
-            self.tcp_speed = candidate_speed
-            self._speed_search_iterations += 1
-            self.get_logger().info(
-                f"Group {group_id}: testing uniform TCP speed "
-                f"{candidate_speed:.4f} m/s "
-                f"(attempt {self._speed_search_iterations}); "
-                f"minimum acceptable speed is strictly above {floor_speed:.4f} m/s."
-            )
-            try:
-                result = self._compute_group_joint_path_at_speed(
-                    group_id, waypoints, start_state
-                )
-                selected_speed = candidate_speed
-                if failed_speed is not None:
-                    low = selected_speed
-                    high = failed_speed
-                    for _ in range(10):
-                        self._check_planning_deadline("uniform TCP speed refinement")
-                        trial = 0.5 * (low + high)
-                        if trial <= floor_speed + 1.0e-9:
-                            high = trial
-                            continue
-                        self.tcp_speed = trial
-                        self._speed_search_iterations += 1
-                        try:
-                            trial_result = self._compute_group_joint_path_at_speed(
-                                group_id, waypoints, start_state
-                            )
-                            low = trial
-                            selected_speed = trial
-                            result = trial_result
-                        except Exception as refine_error:
-                            if not self._is_speed_limited_planning_error(refine_error):
-                                raise
-                            high = trial
-                if selected_speed <= floor_speed + 1.0e-9:
-                    raise SprayPaintPlanningError(
-                        f"Group {group_id}: selected TCP speed {selected_speed:.4f} m/s "
-                        f"is at or below the 50% acceptance threshold "
-                        f"({floor_speed:.4f} m/s)."
-                    )
-                self.tcp_speed = selected_speed
-                self.get_logger().info(
-                    f"Group {group_id}: selected highest tested feasible TCP speed "
-                    f"{selected_speed:.4f} m/s of requested {target_speed:.4f} m/s; "
-                    f"deficit={target_speed-selected_speed:.4f} m/s "
-                    f"({100.0*(target_speed-selected_speed)/target_speed:.1f}%)."
-                )
-                return result
-            except Exception as error:
-                last_error = error
-                if not self._is_speed_limited_planning_error(error):
-                    self.tcp_speed = target_speed
-                    raise
-                failed_speed = candidate_speed
-                candidate_speed *= 0.75
-
         self.tcp_speed = target_speed
-        raise SprayPaintPlanningError(
-            f"Group {group_id}: no feasible uniform TCP speed above the 50% "
-            f"acceptance threshold was found. Requested={target_speed:.4f} m/s; "
-            f"minimum acceptable speed must be strictly greater than "
-            f"{floor_speed:.4f} m/s. Last speed-related failure: {last_error}"
+        self._speed_search_iterations = 1
+        self.get_logger().info(
+            f"Group {group_id}: planning at the required constant TCP speed "
+            f"{target_speed:.4f} m/s. No lower-speed retries or time scaling "
+            "are permitted for the painting path."
         )
+        try:
+            result = self._compute_group_joint_path_at_speed(
+                group_id, waypoints, start_state
+            )
+            self._check_planning_deadline("fixed-speed group validation")
+            self.tcp_speed = target_speed
+            return result
+        except Exception:
+            self.tcp_speed = target_speed
+            raise
 
     def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
         """Build and verify one fixed-speed path using constrained sequential QPs."""
@@ -2216,7 +2171,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Return one preflighted, fixed-TCP-speed joint trajectory per group."""
-        self._begin_planning_budget()
+        self._check_planning_deadline(f"group {group_id} planning start")
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
@@ -2253,7 +2208,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self.get_logger().error(f"{label}: {error}")
             return None
         finally:
-            self._planning_deadline = None
+            pass
 
     @staticmethod
     def _scale_trajectory_time(trajectory, factor):
