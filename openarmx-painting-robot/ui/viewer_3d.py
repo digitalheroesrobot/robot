@@ -2861,16 +2861,33 @@ class ProductViewer(QWidget):
             color = "#FFB547" if preview.collision_mode == "SURFACE_ONLY" else "#00D5FF"
             line = self.plotter.add_mesh(poly, color=color, line_width=3,
                                         lighting=False, pickable=False)
-            markers = self.plotter.add_mesh(pv.PolyData(points), color=color,
-                                            point_size=8, render_points_as_spheres=True,
-                                            lighting=False, pickable=False)
-            self._transfer_preview_actors.extend([line,markers])
-            self._interactive_spray_route_actors.extend([line,markers])
+            self._transfer_preview_actors.append(line)
+            self._interactive_spray_route_actors.append(line)
+            # The arrows show TCP travel, not the spray-axis quaternion.
+            # Work in display coordinates so directions follow product rotation.
+            from core.transfer_preview import transfer_arrow_markers
+            origins, directions, lengths = transfer_arrow_markers(points)
+            if len(origins):
+                arrow_data = pv.PolyData(origins)
+                arrow_data["transfer_direction"] = directions
+                arrow_data["transfer_arrow_length"] = lengths
+                arrow_mesh = arrow_data.glyph(
+                    orient="transfer_direction",
+                    scale="transfer_arrow_length",
+                    factor=1.0,
+                    geom=pv.Arrow(scale=1.0, tip_length=0.4, tip_radius=0.20,
+                                  shaft_radius=0.06, shaft_resolution=6,
+                                  tip_resolution=8),
+                )
+                arrows = self.plotter.add_mesh(arrow_mesh, color=color,
+                                               lighting=False, pickable=False)
+                self._transfer_preview_actors.append(arrows)
+                self._interactive_spray_route_actors.append(arrows)
         legend_lines = []
         if any(p.collision_mode != "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("CYAN: SPRAY-OFF SOLID CAD PREVIEW")
+            legend_lines.append("CYAN ARROWS: SPRAY-OFF DIRECTION · SOLID CAD PREVIEW")
         if any(p.collision_mode == "SURFACE_ONLY" for p in self._transfer_previews.values()):
-            legend_lines.append("AMBER: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
+            legend_lines.append("AMBER ARROWS: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
         legend = self.plotter.add_text("\n".join(legend_lines),
                                       position="lower_left", font_size=9,
                                       color="#FFFFFF", name="spray_off_transfer_legend")

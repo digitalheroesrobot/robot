@@ -40,6 +40,32 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(transfer.transfer_endpoints([record(1),record(2,spray_on=False),record(2)],0,2),(0,2))
 
 class MathTests(unittest.TestCase):
+    def test_transfer_arrows_follow_forward_segments_and_ignore_duplicates(self):
+        points = np.array([[0,0,0],[4,0,0],[4,0,0],[4,3,0],[4,3,-2]],dtype=float)
+        original = points.copy()
+        origins,directions,lengths=transfer.transfer_arrow_markers(points)
+        np.testing.assert_array_equal(origins,points[[0,2,3]])
+        np.testing.assert_allclose(directions,[[1,0,0],[0,1,0],[0,0,-1]])
+        np.testing.assert_allclose(lengths,.85*np.array([4,3,2]))
+        np.testing.assert_array_equal(points,original)
+        _,reverse,_=transfer.transfer_arrow_markers(points[::-1])
+        np.testing.assert_allclose(reverse,-directions[::-1])
+
+    def test_transfer_arrow_direction_uses_display_rotation(self):
+        points=np.array([[0,0,0],[5,0,0],[5,5,0]])
+        rotation=Rotation.from_euler("z",90,degrees=True)
+        transformed=rotation.apply(points)+[10,20,30]
+        origins,directions,lengths=transfer.transfer_arrow_markers(transformed)
+        np.testing.assert_allclose(origins,transformed[:-1])
+        np.testing.assert_allclose(directions,[[0,1,0],[-1,0,0]],atol=1e-12)
+        np.testing.assert_allclose(lengths,[4.25,4.25])
+
+    def test_rotation_only_transfer_has_no_travel_arrows(self):
+        origins,directions,lengths=transfer.transfer_arrow_markers(np.ones((3,3)))
+        self.assertEqual(origins.shape,(0,3))
+        self.assertEqual(directions.shape,(0,3))
+        self.assertEqual(lengths.shape,(0,))
+
     def test_spacing_and_quaternions(self):
         controls=[pose([0,0,0]),pose([11,0,0],90)]
         p,q=transfer.interpolate_poses(controls,5)

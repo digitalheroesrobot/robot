@@ -18,6 +18,24 @@ class TransferPreview:
     collision_mode: str = "SOLID"
 
 
+def transfer_arrow_markers(points):
+    """Arrow origins, unit travel directions and sizes in display coordinates.
+
+    A forward segment belongs to its starting waypoint. Ignore duplicate
+    positions (in-place rotation) because they have no travel direction.
+    Keep arrow tips within their own segment, including short curve samples.
+    This is visualization only and never changes the planned path.
+    """
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3 or not np.all(np.isfinite(points)):
+        raise ValueError("Expected finite Nx3 transfer display points.")
+    segments = np.diff(points, axis=0)
+    lengths = np.linalg.norm(segments, axis=1)
+    valid = lengths > 1e-12
+    directions = segments[valid] / lengths[valid, None]
+    return points[:-1][valid], directions, .85 * lengths[valid]
+
+
 def transfer_endpoints(records, first, second):
     """Only connect the end of a group to the next group's start, in route order."""
     if first is None or not (0 <= first < second < len(records)):
