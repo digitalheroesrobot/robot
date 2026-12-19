@@ -556,6 +556,37 @@ class PaintingWorkPage(QFrame):
         self._tcp_speed_last_blink = 0.0
         panel.add_widget(speed_panel)
 
+        planner_panel = self._bind_panel_translation(
+            HUDPanel("PAINT PLANNER"), "PAINT PLANNER"
+        )
+        self.paint_planner_combo = QComboBox()
+        planner_entries = (
+            ("STANDARD TCP PLANNER", "openarmx_csv_tcp_path.py"),
+            ("SPRAY ROLL-REDUNDANT IK", "openarmx_spray_paint_ik.py"),
+        )
+        for label, value in planner_entries:
+            self.paint_planner_combo.addItem(translate(label), value)
+        planner_settings = QSettings(
+            "DigitalHeroesRobot", "OpenArmXControlStation"
+        )
+        saved_planner = planner_settings.value(
+            "painting/planner_script", self.PAINT_SCRIPT
+        )
+        saved_index = self.paint_planner_combo.findData(saved_planner)
+        self.paint_planner_combo.setCurrentIndex(
+            saved_index if saved_index >= 0 else 0
+        )
+        self.paint_planner_combo.currentIndexChanged.connect(
+            lambda _index: QSettings(
+                "DigitalHeroesRobot", "OpenArmXControlStation"
+            ).setValue(
+                "painting/planner_script",
+                self.paint_planner_combo.currentData(),
+            )
+        )
+        planner_panel.add_widget(self.paint_planner_combo)
+        panel.add_widget(planner_panel)
+
         mode_separator = QFrame()
         mode_separator.setFrameShape(QFrame.Shape.HLine)
         mode_separator.setStyleSheet("color: #20303D;")
@@ -5044,7 +5075,10 @@ class PaintingWorkPage(QFrame):
                 + translate("seven left-arm joint positions have been verified."),
             )
             return
-        script_name = self.PAINT_SCRIPT
+        script_name = (
+            self.paint_planner_combo.currentData()
+            or self.PAINT_SCRIPT
+        )
         script_path = self.PAINT_DIR / script_name
         if not script_path.is_file():
             QMessageBox.critical(
@@ -6117,6 +6151,10 @@ class PaintingWorkPage(QFrame):
             not self._product_wait_armed
             and not paint_active and not paint_stopping and not home_active
         )
+        if hasattr(self, "paint_planner_combo"):
+            self.paint_planner_combo.setEnabled(
+                not paint_active and not paint_stopping and not home_active
+            )
         rviz_running = self._rviz_is_running()
         rviz_stopping = "rviz_process" in self._stopping
         self.restart_rviz_button.setText(
