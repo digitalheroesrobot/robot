@@ -36,8 +36,8 @@ JOINT_NAMES = [
 ]
 
 # User-adjustable functional-redundancy search range around the TCP local Z axis.
-DEFAULT_ROLL_MIN_DEG = -10.0
-DEFAULT_ROLL_MAX_DEG = 10.0
+DEFAULT_ROLL_MIN_DEG = -30.0
+DEFAULT_ROLL_MAX_DEG = 30.0
 DEFAULT_ROLL_STEP_DEG = 5.0
 
 
@@ -91,9 +91,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count = 0
 
         self.get_logger().info(
-            "Spray-paint fast sequential IK planner initialized: "
-            "roll optimization bypassed (fixed at 0 deg), "
-            f"TCP speed={self.tcp_speed:.4f} m/s."
+            "Spray-paint roll-redundant IK planner initialized: "
+            f"TCP-local-Z roll range={math.degrees(self.roll_min):.1f}.."
+            f"{math.degrees(self.roll_max):.1f} deg, "
+            f"step={math.degrees(self.roll_step):.1f} deg, "
+            f"beam width={self.beam_width}, TCP speed={self.tcp_speed:.4f} m/s."
         )
 
     @staticmethod
@@ -464,12 +466,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
     def _differential_seed_path(self, dense, start_q, position_limits):
         """Search continuous TCP-local-Z roll redundancy for a smooth joint path."""
-        # A 30-degree range gives the redundant seventh joint room to avoid
-        # sharp joint motion while keeping the TCP tool direction close to CSV.
+        # Search the configured TCP-local-Z roll range to use the redundant
+        # degree of freedom without changing any requested TCP position.
         roll_values = np.arange(
-            math.radians(-30.0),
-            math.radians(30.0) + 1.0e-9,
-            math.radians(5.0),
+            self.roll_min,
+            self.roll_max + 0.5 * self.roll_step,
+            self.roll_step,
         )
         velocity_limits = np.asarray(
             [self._joint_velocity_limits[name] * self.velocity_scale
@@ -585,7 +587,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             if not candidates:
                 raise SprayPaintPlanningError(
                     f"Differential IK roll search found no converged solution at "
-                    f"dense sample {index+1}/{len(dense)} within +/-30 degrees. "
+                    f"dense sample {index+1}/{len(dense)} within the configured roll range. "
                     "No motion will be executed."
                 )
             candidates.sort(key=lambda item: item["cost"])
@@ -1293,7 +1295,7 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.50)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--beam-width", type=int, default=8, help="Legacy compatibility option; ignored by the sequential IK solver.")
+    parser.add_argument("--beam-width", type=int, default=8, help="Number of continuous roll-redundancy IK branches retained at each TCP sample.")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
     parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
