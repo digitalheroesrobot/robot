@@ -108,71 +108,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
-    def _prepare_initial_lead_in_pose(self, first_pose):
-        """Extend the first CSV segment backward for a separate TCP speed ramp."""
-        try:
-            groups, _metadata = self.load_csv_groups(self.csv_file)
-        except Exception as error:
-            raise SprayPaintPlanningError(
-                f"Could not load the first CSV segment for the approach lead-in: {error}"
-            )
-
-        if not groups:
-            raise SprayPaintPlanningError("The spray CSV contains no groups.")
-        group_id, waypoints = next(iter(groups.items()))
-        if len(waypoints) < 2:
-            raise SprayPaintPlanningError(
-                "A separate pre-paint acceleration lead-in requires at least "
-                "two waypoints in the first CSV group."
-            )
-
-        first = waypoints[0]
-        if self._distance(first, first_pose) > 1.0e-5:
-            raise SprayPaintPlanningError(
-                "The initial MoveGroup target does not match the first CSV waypoint."
-            )
-
-        second = None
-        for candidate in waypoints[1:]:
-            delta = np.asarray([
-                float(candidate.position.x - first.position.x),
-                float(candidate.position.y - first.position.y),
-                float(candidate.position.z - first.position.z),
-            ], dtype=float)
-            length = float(np.linalg.norm(delta))
-            if length > 1.0e-6:
-                second = (delta / length, length)
-                break
-        if second is None:
-            raise SprayPaintPlanningError(
-                "The first CSV group has no translational segment for a lead-in."
-            )
-
-        ramp_distance = (
-            0.9375 * self._requested_tcp_speed * self._requested_tcp_speed
-            / self._startup_tcp_acceleration
-        )
-        lead_in = self.copy_pose(first_pose)
-        direction, _segment_length = second
-        lead_in.position.x -= float(direction[0]) * ramp_distance
-        lead_in.position.y -= float(direction[1]) * ramp_distance
-        lead_in.position.z -= float(direction[2]) * ramp_distance
-
-        self._initial_lead_in_pose = self.copy_pose(lead_in)
-        self._initial_lead_in_group_id = str(group_id)
-        self.get_logger().info(
-            f"Initial approach target extended {ramp_distance:.4f} m "
-            "before the first CSV painting point. MoveGroup will solve only "
-            "the approach to this lead-in pose; the separate lead-in segment "
-            "will accelerate to the selected constant painting speed."
-        )
-        return lead_in
-
     def compute_pose_goal_plan(
         self, target_pose, label, use_measured_start_state=False,
         start_state=None, recovery_scaling=False,
     ):
-        """Use MoveGroup, never Cartesian fallback, for the spray initial approach."""
+        """Plan the approach to the actual first CSV pose, then retime it."""
         if not label.startswith("Initial approach"):
             return super().compute_pose_goal_plan(
                 target_pose,
@@ -182,21 +122,49 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 recovery_scaling=recovery_scaling,
             )
 
-        lead_in_pose = self._prepare_initial_lead_in_pose(target_pose)
         collision_checking_enabled = self.collision_checking_enabled
         self.collision_checking_enabled = True
         try:
             self.get_logger().info(
-                f"{label}: MoveGroup-only approach to the pre-paint lead-in pose; "
-                "no 0.5 m/s TCP constant-speed constraint is applied to MoveGroup."
+                f"{label}: MoveGroup target is the actual first CSV painting pose; "
+                "no offset lead-in target is used. The geometric path is planned "
+                "first, then its timestamps are allocated for 0.5000 m/s TCP speed "
+                "subject to joint velocity, acceleration, and jerk limits."
             )
-            return super().compute_pose_goal_plan(
-                lead_in_pose,
+            trajectory = super().compute_pose_goal_plan(
+                target_pose,
                 label,
                 use_measured_start_state=use_measured_start_state,
                 start_state=start_state,
                 recovery_scaling=recovery_scaling,
             )
+            if trajectory is None:
+                return None
+
+            requested_speed = float(self._requested_tcp_speed)
+            original_speed = float(self.tcp_speed)
+            try:
+                # The base retimer uses a 1.55 safety multiplier in its
+                # TCP-distance lower bound. Compensate so its baseline is
+                # distance / requested_speed for this approach only.
+                self.tcp_speed = 1.55 * requested_speed
+                trajectory = OpenArmXCSVCircle._retime_trajectory_for_tcp_speed(
+                    self, trajectory, f"{label} (TCP {requested_speed:.4f} m/s)"
+                )
+            finally:
+                self.tcp_speed = original_speed
+
+            self.get_logger().info(
+                f"{label}: MoveGroup path retimed and checked against joint "
+                f"velocity, acceleration, and jerk limits for TCP target "
+                f"{requested_speed:.4f} m/s."
+            )
+            return trajectory
+        except Exception as error:
+            self.get_logger().error(
+                f"{label}: MoveGroup approach or TCP/dynamic retiming failed: {error}"
+            )
+            return None
         finally:
             self.collision_checking_enabled = collision_checking_enabled
 
@@ -1194,13 +1162,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if start_pose is None:
             raise SprayPaintPlanningError("Could not calculate the initial-approach endpoint FK.")
 
-        is_initial_lead_in = (
-            self._initial_lead_in_pose is not None
-            and str(group_id) == self._initial_lead_in_group_id
-        )
-        expected_start_pose = (
-            self._initial_lead_in_pose if is_initial_lead_in else waypoints[0]
-        )
+        expected_start_pose = waypoints[0]
         position_error = self._distance(start_pose, expected_start_pose)
         orientation_error = self.quaternion_difference(
             start_pose.orientation, expected_start_pose.orientation
@@ -1209,41 +1171,15 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             position_error > self.verify_position_tolerance
             or orientation_error > self.verify_orientation_tolerance
         ):
-            target_description = (
-                "pre-paint lead-in pose" if is_initial_lead_in else "first CSV pose"
-            )
             raise SprayPaintPlanningError(
-                f"Initial approach does not reach the {target_description}: "
+                "Initial approach does not reach the first CSV pose: "
                 f"position={position_error*1000.0:.2f} mm, "
                 f"orientation={math.degrees(orientation_error):.3f} deg."
             )
 
-        if is_initial_lead_in:
-            lead_in_distance = self._distance(start_pose, waypoints[0])
-            required_ramp_distance = (
-                0.9375 * self.tcp_speed * self.tcp_speed
-                / self._startup_tcp_acceleration
-            )
-            if lead_in_distance + 1.0e-4 < required_ramp_distance:
-                raise SprayPaintPlanningError(
-                    "MoveGroup ended too close to the first CSV point for the "
-                    "pre-paint acceleration ramp: "
-                    f"available={lead_in_distance:.4f} m, "
-                    f"required={required_ramp_distance:.4f} m at "
-                    f"{self.tcp_speed:.4f} m/s. No painting motion will execute."
-                )
-            self.get_logger().info(
-                f"Pre-paint lead-in geometry verified: available distance="
-                f"{lead_in_distance:.4f} m, acceleration-ramp distance="
-                f"{required_ramp_distance:.4f} m at {self.tcp_speed:.4f} m/s."
-            )
-            anchored = [self.copy_pose(start_pose)] + [
-                self.copy_pose(p) for p in waypoints
-            ]
-        else:
-            anchored = [self.copy_pose(start_pose)] + [
-                self.copy_pose(p) for p in waypoints[1:]
-            ]
+        anchored = [self.copy_pose(start_pose)] + [
+            self.copy_pose(p) for p in waypoints[1:]
+        ]
         dense = self._densify_group(anchored)
         count = len(dense)
         if count < 2:
@@ -1262,7 +1198,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         # Solve a small constrained QP in the two-dimensional IK nullspace
         # at each dense sample. No discrete roll candidates are enumerated.
         seed_dense = self._differential_seed_path(
-            dense, start_q, limits, apply_startup_ramp=is_initial_lead_in
+            dense, start_q, limits, apply_startup_ramp=False
         )
         q_dense = seed_dense.copy()
         roll_dense = self._selected_roll_path.copy()
@@ -1271,8 +1207,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "Nullspace QP returned an incomplete path."
             )
 
-        # Only the separate initial lead-in uses an acceleration profile.
-        # Every CSV painting translation segment is timed at distance / tcp_speed.
+        # The initial MoveGroup approach ends at the first CSV pose.
+        # All CSV painting translation segments use the selected fixed TCP speed.
         # Near-zero translation segments receive independently validated durations.
         segment_durations = []
         rotation_only_indices = []
@@ -1308,9 +1244,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"Group {group_id}: no trajectory segments were generated."
             )
 
-        # Only orientation-only/stationary intervals may be lengthened. Startup
-        # ramp intervals retain their acceleration profile; later translational
-        # intervals remain fixed at distance / tcp_speed.
+        # Only orientation-only/stationary intervals may be lengthened.
+        # Translational painting intervals remain fixed at distance / tcp_speed.
         adjustable_indices = rotation_only_indices + stationary_indices
         times = np.concatenate((
             [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
