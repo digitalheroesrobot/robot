@@ -808,8 +808,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
                 point = JointTrajectoryPoint()
                 point.positions = positions
-                point.velocities = list(source_point.velocities)
-                point.accelerations = list(source_point.accelerations)
                 relative = source_times[point_index]
                 absolute = elapsed + relative
                 if combined.joint_trajectory.points:
@@ -906,10 +904,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "Time scaling was intentionally not applied because it would "
                 "change the specified constant painting speed."
             )
-
-        for index, point in enumerate(jt.points):
-            point.velocities = [float(value) for value in velocities[index]]
-            point.accelerations = [float(value) for value in accelerations[index]]
 
         self.get_logger().info(
             f"{label}: fixed time law preserved; "
