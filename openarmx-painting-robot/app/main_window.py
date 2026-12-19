@@ -4979,6 +4979,37 @@ class MainWindow(QMainWindow):
                     "Use one pass per recorded group and implicit spray-off transfers. "
                     "Record required repeat passes as separate groups before fixed-X analysis.")
                 return
+            # A legacy/mixed pose-only CSV or edited route can lack hole
+            # provenance. Do not infer hole method from a short gap alone.
+            # Confirm whole groups on the analysis copy only, so cancellation
+            # or failure cannot modify the active route.
+            from core.trajectory_reachability import fixed_x_hole_review
+            try:
+                review = fixed_x_hole_review(records, self.coordinate_unit)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
+                return
+            for group, short_rows in review.items():
+                first, gap = short_rows[0]
+                answer = QMessageBox.question(
+                    self, "Confirm hole-method group",
+                    f"Group {group}: waypoint {first} has a recorded axial gap of {gap:.3f} mm. "
+                    f"{len(short_rows)} waypoint(s) in this group lack a recognized hole-method tag "
+                    "and are below the 50 mm surface-painting minimum.\n\n"
+                    "Is this ENTIRE group a genuine hole-method insertion trajectory? "
+                    "Choose Yes only for hole-method groups, not ordinary surface painting. "
+                    "Confirmed hole poses will keep their positions and still undergo collision and joint-limit checks. "
+                    "For a mixed group, separate the hole and surface paths first.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if answer != QMessageBox.Yes:
+                    QMessageBox.warning(self, "Analyse trajectory 2",
+                        f"Group {group} was not confirmed as hole method. Surface-painting distance limits remain active.")
+                    return
+                for record in records:
+                    if int(record.get("group_id", int(record.get("stroke_id", 0))+1)) == group:
+                        record["_hole_route"] = True
+                        record["surface_point_source"] = "HOLE_INSERTION_PLANE"
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
         self._conveyor_export_requested = conveyor_mode
@@ -4989,7 +5020,8 @@ class MainWindow(QMainWindow):
             if reason:
                 QMessageBox.warning(self,"Conveyor analysis",reason)
                 return
-            self._reachability_route_signature = route_signature(records)
+            self._reachability_route_signature = route_signature(
+                self.viewer._interactive_spray_records if fixed_x else records)
             self._reachability_mesh_snapshot = self.current_mesh
         self._reachability_motion_snapshot = self._conveyor_motion_settings_snapshot()
 
@@ -5093,6 +5125,12 @@ class MainWindow(QMainWindow):
         self.viewer._interactive_spray_records = copy.deepcopy(current_records)
         try:
             self.viewer.apply_reachability_analysis(result)
+            # Persist the recognized/confirmed method only after a complete
+            # analysis, on the copy that will become the retained route.
+            for index in result.get("fixed_x_hole_indices", []):
+                record = self.viewer._interactive_spray_records[index]
+                record["_hole_route"] = True
+                record["surface_point_source"] = "HOLE_INSERTION_PLANE"
             filtered, groups, removed, unresolved = filter_fixed_x_route(
                 self.viewer._interactive_spray_records, result["results"])
         except Exception:

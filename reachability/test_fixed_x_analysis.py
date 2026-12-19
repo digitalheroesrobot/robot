@@ -176,3 +176,68 @@ class BridgeTests(TestCase):
                     bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
                                                           **kwargs,conveyor_paint_speed_mm_s=150)
                 self.assertEqual(process.call_count,1)
+
+class HoleMethodRegressionTests(TestCase):
+    @staticmethod
+    def bridge():
+        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        spec=importlib.util.spec_from_file_location("hole_bridge",path)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    @staticmethod
+    def record(gap, group=1, **metadata):
+        return dict(nozzle_point_product=[0,0,0],surface_point_product=[0,0,gap],
+                    quaternion_product_xyzw=[0,0,0,1],group_id=group,**metadata)
+
+    def test_insertion_plane_provenance_recognized_in_fixed_x_only(self):
+        bridge=self.bridge()
+        record=self.record(1.678, surface_point_source="HOLE_INSERTION_PLANE", _hole_route=False)
+        self.assertTrue(bridge._is_fixed_x_hole_record(record,np.zeros(3),.001))
+        self.assertFalse(bridge._is_hole_record(record,np.zeros(3),.001))
+        self.assertEqual(bridge.fixed_x_hole_review([record],"mm"),{})
+
+    def test_review_does_not_infer_hole_from_short_gap(self):
+        bridge=self.bridge()
+        records=[self.record(50) for _ in range(117)]+[self.record(1.678,2),
+            self.record(0,2,_hole_route=True),self.record(0,3,face_index=4)]
+        self.assertEqual(bridge.fixed_x_hole_review(records,"mm"),{2:[(118,1.678)],3:[(120,0.)]})
+        self.assertFalse(bridge._is_fixed_x_hole_record(records[117],np.zeros(3),.001))
+        self.assertNotIn("_hole_route",records[117])
+
+    def test_metadata_reaches_backend_and_surface_floor_remains(self):
+        import csv
+        import tempfile
+        from Standoff_Search import distance_bounds
+        from Waypoint_Alternatives import constraints_from_rows
+        bridge=self.bridge()
+        records=[self.record(50) for _ in range(117)]+[
+            self.record(1.678,2,surface_point_source="HOLE_INSERTION_PLANE")]
+        class Captured(Exception): pass
+        def capture(command, **kwargs):
+            with open(command[command.index("--input-csv")+1]) as stream:
+                rows=list(csv.DictReader(stream))
+            self.assertEqual(rows[116]["route_method"],"SURFACE")
+            self.assertEqual(rows[117]["route_method"],"HOLE")
+            self.assertEqual(rows[117]["recorded_standoff_m"],"")
+            self.assertEqual(float(rows[117]["max_standoff_advance_m"]),0.)
+            self.assertEqual(distance_bounds(rows)[118],0.)
+            self.assertNotIn(118,constraints_from_rows(rows,distance_bounds(rows)))
+            raise Captured
+        with tempfile.TemporaryDirectory() as tmp:
+            for file in ("Main.py","Config.py","Cartesian_Analysis.py"):
+                (Path(tmp)/file).touch()
+            kwargs=dict(robot_product_transform=np.eye(4),working_distance_mm=50,
+                        product_world_x_m=.59,world_x_robot_direction=[1.,0.,0.])
+            with patch.object(bridge.subprocess,"Popen",side_effect=capture) as process:
+                with self.assertRaises(Captured):
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
+                            **kwargs,fixed_x_filter=True)
+                with self.assertRaisesRegex(ValueError,r"Waypoint 118: recorded surface gap 1\.678"):
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,**kwargs)
+                records[-1]=self.record(1.678,2)
+                with self.assertRaisesRegex(ValueError,r"Waypoint 118: recorded surface gap 1\.678"):
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
+                            **kwargs,fixed_x_filter=True)
+                self.assertEqual(process.call_count,1)

@@ -81,6 +81,34 @@ def _is_hole_record(record, point, scale_to_m):
     return False
 
 
+def _is_fixed_x_hole_record(record, point, scale_to_m):
+    """Recognize explicit hole provenance even if the boolean tag was lost."""
+    return (_is_hole_record(record, point, scale_to_m)
+            or record.get("surface_point_source") == "HOLE_INSERTION_PLANE")
+
+
+def fixed_x_hole_review(records, source_unit):
+    """Find groups that need explicit method confirmation, never infer from gap.
+
+    The GUI may ask the operator whether an entire source group is genuinely
+    hole-method. A short measured gap alone is not evidence of hole provenance.
+    """
+    scale = _unit_scale_to_meters(source_unit)
+    groups = {}
+    for index, record in enumerate(records):
+        point = np.asarray(record.get("nozzle_point_product"), dtype=float)
+        if point.shape != (3,) or not np.all(np.isfinite(point)):
+            raise ValueError(f"Waypoint {index+1}: invalid nozzle position.")
+        if _is_fixed_x_hole_record(record, point, scale):
+            continue
+        quaternion = _normalized_quaternion(record.get("quaternion_product_xyzw"))
+        gap = _recorded_axial_distance_m(record, point, quaternion, scale)
+        if gap is not None and gap < MIN_WORKING_DISTANCE_MM / 1000. - 1e-8:
+            group = int(record.get("group_id", int(record.get("stroke_id", 0))+1))
+            groups.setdefault(group, []).append((index+1, gap*1000.))
+    return groups
+
+
 def analyze_interactive_trajectory(
     records,
     product_transform,
@@ -222,7 +250,8 @@ def analyze_interactive_trajectory(
             # The picked surface point is preserved even after reachability
             # corrections. Limit additional forward travel by both the
             # configured distance and the remaining recorded axial distance.
-            hole = _is_hole_record(record, point, scale_to_m)
+            hole_check = _is_fixed_x_hole_record if fixed_x_filter else _is_hole_record
+            hole = hole_check(record, point, scale_to_m)
             hole_count += int(hole)
             max_advance = 0.0 if hole else _max_standoff_advance_m(
                 record, point, quaternion, scale_to_m, working_distance_mm
@@ -493,6 +522,8 @@ def analyze_interactive_trajectory(
         return {
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,
+            "fixed_x_hole_indices": [i for i, row in enumerate(input_rows)
+                                     if row["route_method"] == "HOLE"] if fixed_x_filter else [],
             "product_world_x_m": product_world_x_m,
             "results": results,
             "stdout": output_text[-12000:],
