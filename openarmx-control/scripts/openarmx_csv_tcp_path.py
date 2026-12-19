@@ -38,7 +38,6 @@ from rclpy.duration import Duration
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 from sensor_msgs.msg import JointState
-from trajectory_msgs.msg import JointTrajectoryPoint
 
 
 class OpenArmXCSVCircle(Node):
@@ -2352,7 +2351,7 @@ class OpenArmXCSVCircle(Node):
         combined.joint_trajectory.header = copy.deepcopy(
             motion_items[0]['trajectory'].joint_trajectory.header
         )
-        start_point = JointTrajectoryPoint()
+        start_point = type(motion_items[0]['trajectory'].joint_trajectory.points[0])()
         start_point.positions = [float(current_map[name]) for name in self.expected_joint_names]
         combined.joint_trajectory.points.append(start_point)
         previous = list(start_point.positions)
@@ -2381,7 +2380,7 @@ class OpenArmXCSVCircle(Node):
                     )
                 if max(abs(positions[i] - previous[i]) for i in range(len(previous))) <= 1e-8:
                     continue
-                point = JointTrajectoryPoint()
+                point = type(source_point)()
                 point.positions = positions
                 combined.joint_trajectory.points.append(point)
                 previous = positions
@@ -2623,7 +2622,12 @@ class OpenArmXCSVCircle(Node):
 
         point_velocities, point_accelerations = calculate_point_profiles()
         max_segment_velocity_ratio = 0.0
+        max_tcp_speed_ratio = 0.0
         for index, dt in enumerate(times[i + 1] - times[i] for i in range(len(times) - 1)):
+            max_tcp_speed_ratio = max(
+                max_tcp_speed_ratio,
+                segment_distances[index] / dt / self.tcp_speed,
+            )
             for joint_index, name in enumerate(self.expected_joint_names):
                 allowed_velocity = self._joint_velocity_limits[name] * self.velocity_scale
                 segment_velocity = abs(qrows[index + 1][joint_index] - qrows[index][joint_index]) / dt
@@ -2646,11 +2650,17 @@ class OpenArmXCSVCircle(Node):
             ),
             default=0.0,
         )
-        if max_joint_velocity_ratio > 1.0 + 1e-6 or max_segment_velocity_ratio > 1.0 + 1e-6 or max_acceleration_ratio > 1.0 + 1e-6:
+        if (
+            max_joint_velocity_ratio > 1.0 + 1e-6
+            or max_segment_velocity_ratio > 1.0 + 1e-6
+            or max_tcp_speed_ratio > 1.0 + 1e-6
+            or max_acceleration_ratio > 1.0 + 1e-6
+        ):
             raise RuntimeError(
                 f'{label}: final global limit check failed '
                 f'(waypoint velocity ratio={max_joint_velocity_ratio:.4f}, '
                 f'segment velocity ratio={max_segment_velocity_ratio:.4f}, '
+                f'TCP segment speed ratio={max_tcp_speed_ratio:.4f}, '
                 f'acceleration ratio={max_acceleration_ratio:.4f}).'
             )
 
