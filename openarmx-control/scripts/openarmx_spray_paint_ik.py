@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""OpenArmX spray-paint planner using functional roll redundancy.
+"""OpenArmX spray-paint planner using whole-path sequential quadratic programming.
 
-This module is deliberately separate from openarmx_csv_tcp_path.py. It reuses
-the existing ROS 2 execution/monitoring workflow, but replaces each painting
-group's Cartesian-path solver with a collision-aware, whole-group beam search
-over MoveIt IK solutions and spray-axis roll candidates.
-
-The requested TCP speed is encoded as an arc-length time law. A group is
-rejected before motion if the selected joint path violates configured joint
-position, velocity, acceleration, or jerk limits.
+The planner keeps the existing ROS 2 execution workflow but solves each complete
+painting group jointly for seven arm joints and TCP-local-Z roll redundancy.
+MoveIt state-validity checks remain mandatory before a trajectory is accepted.
 """
 
 import argparse
@@ -19,13 +14,11 @@ import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from scipy.optimize import Bounds, minimize
 
 import rclpy
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotState, RobotTrajectory
-from moveit_msgs.srv import GetPositionIK, GetStateValidity
+from moveit_msgs.srv import GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
 
@@ -86,23 +79,19 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if self.max_tcp_spacing <= 0.0 or self.max_joint_collision_step <= 0.0:
             raise ValueError("TCP and collision sampling steps must be positive.")
 
-        self.spray_ik_client = self.create_client(GetPositionIK, "/compute_ik")
         self.state_validity_client = self.create_client(
             GetStateValidity, "/check_state_validity"
         )
-        self._last_spray_ik_diagnostic = "not_requested"
         self.parameter_client = self.create_client(
             GetParameters, "/move_group/get_parameters"
         )
         self._spray_position_limits = None
         self._spray_urdf_xml = None
         self._spray_kinematic_chain = None
-        self._spray_roll_values = self._build_roll_values()
 
         self.get_logger().info(
-            "Spray-paint planner initialized: "
-            f"roll=[{roll_min_deg:.2f}, {roll_max_deg:.2f}] deg, "
-            f"step={roll_step_deg:.2f} deg, beam={self.beam_width}, "
+            "Spray-paint SQP planner initialized: "
+            f"continuous roll=[{roll_min_deg:.2f}, {roll_max_deg:.2f}] deg, "
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
@@ -136,17 +125,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q = self._q_multiply(self._pose_quaternion(result), local_z_roll)
         self._set_pose_quaternion(result, self.normalize_quaternion(q))
         return result
-
-    def _build_roll_values(self):
-        values = []
-        count = int(math.floor((self.roll_max - self.roll_min) / self.roll_step))
-        for index in range(count + 1):
-            values.append(self.roll_min + index * self.roll_step)
-        if not values or abs(values[-1] - self.roll_max) > 1.0e-9:
-            values.append(self.roll_max)
-        if self.roll_min <= 0.0 <= self.roll_max:
-            values.append(0.0)
-        return sorted(set(round(value, 10) for value in values))
 
     def _load_spray_position_limits(self):
         if self._spray_position_limits is not None:
@@ -230,61 +208,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         state.joint_state.position = [current[name] for name in ordered_names]
         state.is_diff = True
         return state
-
-    def _request_spray_ik(self, pose, seed, template):
-        if not self.spray_ik_client.wait_for_service(timeout_sec=5.0):
-            raise SprayPaintPlanningError("/compute_ik is unavailable.")
-
-        request = GetPositionIK.Request()
-        ik = request.ik_request
-        ik.group_name = self.group_name
-        ik.ik_link_name = self.tcp_link
-        ik.pose_stamped = PoseStamped()
-        ik.pose_stamped.header.frame_id = self.base_frame
-        ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
-        ik.pose_stamped.pose = self.copy_pose(pose)
-        ik.robot_state = self._make_robot_state(seed, template)
-        ik.avoid_collisions = bool(self.collision_checking_enabled)
-        timeout = 0.08
-        ik.timeout = Duration(
-            sec=0, nanosec=int(timeout * 1_000_000_000)
-        )
-
-        future = self.spray_ik_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=1.0)
-        if not future.done():
-            self._last_spray_ik_diagnostic = "service_timeout"
-            return None
-        response = future.result()
-        if response is None:
-            self._last_spray_ik_diagnostic = "empty_response"
-            return None
-        error_code = int(response.error_code.val)
-        if error_code != 1:
-            self._last_spray_ik_diagnostic = f"moveit_error_code={error_code}"
-            return None
-
-        result = {
-            name: None for name in JOINT_NAMES
-        }
-        joint_state = response.solution.joint_state
-        for name, value in zip(joint_state.name, joint_state.position):
-            if name in result:
-                result[name] = float(value)
-        if any(value is None or not math.isfinite(value) for value in result.values()):
-            self._last_spray_ik_diagnostic = "incomplete_or_non_finite_joint_solution"
-            return None
-
-        limits = self._load_spray_position_limits()
-        for name in JOINT_NAMES:
-            lower, upper = limits[name]
-            if not lower <= result[name] <= upper:
-                self._last_spray_ik_diagnostic = (
-                    f"joint_limit:{name}={result[name]:.6f} outside [{lower:.6f},{upper:.6f}]"
-                )
-                return None
-        self._last_spray_ik_diagnostic = "success"
-        return result
 
     def _state_is_valid(self, q_values, template):
         if not self.collision_checking_enabled:
@@ -781,6 +704,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             upper_bounds[k*8+7] = self.roll_max
         lower_bounds[:7] = start_q
         upper_bounds[:7] = start_q
+        lower_bounds[7] = 0.0
+        upper_bounds[7] = 0.0
         lower_bounds[(knot_count-1)*8+7] = 0.0
         upper_bounds[(knot_count-1)*8+7] = 0.0
         initial = np.empty(variable_count, dtype=float)
@@ -874,11 +799,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             jacobian = np.zeros((rows, variable_count), dtype=float)
             offset = 0
             for operator, _, _ in dynamic_operators:
+                size = operator.shape[0]
                 for sign in (-1.0, 1.0):
-                    for joint in range(7):
-                        size = operator.shape[0]
-                        jacobian[offset:offset+size, joint:variable_count:8] = sign * operator
-                        offset += size
+                    for sample in range(size):
+                        for joint in range(7):
+                            row = offset + sample * 7 + joint
+                            jacobian[row, joint:variable_count:8] = sign * operator[sample]
+                    offset += size * 7
             return jacobian
 
         self.get_logger().info(
