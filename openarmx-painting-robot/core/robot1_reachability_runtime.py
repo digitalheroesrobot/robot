@@ -28,16 +28,29 @@ class Robot1ReachabilityRuntime:
         self._process = None
         self._log_file = None
         self._lock = threading.Lock()
+        self._launch_log_offset = 0
+        self._last_startup_failure = ""
 
     def _shell_prefix(self):
+        # A setup hook must not silently move the launcher and probe to a
+        # different domain than the application's configured ROS environment.
+        domain = os.environ.get("ROS_DOMAIN_ID")
+        domain_export = (f"export ROS_DOMAIN_ID={shlex.quote(domain)}; "
+                         if domain is not None else "")
         return (
             "set -e; "
             f"source {shlex.quote(str(self.ros_setup))}; "
             f"source {shlex.quote(str(self.install_setup))}; "
+            + domain_export
         )
 
+    def sourced_command(self, command):
+        """Run a ROS client with the same setup and domain as the runtime."""
+        return ["bash", "-c", self._shell_prefix() + 'exec "$@"',
+                "openarmx-ros", *map(str, command)]
+
     def probe_command(self, *, discover=False):
-        command = self._shell_prefix() + "exec python3 " + shlex.quote(str(self.probe_path))
+        command = self._shell_prefix() + "exec /usr/bin/python3 " + shlex.quote(str(self.probe_path))
         return command + (" --discover" if discover else "")
 
     def _probe(self, *, discover=False):
@@ -47,7 +60,7 @@ class Robot1ReachabilityRuntime:
             result = subprocess.run(
                 ["bash","-c",command], cwd=str(self.workspace_root),
                 env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=12. if discover else 30., check=False)
+                text=True, timeout=15. if discover else 45., check=False)
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise RuntimeError("ROS graph discovery failed; not starting a possible duplicate MoveIt runtime."
                                if discover else "MoveIt readiness probe failed or timed out.") from exc
@@ -141,6 +154,159 @@ class Robot1ReachabilityRuntime:
                 result[key] += " External ROS nodes were left untouched; stop the duplicate launch and retry."
         return result
 
+    def _current_launch_lines(self, offset):
+        try:
+            with self.log_path.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                end = stream.tell()
+                stream.seek(min(end, max(offset, end - 12000)))
+                return stream.read().decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+
+    def move_group_child_failed(self):
+        """ros2 launch may stay alive even after its critical child exits."""
+        with self._lock:
+            if self._process is None or self._process.poll() is not None:
+                return False
+            offset = self._launch_log_offset
+        return any("move_group" in line.lower() and "process has died" in line.lower()
+                   for line in self._current_launch_lines(offset))
+
+    def launch_diagnostic(self):
+        """Report the latest owned launch's exit and useful log tail, not old errors."""
+        with self._lock:
+            process = self._process
+            if process is None:
+                return self._last_startup_failure
+            exit_code = process.poll()
+            offset = self._launch_log_offset
+        lines = self._current_launch_lines(offset)
+        errors = [line.strip() for line in lines
+                  if any(token in line.lower() for token in
+                         ("[error]", "process has died", "exception:", "traceback",
+                          "failed to", "fatal", "terminate called"))]
+        last = (errors[-1] if errors else (lines[-1].strip() if lines else "No launch output."))
+        if (exit_code is None and any("you can start planning now" in line.lower() for line in lines)
+                and not any("move_group" in line.lower() and "process has died" in line.lower() for line in lines)):
+            last = "MoveIt reported planning readiness; checking DDS/service connectivity"
+        state = f"exit code {exit_code}" if exit_code is not None else "launch still running"
+        return (f"Robot1 MoveIt {state}; {last[-350:]}. "
+                f"Log: {self.log_path}")
+
+    def with_launch_diagnostic(self, result):
+        if result["trajectory_ready"] or result["workspace_ready"]:
+            return result
+        # Preserve duplicate-node reporting and do not confuse it with
+        # a crashed local launch.
+        if "duplicate" in result["trajectory_reason"].lower():
+            return result
+        detail = self._last_startup_failure
+        if not detail:
+            return result
+        return {**result, **{key: result[key] if detail in result[key] else result[key]+" "+detail
+                             for key in ("trajectory_reason", "workspace_reason")}}
+
+    def ensure_ready(self, *, target="trajectory", cancel_event=None,
+                     startup_timeout_s=35., attempts=2, poll_interval_s=1.):
+        """Supervisor for the application-owned hardware-free planning runtime.
+
+        Wait for genuine service/model readiness, including slow DDS startup.
+        Only a confirmed crashed parent/child can be restarted once per request.
+        A live launch with inconclusive DDS discovery is left running.
+        External runtimes are never stopped. No robot motion commands are sent.
+        """
+        if target not in ("trajectory", "workspace"):
+            raise ValueError("Unknown readiness target")
+        cancelled = lambda: cancel_event is not None and cancel_event.is_set()
+        cancelled_result = lambda: self.blocked("MoveIt startup cancelled.")
+        def pause():
+            if cancel_event is not None:
+                return cancel_event.wait(poll_interval_s)
+            time.sleep(poll_interval_s)
+            return False
+        def ready(value):
+            return bool(value[target+"_ready"])
+        def duplicate(value):
+            return "duplicate" in value["trajectory_reason"].lower()
+
+        self._last_startup_failure = ""
+        if cancelled():
+            return cancelled_result()
+        result = self.readiness()
+        if ready(result):
+            return result
+        # If a healthy trajectory runtime lacks stricter workspace parameters,
+        # restarting it will not repair configuration; retain it untouched.
+        if target == "workspace" and result["trajectory_ready"]:
+            return result
+
+        for attempt in range(max(1, attempts)):
+            if cancelled():
+                return cancelled_result()
+            if duplicate(result):
+                # A duplicate graph is not proof that our process has crashed.
+                # Keep both processes untouched and require fresh unambiguous
+                # discovery before analysis, rather than disrupting a healthy launch.
+                result = {**result}
+                for key in ("trajectory_reason", "workspace_reason"):
+                    result[key] += " External ROS nodes were left untouched; live launches were not restarted."
+                return result
+            if cancelled():
+                return cancelled_result()
+            try:
+                status = self.start()
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                self._last_startup_failure = "Startup: " + str(exc)
+                result = self.readiness()
+                if ready(result):
+                    self._last_startup_failure = ""
+                    return result
+                if attempt+1 == attempts:
+                    return self.with_launch_diagnostic(result)
+                if pause():
+                    return cancelled_result()
+                continue
+
+            deadline = time.monotonic() + startup_timeout_s
+            while not cancelled():
+                result = self.readiness()
+                if ready(result) or (target == "workspace" and result["trajectory_ready"]):
+                    self._last_startup_failure = ""
+                    return result
+                if duplicate(result):
+                    break
+                if status != "already_available" and (
+                        not self.owns_running_runtime() or self.move_group_child_failed()):
+                    break  # Parent or critical child exited; retry immediately.
+                if time.monotonic() >= deadline:
+                    break
+                if pause():
+                    return cancelled_result()
+            if cancelled():
+                return cancelled_result()
+
+            # A transient discovery/service timeout is NOT a crash. Preserve
+            # a live parent and child. The monitor will continue probing, and
+            # the operator can request a new verification at any time.
+            if status == "already_available" and not self.owns_running_runtime():
+                if duplicate(result):
+                    return {**result, "trajectory_reason":result["trajectory_reason"]+
+                            " External ROS nodes were left untouched."}
+                return result
+            self._last_startup_failure = self.launch_diagnostic()
+            if self.owns_running_runtime():
+                if not self.move_group_child_failed():
+                    self._last_startup_failure = (
+                        "Owned MoveIt launch retained; readiness was not verified. "
+                        + self._last_startup_failure)
+                    return self.with_launch_diagnostic(result)
+                self.stop()  # Parent is alive, but the critical child died.
+            if attempt+1 < attempts and pause():
+                return cancelled_result()
+
+        return self.with_launch_diagnostic(result)
+
     def start(self):
         """Start the launch unless a compatible Robot1 MoveIt runtime exists."""
         with self._lock:
@@ -171,9 +337,11 @@ class Robot1ReachabilityRuntime:
                 "openarmx_bimanual_moveit_config "
                 "robot1_reachability.launch.py"
             )
+            self._launch_log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
             self._log_file = self.log_path.open("a", encoding="utf-8")
             self._log_file.write(
-                "\n[REACHABILITY] Starting Robot1 reachability MoveIt runtime.\n"
+                f"\n[REACHABILITY] Starting Robot1 reachability MoveIt runtime. "
+                f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}\n"
             )
             self._log_file.flush()
 

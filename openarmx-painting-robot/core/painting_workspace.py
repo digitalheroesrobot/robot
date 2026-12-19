@@ -59,8 +59,10 @@ def run_workspace_scan(request, reachability_dir, *, progress_callback=None, sto
         source,output,log = root/"request.json",root/"output.json",root/"scan.log"
         source.write_text(json.dumps(request,allow_nan=False))
         with log.open("w") as stdout, log.open("r") as reader:
-            process=subprocess.Popen([sys.executable,"-u",str(script),str(source),str(output)],
-                                     stdout=stdout,stderr=subprocess.STDOUT)
+            from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+            command=Robot1ReachabilityRuntime(Path(reachability_dir).parent).sourced_command(
+                [sys.executable,"-u",str(script),str(source),str(output)])
+            process=subprocess.Popen(command, stdout=stdout,stderr=subprocess.STDOUT)
             try:
                 while process.poll() is None:
                     if stop_event is not None and stop_event.is_set():

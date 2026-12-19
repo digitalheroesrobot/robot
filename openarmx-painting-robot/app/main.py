@@ -23,17 +23,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 class RuntimeRetryWorker(QThread):
     """Bounded runtime recovery outside the GUI thread."""
-    def __init__(self, runtime, allow_restart, parent=None):
+    def __init__(self, runtime, target, parent=None):
         super().__init__(parent)
         self.runtime=runtime
-        self.allow_restart=allow_restart
+        self.target=target
         self.cancel_event=threading.Event()
         self.result=runtime.blocked("MoveIt retry did not complete.")
 
     def run(self):
         try:
-            self.result=self.runtime.retry(allow_restart=self.allow_restart,
-                                           cancel_event=self.cancel_event)
+            self.result=self.runtime.ensure_ready(target=self.target,
+                                                  cancel_event=self.cancel_event)
         except Exception as exc:
             self.result=self.runtime.blocked(f"MoveIt retry failed: {exc}")
 
@@ -46,7 +46,10 @@ class RuntimeReadinessMonitor(QObject):
         self.runtime=runtime
         self.retry_worker=None
         self.stopping=False
+        self.pending_analysis=None
+        self.auto_recovery_attempted=False
         self.window.runtime_retry_button.clicked.connect(self.retry)
+        self.window.runtime_recovery_requested.connect(self.request_analysis)
         self.process=QProcess(self)
         self.process.setProgram("bash")
         self.process.setArguments(["-c",runtime.probe_command()])
@@ -58,12 +61,12 @@ class RuntimeReadinessMonitor(QObject):
         self.timer.timeout.connect(self.check)
         self.watchdog=QTimer(self)
         self.watchdog.setSingleShot(True)
-        self.watchdog.setInterval(30000)
+        self.watchdog.setInterval(45000)
         self.watchdog.timeout.connect(self._timeout)
 
     def start(self):
         self.timer.start()
-        self.check()
+        self._begin_recovery("trajectory")
 
     def check(self):
         if self.stopping or self.retry_worker is not None or self.window._operation_running or self.process.state()!=QProcess.ProcessState.NotRunning:
@@ -72,26 +75,33 @@ class RuntimeReadinessMonitor(QObject):
         self.watchdog.start()
 
     def _publish(self, result):
+        result=self.runtime.with_launch_diagnostic(result)
         self.window.set_runtime_readiness(
             result["trajectory_ready"] is True,result["workspace_ready"] is True,
             str(result["trajectory_reason"]),str(result["workspace_reason"]))
+        if result["trajectory_ready"]:
+            self.auto_recovery_attempted=False
+
+    def request_analysis(self, mode):
+        """Queue one requested analysis; resume automatically only if verified."""
+        if self.stopping or self.window._operation_running:
+            return
+        self.pending_analysis=mode
+        self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
+        if self.retry_worker is None:
+            self._begin_recovery("workspace" if mode=="workspace" else "trajectory")
 
     def retry(self):
+        target="workspace" if self.window._trajectory_runtime_ready and not self.window._workspace_runtime_ready else "trajectory"
+        self._begin_recovery(target)
+
+    def _begin_recovery(self, target):
         if self.stopping or self.retry_worker is not None or self.window._operation_running:
             return
-        allow_restart=self.runtime.owns_running_runtime()
-        if allow_restart:
-            answer=QMessageBox.question(
-                self.window,"Retry ROS / MoveIt",
-                "Retry may restart the application-owned Robot 1 reachability launch. "
-                "Only continue when the robot is idle and you are using the simulation runtime. "
-                "External ROS nodes, including other robots, will not be stopped.\n\nContinue?",
-                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
-            if answer!=QMessageBox.Yes or self.window._operation_running:
-                return
-        self.retry_worker=RuntimeRetryWorker(self.runtime,allow_restart,self)
+        self.auto_recovery_attempted=True
+        self.retry_worker=RuntimeRetryWorker(self.runtime,target,self)
         self.window.set_runtime_retry_busy(True)
-        self.window.set_runtime_readiness(False,False,"Retrying ROS / MoveIt…","Retrying ROS / MoveIt…")
+        self.window.set_runtime_readiness(False,False,"Starting / verifying Robot1 MoveIt…","Starting / verifying Robot1 MoveIt…")
         self.watchdog.stop()
         # Suppress any stale probe result while recovery is in progress.
         if self.process.state()!=QProcess.ProcessState.NotRunning:
@@ -105,8 +115,24 @@ class RuntimeReadinessMonitor(QObject):
             return
         self.retry_worker=None
         if not self.stopping:
-            self._publish(worker.result)
+            result=worker.result
+            self._publish(result)
             self.window.set_runtime_retry_busy(False)
+            mode=self.pending_analysis
+            self.pending_analysis=None
+            if mode is not None:
+                target="workspace" if mode=="workspace" else "trajectory"
+                if result[target+"_ready"] and not self.window._operation_running:
+                    # Each handler rechecks stage, robot, geometry and unit.
+                    if mode=="workspace":
+                        self.window._analyse_painting_workspace()
+                    elif mode=="fixed_x":
+                        self.window._analyse_fixed_x_trajectory()
+                    else:
+                        self.window._analyse_interactive_trajectory()
+                elif not result[target+"_ready"]:
+                    self.window.status_bar.showMessage("MoveIt unavailable — analysis not started; see launch diagnostics.")
+                    QMessageBox.warning(self.window,"MoveIt startup failed",result[target+"_reason"])
         worker.deleteLater()
 
     def _blocked(self, reason):
@@ -136,11 +162,15 @@ class RuntimeReadinessMonitor(QObject):
         try:
             result=json.loads(rows[-1])
             self._publish(result)
+            if (not result["trajectory_ready"] and not self.auto_recovery_attempted
+                    and "no global /move_group" in result["trajectory_reason"].lower()):
+                self._begin_recovery("trajectory")
         except (ValueError,KeyError,TypeError):
             self._blocked("Invalid MoveIt readiness response.")
 
     def stop(self):
         self.stopping=True
+        self.pending_analysis=None
         self.timer.stop()
         self.watchdog.stop()
         if self.process.state()!=QProcess.ProcessState.NotRunning:
@@ -161,20 +191,6 @@ def main():
     app.setApplicationName("OpenArmX Painting Control System")
 
     reachability_runtime = Robot1ReachabilityRuntime(PROJECT_ROOT.parent)
-    try:
-        reachability_runtime.start()
-    except Exception as exc:
-        print(
-            f"[REACHABILITY] Automatic Robot1 MoveIt startup failed: {exc}",
-            file=sys.stderr,
-            flush=True,
-        )
-        print(
-            f"[REACHABILITY] Check launch log: {reachability_runtime.log_path}",
-            file=sys.stderr,
-            flush=True,
-        )
-
     fonts = load_local_fonts(PROJECT_ROOT)
     apply_hud_style(app, fonts)
 

@@ -391,6 +391,10 @@ def analyze_interactive_trajectory(
         ]
         if fixed_x_filter:
             command.extend(("--fixed-x-filter","--fixed-x-max-tilt-deg",str(float(fixed_x_max_tilt_deg))))
+        # The painting editor can be started without sourcing ROS. Ensure
+        # the actual analysis client uses the same setup/domain as readiness.
+        from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+        command = Robot1ReachabilityRuntime(Path(reachability_dir).parent).sourced_command(command)
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),

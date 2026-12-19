@@ -380,6 +380,8 @@ class PatchDistributionChart(QWidget):
 
 class MainWindow(QMainWindow):
 
+    runtime_recovery_requested = Signal(str)
+
     def __init__(self, project_root: Path, fonts: dict):
         super().__init__()
 
@@ -4815,9 +4817,11 @@ class MainWindow(QMainWindow):
     def _refresh_analysis_buttons(self):
         records = getattr(self.viewer, "_interactive_spray_records", []) or []
         enabled = self.active_stage == STAGE_SPRAY_SIMULATION and len(records) >= 2 and not self._operation_running
-        self.analyse_trajectory_button.setEnabled(enabled and self._trajectory_runtime_ready)
-        self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1" and self._trajectory_runtime_ready)
-        self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1" and self._workspace_runtime_ready)
+        # Readiness gates the actual planner, not clicking the analysis action.
+        # A click before readiness queues the request and starts recovery.
+        self.analyse_trajectory_button.setEnabled(enabled)
+        self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1")
+        self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
 
@@ -4843,23 +4847,25 @@ class MainWindow(QMainWindow):
             self.runtime_readiness_label.setStyleSheet("color: #FFD740;")
         self.runtime_readiness_label.setToolTip(
             "Read-only robot state and parameter checks; motion planning services are discovered, not executed.")
-        self.analyse_trajectory_button.setToolTip(trajectory_reason)
-        self.analyse_trajectory_2_button.setToolTip(trajectory_reason if not trajectory_ready else
+        recover_hint = "Click to prepare MoveIt and run analysis when ready. "
+        self.analyse_trajectory_button.setToolTip(trajectory_reason if trajectory_ready else recover_hint+trajectory_reason)
+        self.analyse_trajectory_2_button.setToolTip(recover_hint+trajectory_reason if not trajectory_ready else
             "Stationary product at current World X; remove proven geometric rejects only.")
-        self.analyse_workspace_button.setToolTip(workspace_reason)
+        self.analyse_workspace_button.setToolTip(workspace_reason if workspace_ready else recover_hint+workspace_reason)
         self.runtime_retry_button.setVisible(self._runtime_retry_busy or not (
             trajectory_ready and workspace_ready))
         self._refresh_analysis_buttons()
 
     def _analyse_painting_workspace(self):
         """Independent read-only scan of the current Robot 1 waypoint groups."""
-        if self._operation_running or self.selected_robot != "robot1":
-            return
-        if not self._workspace_runtime_ready:
-            QMessageBox.warning(self, "MoveIt not ready", self._workspace_runtime_reason)
+        if (self._operation_running or self.selected_robot != "robot1"
+                or self.active_stage != STAGE_SPRAY_SIMULATION):
             return
         if self.current_mesh is None or not self._source_unit_ready():
             QMessageBox.warning(self, "Painting workspace", "Load the product and set its coordinate unit first.")
+            return
+        if self._runtime_retry_busy or not self._workspace_runtime_ready:
+            self.runtime_recovery_requested.emit("workspace")
             return
         try:
             from core.painting_workspace import workspace_request, run_workspace_scan
@@ -4983,9 +4989,6 @@ class MainWindow(QMainWindow):
 
     def _analyse_interactive_trajectory(self, *, fixed_x=False):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
-        if not self._trajectory_runtime_ready:
-            QMessageBox.warning(self, "MoveIt not ready", self._trajectory_runtime_reason)
-            return
         if (
             self._operation_running
             or self.active_stage != STAGE_SPRAY_SIMULATION
@@ -5009,6 +5012,9 @@ class MainWindow(QMainWindow):
                 "Coordinate unit required",
                 "Select the actual product coordinate unit before analysing the trajectory.",
             )
+            return
+        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+            self.runtime_recovery_requested.emit("fixed_x" if fixed_x else "trajectory")
             return
 
         try:

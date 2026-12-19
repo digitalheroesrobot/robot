@@ -60,11 +60,28 @@ def evaluate(graph, parameters=None, state=None):
     return result
 
 
-def discover(node, executor, seconds=2.):
-    """Direct DDS discovery; do not depend on the ROS CLI daemon cache."""
-    deadline=time.monotonic()+seconds
+def discover(node, executor, seconds=2., recovery_seconds=5.):
+    """Give slow DDS discovery extra time without delaying the normal path.
+
+    A late participant or missing service is not proof that a launch failed.
+    Reuse the same ROS node during the grace period instead of restarting DDS.
+    """
+    def spin_for(duration):
+        deadline=time.monotonic()+duration
+        while time.monotonic()<deadline:
+            executor.spin_once(timeout_sec=min(.2,max(0.,deadline-time.monotonic())))
+    spin_for(seconds)
+    graph=graph_snapshot(node)
+    if graph["move_group_count"]==1 and COMMON_SERVICES.issubset(graph["services"]):
+        return graph
+    deadline=time.monotonic()+recovery_seconds
+    # Keep the extra discovery bounded. A duplicate remains a hard failure
+    # unless the live graph genuinely resolves to exactly one node.
     while time.monotonic()<deadline:
         executor.spin_once(timeout_sec=min(.2,max(0.,deadline-time.monotonic())))
+        graph=graph_snapshot(node)
+        if graph["move_group_count"]==1 and COMMON_SERVICES.issubset(graph["services"]):
+            return graph
     return graph_snapshot(node)
 
 
@@ -139,6 +156,10 @@ def main():
         executor.add_node(node)
         graph=discover(node,executor)
         result=graph if args.discover else probe(node,executor,graph)
+        if not args.discover:
+            final_graph=graph_snapshot(node)
+            if final_graph["move_group_count"] != 1:
+                result=evaluate(final_graph)
         print(RESULT_PREFIX+json.dumps(result,allow_nan=False),flush=True)
     finally:
         if executor is not None:
