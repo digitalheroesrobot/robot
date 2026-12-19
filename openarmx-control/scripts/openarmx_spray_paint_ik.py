@@ -1354,6 +1354,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.get_logger().info(
             f"Group {group_id}: SEQUENTIAL_NULLSPACE_QP completed for all {count} "
             f"samples; fixed painting TCP speed={self.tcp_speed:.4f} m/s; "
+            f"startup ramp={self._startup_ramp_segment_count} intervals at "
+            f"{self._startup_tcp_acceleration:.2f} m/s^2; "
             f"orientation-only intervals={len(rotation_only_indices)}, "
             f"stationary intervals={len(stationary_indices)}, "
             f"rotation-time adjustment iterations={iteration}; "
