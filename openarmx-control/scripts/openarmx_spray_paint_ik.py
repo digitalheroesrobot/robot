@@ -1443,14 +1443,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"({100.0*deficit/self._requested_tcp_speed:.1f}%). "
             f"All {len(group_segments)} painting group(s) use the same speed."
         )
-        return super()._combine_planned_trajectories(plan_queue, label)
+        return self._combine_planned_trajectories_impl(plan_queue, label)
 
     def _retime_trajectory_for_tcp_speed(self, trajectory, label):
         """Validate globally and, if needed, uniformly slow the complete path."""
         original_speed = float(self.tcp_speed)
         for attempt in range(4):
             try:
-                validated = super()._retime_trajectory_for_tcp_speed(
+                validated = self._retime_trajectory_for_tcp_speed_impl(
                     trajectory, label
                 )
                 self.get_logger().info(
@@ -1495,7 +1495,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"{label}: global dynamic validation did not converge."
         )
 
-    def _combine_planned_trajectories(self, plan_queue, label):
+    def _combine_planned_trajectories_impl(self, plan_queue, label):
         """Merge trajectories while preserving their planned timestamps."""
         motion_items = [
             item for item in plan_queue
@@ -1589,8 +1589,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             raise SprayPaintPlanningError(f"{label}: merged trajectory is empty.")
         return combined
 
-    def _retime_trajectory_for_tcp_speed(self, trajectory, label):
-        """Do not stretch the spray trajectory; validate its assigned time law."""
+    def _retime_trajectory_for_tcp_speed_impl(self, trajectory, label):
+        """Validate the merged trajectory against all joint dynamic limits."""
         jt = trajectory.joint_trajectory
         if len(jt.points) < 2 or list(jt.joint_names) != list(JOINT_NAMES):
             raise SprayPaintPlanningError(
