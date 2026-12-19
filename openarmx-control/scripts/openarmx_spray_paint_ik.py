@@ -650,6 +650,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 index for index in range(len(segment_durations))
                 if index not in adjustable_indices
             ]
+            fixed_set = set(fixed_translation)
             if fixed_translation:
                 fixed_velocity = velocity_matrix[fixed_translation, :]
                 local_index, joint_index = np.unravel_index(
@@ -666,6 +667,51 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         "is fixed by TCP speed, so changing orientation-only "
                         "timing cannot solve this violation. A different valid "
                         "IK path is required; no motion will be executed."
+                    )
+
+            # These derivative samples depend exclusively on fixed-speed
+            # translational intervals. Changing rotation-only durations cannot
+            # change their values, so fail with the exact immutable violation.
+            fixed_accel_rows = [
+                i for i in range(acceleration_matrix.shape[0])
+                if i in fixed_set and (i + 1) in fixed_set
+            ]
+            if fixed_accel_rows:
+                values = acceleration_matrix[fixed_accel_rows, :]
+                row_local, joint_index = np.unravel_index(
+                    int(np.argmax(values)), values.shape
+                )
+                ratio = float(values[row_local, joint_index])
+                if ratio > 1.0 + 1.0e-6:
+                    row = fixed_accel_rows[row_local]
+                    raise SprayPaintPlanningError(
+                        f"Group {group_id}: fixed-speed translational intervals "
+                        f"{row+1}-{row+2} exceed joint acceleration limit: "
+                        f"{JOINT_NAMES[joint_index]} ratio={ratio:.3f} at "
+                        f"acceleration sample {row+1}. Orientation-only timing "
+                        "cannot change this sample. A different continuous IK "
+                        "path is required; no motion will be executed."
+                    )
+
+            fixed_jerk_rows = [
+                i for i in range(jerk_matrix.shape[0])
+                if i in fixed_set and (i + 1) in fixed_set and (i + 2) in fixed_set
+            ]
+            if fixed_jerk_rows:
+                values = jerk_matrix[fixed_jerk_rows, :]
+                row_local, joint_index = np.unravel_index(
+                    int(np.argmax(values)), values.shape
+                )
+                ratio = float(values[row_local, joint_index])
+                if ratio > 1.0 + 1.0e-6:
+                    row = fixed_jerk_rows[row_local]
+                    raise SprayPaintPlanningError(
+                        f"Group {group_id}: fixed-speed translational intervals "
+                        f"{row+1}-{row+3} exceed joint jerk limit: "
+                        f"{JOINT_NAMES[joint_index]} ratio={ratio:.3f} at "
+                        f"jerk sample {row+1}. Orientation-only timing cannot "
+                        "change this sample. A different continuous IK path "
+                        "is required; no motion will be executed."
                     )
             if all(value <= 1.0 + 1.0e-6 for value in limit_ratios):
                 break
