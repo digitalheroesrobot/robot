@@ -14,7 +14,8 @@ from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
 from core.painting_plan_export import write_plan
-from Painting_Timing import retime,validation_samples,validate_paint_geometry,PlanRejected
+from Painting_Timing import (retime,validation_samples,validate_paint_geometry,PlanRejected,
+                             TransferPathRejected,retime_transfer_exact,checked_transfer,validate_bounds)
 spec=importlib.util.spec_from_file_location("validated",ROOT/"openarmx-control/scripts/openarmx_validated_painting.py")
 control=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
@@ -35,6 +36,82 @@ def path(x):
 
 def poses(x):
     return [[float(v),0.,0.,0.,0.,0.,1.] for v in x]
+
+
+class ExactTransferTests(unittest.TestCase):
+    def setUp(self):
+        self.model=LinearModel()
+        self.velocity=np.full(7,2.)
+        self.acceleration=np.full(7,2.)
+        self.jerk=np.full(7,10.)
+        self.corner=np.zeros((3,7))
+        self.corner[1:,0]=.4
+        self.corner[-1,1]=.4
+
+    def test_shared_scalar_never_cuts_corner_and_all_dynamic_bounds_pass(self):
+        plan=retime_transfer_exact(self.corner,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        np.testing.assert_array_equal(plan["positions"][::4],self.corner)
+        np.testing.assert_array_equal(plan["velocities"][::4],np.zeros_like(self.corner))
+        np.testing.assert_array_equal(plan["accelerations"][::4],np.zeros_like(self.corner))
+        validate_bounds(plan["spline"],self.model.lower,self.model.upper,
+                        self.velocity,self.acceleration,self.jerk)
+        for _,q in validation_samples(plan):
+            self.assertGreaterEqual(q[0],-1e-12)
+            self.assertGreaterEqual(q[1],-1e-12)
+            self.assertLessEqual(q[0],.4+1e-12)
+            self.assertLessEqual(q[1],.4+1e-12)
+            self.assertTrue(abs(q[1])<1e-12 or abs(q[0]-.4)<1e-12)
+
+    def test_smooth_interpolation_collision_uses_exact_edge_fallback(self):
+        attempts=[]
+        def check(plan):
+            attempts.append(plan.get("transfer_mode","SMOOTH"))
+            for _,q in validation_samples(plan):
+                if q[1]<-.001 or q[0]>.401:
+                    raise TransferPathRejected("simulated corner collision")
+        result=checked_transfer(self.corner,self.model,self.velocity,self.acceleration,
+                                jerk=self.jerk,check=check)
+        self.assertEqual(attempts,["SMOOTH","EXACT_JOINT_EDGES"])
+        self.assertEqual(result["transfer_mode"],"EXACT_JOINT_EDGES")
+
+    def test_controller_uses_exact_fallback_for_transfer_only(self):
+        visits=[]
+        def validity(q,label,*,candidate=False):
+            self.assertTrue(candidate)
+            visits.append(q)
+            if q[1]<-.001 or q[0]>.401:
+                raise control.ApproachCandidateRejected("simulated STL collision")
+        runtime=SimpleNamespace(model=self.model,velocity=self.velocity,acceleration=self.acceleration,
+                                jerk=self.jerk,checked=set(),check_cancel=lambda:None,validity=validity)
+        plan=control.Runtime.prepare(runtime,self.corner,None)
+        self.assertEqual(plan["transfer_mode"],"EXACT_JOINT_EDGES")
+        self.assertTrue(visits)
+        np.testing.assert_array_equal(plan["positions"][[0,-1]],self.corner[[0,-1]])
+
+    def test_actual_collision_on_joint_edges_still_rejects(self):
+        def check(plan):
+            for _,q in validation_samples(plan):
+                if .19<q[0]<.21:
+                    raise TransferPathRejected("actual obstacle")
+        with self.assertRaisesRegex(TransferPathRejected,"actual obstacle"):
+            checked_transfer(self.corner,self.model,self.velocity,self.acceleration,check=check)
+
+    def test_cancel_or_service_failure_does_not_trigger_fallback(self):
+        for reason in ["Cancelled","Service timeout"]:
+            calls=[]
+            def check(plan):
+                calls.append(plan)
+                raise PlanRejected(reason)
+            with self.assertRaisesRegex(PlanRejected,reason):
+                checked_transfer(self.corner,self.model,self.velocity,self.acceleration,check=check)
+            self.assertEqual(len(calls),1)
+
+    def test_smooth_valid_path_is_not_replaced(self):
+        attempts=[]
+        plan=checked_transfer(self.corner,self.model,self.velocity,self.acceleration,
+                             check=lambda p:attempts.append(p))
+        self.assertEqual(len(attempts),1)
+        self.assertNotIn("transfer_mode",plan)
 
 
 class HardwareCompatibilityTests(unittest.TestCase):
@@ -406,6 +483,22 @@ class ContractTests(unittest.TestCase):
         queue=control.make_queue(job,path([-.3])[0],lambda a,b:[a,b],prepare)
         self.assertEqual([x[0] for x in queue],["approach","paint"])
         np.testing.assert_allclose(queue[0][2]["positions"][-1],path([0.])[0])
+
+    def test_direct_approach_retries_infeasible_candidate_without_changing_paint(self):
+        self.export()
+        job=control.load_job(self.csv)
+        calls=[]
+        def approach(a,b):
+            calls.append(np.asarray(b).copy())
+            return [a,b]
+        def prepare(p,pose):
+            if pose is None and len(calls)==1:
+                raise control.ApproachCandidateRejected("infeasible first transfer")
+            return {"positions":np.asarray(p)}
+        queue=control.make_queue(job,path([-.2])[0],approach,prepare)
+        self.assertEqual(len(calls),2)
+        np.testing.assert_array_equal(calls[0],calls[1])
+        self.assertEqual([k for k,_,_ in queue],["approach","paint"])
 
     def test_service_or_cancel_error_is_not_retried(self):
         job=self.recorded_entry_job()

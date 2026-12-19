@@ -4,8 +4,8 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
-from Painting_Timing import (PlanRejected, clean_positions, retime, validation_samples,
-                             validate_paint_geometry)
+from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
+                             validate_paint_geometry, checked_transfer)
 from Painting_Dynamics import optimize_configurations
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Waypoint_Alternatives import (pose_geometry, valid_replacement, SurfaceConstraint,
@@ -56,25 +56,30 @@ def certify(node,start,section,limits,speed,sample_validator=None):
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
-        plan=retime(segment["positions"],model,v,a,paint_speed=speed if paint else None,jerk=j)
-        if plan is None:
+        def check(plan):
+            samples=list(validation_samples(plan))
             if paint:
-                raise PlanRejected("Empty painting segment")
-            continue
-        samples=list(validation_samples(plan))
+                validate_paint_geometry(plan,model,section["poses"],samples,
+                                        sample_validator=sample_validator)
+            for t,q in samples:
+                node.check_stop()
+                good,detail=node.state_valid(set_left_positions(start,q.tolist()))
+                if not good:
+                    contacts=sorted({f"{c.contact_body_1} / {c.contact_body_2}"
+                                     for c in getattr(detail,"contacts",[])})
+                    error=PlanRejected if paint else TransferPathRejected
+                    raise error(f"{segment['kind']} collision or invalid state at {t:.4f}s: "
+                                + ("; ".join(contacts[:8]) or "no contact details"))
+            node.get_logger().info(f"[FIXED X DYNAMICS] {segment['kind']} certified: "
+                                   f"{plan['duration']:.3f}s, {len(samples)} collision samples")
         if paint:
-            validate_paint_geometry(plan,model,section["poses"],samples,
-                                    sample_validator=sample_validator)
-        for t,q in samples:
-            node.check_stop()
-            good,detail=node.state_valid(set_left_positions(start,q.tolist()))
-            if not good:
-                contacts=sorted({f"{c.contact_body_1} / {c.contact_body_2}"
-                                 for c in getattr(detail,"contacts",[])})
-                raise PlanRejected(f"{segment['kind']} collision or invalid state at {t:.4f}s: "
-                                   + ("; ".join(contacts[:8]) or "no contact details"))
-        node.get_logger().info(f"[FIXED X DYNAMICS] {segment['kind']} certified: "
-                               f"{plan['duration']:.3f}s, {len(samples)} collision samples")
+            plan=retime(segment["positions"],model,v,a,paint_speed=speed,jerk=j)
+            if plan is None:
+                raise PlanRejected("Empty painting segment")
+            check(plan)
+        else:
+            checked_transfer(segment["positions"],model,v,a,jerk=j,check=check,
+                             log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
 
 
 def certify_or_optimize(node,start,targets,result,method=None):

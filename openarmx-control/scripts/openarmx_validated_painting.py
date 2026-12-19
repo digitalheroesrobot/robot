@@ -23,7 +23,8 @@ sys.path.insert(0,str(ROOT/"reachability"))
 from Axial_IK import AxialIK
 from Painting_Plan import model_signature
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
-from Painting_Timing import PlanRejected, clean_positions, retime, validation_samples, validate_paint_geometry
+from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
+                             validation_samples, validate_paint_geometry, checked_transfer)
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -182,7 +183,7 @@ def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
 
-class ApproachCandidateRejected(PlanRejected):
+class ApproachCandidateRejected(TransferPathRejected):
     """A spray-off candidate was infeasible, not a service/cancellation failure."""
 
 
@@ -255,12 +256,17 @@ def first_group_entry(section, initial, approach, prepare):
             print(f"[APPROACH] Recorded approach rejected: {exc}; trying direct joint planning.",flush=True)
     # Retain the former direct-to-painting-start option as a fallback only.
     print("[APPROACH] Planning spray-off motion to exact first painting joint state.",flush=True)
-    queue=[]
-    try:
-        current=connector(queue,np.asarray(initial),target)
-    except ApproachCandidateRejected as exc:
-        raise PlanRejected(f"Initial joint-space approach failed: {exc}") from exc
-    return queue,current
+    # A valid OMPL response can still fail the stricter interpolation checks.
+    # Try bounded fresh spray-off plans, never a different painting joint state.
+    for attempt in range(3):
+        queue=[]
+        try:
+            current=connector(queue,np.asarray(initial),target)
+            return queue,current
+        except ApproachCandidateRejected as exc:
+            last_error=exc
+            print(f"[APPROACH] Direct joint candidate {attempt+1}/3 rejected: {exc}",flush=True)
+    raise PlanRejected(f"Initial joint-space approach failed: {last_error}") from last_error
 
 
 def make_queue(job, initial, approach, prepare):
@@ -558,27 +564,29 @@ class Runtime:
                         f"joints={np.round(q,6).tolist()}")
 
     def prepare(self,points,poses):
-        try:
-            plan=retime(points,self.model,self.velocity,self.acceleration,
-                        paint_speed=self.speed if poses is not None else None,jerk=self.jerk)
-        except PlanRejected as exc:
-            if poses is None:
+        def check(plan):
+            samples=list(validation_samples(plan))
+            if poses is not None:
+                validate_paint_geometry(plan,self.model,poses,samples)
+            for t,q in samples:
+                self.check_cancel()
+                key=np.asarray(q,dtype=np.float64).tobytes()
+                if key not in self.checked:
+                    self.validity(q,f"{'Painting' if poses is not None else 'Transfer'} sample at {t:.4f}s",
+                                  candidate=poses is None)
+                    self.checked.add(key)
+            print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
+                  f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
+        if poses is None:
+            try:
+                return checked_transfer(points,self.model,self.velocity,self.acceleration,
+                    jerk=self.jerk,check=check,
+                    log=lambda msg:print(f"[APPROACH] {msg}",flush=True))
+            except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc
-            raise
-        if plan is None:
-            return None
-        samples=list(validation_samples(plan))
-        if poses is not None:
-            validate_paint_geometry(plan,self.model,poses,samples)
-        for t,q in samples:
-            self.check_cancel()
-            key=np.asarray(q,dtype=np.float64).tobytes()
-            if key not in self.checked:
-                self.validity(q,f"{'Painting' if poses is not None else 'Transfer'} sample at {t:.4f}s",
-                              candidate=poses is None)
-                self.checked.add(key)
-        print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
-              f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
+        plan=retime(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk)
+        if plan is not None:
+            check(plan)
         return plan
 
     def recheck(self, expected):

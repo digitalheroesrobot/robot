@@ -102,6 +102,90 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
     raise PlanRejected(last_error+"; requested painting speed preserved" if paint_speed is not None else last_error)
 
 
+class TransferPathRejected(PlanRejected):
+    """A transfer candidate violates a motion or collision constraint."""
+
+
+def retime_transfer_exact(points, model, velocity, acceleration, *, jerk=None):
+    """Rest-to-rest quintics on the original joint-space edges, without rounding
+    corners. Each coordinate shares the same scalar progress, so interpolation
+    stays on its original straight joint-space segment. No spray speed changes.
+    """
+    q=clean_positions(points)
+    if len(q)<2:
+        return None
+    velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
+    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+           for x in (velocity,acceleration)):
+        raise TransferPathRejected("Missing live velocity or acceleration limits")
+    if jerk is not None:
+        jerk=np.asarray(jerk)
+        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+            raise TransferPathRejected("Invalid live jerk limits")
+    # Subdivide the single scalar quintic for tight Bernstein derivative bounds,
+    # preserving exactly the same polynomial (not approximating its geometry).
+    u=np.linspace(0.,1.,5)
+    progress=10*u**3-15*u**4+6*u**5
+    rate=30*u**2*(1-u)**2
+    accel=60*u*(1-u)*(1-2*u)
+    unit=BPoly.from_derivatives(u,np.stack((progress,rate,accel),axis=1))
+    factors=[float(np.max(np.abs(unit.derivative(k).c))) for k in (1,2,3)]
+    delta=np.diff(q,axis=0)
+    distance=np.abs(delta)
+    duration=np.maximum(.02,np.max(factors[0]*distance/velocity,axis=1))
+    duration=np.maximum(duration,np.sqrt(np.max(factors[1]*distance/acceleration,axis=1)))
+    if jerk is not None:
+        duration=np.maximum(duration,np.cbrt(np.max(factors[2]*distance/jerk,axis=1)))
+    # Quantize to nanoseconds divisible by four, exactly matching controller
+    # timestamps. A tiny time margin avoids floating-point boundary rejection.
+    if not np.isfinite(duration).all() or np.sum(duration)>599.999:
+        raise TransferPathRejected("Exact transfer exceeds simulation sample budget")
+    duration_ns=np.ceil(duration*1.000001*1e9/4).astype(np.int64)*4
+    if len(q)*4>30000 or np.sum(duration_ns)>600e9:
+        raise TransferPathRejected("Exact transfer exceeds simulation sample budget")
+    times_ns=np.r_[0,np.cumsum(np.repeat(duration_ns//4,4))]
+    times=times_ns/1e9
+    dt=duration_ns/1e9
+    pos=np.concatenate((q[:1],(q[:-1,None,:]+progress[None,1:,None]*delta[:,None,:]).reshape(-1,7)))
+    vel=np.concatenate((np.zeros((1,7)),(rate[None,1:,None]*delta[:,None,:]/dt[:,None,None]).reshape(-1,7)))
+    acc=np.concatenate((np.zeros((1,7)),(accel[None,1:,None]*delta[:,None,:]/dt[:,None,None]**2).reshape(-1,7)))
+    # Use exact recorded endpoints rather than roundoff from floating addition.
+    pos[::4]=q
+    spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+    validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk)
+    return {"times":times,"positions":pos,"velocities":vel,"accelerations":acc,
+            "spline":spline,"duration":times[-1],"paint":False,
+            "transfer_mode":"EXACT_JOINT_EDGES"}
+
+
+def checked_transfer(points, model, velocity, acceleration, *, jerk=None,
+                     check, log=lambda _:None):
+    """Prefer the smooth transfer; if infeasible preserve the original edges.
+
+    The check callback raises TransferPathRejected only for infeasible samples.
+    Service errors, cancellation and other PlanRejected failures propagate.
+    Both candidates must pass the same actual interpolation collision checks.
+    """
+    try:
+        try:
+            candidate=retime(points,model,velocity,acceleration,jerk=jerk)
+        except PlanRejected as exc:
+            raise TransferPathRejected(str(exc)) from exc
+        if candidate is not None:
+            check(candidate)
+        return candidate
+    except TransferPathRejected as smooth_error:
+        log(f"Smooth transfer rejected: {smooth_error}; checking exact joint edges.")
+        try:
+            candidate=retime_transfer_exact(points,model,velocity,acceleration,jerk=jerk)
+        except PlanRejected as exc:
+            raise TransferPathRejected(f"Exact joint-edge transfer rejected: {exc}") from exc
+        if candidate is not None:
+            check(candidate)
+            log("Exact joint-edge transfer passed.")
+        return candidate
+
+
 def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
     # Bernstein control points bound the full polynomial on each interval,
     # including between trajectory points. Conservative rejection is intentional.

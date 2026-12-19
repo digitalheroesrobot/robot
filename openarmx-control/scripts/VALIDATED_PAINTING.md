@@ -78,8 +78,12 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
 - Preserve selected seven-joint geometry, section ordering, and earlier
   spray-off transfer paths. Reuse the first recorded entry when the live
   state matches; otherwise connect to its entry and revalidate the remaining
-  transfers. If that candidate fails, try a fresh spray-off joint plan to
-  the exact first painting state. No painting geometry is replanned.
+  transfers. If smooth transfer retiming is infeasible, retry the same joint
+  edges with rest-to-rest quintic interpolation that cannot round corners;
+  this fallback can take longer and still requires all live collision checks.
+  If the recorded transfer is infeasible, try up to three fresh spray-off
+  joint plans to the exact first painting state. No painting geometry is
+  replanned. A genuinely colliding edge remains a hard rejection.
 - Verify the CSV hash, ordered poses, model TCP chain, live enabled limits,
   active fake hardware and spline trajectory controller.
 - Register the selected STL at the configured Robot 1 base pose and read it
