@@ -15,6 +15,7 @@ class TransferPreview:
     quaternions_xyzw: np.ndarray
     method: str
     spray_on: bool = False
+    collision_mode: str = "SOLID"
 
 
 def transfer_endpoints(records, first, second):
@@ -67,7 +68,12 @@ def gun_spheres(profile, mm_per_unit=1.):
 
 
 class MeshClearance:
-    """Closest-surface and solid-interior queries on a closed CAD mesh, in mm."""
+    """Swept-surface checks on CAD triangles; containment only when closed.
+
+    Try tolerance-limited seam welding on a temporary copy. Never fill holes
+    or modify the product. Preserve the original triangles for distance checks
+    even when welding succeeds, and identify remaining open meshes explicitly.
+    """
     def __init__(self, surface, mm_per_unit):
         from vtkmodules.vtkCommonTransforms import vtkTransform
         from vtkmodules.vtkFiltersGeneral import vtkTransformPolyDataFilter
@@ -76,35 +82,68 @@ class MeshClearance:
         from vtkmodules.vtkFiltersModeling import vtkSelectEnclosedPoints
         if surface is None or not math.isfinite(mm_per_unit) or mm_per_unit <= 0:
             raise ValueError("A product mesh and valid CAD units are required.")
+        if surface.GetNumberOfPoints()==0 or surface.GetNumberOfPolys()==0:
+            raise ValueError("Product mesh has no valid surface triangles.")
         self.mm_per_unit=mm_per_unit
         transform=vtkTransform();transform.Scale(mm_per_unit,mm_per_unit,mm_per_unit)
         scale=vtkTransformPolyDataFilter();scale.SetTransform(transform);scale.SetInputData(surface)
         clean=vtkCleanPolyData();clean.SetInputConnection(scale.GetOutputPort())
-        triangles=vtkTriangleFilter();triangles.SetInputConnection(clean.GetOutputPort());triangles.Update()
+        clean.SetToleranceIsAbsolute(True);clean.SetAbsoluteTolerance(0.)
+        triangles=vtkTriangleFilter();triangles.SetInputConnection(clean.GetOutputPort())
+        triangles.PassLinesOff();triangles.PassVertsOff();triangles.Update()
         self.mesh=triangles.GetOutput()
-        if self.mesh.GetNumberOfCells()==0 or not vtkSelectEnclosedPoints.IsSurfaceClosed(self.mesh):
-            raise ValueError("Product mesh must be closed for solid collision checking; no transfer preview created.")
+        if not self.mesh.GetNumberOfPolys():
+            raise ValueError("Product mesh has no valid surface triangles.")
         bounds=np.asarray(self.mesh.GetBounds(),dtype=float).reshape(3,2)
         if not np.all(np.isfinite(bounds)):
             raise ValueError("Invalid CAD mesh bounds.")
         self.lo,self.hi=bounds[:,0],bounds[:,1]
-        self.locator=vtkStaticCellLocator();self.locator.SetDataSet(self.mesh);self.locator.BuildLocator()
-        self.inside=vtkSelectEnclosedPoints();self.inside.Initialize(self.mesh)
+        self.collision_mode="SURFACE_ONLY"
+        solid_mesh=None
+        if vtkSelectEnclosedPoints.IsSurfaceClosed(self.mesh):
+            solid_mesh=self.mesh
+            self.collision_mode="SOLID"
+        else:
+            # At most 10 micrometers, reduced for very small parts. Do not
+            # invent caps across holes or use a large tolerance on CAD gaps.
+            tolerance=min(.01,float(np.linalg.norm(self.hi-self.lo))*1e-4)
+            if tolerance>0:
+                weld=vtkCleanPolyData();weld.SetInputData(self.mesh)
+                weld.SetToleranceIsAbsolute(True);weld.SetAbsoluteTolerance(tolerance)
+                weld.ConvertPolysToLinesOff();weld.ConvertLinesToPointsOff()
+                weld.Update()
+                repaired=weld.GetOutput()
+                if (repaired.GetNumberOfPolys()==self.mesh.GetNumberOfPolys()
+                        and vtkSelectEnclosedPoints.IsSurfaceClosed(repaired)):
+                    solid_mesh=repaired
+                    self.collision_mode="REPAIRED_SOLID"
+        self.locators=[]
+        for checked in [self.mesh]+([solid_mesh] if self.collision_mode=="REPAIRED_SOLID" else []):
+            locator=vtkStaticCellLocator();locator.SetDataSet(checked);locator.BuildLocator()
+            self.locators.append(locator)
+        self.inside=None
+        if solid_mesh is not None:
+            self.inside=vtkSelectEnclosedPoints();self.inside.Initialize(solid_mesh)
 
     def close(self):
-        self.inside.Complete()
+        if self.inside is not None:
+            self.inside.Complete()
+            self.inside=None
 
     def free(self, center, radius, check_inside=False):
         from vtkmodules.vtkCommonCore import reference
         delta=np.maximum(np.maximum(self.lo-center,center-self.hi),0.)
         if np.linalg.norm(delta)>radius:
             return True
-        closest=[0.,0.,0.];cell=reference(0);sub=reference(0);dist2=reference(0.)
-        self.locator.FindClosestPoint(center,closest,cell,sub,dist2)
-        d2=float(dist2)
-        if int(cell)<0 or not math.isfinite(d2) or d2<=radius*radius:
-            return False
-        return not check_inside or not bool(self.inside.IsInsideSurface(center))
+        for locator in self.locators:
+            closest=[0.,0.,0.];cell=reference(-1);sub=reference(0);dist2=reference(float("inf"))
+            locator.FindClosestPoint(center,closest,cell,sub,dist2)
+            d2=float(dist2)
+            if int(cell)<0 or not math.isfinite(d2) or d2<=radius*radius:
+                return False
+        # An open mesh has no reliable interior. Its surface-only preview
+        # remains explicitly unvalidated for containment and execution.
+        return self.inside is None or not check_inside or not bool(self.inside.IsInsideSurface(center))
 
 
 def interpolate_poses(controls, spacing, angular_step=math.radians(5), max_samples=20000):
@@ -207,7 +246,7 @@ def plan_transfer(start,end,mesh,profile,spacing_mm,budget_s=8.):
     direct=[(p0,q0),(p1,q1)]
     if swept_clear(direct,mesh,spheres,clearance,spacing_mm,deadline):
         p,q=interpolate_poses(direct,spacing_mm)
-        return TransferPreview(p,q,"DIRECT")
+        return TransferPreview(p,q,"DIRECT",collision_mode=mesh.collision_mode)
     extent=float(np.max(spheres[:,0]+spheres[:,1]))+clearance+4.
     lo,hi=mesh.lo-extent,mesh.hi+extent
     a=outside_point(p0,-Rotation.from_quat(q0).as_matrix()[:,2],lo,hi)
@@ -220,4 +259,4 @@ def plan_transfer(start,end,mesh,profile,spacing_mm,budget_s=8.):
     if not swept_clear(controls,mesh,spheres,clearance,spacing_mm,deadline):
         return None
     p,q=interpolate_poses(controls,spacing_mm)
-    return TransferPreview(p,q,"OUTSIDE_PRODUCT_DETOUR")
+    return TransferPreview(p,q,"OUTSIDE_PRODUCT_DETOUR",collision_mode=mesh.collision_mode)

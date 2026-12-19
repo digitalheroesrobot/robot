@@ -81,10 +81,58 @@ class MeshTests(unittest.TestCase):
         spheres,clearance=transfer.gun_spheres(PROFILE)
         controls=[pose([-30,0,0],90),pose([30,0,0],90)]
         self.assertFalse(transfer.swept_clear(controls,self.mesh,spheres,clearance,100,time.monotonic()+8))
-    def test_inside_solid_refused_and_open_mesh_refused(self):
+    def test_closed_solid_still_rejects_interior(self):
+        self.assertEqual(self.mesh.collision_mode,"SOLID")
         self.assertFalse(self.mesh.free(np.zeros(3),.1,check_inside=True))
-        src=vtkPlaneSource();src.Update()
+
+    def test_open_mesh_surface_preview_and_crossing_rejection(self):
+        src=vtkPlaneSource()
+        src.SetOrigin(-10,-10,0);src.SetPoint1(10,-10,0);src.SetPoint2(-10,10,0)
+        src.Update()
+        mesh=transfer.MeshClearance(src.GetOutput(),1.)
+        try:
+            self.assertEqual(mesh.collision_mode,"SURFACE_ONLY")
+            self.assertIsNone(mesh.inside)
+            self.assertFalse(mesh.free(np.zeros(3),.1,check_inside=True))
+            clear=transfer.plan_transfer(pose([-20,-20,20],180),pose([20,-20,20],180),mesh,PROFILE,5)
+            self.assertIsNotNone(clear)
+            self.assertEqual(clear.collision_mode,"SURFACE_ONLY")
+            self.assertFalse(clear.spray_on)
+            spheres,margin=transfer.gun_spheres(PROFILE)
+            self.assertFalse(transfer.swept_clear(
+                [pose([0,0,-30]),pose([0,0,30])],mesh,spheres,margin,100,time.monotonic()+8))
+            detour=transfer.plan_transfer(pose([0,0,-20]),pose([0,0,20],180),mesh,PROFILE,5)
+            self.assertIsNotNone(detour)
+            self.assertEqual(detour.method,"OUTSIDE_PRODUCT_DETOUR")
+            self.assertEqual(detour.collision_mode,"SURFACE_ONLY")
+        finally:
+            mesh.close()
+
+    def test_near_duplicate_cube_seams_repaired_without_mutating_input(self):
+        from vtkmodules.vtkCommonDataModel import vtkPolyData
+        from vtkmodules.util.numpy_support import vtk_to_numpy
+        from vtkmodules.vtkFiltersModeling import vtkSelectEnclosedPoints
+        src=vtkCubeSource();src.SetXLength(10);src.SetYLength(10);src.SetZLength(10);src.Update()
+        mesh_input=vtkPolyData();mesh_input.DeepCopy(src.GetOutput())
+        points=mesh_input.GetPoints()
+        normals=vtk_to_numpy(mesh_input.GetPointData().GetNormals())
+        for i in range(points.GetNumberOfPoints()):
+            points.SetPoint(i,np.asarray(points.GetPoint(i))+.0003*normals[i])
+        points.Modified()
+        original=vtk_to_numpy(points.GetData()).copy()
+        mesh=transfer.MeshClearance(mesh_input,1.)
+        try:
+            self.assertEqual(mesh.collision_mode,"REPAIRED_SOLID")
+            self.assertEqual(len(mesh.locators),2)
+            self.assertFalse(mesh.free(np.zeros(3),.1,check_inside=True))
+            self.assertFalse(vtkSelectEnclosedPoints.IsSurfaceClosed(mesh.mesh))
+            np.testing.assert_array_equal(vtk_to_numpy(points.GetData()),original)
+        finally:
+            mesh.close()
+
+    def test_empty_mesh_rejected(self):
+        from vtkmodules.vtkCommonDataModel import vtkPolyData
         with self.assertRaises(ValueError):
-            transfer.MeshClearance(src.GetOutput(),1.)
+            transfer.MeshClearance(vtkPolyData(),1.)
     def test_no_preview_if_endpoint_collides(self):
         self.assertIsNone(transfer.plan_transfer(pose([0,0,0],90),pose([20,0,0],-90),self.mesh,PROFILE,5))

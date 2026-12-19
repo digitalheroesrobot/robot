@@ -2845,16 +2845,22 @@ class ProductViewer(QWidget):
             points = (preview.positions_mm/factor) @ matrix[:3,:3].T + matrix[:3,3]
             poly = pv.PolyData(points)
             poly.lines = np.asarray([len(points), *range(len(points))], dtype=np.int64)
-            line = self.plotter.add_mesh(poly, color="#00D5FF", line_width=3,
+            color = "#FFB547" if preview.collision_mode == "SURFACE_ONLY" else "#00D5FF"
+            line = self.plotter.add_mesh(poly, color=color, line_width=3,
                                         lighting=False, pickable=False)
-            markers = self.plotter.add_mesh(pv.PolyData(points), color="#00D5FF",
+            markers = self.plotter.add_mesh(pv.PolyData(points), color=color,
                                             point_size=8, render_points_as_spheres=True,
                                             lighting=False, pickable=False)
             self._transfer_preview_actors.extend([line,markers])
             self._interactive_spray_route_actors.extend([line,markers])
-        legend = self.plotter.add_text("CYAN: SPRAY-OFF TRANSFER PREVIEW (CAD ONLY)",
+        legend_lines = []
+        if any(p.collision_mode != "SURFACE_ONLY" for p in self._transfer_previews.values()):
+            legend_lines.append("CYAN: SPRAY-OFF SOLID CAD PREVIEW")
+        if any(p.collision_mode == "SURFACE_ONLY" for p in self._transfer_previews.values()):
+            legend_lines.append("AMBER: OPEN MESH · SURFACE ONLY · INTERIOR NOT CHECKED")
+        legend = self.plotter.add_text("\n".join(legend_lines),
                                       position="lower_left", font_size=9,
-                                      color="#00D5FF", name="spray_off_transfer_legend")
+                                      color="#FFFFFF", name="spray_off_transfer_legend")
         self._transfer_preview_actors.append(legend)
         self._interactive_spray_route_actors.append(legend)
         self.clear_transfer_previews_button.setEnabled(True)
@@ -2883,7 +2889,7 @@ class ProductViewer(QWidget):
             preview = plan_transfer(pose(records[first]),pose(records[second]),mesh,profile,
                                     float(self._robot_motion_settings["waypoint_spacing_mm"]))
             if preview is None:
-                raise ValueError("No collision-free direct or outside-product detour was found within the preview search.")
+                raise ValueError("No direct or outside-product detour passed the CAD clearance checks.")
         except (ValueError, TypeError, RuntimeError, TimeoutError, KeyError, AttributeError) as exc:
             QMessageBox.warning(self, "Spray-OFF transfer preview", str(exc))
             return
@@ -2901,9 +2907,14 @@ class ProductViewer(QWidget):
         self._refresh_interactive_recorded_path_actor()
         self._interactive_show_selected_point()
         distance=float(np.linalg.norm(np.diff(preview.positions_mm,axis=0),axis=1).sum())
+        mode_label = {
+            "SOLID": "SOLID CAD ONLY",
+            "REPAIRED_SOLID": "SEAM-WELDED SOLID CAD COPY",
+            "SURFACE_ONLY": "OPEN MESH – SURFACE ONLY; INTERIOR NOT CHECKED",
+        }[preview.collision_mode]
         self.transfer_preview_status_label.setText(
             f"SPRAY-OFF PREVIEW · {preview.method.replace('_', ' ')} · "
-            f"{max(0,len(preview.positions_mm)-2)} intermediate points · {distance:.1f} mm · CAD ONLY"
+            f"{max(0,len(preview.positions_mm)-2)} intermediate points · {distance:.1f} mm · {mode_label}"
         )
 
     def apply_reachability_analysis(self, analysis):
