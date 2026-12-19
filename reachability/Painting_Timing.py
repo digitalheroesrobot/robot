@@ -36,6 +36,121 @@ def _profile(t, duration, ramp, speed):
     return progress,v,acc
 
 
+def _ramp_shape(u, smooth):
+    u=np.clip(np.asarray(u,float),0.,1.)
+    if smooth:
+        # Quintic speed ramp: acceleration AND jerk vanish at its ends.
+        return (u**4*(2.5+u*(-3.+u)),u**3*(10.+u*(-15.+6*u)),
+                30*u**2*(1-u)**2)
+    return (.5*(u-np.sin(np.pi*u)/np.pi),.5*(1-np.cos(np.pi*u)),
+            .5*np.pi*np.sin(np.pi*u))
+
+
+def asymmetric_paint_profile(t,length,speed,start_ramp,end_ramp,*,smooth=True):
+    """Independent start/end ramps, exactly requested cruise speed and distance."""
+    t=np.asarray(t,float)
+    duration=length/speed+.5*(start_ramp+end_ramp)
+    tail=duration-t
+    x,v,a=_ramp_shape(t/start_ramp,smooth)
+    y,w,b=_ramp_shape(tail/end_ramp,smooth)
+    leading=t<start_ramp
+    trailing=tail<end_ramp
+    pos=np.where(leading,speed*start_ramp*x,speed*(t-.5*start_ramp))
+    pos=np.where(trailing,length-speed*end_ramp*y,pos)
+    vel=np.where(leading,speed*v,np.where(trailing,speed*w,speed))
+    acc=np.where(leading,speed*a/start_ramp,np.where(trailing,-speed*b/end_ramp,0.))
+    return pos,vel,acc
+
+
+def _paint_knot_times(s,speed,first,last,smooth):
+    """Vectorized monotonic inverse of the independent ramp profile."""
+    s=np.asarray(s,float)
+    total=s[-1]
+    duration=total/speed+.5*(first+last)
+    out=s/speed+.5*first
+    def invert(fraction):
+        low=np.zeros_like(fraction); high=np.ones_like(fraction)
+        for _ in range(40):
+            mid=.5*(low+high)
+            if smooth:
+                value=mid**4*(2.5+mid*(-3.+mid))
+            else:
+                value=.5*(mid-np.sin(np.pi*mid)/np.pi)
+            low=np.where(value<fraction,mid,low)
+            high=np.where(value<fraction,high,mid)
+        return .5*(low+high)
+    leading=s<.5*speed*first; trailing=total-s<.5*speed*last
+    out[leading]=first*invert(s[leading]/(speed*first))
+    out[trailing]=duration-last*invert((total-s[trailing])/(speed*last))
+    out[0],out[-1]=0.,duration
+    return out
+
+
+def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode):
+    """Bounded high-speed timing search without reordering or moving joint knots."""
+    length=float(s[-1]); cruise_time=length/speed
+    if cruise_time<=.025:
+        raise PlanRejected("Insufficient distance for high-speed ramps")
+    fractions=(.035,.06,.10,.16,.24,.35,.50,.70,.90,1.15,1.40,1.65)
+    ramps=np.unique(np.maximum(.025,np.asarray(fractions)*cruise_time))
+    pairs=sorted([(a,b) for a in ramps for b in ramps if a+b<=1.8*cruise_time],
+                 key=lambda ab:(sum(ab),abs(ab[0]-ab[1])))
+    # At high speed, use independent ramps to spend available time where the
+    # arm needs it. Prefer jerk-continuous quintic ramps over cosine ramps
+    # at comparable duration, with the same full polynomial certification.
+    grid=np.unique(np.r_[s,(s[:-1]+s[1:])*.5])
+    deriv=path(grid,1); second=path(grid,2)
+    last_error="No high-speed asymmetric ramp met dynamic limits"
+    best=None
+    for first,last in pairs:
+        duration=length/speed+.5*(first+last)
+        if best is not None and duration>best["duration"]*1.05+1e-9:
+            return best
+        for smooth in (True,False):
+            # Quick necessary test at spatial collocation points, before
+            # constructing the expensive controller polynomial.
+            gt=_paint_knot_times(grid,speed,first,last,smooth)
+            _,gv,ga=asymmetric_paint_profile(gt,length,speed,first,last,smooth=smooth)
+            if (np.any(np.abs(deriv*gv[:,None])>velocity+1e-9) or
+                    np.any(np.abs(second*gv[:,None]**2+deriv*ga[:,None])>acceleration+1e-9)):
+                continue
+            duration=length/speed+.5*(first+last)
+            if duration>.02*30000:
+                raise PlanRejected("Trajectory exceeds simulation sample budget")
+            knots=_paint_knot_times(s,speed,first,last,smooth)
+            # Required breakpoints are kept; add uniform samples only when
+            # well separated to avoid ill-conditioned tiny spline intervals.
+            mandatory=np.unique(np.round(np.r_[knots,first,duration-last]*1e9).astype(np.int64))
+            uniform=np.round(np.linspace(0.,duration,max(2,int(math.ceil(duration/.01)))+1)*1e9).astype(np.int64)
+            insert=np.searchsorted(mandatory,uniform)
+            gap=np.minimum(np.abs(uniform-mandatory[np.clip(insert-1,0,len(mandatory)-1)]),
+                           np.abs(uniform-mandatory[np.clip(insert,0,len(mandatory)-1)]))
+            times=np.union1d(mandatory,uniform[gap>=200000])/1e9
+            if len(times)>30001:
+                raise PlanRejected("Trajectory exceeds simulation sample budget")
+            u,v,a=asymmetric_paint_profile(np.clip(times,0.,duration),length,speed,first,last,smooth=smooth)
+            u=np.clip(u,0.,length); u[0],u[-1]=0.,length
+            v[0]=v[-1]=a[0]=a[-1]=0.
+            pos=path(u); vel=path(u,1)*v[:,None]
+            acc=path(u,2)*v[:,None]**2+path(u,1)*a[:,None]
+            spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+            try:
+                validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk)
+            except PlanRejected as exc:
+                last_error=str(exc); continue
+            candidate={"times":times,"positions":pos,"velocities":vel,"accelerations":acc,
+                    "spline":spline,"ramp":first,"ramp_end":last,"duration":times[-1],
+                    "cruise_speed":speed,"paint":True,"path_mode":mode,
+                    "speed_profile":"ASYMMETRIC_QUINTIC" if smooth else "ASYMMETRIC_COSINE"}
+            if smooth:
+                return candidate
+            if best is None:
+                best=candidate
+    if best is not None:
+        return best
+    raise PlanRejected(last_error+"; requested painting speed preserved")
+
+
 def _bounded_joint_path(s,q):
     """C2 quintics through the exact knots, with bounded Bernstein hulls.
 
@@ -95,6 +210,15 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         trials = [(length/d, .3*d) for d in np.geomspace(.25, max(60.,length*30.),24)]
     last_error = "No feasible acceleration ramp"
     position_failed=False
+    if paint_speed is not None and paint_speed>.15:
+        mode="BOUNDED_C2" if _bounded_path else "NATURAL_CUBIC"
+        if not _bounded_path and _position_violations(BPoly.from_power_basis(path).c,model.lower,model.upper):
+            position_failed=True
+        else:
+            try:
+                return _high_speed_paint_retime(path,s,model,velocity,acceleration,paint_speed,jerk,mode)
+            except PlanRejected as exc:
+                last_error=str(exc)
     for speed,ramp in trials:
         duration = length/speed+ramp
         n = max(2,int(math.ceil(duration/.02)))
@@ -507,7 +631,10 @@ def validation_samples(plan):
     for i,(a,b) in enumerate(zip(times,times[1:])):
         # Use derivative control polygon to cover excursion even with equal endpoints.
         vbound=float(np.max(np.abs(derivative.c[:,i,:])))
-        n=max(1,math.ceil((b-a)/.01),math.ceil(vbound*(b-a)/math.radians(.25)))
+        dt=.01
+        if plan.get("paint") and plan.get("cruise_speed",0.)>.15:
+            dt=min(dt,.001/plan["cruise_speed"])
+        n=max(1,math.ceil((b-a)/dt),math.ceil(vbound*(b-a)/math.radians(.25)))
         for t in np.linspace(a,b,n+1)[:-1]:
             yield float(t),plan["spline"](t)
     yield float(times[-1]),q[-1]
@@ -566,8 +693,12 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     target=plan["cruise_speed"]
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):
-        if plan["ramp"] <= t <= plan["duration"]-plan["ramp"]:
+        in_cruise=plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"])
+        if target>.15 or in_cruise:
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
+            if target>.15 and actual>target*(1.+speed_tol):
+                raise PlanRejected(f"TCP speed {actual*1000:.2f} mm/s exceeds target tolerance")
+        if in_cruise:
             cruise+=1
             if abs(actual-target)>speed_tol*target:
                 raise PlanRejected(f"TCP cruise speed {actual*1000:.2f} mm/s outside target tolerance")

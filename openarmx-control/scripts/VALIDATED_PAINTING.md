@@ -66,7 +66,22 @@ its independent preflight at its actual limits; a numerical pass is not
 permission to execute on physical hardware.
 
 The stationary analysis uses the configured painting speed (e.g. 150 mm/s)
-and the stored Robot 1 Control Station motion scales. The original Cartesian
+and the stored Robot 1 Control Station motion scales. For faster stationary
+simulation, set Painting travel speed to 250 mm/s in the painting application's
+Robot Settings, run Analyse Trajectory 2, and export a fresh CSV/companion pair.
+Existing saved settings and defaults are not silently changed.
+Above 150 mm/s, the shared retimer searches independent start/end ramp lengths
+and prefers jerk-continuous quintic speed ramps within a 5% timing margin
+over cosine ramps. It retains the old certified retimer as fallback. Requested
+cruise speed is never lowered. Cruise validation uses both ramp boundaries;
+actual ramp speed is also checked against the existing 5% target tolerance,
+and high-speed geometry/collision sampling is increased to at most 1 mm of
+nominal TCP progress per time sample. Hole-only integrated optimization adds
+interior FK corridor collocation with a stricter shaping margin, while the
+original 0.5 mm corridor, approved local 2 mm allowance, pose bounds, live
+joint limits and collision acceptance remain unchanged. High-speed feasibility
+depends on the actual motion settings and geometry; no plan is approved merely
+because a numerical target was reached. The original Cartesian
 and correction hierarchy still runs first. A complete geometry path is tested
 with the same strict retimer used by the simulator. If it fails, a bounded
 whole-stroke spline optimization searches redundant joint configurations and,

@@ -76,7 +76,10 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     if not np.isfinite(speed) or speed<=0:
         raise PlanRejected("Invalid painting speed")
     t=np.r_[0.,np.cumsum(spacing)/speed]
-    base=min(n,max(4,int(np.ceil(t[-1]/.10))+3),70)
+    # Higher cruise speed must not reduce spatial fit resolution. Use the
+    # same control-point budget as the original 150 mm/s geometry fit.
+    fit_time=t[-1]*max(1.,speed/.15)
+    base=min(n,max(4,int(np.ceil(fit_time/.10))+3),70)
     refined=min(n,max(base+4,2*base-3),100)
     dense=min(n,120)
     zero=np.zeros(n)
@@ -148,7 +151,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             log("Integrated hole optimization: actual FK chord lengths and controller timing")
             return optimize_integrated_hole(model,targets,poses,integrated_seed,
                 velocity,acceleration,speed,roll_limit,allowance,stop=stop,
-                budget=30.,log=log,candidate_validator=candidate_validator)
+                budget=45. if speed>.15 else 30.,log=log,candidate_validator=candidate_validator)
         except (PlanRejected,TimeoutError) as exc:
             errors.append(str(exc))
     raise PlanRejected("; ".join(errors) if errors else "Acceleration optimization budget exhausted")

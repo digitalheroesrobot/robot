@@ -20,6 +20,66 @@ class LinearModel:
 
 
 class DynamicsTests(unittest.TestCase):
+    def test_asymmetric_high_speed_profile_has_continuous_ramps_and_exact_distance(self):
+        from Painting_Timing import asymmetric_paint_profile,_paint_knot_times
+        length,speed=.45,.25
+        first,last=.3,.75
+        duration=length/speed+.5*(first+last)
+        t=np.array([0.,first,duration-last,duration])
+        x,v,a=asymmetric_paint_profile(t,length,speed,first,last)
+        np.testing.assert_allclose(x,[0.,speed*first/2,length-speed*last/2,length],atol=1e-12)
+        np.testing.assert_allclose(v,[0.,speed,speed,0.],atol=1e-12)
+        np.testing.assert_allclose(a,0.,atol=1e-12)
+        s=np.linspace(0.,length,101)
+        inverse=_paint_knot_times(s,speed,first,last,True)
+        np.testing.assert_allclose(asymmetric_paint_profile(inverse,length,speed,first,last)[0],s,atol=1e-10)
+        for edge in [first,duration-last]:
+            around=np.array([edge-1e-7,edge,edge+1e-7])
+            _,_,a=asymmetric_paint_profile(around,length,speed,first,last)
+            self.assertLess(np.max(np.abs(np.diff(a)/1e-7)),1e-3)
+
+    def test_250_mms_preserves_cruise_and_all_dynamic_bounds(self):
+        model=LinearModel()
+        q=np.zeros((31,7));q[:,0]=np.linspace(0.,.45,31)
+        poses=np.column_stack((q[:,:3],np.zeros((len(q),3)),np.ones(len(q))))
+        v=np.full(7,2.);a=np.full(7,1.6);j=np.full(7,30.)
+        fast=retime(q,model,v,a,paint_speed=.25,jerk=j)
+        slow=retime(q,model,v,a,paint_speed=.15,jerk=j)
+        self.assertEqual(fast["cruise_speed"],.25)
+        self.assertIn(fast["speed_profile"],("ASYMMETRIC_QUINTIC","ASYMMETRIC_COSINE"))
+        self.assertLess(fast["duration"],slow["duration"])
+        samples=list(validation_samples(fast))
+        self.assertLessEqual(np.max(np.diff([t for t,_ in samples])),.004+1e-12)
+        validate_bounds(fast["spline"],model.lower,model.upper,v,a,j)
+        validate_paint_geometry(fast,model,poses,samples)
+        np.testing.assert_allclose(fast["positions"][[0,-1]],q[[0,-1]],atol=1e-12)
+
+    def test_250_mms_rejects_dynamically_impossible_route_without_lowering_speed(self):
+        q=np.zeros((3,7));q[:,0]=[0.,.005,.01]
+        with self.assertRaisesRegex(PlanRejected,"requested painting speed preserved"):
+            retime(q,LinearModel(),np.full(7,.1),np.full(7,.01),paint_speed=.25)
+
+    def test_high_speed_integrated_hole_retains_original_corridor(self):
+        from Integrated_Painting import optimize_integrated_hole
+        x=np.linspace(0,.30,9)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        q=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        q[:,4]=.005*np.sin(np.arange(len(q))*2)
+        q[[0,-1],4]=0.
+        checks=[]
+        def check(joints,selected,d,r):
+            model=LinearModel()
+            plan=retime(joints,model,np.full(7,2.),np.full(7,2.),paint_speed=.25)
+            validate_paint_geometry(plan,model,selected,list(validation_samples(plan)),
+                                    sample_validator=hole_sample_validator(poses,r))
+            checks.append(plan)
+        optimize_integrated_hole(LinearModel(),targets,poses,q,np.full(7,2.),np.full(7,2.),
+            .25,180,np.zeros(len(q)),budget=6.,candidate_validator=check)
+        self.assertTrue(checks)
+        self.assertEqual(checks[0]["cruise_speed"],.25)
+
     def test_global_smoothing_preserves_tcp_and_removes_nullspace_spikes(self):
         n=31
         poses=np.column_stack((np.linspace(0,.45,n),np.zeros((n,5)),np.ones(n)))

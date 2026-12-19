@@ -126,7 +126,10 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                                 + ("; ".join(contacts[:8]) or "no contact details"))
             node.get_logger().info(f"[FIXED X DYNAMICS] {segment['kind']} certified: "
                                    f"{plan['duration']:.3f}s, {len(samples)} collision samples"
-                                   + (f", {plan.get('path_mode','NATURAL_CUBIC')}" if paint else ""))
+                                   + (f", {plan.get('path_mode','NATURAL_CUBIC')}, "
+                                      f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
+                                      f"cruise {speed*1000:.1f} mm/s, "
+                                      f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s" if paint else ""))
         if paint:
             plan=retime(segment["positions"],model,v,a,paint_speed=speed,jerk=j)
             if plan is None:

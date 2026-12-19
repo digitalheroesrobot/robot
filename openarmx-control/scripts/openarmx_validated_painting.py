@@ -932,7 +932,11 @@ class Runtime:
                                   candidate=poses is None)
                     self.checked.add(key)
             print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
-                  f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
+                  f"{plan['duration']:.3f}s, {len(samples)} collision samples"
+                  + (f", cruise {plan['cruise_speed']*1000:.1f} mm/s, "
+                     f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
+                     f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s"
+                     if poses is not None else ""),flush=True)
         if poses is None:
             if fast_intergroup and len(clean_positions(points))==2:
                 try:

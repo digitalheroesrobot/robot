@@ -63,6 +63,17 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     axes=Rotation.from_quat(p[:,3:]).as_matrix()[:,:,2]
     radius=np.maximum(1e-5,allowance)
     safe_radius=radius*.8
+    dense_corridor=speed>.15
+    fractions=np.array([.2,.4,.6,.8])
+    if dense_corridor:
+        arc_target=((1-fractions[None,:,None])*p[:-1,None,:3]+
+                    fractions[None,:,None]*p[1:,None,:3]).reshape(-1,3)
+        interior_radius=np.maximum(.0005,((1-fractions[None,:])*allowance[:-1,None]+
+                            fractions[None,:]*allowance[1:,None]).ravel())*.78
+    def interior_path(lengths,values):
+        arc=np.r_[0.,np.cumsum(lengths)]
+        u=(arc[:-1,None]+lengths[:,None]*fractions).ravel()
+        return CubicSpline(arc,values,axis=0,bc_type="natural")(u)
     deadline=time.monotonic()+budget
     inverse=_profile_inverse(.9)
     lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
@@ -137,11 +148,17 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             Ja=kron(csr_matrix(Ma),eye(7),format="csr")
             dv=np.empty((vv.size,n-1)); da=np.empty((aa.size,n-1))
             eps=1e-5
+            if dense_corridor:
+                mid=interior_path(lengths,q)
+                mid_basis=interior_path(lengths,np.eye(n))
+                dmid=np.empty((mid.size,n-1))
             for i in range(n-1):
                 trial=lengths.copy(); trial[i]*=np.exp(eps)
                 vp,ap=dynamics(trial,q)
                 dv[:,i]=(vp-vv).ravel()/eps
                 da[:,i]=(ap-aa).ravel()/eps
+                if dense_corridor:
+                    dmid[:,i]=(interior_path(trial,q)-mid).ravel()/eps
             Jv=Jv+csr_matrix(dv@j_len)
             Ja=Ja+csr_matrix(da@j_len)
             def excess(x): return np.sign(x)*np.maximum(np.abs(x)-.85,0.)
@@ -154,6 +171,26 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             reg=.02*(flat-q0.ravel())
             r=np.r_[geom,rv,ra,reg]
             jac=vstack((j_geom,Jv,Ja,eye(n*7,format="csr")*.02),format="csr")
+            if dense_corridor:
+                # Source-knot accuracy alone cannot guarantee the original
+                # corridor between poses. Penalize actual natural-cubic FK
+                # at interior collocation points with a strict shaping margin.
+                # Independent dense certification remains authoritative.
+                mfk=[model.fk(x) for x in mid]
+                mid_error=np.asarray([x[0] for x in mfk])-arc_target
+                mid_j=np.asarray([x[2] for x in mfk])
+                M=kron(csr_matrix(mid_basis),eye(7),format="csr")+csr_matrix(dmid@j_len)
+                residual=mid_error*100.
+                jacobians=mid_j*100.
+                for k,e in enumerate(mid_error):
+                    norm=np.linalg.norm(e)
+                    if norm>interior_radius[k]:
+                        gain=weight/1e-5
+                        residual[k]+=gain*(1.-interior_radius[k]/norm)*e
+                        jacobians[k]+=gain*((1.-interior_radius[k]/norm)*np.eye(3)
+                            +interior_radius[k]*np.outer(e,e)/norm**3)@mid_j[k]
+                r=np.r_[r,residual.ravel()]
+                jac=vstack((jac,block_diag(list(jacobians),format="csr")@M),format="csr")
             cache.update(x=flat.copy(),r=r,j=jac,max_a=float(np.max(np.abs(a))))
             return r,jac
         try:
