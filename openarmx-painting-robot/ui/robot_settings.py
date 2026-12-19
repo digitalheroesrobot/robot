@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -12,7 +13,16 @@ from PySide6.QtWidgets import (
 DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
     "waypoint_spacing_mm": 5.0,
+    "fixed_x_max_tilt_deg": 45.0,
 }
+
+
+def fixed_x_tilt_limit(settings: dict) -> float:
+    """Configured ceiling for the optional, per-run fixed-X tilt expansion."""
+    value = float(settings.get("fixed_x_max_tilt_deg", DEFAULT_ROBOT_SETTINGS["fixed_x_max_tilt_deg"]))
+    if not math.isfinite(value) or not 10.0 <= value <= 45.0:
+        raise ValueError("Analyse Trajectory 2 maximum tilt must be between 10 and 45 degrees.")
+    return value
 
 
 def load_robot_settings(path: str | Path) -> dict:
@@ -23,10 +33,11 @@ def load_robot_settings(path: str | Path) -> dict:
         try:
             payload = json.loads(config.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
-                for key in settings:
+                for key in ("painting_speed_mm_s", "waypoint_spacing_mm"):
                     value = float(payload.get(key, settings[key]))
                     if value > 0:
                         settings[key] = value
+                settings["fixed_x_max_tilt_deg"] = fixed_x_tilt_limit(payload)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             raise RuntimeError(f"Could not read robot settings: {config}")
     else:
@@ -40,6 +51,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
     payload = {
         "painting_speed_mm_s": float(settings["painting_speed_mm_s"]),
         "waypoint_spacing_mm": float(settings["waypoint_spacing_mm"]),
+        "fixed_x_max_tilt_deg": fixed_x_tilt_limit(settings),
     }
     temporary = config.with_suffix(config.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -47,7 +59,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
 
 
 class RobotSettingsDialog(QDialog):
-    """Robot travel speed and spatial spray-waypoint settings."""
+    """Robot travel speed, spatial spray-waypoint and fixed-X tilt settings."""
 
     def __init__(self, settings: dict, parent=None):
         super().__init__(parent)
@@ -81,11 +93,23 @@ class RobotSettingsDialog(QDialog):
         self.spacing_spin.setValue(float(self.settings["waypoint_spacing_mm"]))
         form.addRow("Trajectory point spacing", self.spacing_spin)
 
+        self.tilt_spin = QDoubleSpinBox()
+        self.tilt_spin.setRange(10.0, 45.0)
+        self.tilt_spin.setDecimals(1)
+        self.tilt_spin.setSingleStep(0.5)
+        self.tilt_spin.setSuffix("°")
+        self.tilt_spin.setValue(fixed_x_tilt_limit(self.settings))
+        self.tilt_spin.setToolTip("Analyse Trajectory 2 only; expanded tilt requires confirmation for each analysis.")
+        form.addRow("Maximum nozzle tilt (Analyse Trajectory 2)", self.tilt_spin)
+
         root.addLayout(form)
         note = QLabel(
             "Painting speed determines the estimated route time. Trajectory point spacing "
             "sets the maximum arc-length distance between generated spray points along each "
-            "stroke. Curved strokes are smoothed and resampled along the curve."
+            "stroke. Curved strokes are smoothed and resampled along the curve. "
+            "The tilt setting is the maximum optional surface-painting correction for "
+            "Analyse Trajectory 2 only; 10° is used unless you confirm a wider limit. "
+            "Hole-method poses and other planners are unchanged."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #9FB3C1;")
@@ -114,5 +138,6 @@ class RobotSettingsDialog(QDialog):
         self.settings = {
             "painting_speed_mm_s": speed,
             "waypoint_spacing_mm": spacing,
+            "fixed_x_max_tilt_deg": fixed_x_tilt_limit({"fixed_x_max_tilt_deg": self.tilt_spin.value()}),
         }
         self.accept()

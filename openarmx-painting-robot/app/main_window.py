@@ -56,7 +56,7 @@ from stages.stage3_spray_trajectory import (
 from ui.viewer_3d import ProductViewer
 from core.trajectory_reachability import analyze_interactive_trajectory, write_conveyor_preview_csv
 from ui.coating_process_settings import CoatingProcessSettingsDialog
-from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings
+from ui.robot_settings import RobotSettingsDialog, load_robot_settings, save_robot_settings, fixed_x_tilt_limit
 from ui.world_robot_settings import (
     WorldRobotSettingsDialog,
     load_world_robot_settings,
@@ -629,6 +629,7 @@ class MainWindow(QMainWindow):
                     and state["mesh"] is self.current_mesh
                     and state["robot"] == self.selected_robot
                     and state["settings"] == self._conveyor_motion_settings_snapshot()
+                    and state["tilt_setting"] == fixed_x_tilt_limit(self.robot_settings)
                     and route_signature(self.viewer._interactive_spray_records) == state["signature"]
                     and np.allclose(self._get_selected_robot_product_transform(), state["transform"], atol=1e-9, rtol=0))
             except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
@@ -3165,8 +3166,22 @@ class MainWindow(QMainWindow):
         dialog = RobotSettingsDialog(self.robot_settings, parent=self)
         if dialog.exec() != QDialog.Accepted:
             return
+        previous_tilt = fixed_x_tilt_limit(self.robot_settings)
+        previous_motion = tuple(self.robot_settings[key] for key in
+                                ("painting_speed_mm_s", "waypoint_spacing_mm"))
         self.robot_settings = dict(dialog.settings)
         save_robot_settings(self.robot_settings_path, self.robot_settings)
+        tilt_changed = fixed_x_tilt_limit(self.robot_settings) != previous_tilt
+        if tilt_changed:
+            self._fixed_x_export_state = None
+            if tuple(self.robot_settings[key] for key in
+                     ("painting_speed_mm_s", "waypoint_spacing_mm")) == previous_motion:
+                # Tilt only affects the next fixed-X analysis, not existing
+                # route geometry, timing or conveyor export state.
+                self.status_bar.showMessage(
+                    f"FIXED-X MAXIMUM NOZZLE TILT: {fixed_x_tilt_limit(self.robot_settings):.1f}° | "
+                    "RE-RUN ANALYSE TRAJECTORY 2", 10000)
+                return
         self.viewer.set_robot_motion_settings(self.robot_settings)
         if len(getattr(self.viewer, "_interactive_spray_records", [])) >= 2:
             self.viewer._optimize_interactive_recorded_path()
@@ -5034,19 +5049,21 @@ class MainWindow(QMainWindow):
                     if int(record.get("group_id", int(record.get("stroke_id", 0))+1)) == group:
                         record["_hole_route"] = True
                         record["surface_point_source"] = "HOLE_INSERTION_PLANE"
-        if fixed_x:
-            # Approval applies to this analysis only; never persist a wider
-            # process tolerance or change the original conveyor planner.
+        configured_tilt = fixed_x_tilt_limit(self.robot_settings) if fixed_x else 10.
+        if fixed_x and configured_tilt > 10.:
+            # Persist the ceiling, but approval to use it applies only to
+            # this run. Other planners keep their original tilt limits.
             if QMessageBox.question(
                 self, "Optional expanded spray-axis tilt",
-                "Use up to 45° tilt for surface-painting corrections in this analysis? "
+                f"Use up to {configured_tilt:.1f}° tilt for surface-painting corrections in this analysis? "
                 "The default is 10°. Standoff limits, the intended surface hit, "
                 "joint limits and collision checks remain unchanged. "
                 "Review coating quality before using a wider tilt on hardware. "
                 "Hole-method poses are not tilted.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             ) == QMessageBox.Yes:
-                fixed_x_max_tilt_deg = 45.
+                fixed_x_max_tilt_deg = configured_tilt
+        self._reachability_fixed_x_tilt_setting = configured_tilt
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
         self._conveyor_export_requested = conveyor_mode
@@ -5199,6 +5216,7 @@ class MainWindow(QMainWindow):
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),
+            "tilt_setting": self._reachability_fixed_x_tilt_setting,
             "transform": self._reachability_robot_transform_snapshot.copy(),
         }
         self._reachability_input_snapshot = None
@@ -5328,6 +5346,8 @@ class MainWindow(QMainWindow):
                     raise ValueError("Route, product or motion settings changed during analysis. Re-run Analyse Trajectory.")
 
             if result.get("fixed_x_filter"):
+                if fixed_x_tilt_limit(self.robot_settings) != self._reachability_fixed_x_tilt_setting:
+                    raise ValueError("Fixed-X maximum tilt changed during analysis. Re-run Analyse Trajectory 2.")
                 self._apply_fixed_x_result(result, current_records)
                 return
 
