@@ -87,6 +87,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.state_validity_client = self.create_client(
             GetStateValidity, "/check_state_validity"
         )
+        self._last_spray_ik_diagnostic = "not_requested"
         self.parameter_client = self.create_client(
             GetParameters, "/move_group/get_parameters"
         )
@@ -245,10 +246,16 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         future = self.spray_ik_client.call_async(request)
         rclpy.spin_until_future_complete(self, future, timeout_sec=1.0)
-        if not future.done() or future.result() is None:
+        if not future.done():
+            self._last_spray_ik_diagnostic = "service_timeout"
             return None
         response = future.result()
-        if response.error_code.val != 1:
+        if response is None:
+            self._last_spray_ik_diagnostic = "empty_response"
+            return None
+        error_code = int(response.error_code.val)
+        if error_code != 1:
+            self._last_spray_ik_diagnostic = f"moveit_error_code={error_code}"
             return None
 
         result = {
@@ -259,13 +266,18 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             if name in result:
                 result[name] = float(value)
         if any(value is None or not math.isfinite(value) for value in result.values()):
+            self._last_spray_ik_diagnostic = "incomplete_or_non_finite_joint_solution"
             return None
 
         limits = self._load_spray_position_limits()
         for name in JOINT_NAMES:
             lower, upper = limits[name]
             if not lower <= result[name] <= upper:
+                self._last_spray_ik_diagnostic = (
+                    f"joint_limit:{name}={result[name]:.6f} outside [{lower:.6f},{upper:.6f}]"
+                )
                 return None
+        self._last_spray_ik_diagnostic = "success"
         return result
 
     def _state_is_valid(self, q_values, template):
@@ -567,21 +579,34 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             roll_values = (
                 [0.0] if index == len(dense) - 1 else self._spray_roll_values
             )
-            for parent in beam:
+            rejection_counts = {
+                "ik_failed": 0,
+                "edge_collision": 0,
+                "joint_dynamics": 0,
+            }
+            ik_diagnostics = []
+            for parent_index, parent in enumerate(beam):
                 for roll in roll_values:
                     rolled_pose = self._pose_with_roll(dense[index], roll)
                     q_values = self._request_spray_ik(
                         rolled_pose, parent["q"], template
                     )
                     if q_values is None:
+                        rejection_counts["ik_failed"] += 1
+                        ik_diagnostics.append(
+                            f"parent={parent_index},roll={math.degrees(roll):+.1f}deg,"
+                            f"{self._last_spray_ik_diagnostic}"
+                        )
                         continue
                     if not self._collision_free_edge(
                         parent["q"], q_values, template
                     ):
+                        rejection_counts["edge_collision"] += 1
                         continue
                     if not self._candidate_within_limits(
                         parent["path"], q_values, distance
                     ):
+                        rejection_counts["joint_dynamics"] += 1
                         continue
 
                     dt = distance / self.tcp_speed
@@ -610,9 +635,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         })
 
             if not expanded:
+                diagnostic_text = "; ".join(ik_diagnostics[:12])
                 raise SprayPaintPlanningError(
                     f"Group {group_id}, dense sample {index + 1}/{len(dense)}: "
-                    "no collision-free IK candidate exists within the configured roll range."
+                    "no feasible IK candidate. "
+                    f"Rejected: IK={rejection_counts['ik_failed']}, "
+                    f"edge_collision={rejection_counts['edge_collision']}, "
+                    f"joint_dynamics={rejection_counts['joint_dynamics']}. "
+                    f"IK details: {diagnostic_text or 'none'}"
                 )
             expanded.sort(key=lambda item: item["cost"])
             beam = expanded[:self.beam_width]
