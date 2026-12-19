@@ -39,8 +39,7 @@ JOINT_NAMES = [
     "openarmx_left_joint7",
 ]
 
-# The roll axis is the local TCP Z axis. Confirm this against the installed
-# spray-tool transform before enabling non-zero roll on the physical robot.
+# User-adjustable functional-redundancy search range around the TCP local Z axis.
 DEFAULT_ROLL_MIN_DEG = -10.0
 DEFAULT_ROLL_MAX_DEG = 10.0
 DEFAULT_ROLL_STEP_DEG = 5.0
@@ -419,6 +418,19 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if not self._joint_velocity_limits:
             self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
+        for name in JOINT_NAMES:
+            if (
+                name not in self.joint_acceleration_limits
+                or name not in self.joint_jerk_limits
+                or not math.isfinite(float(self.joint_acceleration_limits[name]))
+                or float(self.joint_acceleration_limits[name]) <= 0.0
+                or not math.isfinite(float(self.joint_jerk_limits[name]))
+                or float(self.joint_jerk_limits[name]) <= 0.0
+            ):
+                raise SprayPaintPlanningError(
+                    f"{name}: acceleration/jerk limits are missing or invalid "
+                    "in openarmx_csv_tcp_path.py."
+                )
 
         template = start_state
         if template is None:
@@ -826,6 +838,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "change the specified constant painting speed."
             )
 
+        for index, point in enumerate(jt.points):
+            point.velocities = [float(value) for value in velocities[index]]
+            point.accelerations = [float(value) for value in accelerations[index]]
+
         self.get_logger().info(
             f"{label}: fixed time law preserved; "
             f"max ratios velocity={worst_velocity[0]:.3f}, "
@@ -846,10 +862,9 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.25)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--roll-min-deg", type=float, default=DEFAULT_ROLL_MIN_DEG)
-    parser.add_argument("--roll-max-deg", type=float, default=DEFAULT_ROLL_MAX_DEG)
-    parser.add_argument("--roll-step-deg", type=float, default=DEFAULT_ROLL_STEP_DEG)
     parser.add_argument("--beam-width", type=int, default=8)
+    parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
+    parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
     parser.add_argument("--max-orientation-step-deg", type=float, default=5.0)
     parser.add_argument("--disable-collision-checking", action="store_true")
@@ -866,10 +881,14 @@ def main(args=None):
         parser.error("--velocity-scale must be in (0, 1].")
     if not math.isfinite(options.tcp_speed) or options.tcp_speed <= 0.0:
         parser.error("--tcp-speed must be finite and positive.")
-    if options.roll_min_deg > options.roll_max_deg:
-        parser.error("--roll-min-deg must not exceed --roll-max-deg.")
-    if options.roll_step_deg <= 0.0 or options.beam_width < 1:
-        parser.error("Roll step and beam width must be positive.")
+    if DEFAULT_ROLL_MIN_DEG > DEFAULT_ROLL_MAX_DEG:
+        parser.error("DEFAULT_ROLL_MIN_DEG must not exceed DEFAULT_ROLL_MAX_DEG.")
+    if DEFAULT_ROLL_STEP_DEG <= 0.0 or options.beam_width < 1:
+        parser.error("DEFAULT_ROLL_STEP_DEG and beam width must be positive.")
+    if not 0.1 <= options.verify_position_tolerance_mm <= 50.0:
+        parser.error("--verify-position-tolerance-mm must be between 0.1 and 50.")
+    if not 0.1 <= options.verify_orientation_tolerance_deg <= 180.0:
+        parser.error("--verify-orientation-tolerance-deg must be between 0.1 and 180.")
 
     rclpy.init(args=ros_args)
     node = None
@@ -882,11 +901,10 @@ def main(args=None):
             velocity_scale=options.velocity_scale,
             tcp_speed=options.tcp_speed,
             acceleration_scale=options.acceleration_scale,
+            verify_position_tolerance_mm=options.verify_position_tolerance_mm,
+            verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             collision_checking=not options.disable_collision_checking,
             require_complete_preflight=options.require_complete_preflight,
-            roll_min_deg=options.roll_min_deg,
-            roll_max_deg=options.roll_max_deg,
-            roll_step_deg=options.roll_step_deg,
             beam_width=options.beam_width,
             max_tcp_spacing=options.max_tcp_spacing_mm / 1000.0,
             max_orientation_step_deg=options.max_orientation_step_deg,
