@@ -1834,14 +1834,14 @@ class ProductViewer(QWidget):
         )
         return True
 
-    def _import_interactive_trajectory_csv(self):
-        """Load and validate a timed XYZW robot trajectory for simulation playback."""
+    def _import_interactive_trajectory_csv(self, _checked=False, *, append=False):
+        """Validate robot-base CSVs, replacing or appending route groups."""
         filenames, _ = QFileDialog.getOpenFileNames(
             self, "Import spray route CSVs", "", "CSV files (*.csv)"
         )
         if not filenames:
             return False
-        from core.trajectory_csv_import import read_route_files
+        from core.trajectory_csv_import import append_route_records, read_route_files
         mm_factor = self._get_source_mm_factor()
         if mm_factor is None or not np.isfinite(mm_factor) or mm_factor <= 0.0:
             QMessageBox.warning(self, "Import trajectory", "Load a CAD product with a known source unit before importing a trajectory.")
@@ -2139,11 +2139,8 @@ class ProductViewer(QWidget):
             QMessageBox.warning(self, "Import trajectory", "CSV contains no playable time intervals.")
             return False
 
-        self._clear_fast_coverage()
-        self._interactive_recorded_replay_timer.stop()
-        self._interactive_deleted_point_undo_stack = []
-        self._interactive_spray_records = records
-        self._interactive_recorded_replay_timing = {
+        imported_count = len(records)
+        timing = {
             "safety_status": "SAFE",
             "timeline": timeline,
             "estimated_duration_s": float(parsed[-1]["t"] - parsed[0]["t"]),
@@ -2158,11 +2155,36 @@ class ProductViewer(QWidget):
                 and int(parsed[i - 1]["group_id"]) == int(parsed[i]["group_id"])
             ])),
             "spray_distance_mm": 0.0,
-            
         }
+        if append and self._interactive_spray_records:
+            try:
+                records = append_route_records(
+                    self._interactive_spray_records, records, gap_s=minimum_interval_s
+                )
+                timing = self._build_interactive_route_metrics(records)
+            except (ValueError, TypeError, KeyError) as exc:
+                QMessageBox.critical(self, "Import trajectory", f"Could not append CSV route:\n{exc}")
+                return False
+            timeline = timing["timeline"]
+
+        self._clear_fast_coverage()
+        if append:
+            self.clear_transfer_previews(render=False)
+        self._interactive_recorded_replay_timer.stop()
+        self._interactive_deleted_point_undo_stack = []
+        self._interactive_spray_records = records
+        self._interactive_recorded_replay_timing = timing
+        if append:
+            self._interactive_spray_stroke_id = max(int(r["stroke_id"]) for r in records)
+            self._interactive_spray_start_timestamp = time.monotonic() - max(
+                float(r.get("t_product_s", 0.0)) for r in records
+            )
         self._interactive_spray_route_optimization = {
             "algorithm": "IMPORTED_SPATIAL_ROUTE_WITH_DERIVED_TIMING",
-            "stroke_count": max(int(item["group_id"]) for item in parsed if item["spray_on"]),
+            "stroke_count": len({
+                int(r["group_id"]) for r in records
+                if r.get("spray_on", int(r["stroke_id"]) >= 0)
+            }),
             "optimality": "EXTERNAL_SEQUENCE_PRESERVED",
         }
         self._interactive_spray_replay_button_state = None

@@ -53,3 +53,32 @@ def read_route_files(filenames, hole_files=(), recorded_mm=None):
                 row["_recorded_mm"] = recorded_mm[filename]
             output.append(row)
     return output
+
+
+def append_route_records(existing, imported, *, gap_s):
+    """Append compact imported groups with independent group/stroke ID offsets.
+
+    Existing records are untouched, including split native strokes and hole
+    metadata. Timing is derived by the caller; the new records' relative
+    timestamps are offset so they follow the existing ones.
+    """
+    existing = list(existing)
+    if not existing:
+        return list(imported)
+    group_offset = max(int(r.get("group_id", int(r["stroke_id"]) + 1))
+                       for r in existing)
+    on_offset = max((int(r["stroke_id"]) for r in existing), default=-1) + 1
+    on_offset = max(0, on_offset)
+    off_offset = min(0, min(int(r["stroke_id"]) for r in existing))
+    timestamp_offset = max(float(r.get("timestamp", 0.0)) for r in existing) + gap_s
+    product_time_offset = max(float(r.get("t_product_s", 0.0)) for r in existing) + gap_s
+    result = list(existing)
+    for source in imported:
+        record = dict(source)
+        record["group_id"] = int(source["group_id"]) + group_offset
+        stroke = int(source["stroke_id"])
+        record["stroke_id"] = stroke + (on_offset if stroke >= 0 else off_offset)
+        record["timestamp"] = float(source["timestamp"]) + timestamp_offset
+        record["t_product_s"] = float(source["t_product_s"]) + product_time_offset
+        result.append(record)
+    return result

@@ -1996,8 +1996,8 @@ class MainWindow(QMainWindow):
         self.import_route_csv_button = QPushButton("IMPORT ROUTE CSV")
         self.import_route_csv_button.setObjectName("SecondaryButton")
         self.import_route_csv_button.setToolTip(
-            "Import an existing product-local spray route CSV, preserve its group order, "
-            "then continue drawing additional spray groups."
+            "Import one or more robot-base CSV routes as new spray groups. "
+            "Existing groups are preserved. Finish any pending drawing first."
         )
         self.import_route_csv_button.clicked.connect(
             self._import_interactive_spray_route_csv
@@ -3703,9 +3703,7 @@ class MainWindow(QMainWindow):
         self.save_spray_group_button.setEnabled(
             route_page and recording and not self._operation_running
         )
-        self.import_route_csv_button.setVisible(
-            route_page and not route_exists and not route_has_unfinished_samples
-        )
+        self.import_route_csv_button.setVisible(route_page)
         self.import_route_csv_button.setEnabled(
             route_page and not self._operation_running
         )
@@ -5550,7 +5548,7 @@ class MainWindow(QMainWindow):
         )
 
     def _import_interactive_spray_route_csv(self):
-        """Import an existing CSV before drawing, then resume additive route editing."""
+        """Append predefined CSV groups without replacing the existing route."""
         if (
             self._operation_running
             or self.active_stage != STAGE_SPRAY_TRAJECTORY
@@ -5559,58 +5557,40 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        if self.interactive_spray_path is not None:
-            QMessageBox.information(
-                self,
-                "Import spray route",
-                "A finalized route already exists. Use ADD TO EXISTING to continue "
-                "that route; import a CSV before drawing a new route.",
-            )
-            return
-
-        has_unfinished_data = bool(
-            getattr(self.viewer, "_interactive_spray_records", [])
-            or getattr(self.viewer, "_interactive_pending_spray_strokes", [])
+        # Saved control-point groups are not yet finalized into route records.
+        # Do not insert imported groups ahead of those pending drawing groups.
+        if (
+            getattr(self.viewer, "_interactive_pending_spray_strokes", [])
             or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
-        )
-        if has_unfinished_data:
+            or getattr(self.viewer, "_interactive_spray_recording", False)
+        ):
             QMessageBox.warning(
                 self,
                 "Import spray route",
-                "Finish or undo the current drawing before importing a CSV. "
-                "The import will not overwrite unfinished strokes.",
+                "Save any current drawing and finish the spray path before importing "
+                "additional CSV groups. Existing waypoints will be preserved.",
             )
             return
 
-        # Stage 3 starts an empty recording session automatically. Stop that
-        # empty session so the CSV importer can initialize its route records.
-        if self.viewer._interactive_spray_active:
-            try:
-                self.viewer.finish_interactive_spray_path()
-            except Exception as exc:
-                QMessageBox.critical(
-                    self, "Import spray route", f"Could not prepare route import:\n{exc}"
-                )
-                return
-
-        if not self.viewer._import_interactive_trajectory_csv():
-            # A cancelled or invalid import should leave Stage 3 ready for
-            # ordinary drawing, rather than leaving mouse input disabled.
-            self._start_interactive_spray_path()
+        # The importer validates every selected file before changing records.
+        # Keep the active drawing session intact on cancellation or failure.
+        if not self.viewer._import_interactive_trajectory_csv(append=True):
             return
 
         self.stage_completed[STAGE_SPRAY_TRAJECTORY] = False
         self.stage_completed[STAGE_SPRAY_SIMULATION] = False
         self.interactive_spray_path = None
+        self._fixed_x_export_state = None
+        self._conveyor_export_state = None
         self.viewer.set_recorded_path_page("route")
-        self._start_interactive_spray_path(resume_existing=True)
-        # Starting the additive editing session rebuilds the product scene.
-        # Refresh the imported route afterward so its actors remain visible.
+        if not self.viewer._interactive_spray_active:
+            self._start_interactive_spray_path(resume_existing=True)
         self.viewer._refresh_interactive_recorded_path_actor()
         self.viewer.plotter.render()
         self.status_bar.showMessage(
-            "CSV ROUTE LOADED · CONTINUE DRAWING TO ADD MORE SPRAY GROUPS"
+            "CSV GROUPS ADDED · CONTINUE DRAWING OR IMPORT MORE CSV FILES"
         )
+        self._refresh_recorded_spray_path_panel()
         self._refresh_workflow_ui()
 
     def _start_interactive_spray_path(self, resume_existing=False):
