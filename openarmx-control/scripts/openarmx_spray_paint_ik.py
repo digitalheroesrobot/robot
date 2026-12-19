@@ -525,14 +525,16 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"(limit={math.degrees(self.verify_orientation_tolerance):.3f} deg)."
             )
 
-        dense = self._densify_group(waypoints)
+        anchored_waypoints = [self.copy_pose(start_pose)] + [
+            self.copy_pose(pose) for pose in waypoints[1:]
+        ]
+        dense = self._densify_group(anchored_waypoints)
         if len(dense) < 2:
             raise SprayPaintPlanningError("The densified painting path has fewer than two points.")
 
         # Anchor the spray path at the exact FK pose of the planned approach endpoint.
         # This avoids treating the requested CSV pose as reached when MoveIt only
         # satisfied its pose goal within tolerance.
-        dense[0] = self.copy_pose(start_pose)
         if start_position_error > 1.0e-6 or start_orientation_error > math.radians(0.01):
             self.get_logger().warning(
                 f"Spray IK group {group_id}: anchoring its first sample to the "
