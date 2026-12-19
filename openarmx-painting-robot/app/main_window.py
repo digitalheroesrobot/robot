@@ -4764,7 +4764,8 @@ class MainWindow(QMainWindow):
         self._workspace_log_view.setReadOnly(True)
         layout.addWidget(self._workspace_log_view)
         self._workspace_log_view.appendPlainText(
-            "Numerical screen only. Moving product collisions and spray-off transfers are not validated.\n"
+            "Three levels: geometric envelope, connected IK, and dynamic screen. "
+            "Moving product collisions and spray-off transfers are not validated.\n"
             f"Conveyor {motion['workspace_conveyor_speed_mm_s']:.1f} mm/s; "
             f"X resolution {motion['workspace_x_resolution_mm']:.1f} mm; "
             f"bounds {motion['workspace_x_min_m']:.4f}–{motion['workspace_x_max_m']:.4f} m.")
@@ -4797,37 +4798,53 @@ class MainWindow(QMainWindow):
         self._finish_operation_ui(True)
         dialog = QDialog(self)
         dialog.setWindowTitle("Robot 1 — painting workspace results")
-        dialog.resize(1020, 500)
+        dialog.resize(1180, 560)
         layout = QVBoxLayout(dialog)
         settings = report["settings"]
-        note = QLabel("Sampled kinematic candidates only — not collision-validated or executable. "
-                      "Each group is independent; untested X samples and transfers are not approved.\n"
+        note = QLabel("Level 1: necessary geometric envelope only. Level 2: complete sampled IK paths "
+                      "(no dynamic claim). Level 3: sampled velocity and interior acceleration screen. "
+                      "None is collision-validated or executable. Groups are independent; "
+                      "untested positions, approach and transfers are not approved.\n"
                       f"Reference product X: {settings['reference_x']:.4f} m; "
                       f"Conveyor: {settings['speed']*1000:.1f} mm/s; "
                       f"Search resolution: {settings['step']*1000:.1f} mm.")
-
         note.setWordWrap(True)
         layout.addWidget(note)
-        table = QTableWidget(0, 10)
-        table.setHorizontalHeaderLabels(["Group / source rows", "Waypoints", "Start X min (m)", "Start X max (m)",
-            "Finish X min (m)", "Finish X max (m)", "Suggested start (m)", "Paint time (s)",
-            "Numerical samples / total", "Status"])
+        table = QTableWidget(0, 11)
+        table.setHorizontalHeaderLabels(["Group / source rows", "Level", "Waypoints", "Start X min (m)",
+            "Start X max (m)", "Finish X min (m)", "Finish X max (m)", "Suggested start (m)",
+            "Paint time (s)", "Samples passed / total", "Status"])
         for group in report["groups"]:
             from collections import Counter
-            counts = Counter(sample["status"] for sample in group["samples"])
-            ranges = group["numerical_intervals"] or [None]
-            for interval in ranges:
-                values = [f"{group['group_id']} / {group['source_row_start']}–{group['source_row_end']}", str(group["waypoint_count"])]
-                values += [f"{interval[k]:.4f}" if interval else "—" for k in
-                    ("start_x_min","start_x_max","finish_x_min","finish_x_max","recommended_start_x")]
-                values.append(f"{group['painting_time_s']:.3f}")
-                values.append(f"{counts['KINEMATIC_ONLY']}/{len(group['samples'])}")
-                rejected = ", ".join(f"{k}: {v}" for k,v in sorted(counts.items()) if k != "KINEMATIC_ONLY")
-                values.append(group["status"] + (f" — {rejected}" if rejected else ""))
-                row=table.rowCount()
-                table.insertRow(row)
-                for column,value in enumerate(values):
-                    table.setItem(row,column,QTableWidgetItem(value))
+            kin = Counter(sample["kinematic_status"] for sample in group["samples"])
+            dyn = Counter(sample["dynamic_status"] for sample in group["samples"])
+            total = len(group["samples"])
+            bounds = group.get("scan_start_bounds_m")
+            travel = group["conveyor_travel_m"]
+            envelope = [dict(start_x_min=bounds[0], start_x_max=bounds[1],
+                finish_x_min=bounds[0]+travel, finish_x_max=bounds[1]+travel)] if bounds else []
+            levels = [
+                ("1 — GEOMETRY", envelope, "—", "Necessary envelope, not an IK result"),
+                ("2 — KINEMATICS", group["kinematic_intervals"],
+                 f"{kin['KINEMATIC_PASS']}/{total}",
+                 group["status"] + " — " + ", ".join(f"{k}: {v}" for k,v in sorted(kin.items()))),
+                ("3 — DYNAMICS", group["dynamic_intervals"],
+                 f"{dyn['DYNAMIC_PASS']}/{total}",
+                 ("Alternative search incomplete; " if group.get("dynamic_search_incomplete") else "") +
+                 ", ".join(f"{k}: {v}" for k,v in sorted(dyn.items()))),
+            ]
+            for level, ranges, counts, status in levels:
+                for interval in ranges or [None]:
+                    values = [f"{group['group_id']} / {group['source_row_start']}–{group['source_row_end']}",
+                              level, str(group["waypoint_count"])]
+                    for key in ("start_x_min","start_x_max","finish_x_min","finish_x_max","recommended_start_x"):
+                        values.append(f"{interval[key]:.4f}" if interval and key in interval else "—")
+                    values.extend([f"{group['painting_time_s']:.3f}",counts,
+                                   status if interval else "No interval found — " + (status or group["status"])])
+                    row=table.rowCount()
+                    table.insertRow(row)
+                    for column,value in enumerate(values):
+                        table.setItem(row,column,QTableWidgetItem(value))
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(table)

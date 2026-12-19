@@ -29,6 +29,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertAlmostEqual(r["numerical_intervals"][0]["start_x_max"],.61)
         self.assertAlmostEqual(r["numerical_intervals"][0]["finish_x_max"],.613)
         self.assertEqual(r["scene_validated_intervals"],[])
+        self.assertEqual(r["kinematic_intervals"],r["dynamic_intervals"])
     def test_conveyor_speed_parameter_changes_end(self):
         r=scan_group(self.model,self.targets,[.2],[1.],[1.],**{**self.kw,"speed":.06})
         self.assertAlmostEqual(r["conveyor_travel_m"],.006)
@@ -43,6 +44,8 @@ class WorkspaceTests(unittest.TestCase):
         r=scan_group(self.model,self.targets,[.2],[1.],[1.],**self.kw,candidate_solver=timeout)
         self.assertEqual(r["status"],"SAMPLED_SCAN_INCOMPLETE")
         self.assertFalse(r["numerical_intervals"])
+        self.assertFalse(r["kinematic_intervals"])
+        self.assertFalse(r["dynamic_intervals"])
     def test_scene_rejection_is_not_a_validated_interval(self):
         r=scan_group(self.model,self.targets,[.2],[1.],[1.],**self.kw,
                      validate_scene=lambda *a:False)
@@ -54,6 +57,42 @@ class WorkspaceTests(unittest.TestCase):
         r=scan_group(self.model,targets,[.2],[1.],[.1],**self.kw,candidate_solver=solve)
         self.assertTrue(all(s["status"]=="ACCELERATION_SCREEN_REJECTED" for s in r["samples"]))
         self.assertFalse(r["numerical_intervals"])
+        self.assertTrue(r["kinematic_intervals"])
+        self.assertFalse(r["dynamic_intervals"])
+        self.assertTrue(all(s["kinematic_status"]=="KINEMATIC_PASS" for s in r["samples"]))
+    def test_velocity_does_not_hide_ik_interval(self):
+        def solve(*a): return [(np.array([v]),0.,0.,0.) for v in (.1,.3)]
+        r=scan_group(self.model,self.targets,[.2],[.1],[1.],**self.kw,candidate_solver=solve)
+        self.assertTrue(r["kinematic_intervals"])
+        self.assertFalse(r["dynamic_intervals"])
+        self.assertTrue(all(s["dynamic_status"]=="VELOCITY_SCREEN_REJECTED" for s in r["samples"]))
+    def test_dynamic_retry_timeout_preserves_kinematic_interval(self):
+        targets=self.targets+[Target(3,.230,0,0,0,0,0,1,"1")]
+        def candidate(*a,dynamic_only=False):
+            if dynamic_only: raise TimeoutError()
+            return [(np.array([v]),0.,0.,0.) for v in (.1,.11,.15)], "KINEMATIC_ONLY"
+        with patch("Painting_Workspace.workspace_candidate",side_effect=candidate):
+            r=scan_group(self.model,targets,[.2],[1.],[.1],**self.kw)
+        self.assertTrue(r["kinematic_intervals"])
+        self.assertFalse(r["dynamic_intervals"])
+        self.assertTrue(r["dynamic_search_incomplete"])
+        self.assertTrue(all(s["dynamic_search_status"]=="ALTERNATIVES_TIMEOUT" for s in r["samples"]))
+    def test_alternative_dynamic_branch_can_recover_pass(self):
+        targets=self.targets+[Target(3,.230,0,0,0,0,0,1,"1")]
+        def candidate(*a,dynamic_only=False):
+            vals=(.1,.11,.12) if dynamic_only else (.1,.11,.15)
+            return [(np.array([v]),0.,0.,0.) for v in vals], "KINEMATIC_ONLY"
+        with patch("Painting_Workspace.workspace_candidate",side_effect=candidate):
+            r=scan_group(self.model,targets,[.2],[1.],[.1],**self.kw)
+        self.assertEqual(r["kinematic_intervals"][0]["sample_count"],r["dynamic_intervals"][0]["sample_count"])
+        self.assertFalse(r["dynamic_search_incomplete"])
+        self.assertTrue(all(s["dynamic_search_status"]=="ALTERNATIVE_FOUND" for s in r["samples"]))
+    def test_level_specific_breaks_in_intervals(self):
+        samples=[dict(x=.1,kinematic_status="KINEMATIC_PASS",dynamic_status="DYNAMIC_PASS",margin=.1),
+                 dict(x=.105,kinematic_status="KINEMATIC_PASS",dynamic_status="ACCELERATION_SCREEN_REJECTED",margin=.1),
+                 dict(x=.11,kinematic_status="KINEMATIC_PASS",dynamic_status="DYNAMIC_PASS",margin=.1)]
+        self.assertEqual(len(intervals(samples,"KINEMATIC_PASS",.03,key="kinematic_status")),1)
+        self.assertEqual(len(intervals(samples,"DYNAMIC_PASS",.03,key="dynamic_status")),2)
     def test_grid_aligned_to_current_product_pose(self):
         np.testing.assert_allclose(grid(.58,.60,.005,.59),[.58,.585,.59,.595,.60])
     def test_geometry_envelope_with_speed(self):

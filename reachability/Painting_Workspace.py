@@ -64,12 +64,12 @@ def grid(lo, hi, step, reference):
     return [reference+i*step for i in range(low,high+1)]
 
 
-def intervals(samples, status, travel):
+def intervals(samples, status, travel, *, key="status"):
     """Never bridge an untested, rejected or timed-out grid point."""
     result = []
     run = []
-    for sample in [*samples, {"status": None}]:
-        if sample["status"] == status:
+    for sample in [*samples, {}]:
+        if sample.get(key) == status:
             run.append(sample)
         elif run:
             # Prefer good normalized joint-limit margin, then the middle.
@@ -82,12 +82,18 @@ def intervals(samples, status, travel):
     return result
 
 
-def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop, deadline):
-    """Trace alternative IK branches, screening acceleration before dense sampling."""
+def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop, deadline, *, dynamic_only=False):
+    """Trace connected IK first; optionally seek a separate dynamically screened branch.
+
+    The first pass deliberately does not discard a complete IK path because
+    its timing fails. The optional second pass uses the unchanged hard
+    motion limits to prune candidate branches more efficiently.
+    """
     p=np.array([[t.x,t.y,t.z] for t in targets])
     r=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
     seeds=list(model.seeds(seed,12))
     acceleration_rejected=False
+    velocity_rejected=False
 
     def check():
         stop()
@@ -123,9 +129,12 @@ def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop,
                 dt=abs(float(rel[b]-rel[a]))
                 delta=item[0]-path[-1][0]
                 rate=delta/dt
-                if np.any(np.abs(delta)>math.radians(15)) or np.any(np.abs(rate)>velocity+1e-9):
+                if np.any(np.abs(delta)>math.radians(15)):
                     break
-                if last_rate is not None and np.any(np.abs(rate-last_rate)/((dt+last_dt)/2)>acceleration+1e-9):
+                if dynamic_only and np.any(np.abs(rate)>velocity+1e-9):
+                    velocity_rejected=True
+                    break
+                if dynamic_only and last_rate is not None and np.any(np.abs(rate-last_rate)/((dt+last_dt)/2)>acceleration+1e-9):
                     acceleration_rejected=True
                     break
                 path.append(item)
@@ -136,7 +145,29 @@ def workspace_candidate(model, targets, rel, seed, velocity, acceleration, stop,
                 path.reverse()
             if model.checked_samples(targets,path,stop=check) is not None:
                 return path, "KINEMATIC_ONLY"
-    return None, "ACCELERATION_SCREEN_REJECTED" if acceleration_rejected else "NO_NUMERICAL_CANDIDATE"
+    return None, ("ACCELERATION_SCREEN_REJECTED" if acceleration_rejected
+                  else "VELOCITY_SCREEN_REJECTED" if velocity_rejected else "NO_NUMERICAL_CANDIDATE")
+
+
+def screen_motion(path, rel, velocity, acceleration):
+    """Finite-difference interior motion screen; no controller retiming."""
+    q=np.asarray([item[0] for item in path],dtype=float)
+    dt=np.diff(rel)
+    rate=np.diff(q,axis=0)/dt[:,None]
+    accel=np.diff(rate,axis=0)/((rel[2:]-rel[:-2])/2)[:,None]
+    vr=float(np.max(np.abs(rate)/velocity))
+    ar=float(np.max(np.abs(accel)/acceleration)) if len(accel) else 0.
+    if np.any(np.abs(rate)>velocity+1e-9):
+        status="VELOCITY_SCREEN_REJECTED"
+    elif np.any(np.abs(accel)>acceleration+1e-9):
+        status="ACCELERATION_SCREEN_REJECTED"
+    else:
+        status="DYNAMIC_PASS"
+    vj=int(np.unravel_index(np.argmax(np.abs(rate)/velocity),rate.shape)[1])
+    aj=int(np.unravel_index(np.argmax(np.abs(accel)/acceleration),accel.shape)[1]) if len(accel) else None
+    return dict(dynamic_status=status, velocity_limit_ratio=vr, acceleration_limit_ratio=ar,
+                peak_velocity_joint=vj+1, peak_acceleration_joint=aj+1 if aj is not None else None)
+
 
 
 def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
@@ -163,7 +194,7 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
                   source_row_start=targets[0].row_index, source_row_end=targets[-1].row_index,
                   painting_time_s=float(rel[-1]), conveyor_travel_m=travel,
                   geometric_start_envelope_m=envelope, samples=[], numerical_intervals=[],
-                  scene_validated_intervals=[])
+                  kinematic_intervals=[], dynamic_intervals=[], scene_validated_intervals=[])
     if envelope is None:
         report["status"]="NO_GEOMETRIC_ENVELOPE"
         return report
@@ -183,54 +214,106 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
         return report
     deadline=time.monotonic()+budget_s
     previous=None
-    # Prioritize the current product X and then expand in both directions.
-    # Report in sorted order so skipped samples cannot merge intervals.
+    retries=[]
+    # Prioritize current product X in both directions. First cover the grid
+    # with kinematic paths, then try alternate branches for dynamics if time
+    # remains. A dynamic rejection or timeout never erases level 2 evidence.
     points.sort(key=lambda x:(abs(x-reference_x),x))
-    for i,x in enumerate(points):
-        stop()
-        if time.monotonic()>=deadline:
-            report["samples"].extend(dict(x=y,status="UNTESTED_BUDGET") for y in points[i:])
-            break
+
+    def shifted_at(x):
         shifted=[]
         for t,dt in zip(targets,rel):
             p=np.array([t.x,t.y,t.z])+(x-reference_x+speed*dt)*direction
             shifted.append(replace(t,x=float(p[0]),y=float(p[1]),z=float(p[2])))
-        sample=dict(x=x,status="NO_NUMERICAL_CANDIDATE")
+        return shifted
+
+    def record_path(sample, path, shifted):
+        q=np.asarray([item[0] for item in path])
+        margin=float(np.min(np.minimum(q-model.lower,model.upper-q)/(model.upper-model.lower)))
+        sample["kinematic_status"]="KINEMATIC_PASS"
+        sample["margin"]=max(margin,sample.get("margin",margin))
+        sample.update(screen_motion(path,rel,velocity,acceleration))
+        sample["status"]=sample["dynamic_status"]
+        if sample["dynamic_status"]=="DYNAMIC_PASS":
+            sample["dynamic_margin"]=margin
+            # Keep the interval recommendation tied to the actual dynamic
+            # branch's joint-limit margin rather than an earlier IK path.
+            if validate_scene is not None:
+                if validate_scene(sample["x"],shifted,rel,path):
+                    sample["status"]="SCENE_SAMPLED_PASS"
+                else:
+                    sample["status"]="SCENE_REJECTED"
+            else:
+                sample["status"]="KINEMATIC_ONLY" # legacy numerical-pass alias
+        return q[0]
+
+    for i,x in enumerate(points):
+        stop()
+        if time.monotonic()>=deadline:
+            report["samples"].extend(dict(x=y,status="UNTESTED_BUDGET",
+                kinematic_status="UNTESTED_BUDGET",dynamic_status="NOT_TESTED") for y in points[i:])
+            break
+        shifted=shifted_at(x)
+        sample=dict(x=x,status="NO_NUMERICAL_CANDIDATE",
+                    kinematic_status="NO_NUMERICAL_CANDIDATE",dynamic_status="NOT_TESTED")
         try:
             start_seed=seed if previous is None else previous
             candidate_deadline=min(deadline,time.monotonic()+candidate_budget_s)
             if candidate_solver is None:
-                path, sample["status"]=workspace_candidate(
+                path, _=workspace_candidate(
                     model,shifted,rel,start_seed,velocity,acceleration,stop,candidate_deadline)
             else:
                 path=candidate_solver(model,shifted,rel,start_seed,velocity,180.,math.radians(15),
                                       stop,candidate_deadline,12)
             if path is not None:
-                q=np.asarray([item[0] for item in path])
-                rate=np.diff(q,axis=0)/np.diff(rel)[:,None]
-                # Interior finite-difference acceleration only; approach and
-                # retreat and controller interpolation are not certified here.
-                accel=np.diff(rate,axis=0)/((rel[2:]-rel[:-2])/2)[:,None]
-                if np.any(np.abs(accel)>acceleration+1e-9):
-                    sample["status"]="ACCELERATION_SCREEN_REJECTED"
-                else:
-                    sample["margin"]=float(np.min(np.minimum(q-model.lower,model.upper-q)/(model.upper-model.lower)))
-                    sample["status"]="KINEMATIC_ONLY"
-                    if validate_scene is not None:
-                        if validate_scene(x,shifted,rel,path):
-                            sample["status"]="SCENE_SAMPLED_PASS"
-                        else:
-                            sample["status"]="SCENE_REJECTED"
-                    if sample["status"] in ("KINEMATIC_ONLY","SCENE_SAMPLED_PASS"):
-                        previous=q[0]
+                previous=record_path(sample,path,shifted)
+                if sample["dynamic_status"]!="DYNAMIC_PASS" and candidate_solver is None:
+                    retries.append((sample,previous.copy()))
         except TimeoutError:
-            sample["status"]="TIMEOUT"
+            if sample["kinematic_status"]!="KINEMATIC_PASS":
+                sample["status"]=sample["kinematic_status"]="TIMEOUT"
+            else:
+                sample["status"]="DYNAMIC_SEARCH_TIMEOUT"
         report["samples"].append(sample)
-        progress(f"Group {targets[0].group_id}: {i+1}/{len(points)} X={x:.4f} m {sample['status']}")
+        ratios = (f" velocity={sample['velocity_limit_ratio']:.2f}x limit"
+                  f" (J{sample['peak_velocity_joint']})"
+                  f" acceleration={sample['acceleration_limit_ratio']:.2f}x limit"
+                  f" (J{sample['peak_acceleration_joint'] or '—'})"
+                  if "velocity_limit_ratio" in sample else "")
+        progress(f"Group {targets[0].group_id}: {i+1}/{len(points)} X={x:.4f} m "
+                 f"IK={sample['kinematic_status']} timing={sample['dynamic_status']}{ratios}")
+
+    # Try other branches only after the primary kinematic scan. A failed
+    # branch is not evidence that every IK branch must violate dynamics.
+    for sample,branch_seed in retries:
+        stop()
+        if time.monotonic()>=deadline:
+            sample["dynamic_search_status"]="ALTERNATIVES_NOT_TESTED_BUDGET"
+            continue
+        shifted=shifted_at(sample["x"])
+        try:
+            path,_=workspace_candidate(model,shifted,rel,branch_seed,velocity,acceleration,
+                stop,min(deadline,time.monotonic()+candidate_budget_s),dynamic_only=True)
+            if path is not None:
+                record_path(sample,path,shifted)
+                sample["dynamic_search_status"]="ALTERNATIVE_FOUND"
+            else:
+                sample["dynamic_search_status"]="NO_ALTERNATIVE_FOUND"
+        except TimeoutError:
+            sample["dynamic_search_status"]="ALTERNATIVES_TIMEOUT"
+        progress(f"Group {targets[0].group_id}: alternate X={sample['x']:.4f} m "
+                 f"IK={sample['kinematic_status']} timing={sample['dynamic_status']} "
+                 f"{sample['dynamic_search_status']}")
     report["samples"].sort(key=lambda s:s["x"])
-    report["numerical_intervals"]=intervals(report["samples"],"KINEMATIC_ONLY",travel)
-    report["scene_validated_intervals"]=intervals(report["samples"],"SCENE_SAMPLED_PASS",travel)
-    report["status"]="SAMPLED_SCAN_INCOMPLETE" if any(s["status"] in ("TIMEOUT","UNTESTED_BUDGET") for s in report["samples"]) else "SAMPLED_SCAN_COMPLETE"
+    report["kinematic_intervals"]=intervals(report["samples"],"KINEMATIC_PASS",travel,key="kinematic_status")
+    dynamic_samples=[dict(s,margin=s.get("dynamic_margin",s.get("margin",0.))) for s in report["samples"]]
+    report["dynamic_intervals"]=intervals(dynamic_samples,"DYNAMIC_PASS",travel,key="dynamic_status")
+    report["numerical_intervals"]=intervals(dynamic_samples,"KINEMATIC_ONLY",travel)
+    report["scene_validated_intervals"]=intervals(dynamic_samples,"SCENE_SAMPLED_PASS",travel)
+    report["status"]="SAMPLED_SCAN_INCOMPLETE" if any(s["kinematic_status"] in ("TIMEOUT","UNTESTED_BUDGET") for s in report["samples"]) else "SAMPLED_SCAN_COMPLETE"
+    report["dynamic_search_incomplete"]=any(s.get("dynamic_search_status") in
+        ("ALTERNATIVES_TIMEOUT","ALTERNATIVES_NOT_TESTED_BUDGET") or s["dynamic_status"]=="NOT_TESTED"
+        for s in report["samples"])
     return report
 
 
@@ -303,7 +386,7 @@ def main():
             speed=config["speed"],paint_speed=config["paint_speed"],
             spacing=config["spacing"],step=config["step"],x_limits=config.get("x_limits"),
             progress=lambda message: print(message,flush=True)))
-    report=dict(status="KINEMATIC_WORKSPACE_SCREEN_ONLY",robot="robot1",
+    report=dict(status="THREE_LEVEL_WORKSPACE_SCREEN_ONLY",robot="robot1",
                 collision_status="MOVING_PRODUCT_COLLISIONS_NOT_VALIDATED",
                 settings={k:v for k,v in config.items() if k!="groups"},groups=groups)
     Path(args.output).write_text(json.dumps(report,indent=2,allow_nan=False))
