@@ -91,6 +91,19 @@ class OpenArmXCSVCircle(Node):
         self.velocity_scale = float(velocity_scale)
         self.tcp_speed = float(tcp_speed)
         self._joint_velocity_limits = None
+
+        # User-adjustable per-joint acceleration limits (rad/s^2).
+        # These are explicit planning limits, not verified manufacturer ratings.
+        # Set each value to a confirmed safe value for the installed robot.
+        self.joint_acceleration_limits = {
+            'openarmx_left_joint1': 1.0,
+            'openarmx_left_joint2': 1.0,
+            'openarmx_left_joint3': 1.0,
+            'openarmx_left_joint4': 1.0,
+            'openarmx_left_joint5': 1.0,
+            'openarmx_left_joint6': 1.0,
+            'openarmx_left_joint7': 1.0,
+        }
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError(
                 f"tcp_speed must be greater than 0; received {self.tcp_speed}."
@@ -2329,6 +2342,22 @@ class OpenArmXCSVCircle(Node):
 
         self._load_joint_velocity_limits()
 
+        acceleration_limits = {}
+        for name in self.expected_joint_names:
+            try:
+                configured_limit = float(self.joint_acceleration_limits[name])
+            except (KeyError, TypeError, ValueError) as error:
+                raise RuntimeError(
+                    f"{label}: {name} acceleration limit is missing or invalid: {error}"
+                )
+            if not math.isfinite(configured_limit) or configured_limit <= 0.0:
+                raise RuntimeError(
+                    f"{label}: {name} acceleration limit must be finite and positive."
+                )
+            acceleration_limits[name] = (
+                configured_limit * self.acceleration_scale
+            )
+
         joint_state = self._joint_state
         if (
             joint_state is None
@@ -2418,7 +2447,6 @@ class OpenArmXCSVCircle(Node):
                         qrows[index + 1][joint_index] - qrows[index][joint_index]
                     ) / allowed_velocity,
                 )
-            dt_joint /= math.sqrt(self.acceleration_scale)
             dt = max(dt_tcp, dt_joint, 1e-5)
 
             for joint_index, name in enumerate(self.expected_joint_names):
@@ -2443,39 +2471,85 @@ class OpenArmXCSVCircle(Node):
             point.time_from_start.sec = seconds
             point.time_from_start.nanosec = nanoseconds
 
+        def calculate_point_profiles():
+            velocities = []
+            accelerations = []
+            for index in range(len(qrows)):
+                left, right = (
+                    (0, 1) if index == 0 else
+                    (
+                        (len(qrows) - 2, len(qrows) - 1)
+                        if index == len(qrows) - 1
+                        else (index - 1, index + 1)
+                    )
+                )
+                span = times[right] - times[left]
+                velocities.append([
+                    (qrows[right][joint_index] - qrows[left][joint_index]) / span
+                    for joint_index in range(len(self.expected_joint_names))
+                ])
+                if index in (0, len(qrows) - 1):
+                    accelerations.append(
+                        [0.0] * len(self.expected_joint_names)
+                    )
+                else:
+                    dt_left = times[index] - times[index - 1]
+                    dt_right = times[index + 1] - times[index]
+                    accelerations.append([
+                        2.0 * (
+                            (
+                                (qrows[index + 1][joint_index] - qrows[index][joint_index])
+                                / dt_right
+                            )
+                            - (
+                                (qrows[index][joint_index] - qrows[index - 1][joint_index])
+                                / dt_left
+                            )
+                        ) / (dt_left + dt_right)
+                        for joint_index in range(len(self.expected_joint_names))
+                    ])
+            return velocities, accelerations
+
+        # Uniformly stretch the complete timeline until every calculated
+        # waypoint acceleration is within its configured per-joint limit.
+        # Under uniform time scaling, velocity falls by 1/s and acceleration
+        # falls by 1/s^2, preserving the geometric joint/TCP path.
+        max_acceleration_ratio = 0.0
+        for _ in range(8):
+            _, point_accelerations = calculate_point_profiles()
+            max_acceleration_ratio = max(
+                (
+                    abs(point_accelerations[index][joint_index])
+                    / acceleration_limits[name]
+                    for index in range(1, len(qrows) - 1)
+                    for joint_index, name in enumerate(self.expected_joint_names)
+                ),
+                default=0.0,
+            )
+            if max_acceleration_ratio <= 1.0 + 1e-9:
+                break
+            stretch = math.sqrt(max_acceleration_ratio) * 1.001
+            times = [elapsed * stretch for elapsed in times]
+        else:
+            raise RuntimeError(
+                f"{label}: could not satisfy configured joint acceleration limits."
+            )
+
+        point_velocities, point_accelerations = calculate_point_profiles()
+        max_acceleration_ratio = max(
+            (
+                abs(point_accelerations[index][joint_index])
+                / acceleration_limits[name]
+                for index in range(1, len(qrows) - 1)
+                for joint_index, name in enumerate(self.expected_joint_names)
+            ),
+            default=0.0,
+        )
+
         for index, point in enumerate(jt.points):
             point.positions = list(qrows[index])
-            left, right = (
-                (0, 1) if index == 0 else
-                (
-                    (len(jt.points) - 2, len(jt.points) - 1)
-                    if index == len(jt.points) - 1
-                    else (index - 1, index + 1)
-                )
-            )
-            span = times[right] - times[left]
-            point.velocities = [
-                (qrows[right][joint_index] - qrows[left][joint_index]) / span
-                for joint_index in range(len(self.expected_joint_names))
-            ]
-            if index in (0, len(jt.points) - 1):
-                point.accelerations = [0.0] * len(self.expected_joint_names)
-            else:
-                dt_left = times[index] - times[index - 1]
-                dt_right = times[index + 1] - times[index]
-                point.accelerations = [
-                    2.0 * (
-                        (
-                            (qrows[index + 1][joint_index] - qrows[index][joint_index])
-                            / dt_right
-                        )
-                        - (
-                            (qrows[index][joint_index] - qrows[index - 1][joint_index])
-                            / dt_left
-                        )
-                    ) / (dt_left + dt_right)
-                    for joint_index in range(len(self.expected_joint_names))
-                ]
+            point.velocities = point_velocities[index]
+            point.accelerations = point_accelerations[index]
             set_time(point, times[index])
 
         if not self.validate_trajectory(trajectory, label):
@@ -2486,7 +2560,9 @@ class OpenArmXCSVCircle(Node):
             f"{label}: TCP/joint timing requested_tcp={self.tcp_speed:.6f} m/s; "
             f"velocity_scale={self.velocity_scale:.3f}; "
             f"FK path={total_distance:.4f} m; duration={times[-1]:.3f} s; "
-            f"max joint velocity ratio={max_joint_velocity_ratio:.3f}."
+            f"max joint velocity ratio={max_joint_velocity_ratio:.3f}; "
+            f"max joint acceleration ratio={max_acceleration_ratio:.3f}; "
+            f"acceleration_scale={self.acceleration_scale:.3f}."
         )
         return trajectory
 
