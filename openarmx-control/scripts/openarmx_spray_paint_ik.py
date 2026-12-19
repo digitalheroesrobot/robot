@@ -9,6 +9,7 @@ MoveIt state-validity checks remain mandatory before a trajectory is accepted.
 import argparse
 import copy
 import math
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -64,6 +65,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         # Spray planning must never execute an approach-only partial job.
         self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
+        self._requested_tcp_speed = self.tcp_speed
+        self._minimum_tcp_speed = min(0.05, self._requested_tcp_speed)
+        self._group_planned_speeds = {}
+        self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
         self.roll_max = math.radians(float(roll_max_deg))
         self.roll_step = math.radians(float(roll_step_deg))
@@ -813,8 +818,97 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             third[i] = (second[i + 1] - second[i]) / dt
         return first, second, third
 
+    @staticmethod
+    def _is_speed_limited_planning_error(error):
+        """Return True only for failures that can plausibly improve at lower TCP speed."""
+        message = str(error)
+        if "Local QP infeasible" in message:
+            marker = "unadjusted joint-position violation="
+            if marker in message:
+                try:
+                    value = float(message.split(marker, 1)[1].split()[0])
+                    if value > 1.0e-7:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            return True
+        speed_markers = (
+            "fixed-speed translational intervals",
+            "requires joint ",
+            "fixed TCP speed ",
+            "violates OpenArmX joint limits",
+            "fixed-speed trajectory violates",
+            "joint velocity/acceleration/jerk limits",
+        )
+        return any(marker in message for marker in speed_markers)
+
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Build and verify a fixed-speed path using constrained sequential QPs."""
+        """Search for the highest feasible uniform TCP speed for this group."""
+        target_speed = float(self._requested_tcp_speed)
+        floor_speed = float(self._minimum_tcp_speed)
+        failed_speed = None
+        candidate_speed = target_speed
+        last_error = None
+        self._speed_search_iterations = 0
+
+        while True:
+            self.tcp_speed = candidate_speed
+            self._speed_search_iterations += 1
+            self.get_logger().info(
+                f"Group {group_id}: testing uniform TCP speed "
+                f"{candidate_speed:.4f} m/s "
+                f"(attempt {self._speed_search_iterations})."
+            )
+            try:
+                result = self._compute_group_joint_path_at_speed(
+                    group_id, waypoints, start_state
+                )
+                selected_speed = candidate_speed
+                if failed_speed is not None:
+                    low = selected_speed
+                    high = failed_speed
+                    for _ in range(5):
+                        trial = 0.5 * (low + high)
+                        self.tcp_speed = trial
+                        self._speed_search_iterations += 1
+                        try:
+                            trial_result = self._compute_group_joint_path_at_speed(
+                                group_id, waypoints, start_state
+                            )
+                            low = trial
+                            selected_speed = trial
+                            result = trial_result
+                        except Exception as refine_error:
+                            if not self._is_speed_limited_planning_error(refine_error):
+                                raise
+                            high = trial
+                self.tcp_speed = selected_speed
+                self.get_logger().info(
+                    f"Group {group_id}: selected highest tested feasible TCP speed "
+                    f"{selected_speed:.4f} m/s of requested {target_speed:.4f} m/s; "
+                    f"deficit={target_speed-selected_speed:.4f} m/s "
+                    f"({100.0*(target_speed-selected_speed)/target_speed:.1f}%)."
+                )
+                return result
+            except Exception as error:
+                last_error = error
+                if not self._is_speed_limited_planning_error(error):
+                    self.tcp_speed = target_speed
+                    raise
+                failed_speed = candidate_speed
+                if candidate_speed <= floor_speed + 1.0e-9:
+                    break
+                candidate_speed = max(floor_speed, candidate_speed * 0.80)
+
+        self.tcp_speed = target_speed
+        raise SprayPaintPlanningError(
+            f"Group {group_id}: no dynamically feasible TCP speed was found "
+            f"between {floor_speed:.4f} and {target_speed:.4f} m/s. "
+            f"Last speed-related failure: {last_error}"
+        )
+
+    def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
+        """Build and verify one fixed-speed path using constrained sequential QPs."""
         if not waypoints:
             raise SprayPaintPlanningError(f"Group {group_id} has no TCP waypoints.")
         if not self._joint_velocity_limits:
@@ -1265,6 +1359,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             trajectory, dense = self._compute_group_joint_path(
                 group_id, waypoints, start_state
             )
+            selected_speed = float(self.tcp_speed)
+            self._group_planned_speeds[str(group_id)] = selected_speed
             endpoint_state = self.trajectory_end_state(trajectory, label)
             if endpoint_state is None:
                 raise SprayPaintPlanningError("Could not construct the planned endpoint state.")
@@ -1282,11 +1378,122 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "label": label,
                 "waypoints": waypoints,
                 "timeline_start_wp": global_start_wp,
+                "planned_tcp_speed": selected_speed,
             }], endpoint_state
         except Exception as error:
             self._emit_status("SPRAY_IK_GROUP_FAILED", f"{label}: {error}")
             self.get_logger().error(f"{label}: {error}")
             return None
+
+    @staticmethod
+    def _scale_trajectory_time(trajectory, factor):
+        """Scale every point timestamp without changing the geometric joint path."""
+        if not math.isfinite(factor) or factor < 1.0:
+            raise SprayPaintPlanningError(
+                f"Invalid trajectory time scale factor: {factor!r}."
+            )
+        for point in trajectory.joint_trajectory.points:
+            seconds = (
+                float(point.time_from_start.sec)
+                + float(point.time_from_start.nanosec) * 1.0e-9
+            ) * factor
+            whole = int(math.floor(seconds))
+            point.time_from_start = Duration(
+                sec=whole,
+                nanosec=int(round((seconds - whole) * 1_000_000_000)),
+            )
+            if point.time_from_start.nanosec >= 1_000_000_000:
+                point.time_from_start = Duration(
+                    sec=whole + 1, nanosec=0
+                )
+        return trajectory
+
+    def _combine_planned_trajectories(self, plan_queue, label):
+        """Unify all painting groups to the slowest feasible group speed, then merge."""
+        group_segments = [
+            item for item in plan_queue
+            if item.get("kind") == "group_segment"
+            and item.get("planned_tcp_speed") is not None
+        ]
+        if not group_segments:
+            raise SprayPaintPlanningError(
+                f"{label}: no group speed metadata is available."
+            )
+        common_speed = min(
+            float(item["planned_tcp_speed"]) for item in group_segments
+        )
+        if not math.isfinite(common_speed) or common_speed <= 0.0:
+            raise SprayPaintPlanningError(
+                f"{label}: invalid common feasible TCP speed {common_speed!r}."
+            )
+
+        for item in group_segments:
+            group_speed = float(item["planned_tcp_speed"])
+            factor = group_speed / common_speed
+            if factor > 1.0 + 1.0e-9:
+                self._scale_trajectory_time(item["trajectory"], factor)
+            item["planned_tcp_speed"] = common_speed
+
+        self.tcp_speed = common_speed
+        deficit = self._requested_tcp_speed - common_speed
+        self.get_logger().info(
+            f"{label}: common painting TCP speed={common_speed:.4f} m/s; "
+            f"requested={self._requested_tcp_speed:.4f} m/s; "
+            f"deficit={deficit:.4f} m/s "
+            f"({100.0*deficit/self._requested_tcp_speed:.1f}%). "
+            f"All {len(group_segments)} painting group(s) use the same speed."
+        )
+        return super()._combine_planned_trajectories(plan_queue, label)
+
+    def _retime_trajectory_for_tcp_speed(self, trajectory, label):
+        """Validate globally and, if needed, uniformly slow the complete path."""
+        original_speed = float(self.tcp_speed)
+        for attempt in range(4):
+            try:
+                validated = super()._retime_trajectory_for_tcp_speed(
+                    trajectory, label
+                )
+                self.get_logger().info(
+                    f"{label}: FINAL TCP SPEED={self.tcp_speed:.4f} m/s "
+                    f"(requested={self._requested_tcp_speed:.4f} m/s, "
+                    f"deficit={self._requested_tcp_speed-self.tcp_speed:.4f} m/s, "
+                    f"{100.0*(self._requested_tcp_speed-self.tcp_speed)/self._requested_tcp_speed:.1f}%)."
+                )
+                return validated
+            except SprayPaintPlanningError as error:
+                match = re.search(
+                    r"Approximate maximum uniform TCP speed for this joint path: "
+                    r"([0-9]+(?:\.[0-9]+)?) m/s",
+                    str(error),
+                )
+                if match is None:
+                    match = re.search(
+                        r"Approximate maximum uniform TCP speed: "
+                        r"([0-9]+(?:\.[0-9]+)?) m/s",
+                        str(error),
+                    )
+                if match is None:
+                    raise
+                feasible_speed = float(match.group(1))
+                if (
+                    not math.isfinite(feasible_speed)
+                    or feasible_speed <= 0.0
+                    or feasible_speed >= self.tcp_speed - 1.0e-6
+                    or attempt >= 3
+                ):
+                    raise
+                factor = self.tcp_speed / feasible_speed
+                self._scale_trajectory_time(trajectory, factor)
+                self.tcp_speed = feasible_speed
+                self.get_logger().warning(
+                    f"{label}: global joint dynamics require a lower uniform "
+                    f"TCP speed; scaling the complete merged trajectory by "
+                    f"{factor:.4f}, {original_speed:.4f} -> "
+                    f"{feasible_speed:.4f} m/s (attempt {attempt+1})."
+                )
+        raise SprayPaintPlanningError(
+            f"{label}: global dynamic validation did not converge."
+        )
 
     def _combine_planned_trajectories(self, plan_queue, label):
         """Merge trajectories while preserving their planned timestamps."""
