@@ -11,7 +11,7 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.optimize import least_squares
 from scipy.sparse import csr_matrix, kron, eye, block_diag, vstack
 from scipy.spatial.transform import Rotation
-from Painting_Timing import PlanRejected, _profile
+from Painting_Timing import PlanRejected, STANDARD_PAINT_SPEED_M_S, _profile
 from Waypoint_Alternatives import axial_roll_deg
 
 
@@ -63,7 +63,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     axes=Rotation.from_quat(p[:,3:]).as_matrix()[:,:,2]
     radius=np.maximum(1e-5,allowance)
     safe_radius=radius*.8
-    dense_corridor=speed>.15
+    dense_corridor=speed>STANDARD_PAINT_SPEED_M_S
     fractions=np.array([.2,.4,.6,.8])
     if dense_corridor:
         arc_target=((1-fractions[None,:,None])*p[:-1,None,:3]+

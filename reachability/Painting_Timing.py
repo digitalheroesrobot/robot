@@ -10,6 +10,9 @@ from scipy.interpolate import CubicSpline, BPoly, PchipInterpolator
 from scipy.spatial.transform import Rotation, Slerp
 
 
+STANDARD_PAINT_SPEED_M_S = 0.15
+
+
 class PlanRejected(ValueError):
     pass
 
@@ -86,6 +89,22 @@ def _paint_knot_times(s,speed,first,last,smooth):
     return out
 
 
+def _controller_spline(path, times, progress, speed, accel, length):
+    """Construct the exact controller polynomial from a geometric path and time law.
+
+    Both timing policies use the same chain rule and rest-to-rest endpoints;
+    the caller must still certify the complete polynomial against live limits.
+    """
+    u=np.clip(progress,0.,length)
+    u[0],u[-1]=0.,length
+    speed[0]=speed[-1]=accel[0]=accel[-1]=0.
+    pos=path(u)
+    tangent=path(u,1)
+    vel=tangent*speed[:,None]
+    acc=path(u,2)*speed[:,None]**2+tangent*accel[:,None]
+    return pos,vel,acc,BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+
+
 def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode):
     """Bounded high-speed timing search without reordering or moving joint knots."""
     length=float(s[-1]); cruise_time=length/speed
@@ -129,13 +148,10 @@ def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode)
             if len(times)>30001:
                 raise PlanRejected("Trajectory exceeds simulation sample budget")
             u,v,a=asymmetric_paint_profile(np.clip(times,0.,duration),length,speed,first,last,smooth=smooth)
-            u=np.clip(u,0.,length); u[0],u[-1]=0.,length
-            v[0]=v[-1]=a[0]=a[-1]=0.
-            pos=path(u); vel=path(u,1)*v[:,None]
-            acc=path(u,2)*v[:,None]**2+path(u,1)*a[:,None]
-            spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+            pos,vel,acc,spline=_controller_spline(path,times,u,v,a,length)
             try:
-                validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk)
+                validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk,
+                                subdivide_derivatives=True)
             except PlanRejected as exc:
                 last_error=str(exc); continue
             candidate={"times":times,"positions":pos,"velocities":vel,"accelerations":acc,
@@ -210,7 +226,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         trials = [(length/d, .3*d) for d in np.geomspace(.25, max(60.,length*30.),24)]
     last_error = "No feasible acceleration ramp"
     position_failed=False
-    if paint_speed is not None and paint_speed>.15:
+    if paint_speed is not None and paint_speed>STANDARD_PAINT_SPEED_M_S:
         mode="BOUNDED_C2" if _bounded_path else "NATURAL_CUBIC"
         if not _bounded_path and _position_violations(BPoly.from_power_basis(path).c,model.lower,model.upper):
             position_failed=True
@@ -232,15 +248,10 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         times = np.unique(np.round(np.r_[times,knots,ramp,duration-ramp]*1e9).astype(np.int64))/1e9
         times[-1]=round(duration*1e9)/1e9
         u,v,a = _profile(np.clip(times,0.,duration),duration,ramp,speed)
-        u=np.clip(u,0.,length)
-        u[0],u[-1]=0.,length
-        v[0]=v[-1]=a[0]=a[-1]=0.
-        pos=path(u)
-        vel=path(u,1)*v[:,None]
-        acc=path(u,2)*v[:,None]**2+path(u,1)*a[:,None]
-        spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+        pos,vel,acc,spline=_controller_spline(path,times,u,v,a,length)
         try:
-            validate_bounds(spline, model.lower,model.upper,velocity,acceleration,jerk)
+            validate_bounds(spline, model.lower,model.upper,velocity,acceleration,jerk,
+                            subdivide_derivatives=paint_speed is not None and paint_speed>STANDARD_PAINT_SPEED_M_S)
         except PlanRejected as exc:
             last_error=str(exc)
             if last_error.startswith("Position limit exceeded"):
@@ -597,10 +608,11 @@ def _position_violations(coeff,lower,upper):
 
 
 
-def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
+def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None, *, subdivide_derivatives=False):
     # Bernstein control points bound the full polynomial on each interval,
-    # including between trajectory points. For position only, subdivide an
-    # inconclusive hull before rejecting; derivative bounds remain unchanged.
+    # including between trajectory points. Subdivision provides a tighter
+    # enclosure of the SAME polynomial and never changes the actual limits.
+    # High-speed paint can opt in for derivatives; legacy certification is unchanged.
     for order,lo,hi in [(0,lower,upper),(1,-velocity,velocity),(2,-acceleration,acceleration)] + (
             [(3,-jerk,jerk)] if jerk is not None else []):
         coeff=spline.derivative(order).c
@@ -609,7 +621,7 @@ def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
             raise PlanRejected(f"{label} interpolation contains a nonfinite coefficient")
         if np.any(coeff < lo-1e-9) or np.any(coeff > hi+1e-9):
             violation=np.maximum(lo-coeff,coeff-hi)
-            if order==0:
+            if order==0 or subdivide_derivatives:
                 bad=_position_violations(coeff,lo,hi)
                 if not bad:
                     continue
@@ -632,7 +644,7 @@ def validation_samples(plan):
         # Use derivative control polygon to cover excursion even with equal endpoints.
         vbound=float(np.max(np.abs(derivative.c[:,i,:])))
         dt=.01
-        if plan.get("paint") and plan.get("cruise_speed",0.)>.15:
+        if plan.get("paint") and plan.get("cruise_speed",0.)>STANDARD_PAINT_SPEED_M_S:
             dt=min(dt,.001/plan["cruise_speed"])
         n=max(1,math.ceil((b-a)/dt),math.ceil(vbound*(b-a)/math.radians(.25)))
         for t in np.linspace(a,b,n+1)[:-1]:
@@ -694,9 +706,9 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):
         in_cruise=plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"])
-        if target>.15 or in_cruise:
+        if target>STANDARD_PAINT_SPEED_M_S or in_cruise:
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
-            if target>.15 and actual>target*(1.+speed_tol):
+            if target>STANDARD_PAINT_SPEED_M_S and actual>target*(1.+speed_tol):
                 raise PlanRejected(f"TCP speed {actual*1000:.2f} mm/s exceeds target tolerance")
         if in_cruise:
             cruise+=1

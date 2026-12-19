@@ -9,7 +9,7 @@ from scipy.interpolate import BSpline, make_interp_spline
 from scipy.optimize import least_squares, brentq
 from scipy.sparse import csr_matrix, kron, eye, vstack
 from scipy.spatial.transform import Rotation
-from Painting_Timing import PlanRejected, _profile
+from Painting_Timing import PlanRejected, STANDARD_PAINT_SPEED_M_S, _profile
 from Waypoint_Alternatives import pose_geometry, valid_replacement, axial_roll_deg
 
 
@@ -56,7 +56,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
                             acceleration, speed, tilt_deg, roll_limit,
                             stop=lambda: None, budget=20., *,
                             corner_allowance=None, candidate_validator=None,
-                            log=lambda _:None):
+                            branch_start=None, log=lambda _:None):
     """Try progressively more expressive, pose-prioritized whole-stroke fits.
 
     The initial successful fast optimizer remains unchanged. Adaptive fits
@@ -78,7 +78,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     t=np.r_[0.,np.cumsum(spacing)/speed]
     # Higher cruise speed must not reduce spatial fit resolution. Use the
     # same control-point budget as the original 150 mm/s geometry fit.
-    fit_time=t[-1]*max(1.,speed/.15)
+    fit_time=t[-1]*max(1.,speed/STANDARD_PAINT_SPEED_M_S)
     base=min(n,max(4,int(np.ceil(fit_time/.10))+3),70)
     refined=min(n,max(base+4,2*base-3),100)
     dense=min(n,120)
@@ -126,35 +126,107 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     # every radius is zero). Never grant this fallback to a surface stroke.
     if (corner_allowance is not None and candidate_validator is not None
             and not any(t.row_index in constraints for t in targets)):
-        from Integrated_Painting import optimize_integrated_hole
-        # A more permissive simulator limit can make the low-order fit less
-        # smooth. Try a conservative shaping-only initializer, never a relaxed
-        # execution limit. Independently certify at the actual limits below.
-        if np.any(allowance>0.) and np.max(acceleration)>2.:
-            try:
-                log("Hole conservative seed: shaping at up to 2 rad/s², then validating actual limits")
-                smooth,_,_=_optimize_once(model,targets,poses,seed,constraints,
-                    velocity,np.minimum(acceleration,2.),speed,tilt_deg,roll_limit,
-                    stop,time.monotonic()+8.,dense,True,192.,allowance,.9)
-                integrated_seed=smooth
-                q,corrected,distance=_optimize_once(model,targets,poses,smooth,constraints,
-                    velocity,acceleration,speed,tilt_deg,roll_limit,stop,
-                    time.monotonic()+8.,dense,True,192.,allowance,.9)
-                integrated_seed=q
-                candidate_validator(q,corrected,distance,allowance)
-                log("Hole conservative seed: numerical preflight accepted")
-                return q,corrected,distance
-            except (PlanRejected,TimeoutError) as exc:
-                errors.append(f"conservative seed: {exc}")
-                log(errors[-1])
-        try:
-            log("Integrated hole optimization: actual FK chord lengths and controller timing")
-            return optimize_integrated_hole(model,targets,poses,integrated_seed,
+        def fit(initial, trial_speed, trial_acceleration, seconds):
+            return _optimize_once(model,targets,poses,initial,constraints,
+                velocity,trial_acceleration,trial_speed,tilt_deg,roll_limit,
+                stop,time.monotonic()+seconds,dense,True,192.,allowance,.9)
+
+        def integrated(initial, seconds):
+            from Integrated_Painting import optimize_integrated_hole
+            return optimize_integrated_hole(model,targets,poses,initial,
                 velocity,acceleration,speed,roll_limit,allowance,stop=stop,
-                budget=45. if speed>.15 else 30.,log=log,candidate_validator=candidate_validator)
-        except (PlanRejected,TimeoutError) as exc:
-            errors.append(str(exc))
+                budget=seconds,log=log,candidate_validator=candidate_validator)
+
+        candidate=_recover_hole(model,poses,seed,integrated_seed,acceleration,
+            speed,allowance,roll_limit,branch_start,fit,integrated,
+            candidate_validator,stop,log,errors)
+        if candidate is not None:
+            return candidate
     raise PlanRejected("; ".join(errors) if errors else "Acceleration optimization budget exhausted")
+
+
+def _recover_hole(model, poses, seed, integrated_seed, acceleration, speed,
+                  allowance, roll_limit, branch_start, fit, integrated,
+                  candidate_validator, stop, log, errors):
+    """Hole-only recovery, preserving the original standard-speed sequence."""
+    roundable=bool(np.any(allowance>0.))
+    shaping_limits=np.minimum(acceleration,2.)
+    if roundable and np.max(acceleration)>2.:
+        try:
+            log("Hole conservative seed: shaping at up to 2 rad/s², then validating actual limits")
+            smooth,_,_=fit(seed,speed,shaping_limits,8.)
+            integrated_seed=smooth
+            q,corrected,distance=fit(smooth,speed,acceleration,8.)
+            integrated_seed=q
+            candidate_validator(q,corrected,distance,allowance)
+            log("Hole conservative seed: numerical preflight accepted")
+            return q,corrected,distance
+        except (PlanRejected,TimeoutError) as exc:
+            errors.append(f"conservative seed: {exc}")
+            log(errors[-1])
+    high_speed=speed>STANDARD_PAINT_SPEED_M_S
+    try:
+        log("Integrated hole optimization: actual FK chord lengths and controller timing")
+        return integrated(integrated_seed,45. if high_speed else 30.)
+    except (PlanRejected,TimeoutError) as exc:
+        errors.append(str(exc))
+    if high_speed and roundable:
+        def shape(initial):
+            # This nominal speed is used ONLY to shape the numerical seed.
+            return fit(initial,STANDARD_PAINT_SPEED_M_S,shaping_limits,15.)[0]
+        return _recover_high_speed_hole(model,poses,seed,integrated_seed,
+            roll_limit,branch_start,shape,integrated,stop,log,errors)
+    return None
+
+
+def _recover_high_speed_hole(model, poses, seed, integrated_seed, roll_limit,
+                             branch_start, shape, integrated, stop, log, errors):
+    """Extra high-speed initialization; never invoked at 150 mm/s or below."""
+    stop()
+    try:
+        log("High-speed hole recovery: conservative 150 mm/s geometric seed; final target unchanged")
+        return integrated(shape(seed),40.)
+    except (PlanRejected,TimeoutError) as exc:
+        errors.append(f"high-speed conservative restart: {exc}")
+        log(errors[-1])
+
+    # Complete alternative routes are numerical initializers only. The
+    # integrated solver must certify at the original requested speed.
+    if not callable(getattr(model,"candidates",None)):
+        return None
+    from types import SimpleNamespace
+    deadline=time.monotonic()+30.
+    def bounded_stop():
+        stop()
+        if time.monotonic()>deadline:
+            raise TimeoutError("Alternative IK seed budget exhausted")
+    selected=[SimpleNamespace(**dict(zip("x y z qx qy qz qw".split(),p))) for p in poses]
+    try:
+        alternate=model.candidates(selected,seed[0] if branch_start is None else branch_start,
+                                    count=32,roll_limit=roll_limit,stop=bounded_stop,log=log)
+    except (PlanRejected,TimeoutError) as exc:
+        errors.append(f"alternative IK seed search: {exc}")
+        return None
+    seen=[seed,integrated_seed]
+    for path in alternate:
+        branch=np.asarray([item[0] for item in path],float)
+        if branch.shape!=seed.shape or any(np.max(np.abs(branch-q))<.05 for q in seen):
+            continue
+        if len(seen)>=4:
+            break
+        seen.append(branch)
+        stop()
+        try:
+            log("High-speed hole recovery: alternate complete axial IK branch")
+            try:
+                branch=shape(branch)
+            except (PlanRejected,TimeoutError) as exc:
+                log(f"Alternative branch shaping rejected: {exc}; using original seed")
+            return integrated(branch,40.)
+        except (PlanRejected,TimeoutError) as exc:
+            errors.append(f"alternate high-speed branch: {exc}")
+            log(errors[-1])
+    return None
 
 
 def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,

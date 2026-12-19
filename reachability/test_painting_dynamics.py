@@ -80,6 +80,106 @@ class DynamicsTests(unittest.TestCase):
         self.assertTrue(checks)
         self.assertEqual(checks[0]["cruise_speed"],.25)
 
+    def test_high_speed_derivative_subdivision_proves_same_limit_not_relaxation(self):
+        from scipy.interpolate import BPoly
+        # Actual acceleration polynomial 6u(1-u) peaks at 1.5;
+        # its two internal Bernstein coefficients are 2.0.
+        coefficients=np.zeros((4,1,7))
+        coefficients[1:3,0,0]=2.
+        spline=BPoly(coefficients,[0.,1.]).antiderivative(2)
+        model=LinearModel()
+        with self.assertRaisesRegex(PlanRejected,"Acceleration limit"):
+            validate_bounds(spline,model.lower,model.upper,np.full(7,10.),np.full(7,1.6))
+        validate_bounds(spline,model.lower,model.upper,np.full(7,10.),np.full(7,1.6),
+                        subdivide_derivatives=True)
+        with self.assertRaisesRegex(PlanRejected,"Acceleration limit"):
+            validate_bounds(spline,model.lower,model.upper,np.full(7,10.),np.full(7,1.4),
+                            subdivide_derivatives=True)
+
+    def test_standard_150_mms_does_not_enter_high_speed_recovery(self):
+        n=5
+        poses=np.column_stack((np.linspace(0,.15,n),np.zeros((n,5)),np.ones(n)))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((n,4))))
+        allowance=np.array([0.,.001,.002,.001,0.])
+        model=LinearModel()
+        with patch("Painting_Timing._high_speed_paint_retime") as fast_retime:
+            plan=retime(seed,model,np.ones(7),np.full(7,2.),paint_speed=.15)
+            self.assertEqual(plan["cruise_speed"],.15)
+            fast_retime.assert_not_called()
+        with patch("Painting_Dynamics._optimize_once",side_effect=PlanRejected("fit rejected")), \
+             patch("Integrated_Painting.optimize_integrated_hole",side_effect=PlanRejected("integrated rejected")) as integrated, \
+             patch("Painting_Dynamics._recover_high_speed_hole") as recovery:
+            with self.assertRaisesRegex(PlanRejected,"integrated rejected"):
+                optimize_configurations(model,targets,poses,seed,{},np.ones(7),np.full(7,20.),
+                    .15,45.,180.,corner_allowance=allowance,candidate_validator=lambda *a:None)
+            recovery.assert_not_called()
+            integrated.assert_called_once()
+            self.assertEqual(integrated.call_args.args[6],.15)
+            self.assertEqual(integrated.call_args.kwargs["budget"],30.)
+
+    def test_high_speed_hole_restart_uses_slower_geometry_seed_only(self):
+        x=np.linspace(0,.15,5)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        shape=seed.copy();shape[2,4]=.1
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        allowance=np.array([0.,.001,.002,.001,0.])
+        speeds=[];calls=[];certified=[]
+        def trial(*args):
+            speeds.append(args[7])
+            if args[7]==.15:
+                return shape,poses,np.zeros(len(x))
+            raise PlanRejected("first fit failed")
+        def integrated(*args,**kwargs):
+            calls.append(args[3].copy())
+            if len(calls)==1:
+                raise PlanRejected("primary integrated seed failed")
+            self.assertEqual(args[6],.25)
+            np.testing.assert_array_equal(args[5],np.full(7,20.))
+            np.testing.assert_array_equal(args[3],shape)
+            kwargs["candidate_validator"](shape,poses,np.zeros(len(x)),allowance)
+            return shape,poses,np.zeros(len(x))
+        with patch("Painting_Dynamics._optimize_once",side_effect=trial), \
+             patch("Integrated_Painting.optimize_integrated_hole",side_effect=integrated):
+            optimize_configurations(LinearModel(),targets,poses,seed,{},np.ones(7),
+                np.full(7,20.),.25,45.,180.,corner_allowance=allowance,
+                candidate_validator=lambda *a:certified.append(a))
+        self.assertEqual(speeds.count(.15),1)
+        self.assertEqual(len(calls),2)
+        self.assertEqual(len(certified),1)
+        np.testing.assert_array_equal(certified[0][3],allowance)
+
+    def test_high_speed_hole_alternative_branch_requires_independent_certificate(self):
+        n=5
+        poses=np.column_stack((np.linspace(0,.15,n),np.zeros((n,5)),np.ones(n)))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((n,4))))
+        other=seed.copy(); other[:,4]=.2
+        allowance=np.array([0.,.001,.002,.001,0.])
+        model=LinearModel()
+        model.candidates=lambda *a,**kw: [[(q,0.) for q in path] for path in (seed,other)]
+        attempts=[];certified=[]
+        def integrated(*args,**kwargs):
+            attempts.append(args[3])
+            if np.array_equal(args[3],seed):
+                raise PlanRejected("original branch infeasible")
+            self.assertEqual(args[6],.25)
+            np.testing.assert_array_equal(args[5],np.full(7,20.))
+            kwargs["candidate_validator"](other,poses,np.zeros(n),allowance)
+            return other,poses,np.zeros(n)
+        with patch("Painting_Dynamics._optimize_once",side_effect=PlanRejected("fit failed")), \
+             patch("Integrated_Painting.optimize_integrated_hole",side_effect=integrated):
+            q,_,_=optimize_configurations(model,targets,poses,seed,{},np.ones(7),
+                np.full(7,20.),.25,45.,180.,corner_allowance=allowance,
+                candidate_validator=lambda *a:certified.append(a))
+        np.testing.assert_array_equal(q,other)
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(len(certified),1)
+
     def test_global_smoothing_preserves_tcp_and_removes_nullspace_spikes(self):
         n=31
         poses=np.column_stack((np.linspace(0,.45,n),np.zeros((n,5)),np.ones(n)))

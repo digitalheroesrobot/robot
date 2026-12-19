@@ -70,6 +70,10 @@ and the stored Robot 1 Control Station motion scales. For faster stationary
 simulation, set Painting travel speed to 250 mm/s in the painting application's
 Robot Settings, run Analyse Trajectory 2, and export a fresh CSV/companion pair.
 Existing saved settings and defaults are not silently changed.
+At 150 mm/s or below the normal timing and hole recovery sequence is retained;
+the additional high-speed alternate-IK recovery is not invoked.
+Both retiming policies use the same controller-spline construction and retain
+their existing independent validation policies.
 Above 150 mm/s, the shared retimer searches independent start/end ramp lengths
 and prefers jerk-continuous quintic speed ramps within a 5% timing margin
 over cosine ramps. It retains the old certified retimer as fallback. Requested
@@ -81,7 +85,15 @@ interior FK corridor collocation with a stricter shaping margin, while the
 original 0.5 mm corridor, approved local 2 mm allowance, pose bounds, live
 joint limits and collision acceptance remain unchanged. High-speed feasibility
 depends on the actual motion settings and geometry; no plan is approved merely
-because a numerical target was reached. The original Cartesian
+because a numerical target was reached. At high speed only, conservative
+Bernstein subdivision can tighten the derivative enclosure of the unchanged
+controller spline without relaxing limits. If integrated hole optimization
+fails, a bounded recovery uses a separately shaped 150 mm/s numerical seed
+and up to two different complete axial IK initializers; each candidate must
+still pass certification at the actual requested speed and live limits.
+This fallback can increase analysis time. Export rejection diagnostics include
+the effective scaled joint limits to distinguish them from raw ROS parameters.
+The original Cartesian
 and correction hierarchy still runs first. A complete geometry path is tested
 with the same strict retimer used by the simulator. If it fails, a bounded
 whole-stroke spline optimization searches redundant joint configurations and,

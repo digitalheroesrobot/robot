@@ -191,9 +191,11 @@ def certify_or_optimize(node,start,targets,result,method=None):
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
                 sample_validator=hole_sample_validator(reference,radius) if hole else None)
             chosen["radius"]=radius.copy()
+        from Reachability_Search import left_positions
         q,poses,distance=optimize_configurations(model,targets,reference,seeds,
             constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
             node.check_stop,corner_allowance=allowance,candidate_validator=numerical_preflight,
+            branch_start=np.asarray(left_positions(start)),
             log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         hole_check=hole_sample_validator(reference,chosen["radius"]) if hole else None
         if hole and np.any(chosen["radius"]>0.):
@@ -238,4 +240,12 @@ def certify_or_optimize(node,start,targets,result,method=None):
         certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
         return candidate,candidate[3],None
     except (ValueError,TimeoutError,RuntimeError) as exc:
-        return result,method,f"{original_error}; optimization not certified: {exc}"
+        # Keep effective (scaled) live limits in the export diagnostic too,
+        # so a raw MoveIt parameter cannot be mistaken for the actual limit.
+        _,v,a,j=limits
+        effective=(
+            f"requested cruise {speed*1000:.1f} mm/s; "
+            f"effective acceleration rad/s² [{', '.join(f'{x:.6g}' for x in a)}]; "
+            f"effective velocity rad/s [{', '.join(f'{x:.6g}' for x in v)}]; "
+            f"effective jerk rad/s³ [{', '.join(f'{x:.6g}' for x in j)}]")
+        return result,method,f"{original_error}; optimization not certified: {exc}; {effective}"
