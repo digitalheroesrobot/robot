@@ -708,7 +708,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
             augmented = np.zeros((6, 8), dtype=float)
             augmented[:, :7] = jacobian
-            augmented[3:, 7] = -target[:3, 2]
+            augmented[3:, 7] = -target[:3, 3]
             if solver_name == "DLS":
                 delta = augmented.T @ np.linalg.solve(
                     augmented @ augmented.T + damping * damping * np.eye(6),
