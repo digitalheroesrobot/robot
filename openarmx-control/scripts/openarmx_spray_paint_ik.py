@@ -304,15 +304,26 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _load_spray_position_limits(self):
         if self._spray_position_limits is not None:
             return self._spray_position_limits
-        if not self.parameter_client.wait_for_service(timeout_sec=10.0):
+        self._check_planning_deadline("loading active MoveIt URDF")
+        wait_limit = min(10.0, self._planning_time_remaining())
+        if wait_limit <= 0.0 or not self.parameter_client.wait_for_service(
+            timeout_sec=wait_limit
+        ):
             raise SprayPaintPlanningError(
-                "/move_group/get_parameters is unavailable; cannot verify the active URDF."
+                "/move_group/get_parameters is unavailable within the remaining "
+                "spray IK planning budget; cannot verify the active URDF."
             )
 
         request = GetParameters.Request()
         request.names = ["robot_description"]
         future = self.parameter_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
+        wait_limit = min(10.0, self._planning_time_remaining())
+        if wait_limit <= 0.0:
+            raise SprayPaintPlanningError(
+                "Spray IK planning deadline expired while loading the active MoveIt URDF."
+            )
+        rclpy.spin_until_future_complete(self, future, timeout_sec=wait_limit)
+        self._check_planning_deadline("reading active MoveIt URDF")
         if not future.done() or future.result() is None:
             raise SprayPaintPlanningError(
                 "Could not read robot_description from the active MoveIt instance."
@@ -387,9 +398,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _state_is_valid(self, q_values, template, context="unspecified sample"):
         if not self.collision_checking_enabled:
             return True
-        if not self.state_validity_client.wait_for_service(timeout_sec=3.0):
+        self._check_planning_deadline(f"waiting for collision service ({context})")
+        service_wait = min(3.0, self._planning_time_remaining())
+        if service_wait <= 0.0 or not self.state_validity_client.wait_for_service(
+            timeout_sec=service_wait
+        ):
             raise SprayPaintPlanningError(
-                "Collision checking is enabled, but /check_state_validity is unavailable."
+                "Collision checking is enabled, but /check_state_validity is unavailable "
+                "within the remaining spray IK planning budget."
             )
         request = GetStateValidity.Request()
         request.robot_state = self._make_robot_state(q_values, template)
