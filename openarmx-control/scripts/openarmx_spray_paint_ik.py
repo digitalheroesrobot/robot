@@ -46,7 +46,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with roll-redundant whole-group IK planning."""
+    """CSV painting executor with whole-path SQP and roll redundancy."""
 
     def __init__(
         self,
@@ -277,130 +277,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
     def _joint_vector(self, q_values):
         return [float(q_values[name]) for name in JOINT_NAMES]
-
-    def _candidate_cost(self, path, q_values, roll, distance):
-        previous = path[-1]["q"]
-        dt = distance / self.tcp_speed
-        if dt <= 1.0e-6:
-            raise SprayPaintPlanningError(
-                "Consecutive painting samples have zero translation distance; "
-                "constant translational TCP speed is undefined there."
-            )
-
-        velocity_limits = self._joint_velocity_limits
-        acceleration_limits = self.joint_acceleration_limits
-        jerk_limits = self.joint_jerk_limits
-        dq = {
-            name: q_values[name] - previous[name] for name in JOINT_NAMES
-        }
-        velocity_cost = sum(
-            (dq[name] / dt / max(velocity_limits[name] * self.velocity_scale, 1.0e-6)) ** 2
-            for name in JOINT_NAMES
-        )
-        acceleration_cost = 0.0
-        jerk_cost = 0.0
-        if len(path) >= 2:
-            older = path[-2]["q"]
-            old_dt = path[-1]["dt"]
-            old_velocity = {
-                name: (previous[name] - older[name]) / old_dt
-                for name in JOINT_NAMES
-            }
-            acceleration_cost = sum(
-                (
-                    ((dq[name] / dt) - old_velocity[name])
-                    / max(0.5 * (dt + old_dt), 1.0e-6)
-                    / max(acceleration_limits[name] * self.acceleration_scale, 1.0e-6)
-                ) ** 2
-                for name in JOINT_NAMES
-            )
-        if len(path) >= 3:
-            older = path[-2]["q"]
-            older2 = path[-3]["q"]
-            old_dt = path[-1]["dt"]
-            older_dt = path[-2]["dt"]
-            old_acc = {}
-            older_acc = {}
-            for name in JOINT_NAMES:
-                v_now = (q_values[name] - previous[name]) / dt
-                v_old = (previous[name] - older[name]) / old_dt
-                v_older = (older[name] - older2[name]) / older_dt
-                old_acc[name] = (v_now - v_old) / max(0.5 * (dt + old_dt), 1.0e-6)
-                older_acc[name] = (v_old - v_older) / max(0.5 * (old_dt + older_dt), 1.0e-6)
-            jerk_cost = sum(
-                (
-                    (old_acc[name] - older_acc[name])
-                    / max(0.5 * (dt + old_dt), 1.0e-6)
-                    / max(jerk_limits[name], 1.0e-6)
-                ) ** 2
-                for name in JOINT_NAMES
-            )
-
-        roll_cost = 0.0
-        if path:
-            roll_cost = ((roll - path[-1]["roll"]) / max(self.roll_step, 1.0e-4)) ** 2
-        limits = self._load_spray_position_limits()
-        margin_cost = 0.0
-        for name in JOINT_NAMES:
-            lower, upper = limits[name]
-            margin = min(q_values[name] - lower, upper - q_values[name])
-            margin_cost += 1.0 / max(margin, 0.02) ** 2
-
-        return (
-            path[-1]["cost"]
-            + 1.0 * velocity_cost
-            + 0.25 * acceleration_cost
-            + 0.10 * jerk_cost
-            + 0.05 * roll_cost
-            + 0.0005 * margin_cost
-        )
-
-    def _candidate_within_limits(self, path, q_values, distance):
-        """Reject a prefix immediately when its fixed-speed joint profile is infeasible."""
-        dt = distance / self.tcp_speed
-        if dt <= 1.0e-8:
-            return False
-
-        for name in JOINT_NAMES:
-            vmax = self._joint_velocity_limits[name] * self.velocity_scale
-            amax = self.joint_acceleration_limits[name] * self.acceleration_scale
-            jmax = self.joint_jerk_limits[name]
-            velocity = (q_values[name] - path[-1]["q"][name]) / dt
-            if abs(velocity) > vmax * (1.0 + 1.0e-6):
-                return False
-
-            if len(path) >= 2:
-                previous_dt = path[-1]["dt"]
-                if previous_dt <= 1.0e-8:
-                    return False
-                previous_velocity = (
-                    path[-1]["q"][name] - path[-2]["q"][name]
-                ) / previous_dt
-                acceleration_dt = 0.5 * (dt + previous_dt)
-                acceleration = (
-                    velocity - previous_velocity
-                ) / acceleration_dt
-                if abs(acceleration) > amax * (1.0 + 1.0e-6):
-                    return False
-
-                if len(path) >= 3:
-                    older_dt = path[-2]["dt"]
-                    if older_dt <= 1.0e-8:
-                        return False
-                    older_velocity = (
-                        path[-2]["q"][name] - path[-3]["q"][name]
-                    ) / older_dt
-                    previous_acceleration = (
-                        previous_velocity - older_velocity
-                    ) / (0.5 * (previous_dt + older_dt))
-                    jerk_dt = 0.5 * (dt + previous_dt)
-                    jerk = (
-                        acceleration - previous_acceleration
-                    ) / jerk_dt
-                    if abs(jerk) > jmax * (1.0 + 1.0e-6):
-                        return False
-
-        return True
 
     @staticmethod
     def _rpy_matrix(rpy):
@@ -674,7 +550,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         # Use a bounded number of optimization knots; every original dense sample
         # remains a hard Cartesian and dynamic constraint through interpolation.
         count = len(dense)
-        knot_indices = np.unique(np.r_[np.arange(0, count, max(1, int(math.ceil(count / 44.0)))), count - 1])
+        knot_indices = np.unique(np.r_[np.arange(0, count, max(1, int(math.ceil(count / 64.0)))), count - 1])
         knot_count = len(knot_indices)
         interpolation = np.zeros((count, knot_count), dtype=float)
         for i in range(count):
@@ -756,28 +632,29 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         def pose_constraint(vector):
             q_dense, roll_dense = unpack(vector)
-            values = np.empty((count, 6), dtype=float)
-            for i in range(count):
-                position, rotation, _ = self._fk_and_jacobian(q_dense[i])
-                target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
+            values = np.empty((knot_count, 6), dtype=float)
+            for knot, sample in enumerate(knot_indices):
+                position, rotation, _ = self._fk_and_jacobian(q_dense[sample])
+                target_rotation = target_rotations[sample] @ self._axis_rotation(
+                    (0, 0, 1), roll_dense[sample]
+                )
                 target = np.eye(4)
-                target[:3, 0] = target_positions[i]
+                target[:3, 0] = target_positions[sample]
                 target[:3, 1:4] = target_rotation
-                values[i] = self._pose_residual(position, rotation, target)
+                values[knot] = self._pose_residual(position, rotation, target)
             return values.ravel()
 
         def pose_constraint_jac(vector):
             q_dense, roll_dense = unpack(vector)
-            jacobian = np.zeros((count * 6, variable_count), dtype=float)
-            for i in range(count):
-                _, rotation, spatial_jac = self._fk_and_jacobian(q_dense[i])
-                target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
-                roll_axis = target_rotation[:, 2]
-                row = i * 6
-                for k in np.nonzero(interpolation[i])[0]:
-                    weight = interpolation[i, k]
-                    jacobian[row:row+6, k*8:k*8+7] += spatial_jac * weight
-                    jacobian[row+3:row+6, k*8+7] += -roll_axis * weight
+            jacobian = np.zeros((knot_count * 6, variable_count), dtype=float)
+            for knot, sample in enumerate(knot_indices):
+                _, _, spatial_jac = self._fk_and_jacobian(q_dense[sample])
+                target_rotation = target_rotations[sample] @ self._axis_rotation(
+                    (0, 0, 1), roll_dense[sample]
+                )
+                row = knot * 6
+                jacobian[row:row+6, knot*8:knot*8+7] = spatial_jac
+                jacobian[row+3:row+6, knot*8+7] = -target_rotation[:, 2]
             return jacobian
 
         dynamic_operators = [
@@ -811,7 +688,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.get_logger().info(
             f"SQP whole-path optimization: {count} Cartesian samples, "
             f"{knot_count} joint/roll knots, {variable_count} variables; "
-            "constraints include TCP pose, joint velocity, acceleration and jerk."
+            "constraints include knot TCP poses and all-sample joint velocity, acceleration and jerk."
         )
         solution = minimize(
             objective,
