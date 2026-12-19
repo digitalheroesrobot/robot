@@ -669,28 +669,55 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
             chunks = []
             for operator, limits_vector, _ in dynamic_operators:
-                values = operator @ knots[:, :7]
-                chunks.extend((limits_vector[None, :] - values, limits_vector[None, :] + values))
+                values = (operator @ knots[:, :7]) / limits_vector[None, :]
+                chunks.extend((1.0 - values, 1.0 + values))
             return np.concatenate([chunk.ravel() for chunk in chunks])
 
         def dynamic_constraint_jac(vector):
             rows = sum(operator.shape[0] * 7 * 2 for operator, _, _ in dynamic_operators)
             jacobian = np.zeros((rows, variable_count), dtype=float)
             offset = 0
-            for operator, _, _ in dynamic_operators:
+            for operator, limits_vector, _ in dynamic_operators:
                 size = operator.shape[0]
+                normalized_operator = operator / limits_vector[None, :]
                 for sign in (-1.0, 1.0):
                     for sample in range(size):
                         for joint in range(7):
                             row = offset + sample * 7 + joint
-                            jacobian[row, joint:variable_count:8] = sign * operator[sample]
+                            jacobian[row, joint:variable_count:8] = sign * normalized_operator[sample, joint]
                     offset += size * 7
             return jacobian
 
+        def dynamic_constraint_report(vector):
+            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
+            report = {}
+            for operator, limits_vector, label in dynamic_operators:
+                ratios = np.abs(operator @ knots[:, :7]) / limits_vector[None, :]
+                report[label] = float(np.max(ratios)) if ratios.size else 0.0
+            inequality = dynamic_constraint(vector)
+            report["minimum_normalized_slack"] = (
+                float(np.min(inequality)) if inequality.size else float("inf")
+            )
+            return report
+
+        def pose_constraint_report(vector):
+            residual = pose_constraint(vector)
+            return float(np.max(np.abs(residual))) if residual.size else 0.0
+
+        initial_dynamic = dynamic_constraint_report(initial)
+        initial_pose_error = pose_constraint_report(initial)
+        self.get_logger().info(
+            f"SQP initial seed diagnostics: max normalized velocity="
+            f"{initial_dynamic['velocity']:.4f}, acceleration="
+            f"{initial_dynamic['acceleration']:.4f}, jerk="
+            f"{initial_dynamic['jerk']:.4f}, minimum normalized inequality slack="
+            f"{initial_dynamic['minimum_normalized_slack']:.4f}, "
+            f"max knot pose residual={initial_pose_error:.6e}."
+        )
         self.get_logger().info(
             f"SQP whole-path optimization: {count} Cartesian samples, "
             f"{knot_count} joint/roll knots, {variable_count} variables; "
-            "constraints include knot TCP poses and all-sample joint velocity, acceleration and jerk."
+            "dimensionless joint dynamic inequalities and knot TCP pose equalities."
         )
         solution = minimize(
             objective,
@@ -705,11 +732,39 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             options={"maxiter": 180, "ftol": 2.0e-7, "disp": False},
         )
         if not solution.success:
+            final_dynamic = dynamic_constraint_report(solution.x)
+            final_pose_error = pose_constraint_report(solution.x)
             raise SprayPaintPlanningError(
                 f"Whole-path SQP did not converge: {solution.message}; "
-                f"iterations={getattr(solution, 'nit', 0)}. No motion will be executed."
+                f"iterations={getattr(solution, 'nit', 0)}. "
+                f"Initial normalized ratios(v/a/j)="
+                f"{initial_dynamic['velocity']:.4f}/"
+                f"{initial_dynamic['acceleration']:.4f}/"
+                f"{initial_dynamic['jerk']:.4f}, "
+                f"initial min inequality slack="
+                f"{initial_dynamic['minimum_normalized_slack']:.4f}, "
+                f"initial max pose residual={initial_pose_error:.6e}; "
+                f"final normalized ratios(v/a/j)="
+                f"{final_dynamic['velocity']:.4f}/"
+                f"{final_dynamic['acceleration']:.4f}/"
+                f"{final_dynamic['jerk']:.4f}, "
+                f"final min inequality slack="
+                f"{final_dynamic['minimum_normalized_slack']:.4f}, "
+                f"final max pose residual={final_pose_error:.6e}. "
+                "No motion will be executed."
             )
 
+        final_dynamic = dynamic_constraint_report(solution.x)
+        final_pose_error = pose_constraint_report(solution.x)
+        self.get_logger().info(
+            f"SQP converged diagnostics: normalized ratios(v/a/j)="
+            f"{final_dynamic['velocity']:.4f}/"
+            f"{final_dynamic['acceleration']:.4f}/"
+            f"{final_dynamic['jerk']:.4f}, "
+            f"minimum normalized inequality slack="
+            f"{final_dynamic['minimum_normalized_slack']:.4f}, "
+            f"max knot pose residual={final_pose_error:.6e}."
+        )
         q_dense, roll_dense = unpack(solution.x)
         cartesian_errors = []
         for i in range(count):
