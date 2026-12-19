@@ -2536,6 +2536,22 @@ class OpenArmXCSVCircle(Node):
             )
 
         point_velocities, point_accelerations = calculate_point_profiles()
+        max_joint_velocity_ratio = 0.0
+        for index, dt in enumerate(
+            times[i + 1] - times[i] for i in range(len(times) - 1)
+        ):
+            for joint_index, name in enumerate(self.expected_joint_names):
+                allowed_velocity = (
+                    self._joint_velocity_limits[name] * self.velocity_scale
+                )
+                segment_velocity = abs(
+                    qrows[index + 1][joint_index] - qrows[index][joint_index]
+                ) / dt
+                max_joint_velocity_ratio = max(
+                    max_joint_velocity_ratio,
+                    segment_velocity / allowed_velocity,
+                )
+
         max_acceleration_ratio = max(
             (
                 abs(point_accelerations[index][joint_index])
