@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 from World_X_Search import hand_reach_bound
-from Standoff_Search import MIN_WORKING_DISTANCE_MM
+from Standoff_Search import MIN_WORKING_DISTANCE_MM, RECORDED_GAP_TOLERANCE_M
 
 MAX_TILT_DEG = 10.0
 MAX_FIXED_X_TILT_DEG = 45.0  # explicit per-run opt-in; other planners stay at 10 degrees
@@ -59,8 +59,14 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
         # hit point. Refuse replacement instead of silently changing coverage.
         if v[2] <= 0 or np.linalg.norm(v[:2]) > AIM_TOL_M:
             continue
-        if distance < MIN_WORKING_DISTANCE_MM/1000. - 1e-10:
-            raise ValueError(f"Recorded surface distance below 50 mm at row {i}")
+        floor = MIN_WORKING_DISTANCE_MM/1000.
+        if distance < floor - RECORDED_GAP_TOLERANCE_M:
+            raise ValueError(f"Recorded surface distance below 50 mm at row {i}: "
+                             f"{distance*1000:.9f} mm")
+        # Input already passed the recorded-gap policy in distance_bounds.
+        # Round only the permitted interval up to the physical floor. Keep
+        # the actual tool offset so the intended surface hit never moves.
+        distance = max(floor, distance)
         cap = float(bounds.get(i, 0.))
         if not math.isfinite(cap) or cap < 0.:
             raise ValueError(f"Invalid advancement cap at row {i}")
