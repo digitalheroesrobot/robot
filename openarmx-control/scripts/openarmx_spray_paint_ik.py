@@ -544,49 +544,28 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
         jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
 
-        # Use a bounded number of optimization knots; every original dense sample
-        # remains a hard Cartesian and dynamic constraint through interpolation.
-        count = len(dense)
-        knot_indices = np.unique(np.r_[np.arange(0, count, max(1, int(math.ceil(count / 64.0)))), count - 1])
-        knot_count = len(knot_indices)
-        interpolation = np.zeros((count, knot_count), dtype=float)
-        for i in range(count):
-            right = int(np.searchsorted(knot_indices, i, side="right"))
-            if right == 0:
-                interpolation[i, 0] = 1.0
-            elif right >= knot_count:
-                interpolation[i, -1] = 1.0
-            else:
-                left = right - 1
-                span = float(knot_indices[right] - knot_indices[left])
-                ratio = (i - knot_indices[left]) / span
-                interpolation[i, left] = 1.0 - ratio
-                interpolation[i, right] = ratio
-
+        # Fast deterministic path solve: retain every dense Cartesian sample and
+        # solve it sequentially with damped differential IK. Avoid the dense SLSQP
+        # QP, whose thousands of inequality rows made planning time unbounded.
+        # Dynamic limits are handled by a single conservative time dilation and
+        # then checked again by the existing full-trajectory validator.
         seed_dense = self._differential_seed_path(dense, start_q, limits)
-        seed_knots = seed_dense[knot_indices]
-        seed_roll = np.zeros(knot_count, dtype=float)
+        q_dense = seed_dense.copy()
+        roll_dense = np.zeros(count, dtype=float)
 
-        # Allocate time for both Cartesian translation and the joint motion
-        # required to realize orientation-only or near-zero-translation samples.
-        # The IK seed provides a conservative joint-space lower bound per segment.
         segment_durations = []
         for index, distance in enumerate(segment_distances):
-            joint_delta = np.abs(seed_dense[index + 1] - seed_dense[index])
+            joint_delta = np.abs(q_dense[index + 1] - q_dense[index])
             translation_duration = distance / self.tcp_speed
             joint_duration = float(np.max(joint_delta / vmax))
             segment_durations.append(max(translation_duration, joint_duration, 1.0e-4))
         times = np.concatenate(([0.0], np.cumsum(np.asarray(segment_durations, dtype=float))))
 
-        # Start SLSQP from a dynamically feasible time-scaled seed. A single
-        # uniform dilation preserves the path and guarantees that velocity,
-        # acceleration and jerk inequalities are not grossly infeasible at x0.
-        seed_parameterized = interpolation @ seed_knots
         first, second, third = self._difference_operators(times)
         seed_ratios = (
-            float(np.max(np.abs(first @ seed_parameterized) / vmax[None, :])),
-            float(np.max(np.abs(second @ seed_parameterized) / amax[None, :])),
-            float(np.max(np.abs(third @ seed_parameterized) / jmax[None, :])),
+            float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
+            float(np.max(np.abs(second @ q_dense) / amax[None, :])),
+            float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
         )
         time_scale = max(
             seed_ratios[0],
@@ -598,222 +577,50 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             time_scale *= 1.02
             times *= time_scale
             first, second, third = self._difference_operators(times)
-        self.get_logger().info(
-            f"Group {group_id}: time allocation includes IK joint motion; "
-            f"seed ratios before dilation velocity={seed_ratios[0]:.3f}, "
-            f"acceleration={seed_ratios[1]:.3f}, jerk={seed_ratios[2]:.3f}; "
-            f"time_scale={time_scale:.3f}, duration={times[-1]:.3f}s."
-        )
-        variable_count = knot_count * 8
 
-        lower_bounds = np.empty(variable_count, dtype=float)
-        upper_bounds = np.empty(variable_count, dtype=float)
-        for k in range(knot_count):
-            for j, name in enumerate(JOINT_NAMES):
-                lower_bounds[k*8+j], upper_bounds[k*8+j] = limits[name]
-            lower_bounds[k*8+7] = self.roll_min
-            upper_bounds[k*8+7] = self.roll_max
-        lower_bounds[:7] = start_q
-        upper_bounds[:7] = start_q
-        lower_bounds[7] = 0.0
-        upper_bounds[7] = 0.0
-        lower_bounds[(knot_count-1)*8+7] = 0.0
-        upper_bounds[(knot_count-1)*8+7] = 0.0
-        initial = np.empty(variable_count, dtype=float)
-        initial.reshape(knot_count, 8)[:, :7] = seed_knots
-        initial.reshape(knot_count, 8)[:, 7] = seed_roll
-        initial = np.minimum(np.maximum(initial, lower_bounds), upper_bounds)
-
-        def unpack(vector):
-            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
-            return interpolation @ knots[:, :7], interpolation @ knots[:, 7]
-
-        def objective(vector):
-            q_dense, roll_dense = unpack(vector)
-            q_cost = (
-                0.02 * np.sum((first @ q_dense) ** 2)
-                + 1.0 * np.sum((second @ q_dense) ** 2)
-                + 0.08 * np.sum((third @ q_dense) ** 2)
-                + 0.002 * np.sum((q_dense - interpolation @ seed_knots) ** 2)
-            )
-            roll_cost = (
-                0.2 * np.sum((first @ roll_dense) ** 2)
-                + 0.5 * np.sum((second @ roll_dense) ** 2)
-                + 0.01 * np.sum(roll_dense ** 2)
-            )
-            return float(q_cost + roll_cost)
-
-        def objective_jac(vector):
-            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
-            q_dense, roll_dense = unpack(vector)
-            q_gradient = (
-                0.04 * first.T @ (first @ q_dense)
-                + 2.0 * second.T @ (second @ q_dense)
-                + 0.16 * third.T @ (third @ q_dense)
-                + 0.004 * (q_dense - interpolation @ seed_knots)
-            )
-            roll_gradient = (
-                0.4 * first.T @ (first @ roll_dense)
-                + 1.0 * second.T @ (second @ roll_dense)
-                + 0.02 * roll_dense
-            )
-            knot_gradient = np.zeros((knot_count, 8), dtype=float)
-            knot_gradient[:, :7] = interpolation.T @ q_gradient
-            knot_gradient[:, 7] = interpolation.T @ roll_gradient
-            return knot_gradient.ravel()
-
-        target_positions = np.asarray([[p.position.x, p.position.y, p.position.z] for p in dense])
-        target_rotations = [self._quaternion_matrix(self._pose_quaternion(p)) for p in dense]
-
-        def pose_constraint(vector):
-            q_dense, roll_dense = unpack(vector)
-            values = np.empty((knot_count, 6), dtype=float)
-            for knot, sample in enumerate(knot_indices):
-                position, rotation, _ = self._fk_and_jacobian(q_dense[sample])
-                target_rotation = target_rotations[sample] @ self._axis_rotation(
-                    (0, 0, 1), roll_dense[sample]
-                )
-                target = np.eye(4)
-                target[:3, 0] = target_positions[sample]
-                target[:3, 1:4] = target_rotation
-                values[knot] = self._pose_residual(position, rotation, target)
-            return values.ravel()
-
-        def pose_constraint_jac(vector):
-            q_dense, roll_dense = unpack(vector)
-            jacobian = np.zeros((knot_count * 6, variable_count), dtype=float)
-            for knot, sample in enumerate(knot_indices):
-                _, _, spatial_jac = self._fk_and_jacobian(q_dense[sample])
-                target_rotation = target_rotations[sample] @ self._axis_rotation(
-                    (0, 0, 1), roll_dense[sample]
-                )
-                row = knot * 6
-                jacobian[row:row+6, knot*8:knot*8+7] = spatial_jac
-                jacobian[row+3:row+6, knot*8+7] = -target_rotation[:, 2]
-            return jacobian
-
-        dynamic_operators = [
-            (first @ interpolation, vmax, "velocity"),
-            (second @ interpolation, amax, "acceleration"),
-            (third @ interpolation, jmax, "jerk"),
-        ]
-
-        def dynamic_constraint(vector):
-            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
-            chunks = []
-            for operator, limits_vector, _ in dynamic_operators:
-                values = (operator @ knots[:, :7]) / limits_vector[None, :]
-                chunks.extend((1.0 - values, 1.0 + values))
-            return np.concatenate([chunk.ravel() for chunk in chunks])
-
-        def dynamic_constraint_jac(vector):
-            rows = sum(operator.shape[0] * 7 * 2 for operator, _, _ in dynamic_operators)
-            jacobian = np.zeros((rows, variable_count), dtype=float)
-            offset = 0
-            for operator, limits_vector, _ in dynamic_operators:
-                size = operator.shape[0]
-                for sign in (-1.0, 1.0):
-                    for sample in range(size):
-                        for joint in range(7):
-                            row = offset + sample * 7 + joint
-                            jacobian[row, joint:variable_count:8] = (
-                                sign * operator[sample, :] / limits_vector[joint]
-                            )
-                    offset += size * 7
-            return jacobian
-
-        def dynamic_constraint_report(vector):
-            knots = np.asarray(vector, dtype=float).reshape(knot_count, 8)
-            report = {}
-            for operator, limits_vector, label in dynamic_operators:
-                ratios = np.abs(operator @ knots[:, :7]) / limits_vector[None, :]
-                report[label] = float(np.max(ratios)) if ratios.size else 0.0
-            inequality = dynamic_constraint(vector)
-            report["minimum_normalized_slack"] = (
-                float(np.min(inequality)) if inequality.size else float("inf")
-            )
-            return report
-
-        def pose_constraint_report(vector):
-            residual = pose_constraint(vector)
-            return float(np.max(np.abs(residual))) if residual.size else 0.0
-
-        initial_dynamic = dynamic_constraint_report(initial)
-        initial_pose_error = pose_constraint_report(initial)
-        self.get_logger().info(
-            f"SQP initial seed diagnostics: max normalized velocity="
-            f"{initial_dynamic['velocity']:.4f}, acceleration="
-            f"{initial_dynamic['acceleration']:.4f}, jerk="
-            f"{initial_dynamic['jerk']:.4f}, minimum normalized inequality slack="
-            f"{initial_dynamic['minimum_normalized_slack']:.4f}, "
-            f"max knot pose residual={initial_pose_error:.6e}."
+        final_ratios = (
+            float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
+            float(np.max(np.abs(second @ q_dense) / amax[None, :])),
+            float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
         )
         self.get_logger().info(
-            f"SQP whole-path optimization: {count} Cartesian samples, "
-            f"{knot_count} joint/roll knots, {variable_count} variables; "
-            "dimensionless joint dynamic inequalities and knot TCP pose equalities."
+            f"Group {group_id}: FAST_SEQUENTIAL_IK completed for all {count} "
+            f"samples; seed ratios(v/a/j)="
+            f"{seed_ratios[0]:.3f}/{seed_ratios[1]:.3f}/{seed_ratios[2]:.3f}; "
+            f"time_scale={time_scale:.3f}; final ratios(v/a/j)="
+            f"{final_ratios[0]:.3f}/{final_ratios[1]:.3f}/{final_ratios[2]:.3f}; "
+            f"duration={times[-1]:.3f}s. No nonlinear optimizer invoked."
         )
-        solution = minimize(
-            objective,
-            initial,
-            method="SLSQP",
-            jac=objective_jac,
-            bounds=Bounds(lower_bounds, upper_bounds),
-            constraints=[
-                {"type": "eq", "fun": pose_constraint, "jac": pose_constraint_jac},
-                {"type": "ineq", "fun": dynamic_constraint, "jac": dynamic_constraint_jac},
-            ],
-            options={"maxiter": 180, "ftol": 2.0e-7, "disp": False},
-        )
-        if not solution.success:
-            final_dynamic = dynamic_constraint_report(solution.x)
-            final_pose_error = pose_constraint_report(solution.x)
+        if any(value > 1.0 + 1.0e-6 for value in final_ratios):
             raise SprayPaintPlanningError(
-                f"Whole-path SQP did not converge: {solution.message}; "
-                f"iterations={getattr(solution, 'nit', 0)}. "
-                f"Initial normalized ratios(v/a/j)="
-                f"{initial_dynamic['velocity']:.4f}/"
-                f"{initial_dynamic['acceleration']:.4f}/"
-                f"{initial_dynamic['jerk']:.4f}, "
-                f"initial min inequality slack="
-                f"{initial_dynamic['minimum_normalized_slack']:.4f}, "
-                f"initial max pose residual={initial_pose_error:.6e}; "
-                f"final normalized ratios(v/a/j)="
-                f"{final_dynamic['velocity']:.4f}/"
-                f"{final_dynamic['acceleration']:.4f}/"
-                f"{final_dynamic['jerk']:.4f}, "
-                f"final min inequality slack="
-                f"{final_dynamic['minimum_normalized_slack']:.4f}, "
-                f"final max pose residual={final_pose_error:.6e}. "
+                "Fast sequential IK failed the full-path dynamic limits after "
+                f"time allocation: velocity={final_ratios[0]:.4f}, "
+                f"acceleration={final_ratios[1]:.4f}, jerk={final_ratios[2]:.4f}. "
                 "No motion will be executed."
             )
 
-        final_dynamic = dynamic_constraint_report(solution.x)
-        final_pose_error = pose_constraint_report(solution.x)
-        self.get_logger().info(
-            f"SQP converged diagnostics: normalized ratios(v/a/j)="
-            f"{final_dynamic['velocity']:.4f}/"
-            f"{final_dynamic['acceleration']:.4f}/"
-            f"{final_dynamic['jerk']:.4f}, "
-            f"minimum normalized inequality slack="
-            f"{final_dynamic['minimum_normalized_slack']:.4f}, "
-            f"max knot pose residual={final_pose_error:.6e}."
+        target_positions = np.asarray(
+            [[p.position.x, p.position.y, p.position.z] for p in dense]
         )
-        q_dense, roll_dense = unpack(solution.x)
+        target_rotations = [
+            self._quaternion_matrix(self._pose_quaternion(p)) for p in dense
+        ]
         cartesian_errors = []
         for i in range(count):
             position, rotation, _ = self._fk_and_jacobian(q_dense[i])
-            target_rotation = target_rotations[i] @ self._axis_rotation((0, 0, 1), roll_dense[i])
+            target_rotation = target_rotations[i]
             target = np.eye(4)
             target[:3, 0] = target_positions[i]
             target[:3, 1:4] = target_rotation
             error = self._pose_residual(position, rotation, target)
-            cartesian_errors.append((float(np.linalg.norm(error[:3])), float(np.linalg.norm(error[3:]))))
+            cartesian_errors.append(
+                (float(np.linalg.norm(error[:3])), float(np.linalg.norm(error[3:])))
+            )
         max_position_error = max(item[0] for item in cartesian_errors)
         max_orientation_error = max(item[1] for item in cartesian_errors)
         if max_position_error > 0.002 or max_orientation_error > math.radians(1.0):
             raise SprayPaintPlanningError(
-                "SQP result failed Cartesian FK verification: "
+                "Fast sequential IK failed Cartesian FK verification: "
                 f"max position error={max_position_error*1000.0:.2f} mm, "
                 f"max orientation error={math.degrees(max_orientation_error):.3f} deg."
             )
