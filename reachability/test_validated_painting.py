@@ -530,5 +530,95 @@ class ContractTests(unittest.TestCase):
             control.make_queue(job,np.zeros(7),lambda a,b:[a,b],lambda p,pose:None)
 
 
+class SceneFingerprintTests(unittest.TestCase):
+    """Representative ROS messages, exercising real field-based comparison."""
+    class Msg(SimpleNamespace):
+        def get_fields_and_field_types(self):
+            return dict.fromkeys(vars(self),"mock")
+
+    def fixture(self):
+        M=self.Msg
+        header=lambda: M(frame_id="base",stamp=M(sec=1,nanosec=2))
+        mesh=lambda: M(vertices=[M(x=0.0,y=0.0,z=0.0),M(x=1.0,y=0.0,z=0.0)],
+                       triangles=[M(vertex_indices=[0,1,0])])
+        obj=lambda name: M(id=name,header=header(),meshes=[mesh()],mesh_poses=[M(x=0.0)])
+        return M(world=M(collision_objects=[obj("pump_collision"),obj("fixture")],
+                         octomap=M(header=header(),origin=M(x=0.0),octomap=M(
+                             header=header(),data=[1,2],resolution=.01))),
+                 allowed_collision_matrix=M(entry_names=["a","b"],
+                     entry_values=[M(enabled=[True,False]),M(enabled=[False,False])],
+                     default_entry_names=["a","b"],default_entry_values=[False,False]),
+                 fixed_frame_transforms=[M(header=header(),child_frame_id="world",
+                                           transform=M(x=0.0))],
+                 link_padding=[M(link_name="a",padding=.01),M(link_name="b",padding=.02)],
+                 link_scale=[M(link_name="a",scale=1.0)],
+                 robot_state=M(joint_state=M(name=[*control.JOINTS,"other"],
+                                            position=[0.0]*8,header=header()),
+                     multi_dof_joint_state=M(header=header(),joint_names=["floating"],
+                                             transforms=[M(x=0.0)],twist=[M(x=0.0)],wrench=[]),
+                     attached_collision_objects=[M(object=obj("tool"),link_name="hand")]))
+
+    def test_timestamps_order_and_controlled_motion_do_not_change_fingerprint(self):
+        scene=self.fixture()
+        before=control.scene_fingerprints(scene)
+        world=scene.world
+        world.collision_objects.reverse()
+        world.collision_objects[0].header.stamp.sec=123
+        world.octomap.octomap.header.stamp.nanosec=500
+        scene.fixed_frame_transforms[0].header.stamp.sec=42
+        scene.link_padding.reverse()
+        acm=scene.allowed_collision_matrix
+        acm.entry_names.reverse()
+        acm.entry_values.reverse()
+        for row in acm.entry_values:
+            row.enabled.reverse()
+        acm.default_entry_names.reverse()
+        acm.default_entry_values.reverse()
+        scene.robot_state.joint_state.position[0]=.25
+        scene.robot_state.multi_dof_joint_state.twist[0].x=.1
+        scene.robot_state.multi_dof_joint_state.header.stamp.sec=99
+        self.assertEqual(before,control.scene_fingerprints(scene))
+        control.assert_scene_unchanged(before,control.scene_fingerprints(scene),"since preflight")
+
+    def test_physical_and_safety_changes_detected_and_named(self):
+        cases=[
+            ("world object pump_collision",lambda s:setattr(s.world.collision_objects[0].mesh_poses[0],"x",.001)),
+            ("world object pump_collision",lambda s:setattr(s.world.collision_objects[0].meshes[0].vertices[0],"x",.000001)),
+            ("world object pump_collision",lambda s:s.world.collision_objects[0].meshes[0].triangles[0].vertex_indices.__setitem__(0,1)),
+            ("world object pump_collision",lambda s:setattr(s.world.collision_objects[0].header,"frame_id","other")),
+            ("world object fixture",lambda s:s.world.collision_objects.pop()),
+            ("octomap",lambda s:s.world.octomap.octomap.data.append(3)),
+            ("allowed collision matrix",lambda s:s.allowed_collision_matrix.entry_values[0].enabled.__setitem__(1,True)),
+            ("allowed collision matrix",lambda s:s.allowed_collision_matrix.default_entry_values.__setitem__(0,True)),
+            ("fixed transform base -> world",lambda s:setattr(s.fixed_frame_transforms[0].transform,"x",.001)),
+            ("link padding a",lambda s:setattr(s.link_padding[0],"padding",0.0)),
+            ("link scale a",lambda s:setattr(s.link_scale[0],"scale",.99)),
+            ("attached object tool",lambda s:setattr(s.robot_state.attached_collision_objects[0],"link_name","other")),
+            ("other joint other",lambda s:s.robot_state.joint_state.position.__setitem__(-1,.001)),
+            ("multi-DOF joint floating",lambda s:setattr(s.robot_state.multi_dof_joint_state.transforms[0],"x",.001))]
+        for label,change in cases:
+            with self.subTest(label=label):
+                scene=self.fixture()
+                before=control.scene_fingerprints(scene)
+                change(scene)
+                for context in ("since preflight","during simulated execution"):
+                    with self.assertRaises(PlanRejected) as caught:
+                        control.assert_scene_unchanged(before,control.scene_fingerprints(scene),context)
+                    self.assertIn(label,str(caught.exception))
+                    self.assertIn(context,str(caught.exception))
+
+    def test_malformed_or_duplicate_scene_fails_closed(self):
+        for change in [
+                lambda s:s.world.collision_objects.append(s.world.collision_objects[0]),
+                lambda s:s.robot_state.joint_state.position.pop(),
+                lambda s:s.robot_state.multi_dof_joint_state.transforms.clear(),
+                lambda s:s.allowed_collision_matrix.entry_values[0].enabled.pop(),
+                lambda s:setattr(s.world.octomap.origin,"x",float("nan"))]:
+            scene=self.fixture()
+            change(scene)
+            with self.assertRaises(PlanRejected):
+                control.scene_fingerprints(scene)
+
+
 if __name__=="__main__":
     unittest.main()

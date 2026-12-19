@@ -34,6 +34,100 @@ MESH_ID="pump_collision"
 START_TOL=0.001  # rad; conservative simulation start-state gate
 
 
+
+def _scene_fields(value):
+    """Deterministic ROS field values, not CDR bytes (which include padding).
+
+    Only Header.stamp is ignored. Geometry, frame IDs, object contents and
+    unknown message fields are kept; unrecognised types fail closed.
+    """
+    if hasattr(value, "get_fields_and_field_types"):
+        fields=value.get_fields_and_field_types()
+        return {name: _scene_fields(getattr(value,name))
+                for name in fields
+                if not (name=="stamp" and "frame_id" in fields
+                        and set(fields)=={"stamp","frame_id"})}
+    if isinstance(value,(str,bool,int,float)) or value is None:
+        return 0.0 if isinstance(value,float) and value==0.0 else value
+    if isinstance(value,(list,tuple)):
+        return [_scene_fields(item) for item in value]
+    if hasattr(value,"tolist"):
+        return _scene_fields(value.tolist())
+    if isinstance(value,(bytes,bytearray)):
+        return list(value)
+    raise PlanRejected(f"Unsupported scene field type: {type(value).__name__}")
+
+
+def scene_fingerprints(scene):
+    """Exact collision-relevant snapshots, individually labelled for diagnostics."""
+    parts={}
+    def put(label,value):
+        if label in parts:
+            raise PlanRejected(f"Duplicate planning scene component: {label}")
+        try:
+            payload=json.dumps(_scene_fields(value),sort_keys=True,
+                               separators=(",",":"),allow_nan=False)
+        except (ValueError,TypeError) as exc:
+            raise PlanRejected(f"Invalid planning scene component: {label}") from exc
+        parts[label]=hashlib.sha256(payload.encode()).hexdigest()
+
+    # Keyed entries are independent of publication/iteration order. Never sort
+    # vertices, triangles, mesh poses, or other index-associated geometry.
+    for obj in scene.world.collision_objects:
+        put(f"world object {obj.id}",obj)
+    put("octomap",scene.world.octomap)
+    for name in scene.world.get_fields_and_field_types():
+        if name not in ("collision_objects","octomap"):
+            put(f"world {name}",getattr(scene.world,name))
+    acm=scene.allowed_collision_matrix
+    names=list(acm.entry_names)
+    defaults=list(acm.default_entry_names)
+    if (len(set(names))!=len(names) or len(acm.entry_values)!=len(names)
+            or any(len(row.enabled)!=len(names) for row in acm.entry_values)
+            or len(set(defaults))!=len(defaults)
+            or len(acm.default_entry_values)!=len(defaults)):
+        raise PlanRejected("Malformed planning scene allowed collision matrix")
+    idx=sorted(range(len(names)),key=names.__getitem__)
+    put("allowed collision matrix",
+        [[names[i] for i in idx],
+         [[acm.entry_values[i].enabled[j] for j in idx] for i in idx],
+         sorted(zip(defaults,acm.default_entry_values))])
+    for name in acm.get_fields_and_field_types():
+        if name not in ("entry_names","entry_values","default_entry_names","default_entry_values"):
+            put(f"allowed collision matrix {name}",getattr(acm,name))
+    for tf in scene.fixed_frame_transforms:
+        put(f"fixed transform {tf.header.frame_id} -> {tf.child_frame_id}",tf)
+    for link in scene.link_padding:
+        put(f"link padding {link.link_name}",link)
+    for link in scene.link_scale:
+        put(f"link scale {link.link_name}",link)
+    for obj in scene.robot_state.attached_collision_objects:
+        put(f"attached object {obj.object.id}",obj)
+    state=scene.robot_state.joint_state
+    if len(state.name)!=len(state.position) or len(set(state.name))!=len(state.name):
+        raise PlanRejected("Invalid planning scene joint state")
+    for name,position in zip(state.name,state.position):
+        if name not in JOINTS:
+            put(f"other joint {name}",position)
+    # Multi-DOF transforms can affect collisions; twist and wrench are not
+    # geometry. Retain the coordinate frame and any unknown fields.
+    md=scene.robot_state.multi_dof_joint_state
+    if len(md.joint_names)!=len(md.transforms) or len(set(md.joint_names))!=len(md.joint_names):
+        raise PlanRejected("Invalid planning scene multi-DOF state")
+    for name,transform in zip(md.joint_names,md.transforms):
+        put(f"multi-DOF joint {name}",transform)
+    for name in md.get_fields_and_field_types():
+        if name not in ("joint_names","transforms","twist","wrench"):
+            put(f"multi-DOF {name}",getattr(md,name))
+    return parts
+
+
+def assert_scene_unchanged(expected,actual,context):
+    changed=sorted(key for key in expected.keys()|actual.keys()
+                   if expected.get(key)!=actual.get(key))
+    if changed:
+        raise PlanRejected(f"Planning scene changed {context}: "+", ".join(changed))
+
 def load_job(csv_path):
     csv_path=Path(csv_path)
     data=json.loads(Path(str(csv_path)+".plan.json").read_text(encoding="utf-8"))
@@ -300,7 +394,6 @@ class Runtime:
     def __init__(self, args):
         import rclpy
         from rclpy.action import ActionClient
-        from rclpy.serialization import serialize_message
         from controller_manager_msgs.srv import ListHardwareComponents, ListControllers
         from rcl_interfaces.srv import GetParameters
         from moveit_msgs.srv import GetPlanningScene, GetStateValidity, GetMotionPlan
@@ -310,7 +403,6 @@ class Runtime:
         self.ros=rclpy
         self.node=rclpy.create_node("openarmx_validated_painting")
         self.args=args
-        self.serialize=serialize_message
         self.cancel=False
         self.active=None
         self.clients={}
@@ -413,32 +505,7 @@ class Runtime:
         return self.call("/get_planning_scene",req).scene
 
     def scene_signature(self, scene):
-        # Exclude changing joint-state timestamps/left joints; include world,
-        # attached bodies, other joints and allowed collision matrix.
-        other=sorted((n,p) for n,p in zip(scene.robot_state.joint_state.name,scene.robot_state.joint_state.position)
-                     if n not in JOINTS)
-        parts=[scene.world,scene.allowed_collision_matrix,scene.robot_state.multi_dof_joint_state]
-        parts+=list(scene.fixed_frame_transforms)+list(scene.link_padding)+list(scene.link_scale)
-        parts+=list(scene.robot_state.attached_collision_objects)
-        # Strip header timestamps, but never discard frame IDs or geometry.
-        def clear_stamps(msg):
-            if hasattr(msg,"header"):
-                msg.header.stamp.sec=msg.header.stamp.nanosec=0
-            if hasattr(msg,"get_fields_and_field_types"):
-                for name in msg.get_fields_and_field_types():
-                    value=getattr(msg,name)
-                    if hasattr(value,"get_fields_and_field_types"):
-                        clear_stamps(value)
-                    elif isinstance(value,(list,tuple)):
-                        for elem in value:
-                            if hasattr(elem,"get_fields_and_field_types"):
-                                clear_stamps(elem)
-        serial=[]
-        for msg in parts:
-            msg=copy.deepcopy(msg)
-            clear_stamps(msg)
-            serial.append(self.serialize(msg))
-        return hashlib.sha256(b"".join(serial)+json.dumps(other).encode()).hexdigest()
+        return scene_fingerprints(scene)
 
     def joint_state(self,scene):
         s=scene.robot_state.joint_state
@@ -592,8 +659,8 @@ class Runtime:
     def recheck(self, expected):
         self.verify_simulation()
         scene=self.scene()
-        if self.scene_signature(scene)!=self.initial_scene_signature:
-            raise PlanRejected("Planning scene changed since preflight")
+        assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(scene),
+                               "since preflight")
         if not same(self.joint_state(scene),expected):
             raise PlanRejected("Measured joint state differs from preflight start")
         if self.parameters(self.parameter_names)!=self.limit_parameters or self.parameters(["robot_description"])[0].string_value!=self.robot_description:
@@ -634,8 +701,8 @@ class Runtime:
                 raise PlanRejected("Execution timed out")
             self.ros.spin_once(self.node,timeout_sec=.05)
             if time.monotonic()>=next_scene_check:
-                if self.scene_signature(self.scene())!=self.initial_scene_signature:
-                    raise PlanRejected("Scene changed during simulated execution")
+                assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(self.scene()),
+                                       "during simulated execution")
                 next_scene_check=time.monotonic()+.5
         response=result.result()
         self.active=None

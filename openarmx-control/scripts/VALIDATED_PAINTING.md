@@ -102,8 +102,15 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
 - A failed section rejects the entire job before execution. No skipped
   waypoints, alternative IK branch or automatic replan of painting sections.
 - Use MoveIt's existing ExecuteTrajectory action. Check the scene, limits and
-  measured joint state before each segment and after execution. No physical
-  paint-valve/spray commands are issued by this script.
+  measured joint state before each segment and after execution. During motion,
+  check the live collision scene every 0.5 seconds. Scene fingerprints compare
+  actual message fields (not serialized ROS padding or publication timestamps).
+  Order-independent objects, named transforms, link settings and collision
+  matrix entries are canonicalized. Real geometry, frame, collision policy,
+  octomap, attached-body or non-controlled joint changes reject the job with
+  the changed component named. No numerical pose tolerance or collision
+  exemption is added. No physical paint-valve/spray commands are issued by
+  this script.
 
 ## Limitations
 
