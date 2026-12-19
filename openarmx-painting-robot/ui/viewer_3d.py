@@ -40,7 +40,7 @@ from vtkmodules.vtkFiltersGeneral import vtkOBBTree
 from vtkmodules.vtkFiltersModeling import vtkCollisionDetectionFilter
 
 from PySide6.QtCore import QEvent, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -596,6 +596,8 @@ class ProductViewer(QWidget):
         self._interactive_spray_angle_anchor_pose = None
         self._interactive_spray_locked_direction_world = None
         self._interactive_hud_actor = None
+        self._interactive_cursor_angle_label = None
+        self._interactive_cursor_angle_color = None
         self._interactive_last_record_time = 0.0
         self._interactive_mouse_move_observer_id = interactor.AddObserver(
             "MouseMoveEvent", self._on_interactive_spray_mouse_move, 2.0
@@ -1328,9 +1330,10 @@ class ProductViewer(QWidget):
         self.spray_perpendicular_status.setMinimumWidth(0)
         self.spray_perpendicular_status.setWordWrap(True)
         self.spray_perpendicular_status.setToolTip(
-            "Angle between the spray centerline and the picked surface normal. "
-            "0 degrees means perpendicular spraying. This is an indicator only; "
-            "it never changes the manually selected spray direction."
+            "Angle between the spray centerline and the picked surface plane. "
+            "90 degrees means perpendicular spraying toward the surface; "
+            "0 degrees is grazing, and negative angles point away. "
+            "This indicates angle only, not collision clearance or painting quality."
         )
         self.spray_perpendicular_status.setStyleSheet(
             "color: #9AAAB5; font-size: 9px; padding-left: 6px;"
@@ -1352,6 +1355,8 @@ class ProductViewer(QWidget):
 
     def _update_interaction_mode_indicators(self, active_mode):
         """Show camera and paint input modes as mutually exclusive status indicators."""
+        if active_mode != "paint":
+            self._interactive_update_surface_angle_indicator(None)
         inactive_style = (
             "background-color: #182632; color: #718391; "
             "border: 1px solid #344957; border-radius: 5px; "
@@ -1541,6 +1546,8 @@ class ProductViewer(QWidget):
     def set_recorded_path_page(self, page):
         """Show route-editing or simulation controls for the active workflow page."""
         page = str(page).lower()
+        if page == "simulation":
+            self._interactive_hide_cursor_angle()
         if page not in ("route", "simulation"):
             raise ValueError("Recorded path page must be 'route' or 'simulation'.")
         route_page = page == "route"
@@ -7112,55 +7119,110 @@ class ProductViewer(QWidget):
             return "#FFD740"  # yellow: moderate angular deviation
         return "#FF3B30"      # red: large angular deviation
 
-    def _interactive_update_surface_angle_indicator(self, pose):
-        """Display spray-to-surface angular error without steering the nozzle."""
-        label = getattr(self, "spray_perpendicular_status", None)
-        if label is None:
-            return
-        if pose is None:
-            label.setText("SURFACE ANGLE: --")
-            label.setStyleSheet(
-                "color: #9AAAB5; font-size: 9px; padding-left: 6px;"
-            )
-            return
-
-        direction = np.asarray(
-            pose.get("spray_direction_world"), dtype=np.float64
-        )
-        normal = np.asarray(
-            pose.get("surface_normal_world"), dtype=np.float64
-        )
+    @staticmethod
+    def _interactive_surface_incidence_angle(pose):
+        """Signed angle to a physical picked surface plane, in degrees."""
+        if (not pose or not pose.get("paintable", True)
+                or pose.get("_hole_route") or pose.get("reference_surface")):
+            return None
+        direction = np.asarray(pose.get("spray_direction_world"), dtype=np.float64)
+        normal = np.asarray(pose.get("surface_normal_world"), dtype=np.float64)
+        if direction.shape != (3,) or normal.shape != (3,):
+            return None
         direction_length = float(np.linalg.norm(direction))
         normal_length = float(np.linalg.norm(normal))
-        if (
-            direction.shape != (3,)
-            or normal.shape != (3,)
-            or not np.isfinite(direction_length)
-            or not np.isfinite(normal_length)
-            or direction_length <= 1e-12
-            or normal_length <= 1e-12
-        ):
-            label.setText("SURFACE ANGLE: --")
-            return
-
-        # Spray direction points toward the surface; the outward normal points
-        # away from it. Therefore -direction should align with the normal.
+        if (not np.isfinite(direction_length) or not np.isfinite(normal_length)
+                or direction_length <= 1e-12 or normal_length <= 1e-12):
+            return None
+        # -direction aligns with the outward surface normal at perpendicular
+        # incidence. asin expresses this as 90°, not 0° normal deviation.
         alignment = float(np.clip(
             np.dot(-direction / direction_length, normal / normal_length),
             -1.0, 1.0,
         ))
-        angle_deg = math.degrees(math.acos(alignment))
-        if angle_deg <= 5.0:
+        return math.degrees(math.asin(alignment))
+
+    def _interactive_hide_cursor_angle(self):
+        indicator = getattr(self, "_interactive_cursor_angle_label", None)
+        if indicator is not None:
+            indicator.hide()
+
+    def _interactive_show_cursor_angle(self, angle_deg, color):
+        """A single mouse-transparent Qt overlay, not a new VTK actor per sample."""
+        if (not getattr(self, "_interactive_spray_active", False)
+                or getattr(self, "_interactive_spray_mode", None) != "spray"):
+            self._interactive_hide_cursor_angle()
+            return
+        viewport = self.plotter.interactor
+        position = viewport.mapFromGlobal(QCursor.pos())
+        if not viewport.isVisible() or not viewport.rect().contains(position):
+            self._interactive_hide_cursor_angle()
+            return
+        indicator = getattr(self, "_interactive_cursor_angle_label", None)
+        if indicator is None:
+            indicator = QLabel(viewport)
+            indicator.setObjectName("CursorSurfaceAngle")
+            indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            indicator.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self._interactive_cursor_angle_label = indicator
+        text = f"{angle_deg:.1f}°"
+        resized = False
+        if getattr(self, "_interactive_cursor_angle_color", None) != color:
+            indicator.setStyleSheet(
+                "QLabel#CursorSurfaceAngle {"
+                f"color: {color}; background-color: rgba(12, 24, 34, 225); "
+                "font-size: 12px; font-weight: 700; padding: 3px 6px; "
+                "border: 1px solid #46616D; border-radius: 4px;}"
+            )
+            self._interactive_cursor_angle_color = color
+            resized = True
+        if indicator.text() != text:
+            indicator.setText(text)
+            resized = True
+        if resized:
+            indicator.adjustSize()
+        # Follow the mouse in Qt logical pixels; flip at viewport edges.
+        x, y = position.x() + 15, position.y() + 18
+        if x + indicator.width() > viewport.width():
+            x = position.x() - indicator.width() - 12
+        if y + indicator.height() > viewport.height():
+            y = position.y() - indicator.height() - 12
+        x = max(0, min(x, viewport.width() - indicator.width()))
+        y = max(0, min(y, viewport.height() - indicator.height()))
+        if indicator.x() != x or indicator.y() != y:
+            indicator.move(x, y)
+        if not indicator.isVisible():
+            indicator.show()
+            indicator.raise_()
+
+    def _interactive_update_surface_angle_indicator(self, pose):
+        """Show the current incidence angle without steering or validating the nozzle."""
+        label = getattr(self, "spray_perpendicular_status", None)
+        # Hole placement uses a virtual insertion plane, not the actual bore
+        # wall. Do not present a synthetic 90° as measured surface incidence.
+        angle_deg = (None if getattr(self, "_interactive_hole_circle_mode", False)
+                     else self._interactive_surface_incidence_angle(pose))
+        if angle_deg is None:
+            self._interactive_hide_cursor_angle()
+            if label is not None:
+                if label.text() != "SURFACE ANGLE: --":
+                    label.setText("SURFACE ANGLE: --")
+                    label.setStyleSheet("color: #9AAAB5; font-size: 9px; padding-left: 6px;")
+            return
+        if angle_deg >= 85.0:
             state, color = "PERPENDICULAR", "#65D68A"
-        elif angle_deg <= 15.0:
+        elif angle_deg >= 75.0:
             state, color = "SLIGHT ANGLE", "#E7C66A"
         else:
             state, color = "OFF-ANGLE", "#FF8A75"
-        label.setText(f"SURFACE ANGLE: {angle_deg:.1f}° | {state}")
-        label.setStyleSheet(
-            f"color: {color}; font-size: 9px; padding-left: 6px; "
-            "font-weight: 700;"
-        )
+        if label is not None:
+            text = f"SURFACE ANGLE: {angle_deg:.1f}° | {state}"
+            if label.text() != text:
+                label.setText(text)
+                label.setStyleSheet(
+                    f"color: {color}; font-size: 9px; padding-left: 6px; font-weight: 700;"
+                )
+        self._interactive_show_cursor_angle(angle_deg, color)
 
     def _interactive_update_cursor(self, pose, force_record=False):
         # Record and deposit from every valid mouse sample. Only the expensive
@@ -7964,6 +8026,8 @@ class ProductViewer(QWidget):
                 self.plotter.render()
             return False
 
+        # H mode uses a reference plane, even if the opening pick fails.
+        self._interactive_update_surface_angle_indicator(None)
         # H mode always resolves the detected bore axis, even when the
         # pointer happens to overlap a visible wall triangle.
         interactor = self.plotter.iren.interactor
@@ -10560,6 +10624,7 @@ class ProductViewer(QWidget):
             else:
                 self._interactive_remove_live_actors()
                 self._interactive_spray_latest_pose = None
+                self._interactive_update_surface_angle_indicator(None)
                 self.plotter.render()
             return
         pose = self._interactive_pick_surface_pose(x, y)
@@ -10577,6 +10642,7 @@ class ProductViewer(QWidget):
             self.plotter.render()
             return
         if not bool(pose.get("paintable", True)):
+            self._interactive_update_surface_angle_indicator(None)
             if (
                 getattr(self, "_interactive_route_generation_only", False)
                 and self._interactive_spray_recording
@@ -11632,6 +11698,8 @@ class ProductViewer(QWidget):
     def eventFilter(self, watched, event):
         """Handle viewport gestures, H-mode bore selection and double-click exit."""
         interactor_widget = getattr(getattr(self, "plotter", None), "interactor", None)
+        if watched is interactor_widget and event.type() == QEvent.Type.Leave:
+            self._interactive_hide_cursor_angle()
         if (watched is interactor_widget
                 and hasattr(self, "_interactive_recorded_replay_timer")
                 and self._interactive_is_postfinish_point_editing()):
@@ -12012,6 +12080,7 @@ class ProductViewer(QWidget):
                 self.plotter.render()
 
     def _on_interactive_spray_leave(self, interactor, event):
+        self._interactive_update_surface_angle_indicator(None)
         if self._interactive_hole_circle_drawing:
             # Keep the current circle gesture alive until mouse release; the
             # generated circle is only finalized by the explicit left-button up.
@@ -12039,7 +12108,6 @@ class ProductViewer(QWidget):
         self._interactive_spray_last_deposition_timestamp = None
         self._interactive_spray_previous_nozzle_world = None
         self._interactive_spray_latest_pose = None
-        self._interactive_update_surface_angle_indicator(None)
 
     def finish_interactive_spray_path(self):
         """Finalize spray strokes and schedule automatic CAD transfer previews."""
@@ -14585,6 +14653,7 @@ class ProductViewer(QWidget):
 
     
     def _render_product(self, reset_camera=False):
+        self._interactive_hide_cursor_angle()
         if (getattr(self, "_fast_coverage_actor", None) is not None
                 or getattr(self, "_fast_coverage_job", None) is not None):
             self._clear_fast_coverage()
