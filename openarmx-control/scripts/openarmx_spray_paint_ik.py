@@ -102,6 +102,37 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
+    def compute_pose_goal_plan(
+        self, target_pose, label, use_measured_start_state=False,
+        start_state=None, recovery_scaling=False,
+    ):
+        """Use MoveGroup, never Cartesian fallback, for the spray initial approach."""
+        if not label.startswith("Initial approach"):
+            return super().compute_pose_goal_plan(
+                target_pose,
+                label,
+                use_measured_start_state=use_measured_start_state,
+                start_state=start_state,
+                recovery_scaling=recovery_scaling,
+            )
+
+        collision_checking_enabled = self.collision_checking_enabled
+        self.collision_checking_enabled = True
+        try:
+            self.get_logger().info(
+                f"{label}: spray initial approach is MoveGroup-only; "
+                "using the configured OMPL planner retry sequence."
+            )
+            return super().compute_pose_goal_plan(
+                target_pose,
+                label,
+                use_measured_start_state=use_measured_start_state,
+                start_state=start_state,
+                recovery_scaling=recovery_scaling,
+            )
+        finally:
+            self.collision_checking_enabled = collision_checking_enabled
+
     @staticmethod
     def _q_multiply(a, b):
         ax, ay, az, aw = a
