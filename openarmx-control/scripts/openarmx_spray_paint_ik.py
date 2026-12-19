@@ -695,14 +695,15 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
         jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
 
-        # Fast deterministic path solve: retain every dense Cartesian sample and
-        # solve it sequentially with damped differential IK. Avoid the dense SLSQP
-        # QP, whose thousands of inequality rows made planning time unbounded.
-        # Dynamic limits are handled by a single conservative time dilation and
-        # then checked again by the existing full-trajectory validator.
+        # Search multiple continuous IK branches using TCP-local-Z roll
+        # redundancy. Every dense Cartesian position is retained.
         seed_dense = self._differential_seed_path(dense, start_q, limits)
         q_dense = seed_dense.copy()
-        roll_dense = np.zeros(count, dtype=float)
+        roll_dense = self._selected_roll_path.copy()
+        if len(roll_dense) != count:
+            raise SprayPaintPlanningError(
+                "Roll-redundancy search returned an incomplete path."
+            )
 
         # Keep every translational painting segment at the requested TCP speed.
         # Near-zero-translation segments are treated as stationary/orientation
@@ -919,7 +920,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             [[p.position.x, p.position.y, p.position.z] for p in dense]
         )
         target_rotations = [
-            self._quaternion_matrix(self._pose_quaternion(p)) for p in dense
+            self._quaternion_matrix(self._pose_quaternion(p))
+            @ self._axis_rotation((0.0, 0.0, 1.0), float(roll_dense[index]))
+            for index, p in enumerate(dense)
         ]
         cartesian_errors = []
         for i in range(count):
