@@ -91,7 +91,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         self.get_logger().info(
             "Spray-paint fast sequential IK planner initialized: "
-            f"continuous roll=[{roll_min_deg:.2f}, {roll_max_deg:.2f}] deg, "
+            "roll optimization bypassed (fixed at 0 deg), "
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
