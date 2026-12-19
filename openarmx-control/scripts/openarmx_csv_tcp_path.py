@@ -2669,12 +2669,19 @@ class OpenArmXCSVCircle(Node):
                             }
             return worst_velocity, worst_acceleration
 
-        # Globally stretch the full timeline until both velocity and acceleration
-        # limits pass. Former segment boundaries use the same centered profile as
-        # every other internal waypoint, blending motion across the joins.
+        # Locally expand only the time intervals around violating waypoints.
+        # The influence window grows gradually when neighboring points also need
+        # more time; all point velocities/accelerations are then recomputed from
+        # the updated timestamps, preserving a continuous centered profile.
+        segment_durations = [
+            times[index + 1] - times[index] for index in range(len(times) - 1)
+        ]
         max_joint_velocity_ratio = 0.0
         max_acceleration_ratio = 0.0
-        for iteration in range(16):
+        for iteration in range(64):
+            times = [0.0]
+            for dt in segment_durations:
+                times.append(times[-1] + dt)
             point_velocities, point_accelerations = calculate_point_profiles()
             worst_velocity, worst_acceleration = profile_limit_metrics(
                 point_velocities, point_accelerations
@@ -2683,7 +2690,7 @@ class OpenArmXCSVCircle(Node):
             max_acceleration_ratio = worst_acceleration['ratio']
             if iteration == 0:
                 self.get_logger().info(
-                    f'{label}: RETIME_BEFORE_STRETCH duration={times[-1]:.3f}s; '
+                    f'{label}: RETIME_BEFORE_LOCAL_STRETCH duration={times[-1]:.3f}s; '
                     f'max_velocity={worst_velocity["value"]:.5f}/'
                     f'{worst_velocity["limit"]:.5f}rad/s '
                     f'({worst_velocity["ratio"]:.4f}, {worst_velocity["joint"]}, '
@@ -2694,29 +2701,79 @@ class OpenArmXCSVCircle(Node):
                     f'{worst_acceleration["joint"]}, '
                     f'waypoint={worst_acceleration["waypoint"]}).'
                 )
-            if max_joint_velocity_ratio <= 1.0 + 1e-9 and max_acceleration_ratio <= 1.0 + 1e-9:
+            if (
+                max_joint_velocity_ratio <= 1.0 + 1e-9
+                and max_acceleration_ratio <= 1.0 + 1e-9
+            ):
                 self.get_logger().info(
-                    f'{label}: RETIME_ITERATION {iteration + 1}: limits satisfied; '
-                    f'duration={times[-1]:.3f}s.'
+                    f'{label}: RETIME_LOCAL_ITERATION {iteration + 1}: '
+                    f'limits satisfied; duration={times[-1]:.3f}s.'
                 )
                 break
-            stretch = max(
-                max_joint_velocity_ratio, math.sqrt(max_acceleration_ratio), 1.0
-            ) * 1.001
+
+            # Start with a compact neighborhood and widen it every eight
+            # iterations if the local boundary transitions still violate limits.
+            radius = min(8, 2 + iteration // 8)
+            updates = 0
+            for waypoint_index in range(1, len(qrows) - 1):
+                velocity_ratio = 0.0
+                acceleration_ratio = 0.0
+                for joint_index, name in enumerate(self.expected_joint_names):
+                    allowed_velocity = (
+                        self._joint_velocity_limits[name] * self.velocity_scale
+                    )
+                    velocity_ratio = max(
+                        velocity_ratio,
+                        abs(point_velocities[waypoint_index][joint_index])
+                        / allowed_velocity,
+                    )
+                    acceleration_ratio = max(
+                        acceleration_ratio,
+                        abs(point_accelerations[waypoint_index][joint_index])
+                        / acceleration_limits[name],
+                    )
+                local_factor = max(
+                    velocity_ratio,
+                    math.sqrt(acceleration_ratio),
+                    1.0,
+                ) * 1.001
+                if local_factor <= 1.001:
+                    continue
+
+                # A waypoint is influenced by its two adjacent segments most.
+                # The influence tapers smoothly over the surrounding intervals.
+                for segment_index in range(len(segment_durations)):
+                    distance = min(
+                        abs(segment_index - (waypoint_index - 1)),
+                        abs(segment_index - waypoint_index),
+                    )
+                    if distance > radius:
+                        continue
+                    weight = (radius + 1.0 - distance) / (radius + 1.0)
+                    segment_durations[segment_index] *= local_factor ** weight
+                    updates += 1
+
             self.get_logger().info(
-                f'{label}: RETIME_ITERATION {iteration + 1}: '
+                f'{label}: RETIME_LOCAL_ITERATION {iteration + 1}: '
                 f'duration_before={times[-1]:.3f}s; '
-                f'velocity_ratio={max_joint_velocity_ratio:.4f} '
+                f'worst_velocity_ratio={max_joint_velocity_ratio:.4f} '
                 f'({worst_velocity["joint"]}, waypoint={worst_velocity["waypoint"]}); '
-                f'acceleration_ratio={max_acceleration_ratio:.4f} '
+                f'worst_acceleration_ratio={max_acceleration_ratio:.4f} '
                 f'({worst_acceleration["joint"]}, waypoint={worst_acceleration["waypoint"]}); '
-                f'global_stretch_factor={stretch:.6f}.'
+                f'influence_radius={radius} segment(s); '
+                f'updated_intervals={updates}.'
             )
-            times = [elapsed * stretch for elapsed in times]
+            if updates == 0:
+                break
         else:
             raise RuntimeError(
-                f'{label}: global trajectory could not satisfy joint velocity and acceleration limits.'
+                f'{label}: local trajectory retiming could not satisfy joint '
+                'velocity and acceleration limits after 64 iterations.'
             )
+
+        times = [0.0]
+        for dt in segment_durations:
+            times.append(times[-1] + dt)
 
         point_velocities, point_accelerations = calculate_point_profiles()
         max_segment_velocity_ratio = 0.0
