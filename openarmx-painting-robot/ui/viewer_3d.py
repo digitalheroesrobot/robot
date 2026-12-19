@@ -8769,6 +8769,7 @@ class ProductViewer(QWidget):
         self._interactive_point_edit_input_style = None
 
     def _interactive_remove_selected_point_visuals(self):
+        self._sync_waypoint_angle_controls()
         for actor in getattr(self, "_interactive_spray_edit_gun_actors", []):
             try:
                 self.plotter.remove_actor(actor, render=False)
@@ -9194,6 +9195,46 @@ class ProductViewer(QWidget):
         )
         row.addWidget(self.interactive_waypoint_index_spin)
         row.addStretch(1)
+
+        # Precise angle editing is independent of mouse/VTK button delivery.
+        angle_controls = QWidget(panel)
+        angle_layout = QVBoxLayout(angle_controls)
+        angle_layout.setContentsMargins(0, 2, 0, 0)
+        angle_layout.setSpacing(5)
+        step_row = QHBoxLayout()
+        step_row.addWidget(QLabel("NOZZLE ANGLE STEP"))
+        self.interactive_waypoint_angle_step = QDoubleSpinBox()
+        self.interactive_waypoint_angle_step.setRange(0.1, 45.0)
+        self.interactive_waypoint_angle_step.setDecimals(1)
+        self.interactive_waypoint_angle_step.setSingleStep(0.5)
+        self.interactive_waypoint_angle_step.setValue(5.0)
+        self.interactive_waypoint_angle_step.setSuffix("°")
+        step_row.addWidget(self.interactive_waypoint_angle_step)
+        angle_layout.addLayout(step_row)
+        for axis, commands in (
+            ("Yaw", ((-1, 0), (1, 0))),
+            ("Pitch", ((0, -1), (0, 1))),
+        ):
+            buttons = QHBoxLayout()
+            for (yaw, pitch), sign in zip(commands, ("−", "+")):
+                button = QPushButton(f"{axis} {sign}")
+                button.setToolTip(
+                    "Rotate only the selected waypoint nozzle about its fixed position. "
+                    "Re-analyse the edited route before execution."
+                )
+                button.clicked.connect(
+                    lambda checked=False, y=yaw, p=pitch:
+                    self._interactive_step_waypoint_angle(y, p)
+                )
+                buttons.addWidget(button)
+            angle_layout.addLayout(buttons)
+        angle_controls.setToolTip(
+            "Select one finalized spray waypoint to adjust its yaw or pitch."
+        )
+        angle_controls.setEnabled(False)
+        self._interactive_waypoint_angle_controls = angle_controls
+        layout.addWidget(angle_controls)
+
         self.transfer_preview_status_label = QLabel(
             "SPRAY-OFF TRANSFERS: generated automatically after FINISH SPRAY PATH.")
         self.transfer_preview_status_label.setWordWrap(True)
@@ -9214,6 +9255,7 @@ class ProductViewer(QWidget):
             else 0
         )
         widget.blockSignals(False)
+        self._sync_waypoint_angle_controls()
 
     def _select_interactive_waypoint_from_input(self):
         widget = getattr(self, "interactive_waypoint_index_spin", None)
@@ -9966,58 +10008,116 @@ class ProductViewer(QWidget):
         }
         self._interactive_update_selected_record(pose)
 
+    def _interactive_can_step_waypoint_angle(self):
+        if not self._interactive_is_postfinish_point_editing():
+            return False
+        index = self._interactive_selected_spray_point_index
+        records = self._interactive_spray_records
+        if index is None or not 0 <= index < len(records):
+            return False
+        selected = getattr(self, "_interactive_selected_spray_point_indices", set())
+        return len(selected) <= 1 and bool(
+            records[index].get("spray_on", int(records[index]["stroke_id"]) >= 0)
+        )
+
+    def _sync_waypoint_angle_controls(self):
+        controls = getattr(self, "_interactive_waypoint_angle_controls", None)
+        if controls is not None:
+            controls.setEnabled(self._interactive_can_step_waypoint_angle())
+
+    def _interactive_step_waypoint_angle(self, yaw_sign, pitch_sign):
+        """Apply an incremental angle to one selected, finalized spray pose."""
+        if not self._interactive_can_step_waypoint_angle():
+            return False
+        step = float(self.interactive_waypoint_angle_step.value())
+        if not np.isfinite(step) or not 0.1 <= step <= 45.0:
+            return False
+        index = self._interactive_selected_spray_point_index
+        pose = self._interactive_record_pose_for_edit(self._interactive_spray_records[index])
+        nozzle = pose["nozzle_point_world"]
+        distance = float(np.linalg.norm(pose["surface_point_world"] - nozzle))
+        direction = self._interactive_rotate_spray_direction(
+            pose["spray_direction_world"], yaw_sign * step, pitch_sign * step
+        )
+        pose["spray_direction_world"] = direction
+        pose["surface_point_world"] = nozzle + direction * distance
+        if not self._interactive_update_selected_record(pose):
+            return False
+        self._interactive_commit_pending_control_groups()
+        self._optimize_interactive_recorded_path(refresh_actor=False)
+        self.spray_samples_changed.emit()
+        return True
+
+    def _interactive_begin_waypoint_angle_drag(self, position):
+        """Anchor a finalized waypoint rotation, including zero-gap hole poses."""
+        index = self._interactive_selected_spray_point_index
+        records = self._interactive_spray_records
+        if not self._interactive_is_postfinish_point_editing() or (
+            index is None or not 0 <= index < len(records)
+        ):
+            return False
+        if not bool(records[index].get("spray_on", int(records[index]["stroke_id"]) >= 0)):
+            return False
+        pose = self._interactive_record_pose_for_edit(records[index])
+        distance_source = float(np.linalg.norm(
+            pose["surface_point_world"] - pose["nozzle_point_world"]
+        ))
+        if not np.isfinite(distance_source):
+            return False
+        # A hole insertion waypoint uses a reference plane at its TCP. A
+        # zero reference gap must not prevent rotation of its spray axis.
+        self._interactive_spray_standoff = distance_source
+        mm_factor = float(self._get_source_mm_factor() or 1.0)
+        self.working_distance_spin.blockSignals(True)
+        self.working_distance_spin.setValue(distance_source * mm_factor)
+        self.working_distance_spin.blockSignals(False)
+        self._interactive_spray_angle_x_deg = 0.0
+        self._interactive_spray_angle_y_deg = 0.0
+        selected_indices = sorted({
+            int(value)
+            for value in getattr(
+                self, "_interactive_selected_spray_point_indices", set()
+            )
+            if 0 <= int(value) < len(records)
+        })
+        if len(selected_indices) > 1:
+            group_start_poses = {
+                selected_index: self._interactive_record_pose_for_edit(records[selected_index])
+                for selected_index in selected_indices
+            }
+            group_center = np.mean(np.asarray([
+                group_start_poses[i]["nozzle_point_world"] for i in selected_indices
+            ], dtype=np.float64), axis=0)
+            pose["angle_pivot_world"] = group_center.copy()
+            pose["group_records_start"] = group_start_poses
+        else:
+            pose["angle_pivot_world"] = pose["nozzle_point_world"].copy()
+        self._interactive_spray_angle_anchor_pose = pose
+        self._interactive_spray_point_drag_state = None
+        self._interactive_begin_point_edit_mode()
+        self._interactive_spray_angle_dragging = True
+        self._interactive_spray_angle_last_position = tuple(int(v) for v in position)
+        return True
+
+    def _interactive_finish_waypoint_angle_drag(self):
+        """Commit a single middle-button gesture exactly once."""
+        if not self._interactive_spray_angle_dragging:
+            return False
+        self._interactive_spray_angle_dragging = False
+        self._interactive_spray_angle_last_position = None
+        self._interactive_spray_angle_anchor_pose = None
+        self._interactive_commit_pending_control_groups()
+        self._optimize_interactive_recorded_path(refresh_actor=False)
+        self.spray_samples_changed.emit()
+        self._interactive_show_selected_point()
+        return True
+
     def _on_interactive_spray_middle_press(self, interactor, event):
         """Begin a middle-button drag to tilt the spray axis."""
-        if (
-            self._interactive_is_postfinish_point_editing()
-            and self._interactive_selected_spray_point_index is not None
-        ):
-            index = self._interactive_selected_spray_point_index
-            if index < 0 or index >= len(self._interactive_spray_records):
-                return
-            pose = self._interactive_record_pose_for_edit(self._interactive_spray_records[index])
-            distance_source = float(np.linalg.norm(
-                pose["surface_point_world"] - pose["nozzle_point_world"]
-            ))
-            if distance_source <= 1e-12:
-                return
-            self._interactive_spray_standoff = distance_source
-            mm_factor = float(self._get_source_mm_factor() or 1.0)
-            self.working_distance_spin.blockSignals(True)
-            self.working_distance_spin.setValue(distance_source * mm_factor)
-            self.working_distance_spin.blockSignals(False)
-            self._interactive_spray_angle_x_deg = 0.0
-            self._interactive_spray_angle_y_deg = 0.0
-            selected_indices = sorted({
-                int(value)
-                for value in getattr(
-                    self, "_interactive_selected_spray_point_indices", set()
-                )
-                if 0 <= int(value) < len(self._interactive_spray_records)
-            })
-            if len(selected_indices) > 1:
-                group_start_poses = {
-                    selected_index: self._interactive_record_pose_for_edit(
-                        self._interactive_spray_records[selected_index]
-                    )
-                    for selected_index in selected_indices
-                }
-                group_center = np.mean(np.asarray([
-                    group_start_poses[selected_index]["nozzle_point_world"]
-                    for selected_index in selected_indices
-                ], dtype=np.float64), axis=0)
-                pose["angle_pivot_world"] = group_center.copy()
-                pose["group_records_start"] = group_start_poses
-            else:
-                # A single point rotates around its own nozzle position.
-                pose["angle_pivot_world"] = pose["nozzle_point_world"].copy()
-            self._interactive_spray_angle_anchor_pose = pose
-            self._interactive_begin_point_edit_mode()
-            self._interactive_spray_angle_dragging = True
-            self._interactive_spray_angle_last_position = tuple(
-                int(value) for value in interactor.GetEventPosition()
-            )
-            return 1
+        if self._interactive_is_postfinish_point_editing():
+            if self._interactive_begin_waypoint_angle_drag(interactor.GetEventPosition()):
+                return 1
+            return
         if (
             not self._interactive_spray_active
             or self._interactive_spray_mode != "spray"
@@ -10072,13 +10172,7 @@ class ProductViewer(QWidget):
 
     def _on_interactive_spray_middle_release(self, interactor, event):
         if self._interactive_is_postfinish_point_editing() and self._interactive_spray_angle_dragging:
-            self._interactive_spray_angle_dragging = False
-            self._interactive_spray_angle_last_position = None
-            self._interactive_spray_angle_anchor_pose = None
-            self._interactive_commit_pending_control_groups()
-            self._optimize_interactive_recorded_path(refresh_actor=False)
-            self.spray_samples_changed.emit()
-            self._interactive_show_selected_point()
+            self._interactive_finish_waypoint_angle_drag()
             return 1
         self._interactive_spray_angle_dragging = False
         self._interactive_spray_angle_last_position = None
@@ -10140,7 +10234,10 @@ class ProductViewer(QWidget):
         return updated
 
     def _rotate_spray_axis_from_middle_drag(self, interactor):
-        current = tuple(int(value) for value in interactor.GetEventPosition())
+        self._interactive_rotate_from_pointer(interactor.GetEventPosition())
+
+    def _interactive_rotate_from_pointer(self, position):
+        current = tuple(int(value) for value in position)
         previous = self._interactive_spray_angle_last_position
         self._interactive_spray_angle_last_position = current
         if previous is None:
@@ -10414,14 +10511,9 @@ class ProductViewer(QWidget):
             return
         if self._interactive_is_postfinish_point_editing():
             if self._interactive_spray_angle_dragging:
-                if bool(QApplication.mouseButtons() & Qt.MouseButton.MiddleButton):
-                    self._rotate_spray_axis_from_middle_drag(interactor)
-                else:
-                    self._interactive_spray_angle_dragging = False
-                    self._interactive_spray_angle_last_position = None
-                    self._interactive_spray_angle_anchor_pose = None
-                    self._interactive_commit_pending_control_groups()
-                    self._optimize_interactive_recorded_path(refresh_actor=False)
+                # The press/release stream owns the gesture. Some Qt/VTK
+                # combinations report a false global middle-button state.
+                self._rotate_spray_axis_from_middle_drag(interactor)
                 return
             if self._interactive_spray_point_drag_state is not None:
                 if bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
@@ -11538,8 +11630,32 @@ class ProductViewer(QWidget):
         self._interactive_remove_stroke_preview()
 
     def eventFilter(self, watched, event):
-        """Handle H-mode bore selection and double-click exit."""
+        """Handle viewport gestures, H-mode bore selection and double-click exit."""
         interactor_widget = getattr(getattr(self, "plotter", None), "interactor", None)
+        if (watched is interactor_widget
+                and hasattr(self, "_interactive_recorded_replay_timer")
+                and self._interactive_is_postfinish_point_editing()):
+            event_type = event.type()
+            if (event_type == QEvent.Type.MouseButtonPress
+                    and event.button() == Qt.MouseButton.MiddleButton):
+                pos = event.position()
+                if self._interactive_begin_waypoint_angle_drag((pos.x(), -pos.y())):
+                    return True
+            if self._interactive_spray_angle_dragging:
+                if event_type == QEvent.Type.MouseMove:
+                    pos = event.position()
+                    self._interactive_rotate_from_pointer((pos.x(), -pos.y()))
+                    return True
+                if (event_type == QEvent.Type.MouseButtonRelease
+                        and event.button() == Qt.MouseButton.MiddleButton):
+                    self._interactive_finish_waypoint_angle_drag()
+                    return True
+                if (event_type in (QEvent.Type.FocusOut, QEvent.Type.UngrabMouse,
+                                   QEvent.Type.WindowDeactivate, QEvent.Type.Leave)
+                        or event_type == QEvent.Type.MouseButtonPress):
+                    # Recover from a release outside the viewport, or a
+                    # different mouse gesture that starts before release.
+                    self._interactive_finish_waypoint_angle_drag()
         if watched is interactor_widget and event.type() == QEvent.Type.KeyPress:
             if (
                 event.key() == Qt.Key.Key_H
