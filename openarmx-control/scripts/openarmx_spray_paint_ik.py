@@ -463,37 +463,148 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return np.concatenate((position_error, orientation_error))
 
     def _differential_seed_path(self, dense, start_q, position_limits):
-        result = [np.asarray(start_q, dtype=float)]
-        q = result[0].copy()
-        for index in range(1, len(dense)):
-            target = self._target_matrix(dense[index], 0.0)
-            converged = False
+        """Search continuous TCP-local-Z roll redundancy for a smooth joint path."""
+        # A 30-degree range gives the redundant seventh joint room to avoid
+        # sharp joint motion while keeping the TCP tool direction close to CSV.
+        roll_values = np.arange(
+            math.radians(-30.0),
+            math.radians(30.0) + 1.0e-9,
+            math.radians(5.0),
+        )
+        velocity_limits = np.asarray(
+            [self._joint_velocity_limits[name] * self.velocity_scale
+             for name in JOINT_NAMES],
+            dtype=float,
+        )
+        acceleration_limits = np.asarray(
+            [self.joint_acceleration_limits[name] * self.acceleration_scale
+             for name in JOINT_NAMES],
+            dtype=float,
+        )
+        jerk_limits = np.asarray(
+            [self.joint_jerk_limits[name] for name in JOINT_NAMES],
+            dtype=float,
+        )
+
+        # Each beam entry stores the complete joint path and its last
+        # derivatives. Keeping several branches prevents a locally convenient
+        # IK solution from forcing a large acceleration/jerk later in the path.
+        beam = [{
+            "q": np.asarray(start_q, dtype=float),
+            "path": [np.asarray(start_q, dtype=float)],
+            "rolls": [0.0],
+            "velocity": np.zeros(7, dtype=float),
+            "acceleration": np.zeros(7, dtype=float),
+            "previous_dt": None,
+            "cost": 0.0,
+        }]
+
+        def solve_from_seed(seed, target):
+            q = np.asarray(seed, dtype=float).copy()
             for _ in range(60):
                 position, rotation, jacobian = self._fk_and_jacobian(q)
                 error = self._pose_residual(position, rotation, target)
-                if np.linalg.norm(error[:3]) < 0.0005 and np.linalg.norm(error[3:]) < 0.005:
-                    converged = True
-                    break
+                if (np.linalg.norm(error[:3]) < 0.0005
+                        and np.linalg.norm(error[3:]) < 0.005):
+                    return q
                 damping = 0.025
                 system = jacobian @ jacobian.T + damping*damping*np.eye(6)
                 delta = -jacobian.T @ np.linalg.solve(system, error)
                 magnitude = float(np.linalg.norm(delta))
                 if magnitude > 0.12:
                     delta *= 0.12 / magnitude
-                q = q + delta
+                q += delta
                 for joint_index, name in enumerate(JOINT_NAMES):
                     lower, upper = position_limits[name]
-                    q[joint_index] = min(max(q[joint_index], lower + 1.0e-5), upper - 1.0e-5)
-            if not converged:
-                position, rotation, _ = self._fk_and_jacobian(q)
-                error = self._pose_residual(position, rotation, target)
+                    q[joint_index] = min(
+                        max(q[joint_index], lower + 1.0e-5),
+                        upper - 1.0e-5,
+                    )
+            position, rotation, _ = self._fk_and_jacobian(q)
+            error = self._pose_residual(position, rotation, target)
+            if (np.linalg.norm(error[:3]) < 0.0005
+                    and np.linalg.norm(error[3:]) < 0.005):
+                return q
+            return None
+
+        for index in range(1, len(dense)):
+            distance = self._distance(dense[index - 1], dense[index])
+            orientation_delta = self.quaternion_difference(
+                dense[index - 1].orientation, dense[index].orientation
+            )
+            # Translational intervals use their exact requested-speed time.
+            # Orientation-only intervals use a conservative scoring time;
+            # final timing and all hard limits are checked independently below.
+            dt = (
+                distance / self.tcp_speed
+                if distance > 1.0e-6
+                else max(0.01, orientation_delta / 0.5)
+            )
+            candidates = []
+            for entry in beam:
+                for roll in roll_values:
+                    target = self._target_matrix(dense[index], float(roll))
+                    q = solve_from_seed(entry["q"], target)
+                    if q is None:
+                        continue
+                    delta_q = q - entry["q"]
+                    velocity = delta_q / dt
+                    previous_dt = entry["previous_dt"]
+                    if previous_dt is None:
+                        acceleration = velocity / max(dt, 1.0e-6)
+                        jerk = acceleration / max(dt, 1.0e-6)
+                    else:
+                        mean_dt = 0.5 * (dt + previous_dt)
+                        acceleration = (
+                            velocity - entry["velocity"]
+                        ) / max(mean_dt, 1.0e-6)
+                        jerk = (
+                            acceleration - entry["acceleration"]
+                        ) / max(mean_dt, 1.0e-6)
+
+                    velocity_ratio = np.abs(velocity) / velocity_limits
+                    acceleration_ratio = np.abs(acceleration) / acceleration_limits
+                    jerk_ratio = np.abs(jerk) / jerk_limits
+                    # Penalize peak and aggregate derivatives, with jerk and
+                    # acceleration weighted strongly to avoid sharp branch jumps.
+                    local_cost = (
+                        0.10 * float(np.dot(velocity_ratio, velocity_ratio))
+                        + 2.0 * float(np.dot(acceleration_ratio, acceleration_ratio))
+                        + 4.0 * float(np.dot(jerk_ratio, jerk_ratio))
+                        + 0.002 * (math.degrees(float(roll)) ** 2)
+                    )
+                    candidates.append({
+                        "q": q,
+                        "path": entry["path"] + [q.copy()],
+                        "rolls": entry["rolls"] + [float(roll)],
+                        "velocity": velocity,
+                        "acceleration": acceleration,
+                        "previous_dt": dt,
+                        "cost": entry["cost"] + local_cost,
+                    })
+            if not candidates:
                 raise SprayPaintPlanningError(
-                    f"Differential IK did not converge at dense sample {index+1}/"
-                    f"{len(dense)}: position error={np.linalg.norm(error[:3])*1000.0:.3f} mm, "
-                    f"orientation error={math.degrees(np.linalg.norm(error[3:])):.3f} deg."
+                    f"Differential IK roll search found no converged solution at "
+                    f"dense sample {index+1}/{len(dense)} within +/-30 degrees. "
+                    "No motion will be executed."
                 )
-            result.append(q.copy())
-        return np.asarray(result, dtype=float)
+            candidates.sort(key=lambda item: item["cost"])
+            beam = candidates[:self.beam_width]
+            if index % 50 == 0:
+                self.get_logger().info(
+                    f"Roll-redundancy IK search: sample {index+1}/{len(dense)}; "
+                    f"retained {len(beam)} continuous candidates."
+                )
+
+        best = beam[0]
+        self._selected_roll_path = np.asarray(best["rolls"], dtype=float)
+        self.get_logger().info(
+            "Roll-redundancy search selected a continuous path: "
+            f"range={math.degrees(float(np.min(self._selected_roll_path))):.1f}.."
+            f"{math.degrees(float(np.max(self._selected_roll_path))):.1f} deg; "
+            f"beam width={self.beam_width}."
+        )
+        return np.asarray(best["path"], dtype=float)
 
     @staticmethod
     def _difference_operators(segment_durations):
