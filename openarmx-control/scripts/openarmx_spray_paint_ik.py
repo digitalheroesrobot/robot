@@ -88,6 +88,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._spray_position_limits = None
         self._spray_urdf_xml = None
         self._spray_kinematic_chain = None
+        self._state_validity_query_count = 0
 
         self.get_logger().info(
             "Spray-paint fast sequential IK planner initialized: "
@@ -209,7 +210,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         state.is_diff = True
         return state
 
-    def _state_is_valid(self, q_values, template):
+    def _state_is_valid(self, q_values, template, context="unspecified sample"):
         if not self.collision_checking_enabled:
             return True
         if not self.state_validity_client.wait_for_service(timeout_sec=3.0):
@@ -219,15 +220,31 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         request = GetStateValidity.Request()
         request.robot_state = self._make_robot_state(q_values, template)
         request.group_name = self.group_name
+        self._state_validity_query_count += 1
+        query_number = self._state_validity_query_count
+        started = time.monotonic()
         future = self.state_validity_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=2.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
+        elapsed = time.monotonic() - started
         if not future.done() or future.result() is None:
+            self.get_logger().error(
+                f"MoveIt state-validity query timed out: query={query_number}, "
+                f"location={context}, waited={elapsed:.2f}s."
+            )
             raise SprayPaintPlanningError(
-                "MoveIt state-validity query timed out; refusing an unverified path."
+                "MoveIt state-validity query timed out after 10.0 s "
+                f"(query {query_number}, {context}); refusing an unverified path."
+            )
+        if query_number == 1 or query_number % 25 == 0 or elapsed >= 1.0:
+            self.get_logger().info(
+                f"Collision validation progress: query={query_number}, "
+                f"location={context}, response={elapsed:.3f}s."
             )
         return bool(future.result().valid)
 
-    def _collision_free_edge(self, first, second, template):
+    def _collision_free_edge(
+        self, first, second, template, edge_index=None, edge_count=None
+    ):
         maximum_delta = max(
             abs(second[name] - first[name]) for name in JOINT_NAMES
         )
@@ -238,7 +255,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 name: first[name] + ratio * (second[name] - first[name])
                 for name in JOINT_NAMES
             }
-            if not self._state_is_valid(q_values, template):
+            context = (
+                f"edge {edge_index}/{edge_count} interpolation {step}/{steps}"
+                if edge_index is not None and edge_count is not None
+                else f"edge interpolation {step}/{steps}"
+            )
+            if not self._state_is_valid(q_values, template, context=context):
                 return False
         return True
 
@@ -627,12 +649,16 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             for i in range(count)
         ]
         for i, q_map in enumerate(q_maps):
-            if not self._state_is_valid(q_map, template):
+            if not self._state_is_valid(
+                q_map, template, context=f"state sample {i+1}/{count}"
+            ):
                 raise SprayPaintPlanningError(
                     f"Fast IK path collides at dense sample {i+1}/{count}; "
                     "no motion will be executed."
                 )
-            if i and not self._collision_free_edge(q_maps[i-1], q_map, template):
+            if i and not self._collision_free_edge(
+                q_maps[i-1], q_map, template, edge_index=i, edge_count=count-1
+            ):
                 raise SprayPaintPlanningError(
                     f"Fast IK path edge {i}/{count-1} is in collision; no motion will be executed."
                 )
