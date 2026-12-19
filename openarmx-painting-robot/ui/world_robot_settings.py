@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,10 @@ from PySide6.QtWidgets import (
 
 DEFAULT_WORLD_ROBOT_SETTINGS = {
     "selected_robot": "robot1",
+    "workspace_conveyor_speed_mm_s": 30.0,
+    "workspace_x_resolution_mm": 5.0,
+    "workspace_x_min_m": 0.0,
+    "workspace_x_max_m": 5.1,
     "product_world_configured": False,
     "robots": {
         f"robot{i}": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]}
@@ -24,6 +29,24 @@ DEFAULT_WORLD_ROBOT_SETTINGS = {
     },
     "product_world": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
 }
+
+
+def workspace_motion_settings(settings):
+    """Validate settings used by the independent painting workspace scan."""
+    values = {}
+    for key, low, high in (
+        ("workspace_conveyor_speed_mm_s", 0.1, 5000.0),
+        ("workspace_x_resolution_mm", 0.1, 100.0),
+        ("workspace_x_min_m", -10000.0, 10000.0),
+        ("workspace_x_max_m", -10000.0, 10000.0),
+    ):
+        value = float(settings.get(key, DEFAULT_WORLD_ROBOT_SETTINGS[key]))
+        if not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"Invalid {key}: expected {low}–{high}.")
+        values[key] = value
+    if values["workspace_x_min_m"] >= values["workspace_x_max_m"]:
+        raise ValueError("Workspace minimum World X must be less than maximum World X.")
+    return values
 
 
 def _rotation_from_rpy(rpy_deg):
@@ -68,6 +91,7 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
         try:
             payload = json.loads(config.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
+                settings.update(workspace_motion_settings(payload))
                 selected_robot = str(payload.get("selected_robot", "robot1")).lower()
                 settings["selected_robot"] = (
                     selected_robot if selected_robot in ("robot1", "robot2", "robot3")
@@ -104,6 +128,7 @@ def save_world_robot_settings(path: str | Path, settings: dict) -> None:
     config.parent.mkdir(parents=True, exist_ok=True)
     selected_robot = str(settings.get("selected_robot", "robot1")).lower()
     payload = {
+        **workspace_motion_settings(settings),
         "selected_robot": (
             selected_robot if selected_robot in ("robot1", "robot2", "robot3")
             else "robot1"
@@ -221,6 +246,29 @@ class WorldRobotSettingsDialog(QDialog):
         ))
         body_layout.addWidget(product_group)
 
+        conveyor_group = QGroupBox("PAINTING WORKSPACE — CONVEYOR")
+        conveyor_form = QFormLayout(conveyor_group)
+        self._workspace_motion_fields = {}
+        for key, label, unit, low, high in (
+            ("workspace_conveyor_speed_mm_s", "Conveyor speed (+World X)", " mm/s", 0.1, 5000.0),
+            ("workspace_x_resolution_mm", "World X search step", " mm", 0.1, 100.0),
+            ("workspace_x_min_m", "Minimum product World X", " m", -10000.0, 10000.0),
+            ("workspace_x_max_m", "Maximum product World X", " m", -10000.0, 10000.0),
+        ):
+            spin = QDoubleSpinBox()
+            spin.setDecimals(4 if unit == " m" else 1)
+            spin.setRange(low, high)
+            spin.setSuffix(unit)
+            spin.setValue(workspace_motion_settings(self.settings)[key])
+            self._workspace_motion_fields[key] = spin
+            conveyor_form.addRow(label, spin)
+        workspace_note = QLabel("These settings apply to the independent workspace scan. "
+                                "The existing Analyse Trajectory conveyor logic is unchanged.")
+        workspace_note.setWordWrap(True)
+        workspace_note.setObjectName("UnitNote")
+        conveyor_form.addRow(workspace_note)
+        body_layout.addWidget(conveyor_group)
+
         local_group = QGroupBox("AUTOMATIC PRODUCT POSES IN ROBOT BASE FRAMES")
         local_layout = QVBoxLayout(local_group)
         local_note = QLabel("Read-only values. Updated immediately whenever a World-frame input changes.")
@@ -322,7 +370,13 @@ class WorldRobotSettingsDialog(QDialog):
         product_world_configured = bool(
             self.settings.get("product_world_configured", False)
         )
+        try:
+            workspace = workspace_motion_settings({key: field.value() for key, field in self._workspace_motion_fields.items()})
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid workspace settings", str(exc))
+            return
         self.settings = {
+            **workspace,
             "selected_robot": selected_robot,
             "product_world_configured": product_world_configured,
             "robots": {

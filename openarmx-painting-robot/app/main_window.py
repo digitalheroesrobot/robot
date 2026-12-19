@@ -759,6 +759,11 @@ class MainWindow(QMainWindow):
         if name not in ("robot1", "robot2", "robot3"):
             return
         self.selected_robot = name
+        if hasattr(self, "analyse_workspace_button"):
+            self.analyse_workspace_button.setEnabled(
+                name == "robot1" and self.active_stage == STAGE_SPRAY_SIMULATION
+                and not self._operation_running
+                and len(getattr(self.viewer, "_interactive_spray_records", []) or []) >= 2)
         self.world_robot_settings["selected_robot"] = name
         try:
             save_world_robot_settings(
@@ -1250,6 +1255,17 @@ class MainWindow(QMainWindow):
             self._analyse_interactive_trajectory
         )
         csv_layout.addWidget(self.analyse_trajectory_button)
+
+        self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
+        self.analyse_workspace_button.setMinimumHeight(40)
+        self.analyse_workspace_button.setToolTip(
+            "Scan the drawn waypoint groups at different product World X positions for Robot 1.")
+        self.analyse_workspace_button.clicked.connect(self._analyse_painting_workspace)
+        csv_layout.addWidget(self.analyse_workspace_button)
+        self.stop_workspace_button = QPushButton("STOP WORKSPACE SCAN")
+        self.stop_workspace_button.clicked.connect(self._stop_painting_workspace)
+        self.stop_workspace_button.hide()
+        csv_layout.addWidget(self.stop_workspace_button)
 
         self.stop_analyse_trajectory_button = QPushButton("STOP ANALYSIS")
         self.stop_analyse_trajectory_button.setMinimumHeight(40)
@@ -3430,6 +3446,10 @@ class MainWindow(QMainWindow):
             simulation_page and len(analysis_records) >= 2
             and not self._operation_running
         )
+        self.analyse_workspace_button.setEnabled(
+            simulation_page and len(analysis_records) >= 2
+            and self.selected_robot == "robot1" and not self._operation_running
+        )
         # Product setup loads the default model automatically when the
         # application starts, so the redundant LOAD STL PRODUCT action is
         # not shown. Keep this shared action button for later workflow stages.
@@ -4711,6 +4731,110 @@ class MainWindow(QMainWindow):
             "PAINT COLOR  " + self.viewer._trajectory_paint_color_hex
         )
         self.viewer._interactive_refresh_recorded_paint_color()
+
+    def _analyse_painting_workspace(self):
+        """Independent read-only scan of the current Robot 1 waypoint groups."""
+        if self._operation_running or self.selected_robot != "robot1":
+            return
+        if self.current_mesh is None or not self._source_unit_ready():
+            QMessageBox.warning(self, "Painting workspace", "Load the product and set its coordinate unit first.")
+            return
+        try:
+            from core.painting_workspace import workspace_request, run_workspace_scan
+            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+            records = copy.deepcopy(getattr(self.viewer, "_interactive_spray_records", []) or [])
+            motion = workspace_motion_settings(self.world_robot_settings)
+            request = workspace_request(records, self.coordinate_unit,
+                _pose_matrix(self.world_robot_settings["robots"]["robot1"]),
+                self._product_world_transform_m(), motion,
+                self.robot_settings["painting_speed_mm_s"], self.robot_settings["waypoint_spacing_mm"],
+                x_limits=[motion["workspace_x_min_m"], motion["workspace_x_max_m"]])
+        except Exception as exc:
+            QMessageBox.warning(self, "Painting workspace", str(exc))
+            return
+        self._workspace_stop_event = threading.Event()
+        self._start_operation_ui("ROBOT 1 PAINTING WORKSPACE")
+        self.stop_workspace_button.setEnabled(True)
+        self.stop_workspace_button.show()
+        self._workspace_log_dialog = QDialog(self)
+        self._workspace_log_dialog.setWindowTitle("Robot 1 — painting workspace scan")
+        self._workspace_log_dialog.resize(850, 500)
+        layout = QVBoxLayout(self._workspace_log_dialog)
+        self._workspace_log_view = QPlainTextEdit()
+        self._workspace_log_view.setReadOnly(True)
+        layout.addWidget(self._workspace_log_view)
+        self._workspace_log_view.appendPlainText(
+            "Numerical screen only. Moving product collisions and spray-off transfers are not validated.\n"
+            f"Conveyor {motion['workspace_conveyor_speed_mm_s']:.1f} mm/s; "
+            f"X resolution {motion['workspace_x_resolution_mm']:.1f} mm; "
+            f"bounds {motion['workspace_x_min_m']:.4f}–{motion['workspace_x_max_m']:.4f} m.")
+        self._workspace_log_dialog.show()
+        self._worker = OperationWorker(run_workspace_scan, request,
+            self.project_root.parent / "reachability",
+            progress_callback=lambda message: self._worker.progress.emit(message),
+            stop_event=self._workspace_stop_event)
+        self._worker.progress.connect(self._workspace_log_view.appendPlainText)
+        self._worker.succeeded.connect(self._on_workspace_scan_complete)
+        self._worker.failed.connect(self._on_workspace_scan_failed)
+        self._worker.finished.connect(self._on_worker_thread_finished)
+        self._worker.start()
+
+    def _stop_painting_workspace(self):
+        event = getattr(self, "_workspace_stop_event", None)
+        if event is not None:
+            event.set()
+            self.stop_workspace_button.setEnabled(False)
+
+    def _on_workspace_scan_failed(self, message):
+        self.stop_workspace_button.hide()
+        self._workspace_stop_event = None
+        self._finish_operation_ui(False)
+        QMessageBox.warning(self, "Painting workspace", message)
+
+    def _on_workspace_scan_complete(self, report):
+        self.stop_workspace_button.hide()
+        self._workspace_stop_event = None
+        self._finish_operation_ui(True)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Robot 1 — painting workspace results")
+        dialog.resize(1020, 500)
+        layout = QVBoxLayout(dialog)
+        settings = report["settings"]
+        note = QLabel("Sampled kinematic candidates only — not collision-validated or executable. "
+                      "Each group is independent; untested X samples and transfers are not approved.\n"
+                      f"Reference product X: {settings['reference_x']:.4f} m; "
+                      f"Conveyor: {settings['speed']*1000:.1f} mm/s; "
+                      f"Search resolution: {settings['step']*1000:.1f} mm.")
+
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        table = QTableWidget(0, 10)
+        table.setHorizontalHeaderLabels(["Group / source rows", "Waypoints", "Start X min (m)", "Start X max (m)",
+            "Finish X min (m)", "Finish X max (m)", "Suggested start (m)", "Paint time (s)",
+            "Numerical samples / total", "Status"])
+        for group in report["groups"]:
+            from collections import Counter
+            counts = Counter(sample["status"] for sample in group["samples"])
+            ranges = group["numerical_intervals"] or [None]
+            for interval in ranges:
+                values = [f"{group['group_id']} / {group['source_row_start']}–{group['source_row_end']}", str(group["waypoint_count"])]
+                values += [f"{interval[k]:.4f}" if interval else "—" for k in
+                    ("start_x_min","start_x_max","finish_x_min","finish_x_max","recommended_start_x")]
+                values.append(f"{group['painting_time_s']:.3f}")
+                values.append(f"{counts['KINEMATIC_ONLY']}/{len(group['samples'])}")
+                rejected = ", ".join(f"{k}: {v}" for k,v in sorted(counts.items()) if k != "KINEMATIC_ONLY")
+                values.append(group["status"] + (f" — {rejected}" if rejected else ""))
+                row=table.rowCount()
+                table.insertRow(row)
+                for column,value in enumerate(values):
+                    table.setItem(row,column,QTableWidgetItem(value))
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(table)
+        footer=QPushButton("CLOSE")
+        footer.clicked.connect(dialog.accept)
+        layout.addWidget(footer)
+        dialog.exec()
 
     def _analyse_interactive_trajectory(self):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
@@ -6223,6 +6347,9 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def closeEvent(self, event):
+        workspace_event = getattr(self, "_workspace_stop_event", None)
+        if workspace_event is not None:
+            workspace_event.set()
         if self._worker is not None:
             if self._worker.isRunning():
                 self._worker.wait()
