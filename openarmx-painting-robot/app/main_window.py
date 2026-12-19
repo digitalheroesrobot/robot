@@ -1024,6 +1024,7 @@ class MainWindow(QMainWindow):
 
         # 3D Viewer
         self.viewer = ProductViewer()
+        self.viewer.set_transfer_sprayer_profile(self.sprayer_profile)
         self.viewer.set_robot_motion_settings(self.robot_settings)
         self.viewer.pose_confirmed.connect(self._save_reference_pose)
         self.viewer.product_transform_changed.connect(
@@ -3277,6 +3278,8 @@ class MainWindow(QMainWindow):
         if self._operation_running:
             return
 
+        # Transfer previews use the current profile even after route recording.
+        self.viewer.set_transfer_sprayer_profile(self.sprayer_profile)
         # Apply sprayer geometry without allowing its footprint overlap to
         # override the independent robot waypoint-spacing setting.
         if getattr(self.viewer, "_interactive_spray_active", False):

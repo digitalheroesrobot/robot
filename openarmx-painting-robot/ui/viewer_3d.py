@@ -500,6 +500,9 @@ class ProductViewer(QWidget):
         self._interactive_step_planar_normal_cache = {}
         self._interactive_spray_latest_pose = None
         self._interactive_spray_records = []
+        self._transfer_previews = {}
+        self._transfer_preview_actors = []
+        self._transfer_preview_context = None
         # Route control poses are collected one surface click at a time.
         # Final route poses are generated only after an explicit GROUP SAVE.
         self._interactive_spray_stroke_input_poses = []
@@ -1469,6 +1472,8 @@ class ProductViewer(QWidget):
             raise ValueError("Robot painting speed must be a positive finite value.")
         if not np.isfinite(spacing_mm) or spacing_mm <= 0.0:
             raise ValueError("Trajectory point spacing must be a positive finite value.")
+        if getattr(self, "_transfer_previews", None) and spacing_mm != self._robot_motion_settings.get("waypoint_spacing_mm"):
+            self.clear_transfer_previews()
         self._robot_motion_settings = {
             "painting_speed_mm_s": speed,
             "waypoint_spacing_mm": spacing_mm,
@@ -2404,10 +2409,12 @@ class ProductViewer(QWidget):
             except Exception:
                 pass
         self._interactive_spray_route_actors = []
+        self._transfer_preview_actors = []
         self._interactive_spray_path_actor = None
         self._interactive_spray_points_actor = None
         records = self._interactive_spray_records
         if not records:
+            self.clear_transfer_previews(render=False)
             return
 
         segment_ids = np.asarray(
@@ -2784,7 +2791,120 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(legend)
 
+        self._draw_transfer_previews()
         self.plotter.render()
+
+    def set_transfer_sprayer_profile(self, profile):
+        profile = dict(profile or {})
+        if profile != getattr(self, "_transfer_sprayer_profile", None):
+            if getattr(self, "_transfer_previews", None):
+                self.clear_transfer_previews()
+            self._transfer_sprayer_profile = profile
+
+    def clear_transfer_previews(self, _checked=False, *, render=True):
+        for actor in getattr(self, "_transfer_preview_actors", []):
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+            actors = getattr(self, "_interactive_spray_route_actors", [])
+            if actor in actors:
+                actors.remove(actor)
+        self._transfer_preview_actors = []
+        self._transfer_previews = {}
+        self._transfer_preview_context = None
+        if hasattr(self, "clear_transfer_previews_button"):
+            self.clear_transfer_previews_button.setEnabled(False)
+            self.transfer_preview_status_label.setText(
+                "SPRAY-OFF TRANSFER: select group end, Ctrl-click next group start.")
+        if render and hasattr(self, "plotter"):
+            self.plotter.render()
+
+    def _transfer_context(self):
+        from core.conveyor_group_report import route_signature
+        product = self.current_mesh
+        return (route_signature(self._interactive_spray_records),
+                id(product),
+                self._get_source_mm_factor(),
+                tuple(self._actor_matrix_array().ravel()),
+                float(self._robot_motion_settings["waypoint_spacing_mm"]))
+
+    def _draw_transfer_previews(self):
+        if not self._transfer_previews:
+            return
+        try:
+            if self._transfer_context() != self._transfer_preview_context:
+                self.clear_transfer_previews(render=False)
+                return
+        except (ValueError, TypeError, RuntimeError):
+            self.clear_transfer_previews(render=False)
+            return
+        matrix = self._actor_matrix_array()
+        factor = self._get_source_mm_factor()
+        for preview in self._transfer_previews.values():
+            points = (preview.positions_mm/factor) @ matrix[:3,:3].T + matrix[:3,3]
+            poly = pv.PolyData(points)
+            poly.lines = np.asarray([len(points), *range(len(points))], dtype=np.int64)
+            line = self.plotter.add_mesh(poly, color="#00D5FF", line_width=3,
+                                        lighting=False, pickable=False)
+            markers = self.plotter.add_mesh(pv.PolyData(points), color="#00D5FF",
+                                            point_size=8, render_points_as_spheres=True,
+                                            lighting=False, pickable=False)
+            self._transfer_preview_actors.extend([line,markers])
+            self._interactive_spray_route_actors.extend([line,markers])
+        legend = self.plotter.add_text("CYAN: SPRAY-OFF TRANSFER PREVIEW (CAD ONLY)",
+                                      position="lower_left", font_size=9,
+                                      color="#00D5FF", name="spray_off_transfer_legend")
+        self._transfer_preview_actors.append(legend)
+        self._interactive_spray_route_actors.append(legend)
+        self.clear_transfer_previews_button.setEnabled(True)
+
+    def _create_transfer_preview(self, first, second):
+        from core.transfer_preview import MeshClearance, plan_transfer, transfer_endpoints
+        mesh = None
+        try:
+            records = self._interactive_spray_records
+            first, second = transfer_endpoints(records, first, second)
+            context = self._transfer_context()
+            if self._transfer_preview_context != context:
+                self.clear_transfer_previews(render=False)
+            factor = float(self._get_source_mm_factor())
+            profile = getattr(self, "_transfer_sprayer_profile", None)
+            if not profile:
+                raise ValueError("Configure the active sprayer before creating a transfer preview.")
+            if self.current_mesh is None:
+                raise ValueError("Load the product mesh before creating a transfer preview.")
+            # Use the actual full current product, not a cached spray-session
+            # surface or a display mesh with excluded/hidden faces removed.
+            mesh = MeshClearance(self._to_polydata(self.current_mesh), factor)
+            def pose(record):
+                return (np.asarray(record["nozzle_point_product"],dtype=float)*factor,
+                        record["quaternion_product_xyzw"])
+            preview = plan_transfer(pose(records[first]),pose(records[second]),mesh,profile,
+                                    float(self._robot_motion_settings["waypoint_spacing_mm"]))
+            if preview is None:
+                raise ValueError("No collision-free direct or outside-product detour was found within the preview search.")
+        except (ValueError, TypeError, RuntimeError, TimeoutError, KeyError, AttributeError) as exc:
+            QMessageBox.warning(self, "Spray-OFF transfer preview", str(exc))
+            return
+        finally:
+            if mesh is not None:
+                mesh.close()
+        self._transfer_preview_context = context
+        self._transfer_previews[(first,second)] = preview
+        self._interactive_selected_spray_point_indices = {first,second}
+        self._interactive_selected_spray_point_index = second
+        self._interactive_selected_control_group_id = None
+        self._interactive_selected_control_point_index = None
+        self._interactive_spray_point_drag_state = None
+        self._sync_interactive_waypoint_index_input()
+        self._refresh_interactive_recorded_path_actor()
+        self._interactive_show_selected_point()
+        distance=float(np.linalg.norm(np.diff(preview.positions_mm,axis=0),axis=1).sum())
+        self.transfer_preview_status_label.setText(
+            f"SPRAY-OFF PREVIEW · {preview.method.replace('_', ' ')} · "
+            f"{max(0,len(preview.positions_mm)-2)} intermediate points · {distance:.1f} mm · CAD ONLY"
+        )
 
     def apply_reachability_analysis(self, analysis):
         """Apply corrected selected-robot poses and retain original/corrected/failed markers."""
@@ -4082,6 +4202,8 @@ class ProductViewer(QWidget):
         # the displayed product away from the viewport World origin.
         matrix[:3, 3] = 0.0
 
+        if getattr(self, "_transfer_previews", None):
+            self.clear_transfer_previews()
         self._last_product_transform = matrix.copy()
         vtk_matrix = self._vtk_matrix_from_numpy(matrix)
 
@@ -4651,6 +4773,8 @@ class ProductViewer(QWidget):
                 pass
         self._world_orientation_widget = None
         self._world_orientation_axes = None
+        if getattr(self, "_transfer_previews", None):
+            self.clear_transfer_previews(render=False)
         self.plotter.clear()
         self._pose_actor = None
         self._cad_axes_actor = None
@@ -4928,6 +5052,7 @@ class ProductViewer(QWidget):
         self._interactive_spray_sampling_previous_pose = None
         self._interactive_spray_sampling_distance_accumulator = 0.0
         self._interactive_sprayer_profile = dict(sprayer_profile or {})
+        self.set_transfer_sprayer_profile(sprayer_profile)
         try:
             tail_sigma_fraction = max(
                 float(self._interactive_sprayer_profile.get(
@@ -5395,6 +5520,7 @@ class ProductViewer(QWidget):
 
     def update_interactive_sprayer_profile(self, sprayer_profile, sampling_spacing):
         """Apply changed sprayer geometry to the active route preview immediately."""
+        self.set_transfer_sprayer_profile(sprayer_profile)
         if not self._interactive_spray_active:
             return False
 
@@ -9079,9 +9205,12 @@ class ProductViewer(QWidget):
                 min-height: 23px;
             }
         """)
-        row = QHBoxLayout(panel)
-        row.setContentsMargins(9, 7, 9, 7)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(9, 7, 9, 7)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
         row.setSpacing(8)
+        layout.addLayout(row)
         row.addWidget(QLabel("WAYPOINT"))
         self.interactive_waypoint_index_spin = QSpinBox()
         self.interactive_waypoint_index_spin.setRange(0, 0)
@@ -9098,6 +9227,14 @@ class ProductViewer(QWidget):
         )
         row.addWidget(self.interactive_waypoint_index_spin)
         row.addStretch(1)
+        self.transfer_preview_status_label = QLabel(
+            "SPRAY-OFF TRANSFER: select group end, Ctrl-click next group start.")
+        self.transfer_preview_status_label.setWordWrap(True)
+        layout.addWidget(self.transfer_preview_status_label)
+        self.clear_transfer_previews_button = QPushButton("CLEAR TRANSFER PREVIEWS")
+        self.clear_transfer_previews_button.setEnabled(False)
+        self.clear_transfer_previews_button.clicked.connect(self.clear_transfer_previews)
+        layout.addWidget(self.clear_transfer_previews_button)
         return panel
 
     def _sync_interactive_waypoint_index_input(self):
@@ -9131,6 +9268,8 @@ class ProductViewer(QWidget):
 
         point_index = waypoint_number - 1
         self._interactive_selected_spray_point_index = point_index
+        self._interactive_selected_spray_point_indices = {point_index}
+        self._interactive_spray_selection_anchor_index = point_index
         self._interactive_spray_point_drag_state = None
         self._interactive_begin_point_edit_mode()
         record = records[point_index]
@@ -9713,7 +9852,7 @@ class ProductViewer(QWidget):
             or display_depth < 0.0
             or display_depth > 1.0
         ):
-            if not interactor.GetShiftKey():
+            if not interactor.GetShiftKey() and not interactor.GetControlKey():
                 self._interactive_selected_spray_point_index = None
                 self._interactive_selected_spray_point_indices = set()
                 self._interactive_spray_selection_anchor_index = None
@@ -9722,6 +9861,15 @@ class ProductViewer(QWidget):
                 self._interactive_remove_selected_point_visuals()
                 self._interactive_end_point_edit_mode()
             return
+
+        if interactor.GetControlKey():
+            selected = getattr(self, "_interactive_selected_spray_point_indices", set())
+            if len(selected) != 1:
+                QMessageBox.information(self, "Spray-OFF transfer preview",
+                    "Select one group's end waypoint first, then Ctrl-click the next group's start.")
+                return 1
+            self._create_transfer_preview(next(iter(selected)), point_index)
+            return 1
 
         shift_pressed = bool(interactor.GetShiftKey())
         if shift_pressed:
@@ -14394,6 +14542,8 @@ class ProductViewer(QWidget):
             self.plotter.disable_picking()
         except Exception:
             pass
+        if getattr(self, "_transfer_previews", None):
+            self.clear_transfer_previews(render=False)
         self.plotter.clear()
         self._trajectory_safety_actor = None
         # Actors from the previous scene are no longer in the renderer.
