@@ -572,12 +572,20 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q_dense = seed_dense.copy()
         roll_dense = np.zeros(count, dtype=float)
 
+        # Keep Cartesian TCP translation speed uniform over the entire painting
+        # path. Joint limits may reduce that one global speed, but must never
+        # introduce per-segment slowdowns.
         segment_durations = []
         for index, distance in enumerate(segment_distances):
-            joint_delta = np.abs(q_dense[index + 1] - q_dense[index])
-            translation_duration = distance / self.tcp_speed
-            joint_duration = float(np.max(joint_delta / vmax))
-            segment_durations.append(max(translation_duration, joint_duration, 1.0e-4))
+            if distance <= 1.0e-9:
+                joint_delta = float(np.max(np.abs(q_dense[index + 1] - q_dense[index])))
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: consecutive dense TCP samples have no "
+                    f"translational distance but joint motion is {joint_delta:.6g} rad. "
+                    "A nonzero constant linear TCP speed cannot be maintained "
+                    "through a pure-rotation or zero-distance segment."
+                )
+            segment_durations.append(distance / self.tcp_speed)
         times = np.concatenate(([0.0], np.cumsum(np.asarray(segment_durations, dtype=float))))
 
         first, second, third = self._difference_operators(times)
@@ -586,6 +594,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             float(np.max(np.abs(second @ q_dense) / amax[None, :])),
             float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
         )
+        # Uniformly dilate the complete timeline. This preserves the same TCP
+        # speed on every translational segment while satisfying all joint limits.
         time_scale = max(
             seed_ratios[0],
             math.sqrt(seed_ratios[1]),
@@ -596,6 +606,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             time_scale *= 1.02
             times *= time_scale
             first, second, third = self._difference_operators(times)
+        effective_tcp_speed = self.tcp_speed / time_scale
 
         final_ratios = (
             float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
@@ -606,6 +617,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"Group {group_id}: FAST_SEQUENTIAL_IK completed for all {count} "
             f"samples; seed ratios(v/a/j)="
             f"{seed_ratios[0]:.3f}/{seed_ratios[1]:.3f}/{seed_ratios[2]:.3f}; "
+            f"uniform TCP speed requested/effective="
+            f"{self.tcp_speed:.4f}/{effective_tcp_speed:.4f} m/s; "
             f"time_scale={time_scale:.3f}; final ratios(v/a/j)="
             f"{final_ratios[0]:.3f}/{final_ratios[1]:.3f}/{final_ratios[2]:.3f}; "
             f"duration={times[-1]:.3f}s. No nonlinear optimizer invoked."
