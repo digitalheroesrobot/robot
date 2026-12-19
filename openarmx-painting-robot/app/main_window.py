@@ -620,6 +620,23 @@ class MainWindow(QMainWindow):
         """Use the latest moving schedule after conveyor analysis; static mode is unchanged."""
         if self._operation_running:
             return
+        if getattr(self, "_fixed_x_export_requested", False):
+            from core.conveyor_group_report import route_signature
+            state = getattr(self, "_fixed_x_export_state", None)
+            try:
+                valid = bool(state and state["complete"]
+                    and state["mesh"] is self.current_mesh
+                    and state["robot"] == self.selected_robot
+                    and state["settings"] == self._conveyor_motion_settings_snapshot()
+                    and route_signature(self.viewer._interactive_spray_records) == state["signature"]
+                    and np.allclose(self._get_selected_robot_product_transform(), state["transform"], atol=1e-9, rtol=0))
+            except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
+                valid = False
+            if not valid:
+                QMessageBox.warning(self, "Export fixed-X CSV",
+                    "No current fully planned retained route. Resolve unplanned points and re-run Analyse Trajectory 2.")
+                return
+            return self.viewer._export_interactive_trajectory_csv()
         if not getattr(self, "_conveyor_export_requested", False):
             return self.viewer._export_interactive_trajectory_csv()
         state = getattr(self, "_conveyor_export_state", None)
@@ -1259,6 +1276,14 @@ class MainWindow(QMainWindow):
             self._analyse_interactive_trajectory
         )
         csv_layout.addWidget(self.analyse_trajectory_button)
+
+        self.analyse_trajectory_2_button = QPushButton("ANALYSE TRAJECTORY 2")
+        self.analyse_trajectory_2_button.setMinimumHeight(40)
+        self.analyse_trajectory_2_button.setToolTip(
+            "Find corrected stationary painting strokes at the current World X. "
+            "Automatically remove only geometrically impossible waypoints.")
+        self.analyse_trajectory_2_button.clicked.connect(self._analyse_fixed_x_trajectory)
+        csv_layout.addWidget(self.analyse_trajectory_2_button)
 
         self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
         self.analyse_workspace_button.setMinimumHeight(40)
@@ -4043,6 +4068,8 @@ class MainWindow(QMainWindow):
             self.stop_analyse_trajectory_button.setEnabled(True)
         if hasattr(self, "analyse_trajectory_button"):
             self.analyse_trajectory_button.show()
+        if hasattr(self, "analyse_trajectory_2_button"):
+            self.analyse_trajectory_2_button.show()
         self._reachability_stop_event = None
         self.operation_panel.hide()
 
@@ -4732,6 +4759,7 @@ class MainWindow(QMainWindow):
         records = getattr(self.viewer, "_interactive_spray_records", []) or []
         enabled = self.active_stage == STAGE_SPRAY_SIMULATION and len(records) >= 2 and not self._operation_running
         self.analyse_trajectory_button.setEnabled(enabled and self._trajectory_runtime_ready)
+        self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1" and self._trajectory_runtime_ready)
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1" and self._workspace_runtime_ready)
 
     def set_runtime_readiness(self, trajectory_ready, workspace_ready, trajectory_reason, workspace_reason):
@@ -4750,6 +4778,8 @@ class MainWindow(QMainWindow):
         self.runtime_readiness_label.setToolTip(
             "Read-only robot state and parameter checks; motion planning services are discovered, not executed.")
         self.analyse_trajectory_button.setToolTip(trajectory_reason)
+        self.analyse_trajectory_2_button.setToolTip(trajectory_reason if not trajectory_ready else
+            "Stationary product at current World X; automatically remove geometric rejects.")
         self.analyse_workspace_button.setToolTip(workspace_reason)
         self._refresh_analysis_buttons()
 
@@ -4877,7 +4907,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(footer)
         dialog.exec()
 
-    def _analyse_interactive_trajectory(self):
+    def _analyse_fixed_x_trajectory(self):
+        if self.selected_robot != "robot1":
+            QMessageBox.warning(self, "Analyse trajectory 2", "Fixed-X analysis currently uses Robot 1’s live MoveIt scene.")
+            return
+        self._analyse_interactive_trajectory(fixed_x=True)
+
+    def _analyse_interactive_trajectory(self, *, fixed_x=False):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
         if not self._trajectory_runtime_ready:
             QMessageBox.warning(self, "MoveIt not ready", self._trajectory_runtime_reason)
@@ -4925,7 +4961,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Analyse trajectory", str(exc))
             return
 
-        conveyor_mode = QMessageBox.question(
+        conveyor_mode = not fixed_x and QMessageBox.question(
             self, "Conveyor-aware painting waypoints",
             "Also generate timed painting waypoints for a valve moving continuously "
             "in +World X at 30 mm/s? The original static analysis remains unchanged. "
@@ -4935,11 +4971,21 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
         ) == QMessageBox.Yes
 
+        if fixed_x:
+            # The existing exporter expands repeats and merges equal group IDs;
+            # do not certify extra unplanned passes or legacy explicit OFF rows.
+            if any(not bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0)) or int(r.get("_repeat_count", 1)) != 1 for r in records):
+                QMessageBox.warning(self, "Analyse trajectory 2",
+                    "Use one pass per recorded group and implicit spray-off transfers. "
+                    "Record required repeat passes as separate groups before fixed-X analysis.")
+                return
+        self._fixed_x_export_state = None
+        self._fixed_x_export_requested = fixed_x
         self._conveyor_export_requested = conveyor_mode
         self._conveyor_export_state = None
-        if conveyor_mode:
+        if conveyor_mode or fixed_x:
             from core.conveyor_group_report import unsupported_moving_route, route_signature
-            reason = unsupported_moving_route(records)
+            reason = unsupported_moving_route(records) if conveyor_mode else None
             if reason:
                 QMessageBox.warning(self,"Conveyor analysis",reason)
                 return
@@ -4965,11 +5011,12 @@ class MainWindow(QMainWindow):
 
         self._reachability_stop_event = threading.Event()
         self.analyse_trajectory_button.hide()
+        self.analyse_trajectory_2_button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
 
         self._start_operation_ui(
-            f"{robot_name.upper()} LEFT ARM REACHABILITY ANALYSIS"
+            f"{robot_name.upper()} " + ("FIXED-X TRAJECTORY ANALYSIS" if fixed_x else "LEFT ARM REACHABILITY ANALYSIS")
         )
 
         # Display subprocess output in a dedicated live console window.
@@ -5016,6 +5063,7 @@ class MainWindow(QMainWindow):
                                  if conveyor_mode else None),
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
+            fixed_x_filter=fixed_x,
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
@@ -5026,6 +5074,91 @@ class MainWindow(QMainWindow):
         )
         self._worker.finished.connect(self._on_worker_thread_finished)
         self._worker.start()
+
+    def _apply_fixed_x_result(self, result, current_records):
+        from core.fixed_x_route import filter_fixed_x_route
+        from core.conveyor_group_report import route_signature
+        if result.get("stopped"):
+            self._reachability_input_snapshot = None
+            self._reachability_transform_snapshot = None
+            self._reachability_robot_transform_snapshot = None
+            self._reachability_robot_name_snapshot = None
+            self._finish_operation_ui(False)
+            QMessageBox.information(self, "Analyse trajectory 2", "Analysis stopped. No waypoints were changed or removed.")
+            return
+
+        # Apply on a copy, so malformed results never partially edit the route.
+        original = copy.deepcopy(current_records)
+        original_controls = copy.deepcopy(getattr(self.viewer, "_interactive_route_control_groups", {}))
+        self.viewer._interactive_spray_records = copy.deepcopy(current_records)
+        try:
+            self.viewer.apply_reachability_analysis(result)
+            filtered, groups, removed, unresolved = filter_fixed_x_route(
+                self.viewer._interactive_spray_records, result["results"])
+        except Exception:
+            self.viewer._interactive_spray_records = current_records
+            self.viewer._refresh_interactive_recorded_path_actor()
+            raise
+
+        self.viewer._interactive_spray_records = filtered
+        self.viewer._interactive_route_control_groups = {}
+        self.viewer._interactive_pending_control_group_ids = set()
+        self.viewer._interactive_spray_stroke_id = max((r["stroke_id"] for r in filtered), default=-1)
+        self.viewer._interactive_selected_control_group_id = None
+        if len(filtered) < 2:
+            self.viewer._interactive_spray_route_optimization = {}
+            self.viewer._interactive_recorded_replay_timing = {}
+            self.viewer._interactive_route_optimization_metrics = {}
+        route_ready = self.viewer._optimize_interactive_recorded_path()
+        self.viewer._refresh_interactive_recorded_path_actor()
+        self.interactive_spray_path = None
+        self.stage_completed[STAGE_SPRAY_TRAJECTORY] = False
+        self.stage_completed[STAGE_SPRAY_SIMULATION] = False
+        self._refresh_recorded_spray_path_panel()
+        self._fixed_x_export_state = {
+            "complete": not unresolved and bool(route_ready),
+            "signature": route_signature(filtered),
+            "mesh": self.current_mesh, "robot": self.selected_robot,
+            "settings": self._conveyor_motion_settings_snapshot(),
+            "transform": self._reachability_robot_transform_snapshot.copy(),
+        }
+        self._reachability_input_snapshot = None
+        self._reachability_transform_snapshot = None
+        self._reachability_robot_transform_snapshot = None
+        self._reachability_robot_name_snapshot = None
+        self._finish_operation_ui(True)
+        lines = [f"Stationary product World X: {result['product_world_x_m']:.6f} m",
+                 f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
+                 f"Geometrically unreachable and removed: {len(removed)}",
+                 f"Not solved (retained): {len(unresolved)}",
+                 "Export: " + ("retained route available" if self._fixed_x_export_state["complete"] else "blocked; no complete retained route"), ""]
+        for group, counts in groups.items():
+            lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
+                         f"{counts['corrected']} corrected; {counts['removed']} removed; "
+                         f"{counts['unresolved']} not solved.")
+        lines += ["", "Removed original rows: " + (", ".join(map(str, removed)) or "none"),
+                  "Unsolved original rows: " + (", ".join(map(str, unresolved)) or "none"),
+                  "The retained route uses independent spray groups; missing coverage is not painted.",
+                  "Plans are checked against the current MoveIt scene, not a guarantee of controller execution or painting speed."]
+        self._append_reachability_log("[FIXED X] " + "\n".join(lines))
+        self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)} REMOVED | {len(unresolved)} NOT SOLVED")
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Analyse trajectory 2 — stationary product")
+        dialog.setText("\n".join(lines[:6] + lines[6:6+len(groups)]))
+        dialog.setDetailedText("\n".join(lines))
+        dialog.addButton(QMessageBox.Ok)
+        undo = dialog.addButton("Restore original route", QMessageBox.ActionRole)
+        dialog.exec()
+        if dialog.clickedButton() == undo:
+            self.viewer._interactive_spray_records = original
+            self.viewer._interactive_route_control_groups = original_controls
+            self.viewer._interactive_spray_stroke_id = max((int(r["stroke_id"]) for r in original), default=-1)
+            self._fixed_x_export_state = None
+            self._fixed_x_export_requested = False
+            self.viewer._optimize_interactive_recorded_path()
+            self.viewer._refresh_interactive_recorded_path_actor()
+            self._refresh_recorded_spray_path_panel()
+            self._refresh_workflow_ui()
 
     def _on_interactive_reachability_complete(self, result):
         try:
@@ -5083,12 +5216,16 @@ class MainWindow(QMainWindow):
                     "reachability analysis was running. Run the analysis again."
                 )
 
-            if getattr(self,"_conveyor_export_requested",False):
+            if getattr(self,"_conveyor_export_requested",False) or result.get("fixed_x_filter"):
                 from core.conveyor_group_report import route_signature
                 if (self.current_mesh is not self._reachability_mesh_snapshot
                         or route_signature(current_records) != self._reachability_route_signature
                         or self._conveyor_motion_settings_snapshot() != self._reachability_motion_snapshot):
                     raise ValueError("Route, product or motion settings changed during analysis. Re-run Analyse Trajectory.")
+
+            if result.get("fixed_x_filter"):
+                self._apply_fixed_x_result(result, current_records)
+                return
 
             self._append_reachability_log(
                 "[PROCESS COMPLETE] Applying reachability results to the 3D route."

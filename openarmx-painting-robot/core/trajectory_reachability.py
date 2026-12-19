@@ -95,6 +95,7 @@ def analyze_interactive_trajectory(
     world_x_robot_direction=None,
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
+    fixed_x_filter=False,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -113,6 +114,10 @@ def analyze_interactive_trajectory(
         world_x_metadata = dict(zip(world_x_fields, (
             f"{float(product_world_x_m):.12f}", *(f"{v:.12f}" for v in axis)
         )))
+
+    if fixed_x_filter and (not world_x_metadata or conveyor_paint_speed_mm_s is not None
+                           or conveyor_spacing_mm is not None):
+        raise ValueError("Fixed-X analysis requires stationary World X and no conveyor timing.")
 
     timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m")
     timing_metadata = {}
@@ -298,6 +303,8 @@ def analyze_interactive_trajectory(
             "--max-candidates", "80",
             "--stop-file", str(stop_file),
         ]
+        if fixed_x_filter:
+            command.append("--fixed-x-filter")
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
@@ -345,7 +352,7 @@ def analyze_interactive_trajectory(
                     process.wait()
             raise
 
-        stopped = stop_file.is_file()
+        stopped = stop_file.is_file() or (fixed_x_filter and stop_event is not None and stop_event.is_set())
         if return_code not in (0, 2):
             raise RuntimeError(
                 f"{robot_name.upper()} reachability process failed "
@@ -485,6 +492,8 @@ def analyze_interactive_trajectory(
                 conveyor_preview = json.load(stream)
         return {
             "conveyor_preview": conveyor_preview,
+            "fixed_x_filter": fixed_x_filter,
+            "product_world_x_m": product_world_x_m,
             "results": results,
             "stdout": output_text[-12000:],
             "input_count": len(records),

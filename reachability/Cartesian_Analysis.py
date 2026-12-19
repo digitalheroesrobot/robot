@@ -772,6 +772,7 @@ def analysis_args():
     # may explicitly supply the original nominal distance for a plain CSV.
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--working-distance-mm", type=float, default=None)
+    parser.add_argument("--fixed-x-filter", action="store_true")
     extra, remaining = parser.parse_known_args()
     old = sys.argv
     try:
@@ -780,6 +781,7 @@ def analysis_args():
     finally:
         sys.argv = old
     args.working_distance_mm = extra.working_distance_mm
+    args.fixed_x_filter = extra.fixed_x_filter
     return args
 
 
@@ -809,6 +811,9 @@ def main():
         node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
+        if args.fixed_x_filter:
+            from Fixed_X_Analysis import run_fixed_x
+            return 0 if run_fixed_x(node, strokes, AnalysisStopped) else 2
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:
