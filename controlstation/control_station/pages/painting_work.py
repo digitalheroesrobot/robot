@@ -556,9 +556,6 @@ class PaintingWorkPage(QFrame):
         self._tcp_speed_last_blink = 0.0
         panel.add_widget(speed_panel)
 
-        planner_panel = self._bind_panel_translation(
-            HUDPanel("PAINT PLANNER"), "PAINT PLANNER"
-        )
         self.paint_planner_combo = QComboBox()
         planner_entries = (
             ("STANDARD TCP PLANNER", "openarmx_csv_tcp_path.py"),
@@ -584,8 +581,11 @@ class PaintingWorkPage(QFrame):
                 self.paint_planner_combo.currentData(),
             )
         )
-        planner_panel.add_widget(self.paint_planner_combo)
-        panel.add_widget(planner_panel)
+        self.paint_planner_combo.setToolTip(
+            translate("Select the trajectory planning algorithm for the loaded CSV.")
+        )
+        speed_panel.add_widget(self.paint_planner_combo)
+        panel.add_widget(speed_panel)
 
         mode_separator = QFrame()
         mode_separator.setFrameShape(QFrame.Shape.HLine)
