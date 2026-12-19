@@ -496,20 +496,31 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return np.asarray(result, dtype=float)
 
     @staticmethod
-    def _difference_operators(times):
-        count = len(times)
+    def _difference_operators(segment_durations):
+        # Work from interval durations directly; cumulative timestamp
+        # subtraction can round a short positive interval down to zero.
+        durations = np.asarray(segment_durations, dtype=float)
+        if (
+            durations.ndim != 1
+            or durations.size < 1
+            or not np.all(np.isfinite(durations))
+            or np.any(durations <= 0.0)
+        ):
+            raise SprayPaintPlanningError(
+                "Trajectory contains a non-finite or non-positive time interval."
+            )
+        count = durations.size + 1
         first = np.zeros((count - 1, count), dtype=float)
-        for i in range(count - 1):
-            dt = times[i + 1] - times[i]
+        for i, dt in enumerate(durations):
             first[i, i] = -1.0 / dt
             first[i, i + 1] = 1.0 / dt
         second = np.zeros((max(0, count - 2), count), dtype=float)
         for i in range(count - 2):
-            dt = 0.5 * ((times[i + 1] - times[i]) + (times[i + 2] - times[i + 1]))
+            dt = 0.5 * (durations[i] + durations[i + 1])
             second[i] = (first[i + 1] - first[i]) / dt
         third = np.zeros((max(0, count - 3), count), dtype=float)
         for i in range(count - 3):
-            dt = 0.5 * ((times[i + 2] - times[i + 1]) + (times[i + 3] - times[i + 2]))
+            dt = 0.5 * (durations[i + 1] + durations[i + 2])
             third[i] = (second[i + 1] - second[i]) / dt
         return first, second, third
 
@@ -619,9 +630,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         times = np.concatenate((
             [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
         ))
+        if not np.all(np.isfinite(times)) or np.any(np.diff(times) <= 0.0):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: cumulative trajectory timestamps lost "
+                "strictly increasing precision. No motion will be executed."
+            )
         limit_ratios = None
         for iteration in range(41):
-            first, second, third = self._difference_operators(times)
+            first, second, third = self._difference_operators(segment_durations)
             limit_ratios = (
                 float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
                 float(np.max(np.abs(second @ q_dense) / amax[None, :])),
@@ -645,11 +661,32 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 math.sqrt(limit_ratios[1]),
                 limit_ratios[2] ** (1.0 / 3.0),
             ) * 1.05
+            if not math.isfinite(factor) or factor <= 1.0:
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: invalid orientation-time adjustment "
+                    f"factor {factor!r}. No motion will be executed."
+                )
             for segment_index in adjustable_indices:
                 segment_durations[segment_index] *= factor
+            if (
+                not all(math.isfinite(value) and value > 0.0
+                        for value in segment_durations)
+                or max(segment_durations) > 1.0e8
+            ):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: orientation-only timing required an "
+                    "unbounded or non-finite interval to satisfy joint limits. "
+                    "The requested painting speed remains unchanged; no motion "
+                    "will be executed."
+                )
             times = np.concatenate((
                 [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
             ))
+            if not np.all(np.isfinite(times)) or np.any(np.diff(times) <= 0.0):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: cumulative timestamps cannot represent "
+                    "all positive intervals distinctly. No motion will be executed."
+                )
         else:
             raise SprayPaintPlanningError(
                 f"Group {group_id}: joint dynamic limits could not be met by "
