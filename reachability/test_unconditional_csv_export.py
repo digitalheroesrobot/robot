@@ -190,6 +190,34 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(row["t"], "0.00")
             self.assertIn("UNVALIDATED", self.messages.information.call_args.args[-1])
 
+    def test_csv_excludes_preview_and_legacy_spray_off_records(self):
+        from core.trajectory_csv_transform import transform_csv_rows
+        def record(x,gid,on=True):
+            return dict(group_id=gid, nozzle_point_product=[x,0.,0.],
+                spray_direction_product=[0.,0.,1.],quaternion_product_xyzw=[0.,0.,0.,1.],
+                spray_on=on)
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"route.csv"
+            viewer=types.SimpleNamespace(
+                _interactive_spray_records=[record(100.,1),record(110.,1),
+                    record(999.,99,False),record(200.,2),record(210.,2)],
+                _transfer_previews={(1,2): object()}, _get_source_mm_factor=lambda:1.,
+                _selected_robot_name="robot1",recorded_path_status_label=Mock(),
+                get_robot_product_transform=lambda:np.eye(4))
+            self.dialog.getSaveFileName.return_value=(str(path),"")
+            method=load_methods(APP/"ui/viewer_3d.py",{"_export_interactive_trajectory_csv"},
+                dict(np=np,csv=csv,Rotation=Rotation,Path=Path,tempfile=tempfile,
+                    QFileDialog=self.dialog,QMessageBox=self.messages,
+                    transform_csv_rows=transform_csv_rows))["_export_interactive_trajectory_csv"]
+            self.assertTrue(method(viewer))
+            with path.open() as stream:
+                rows=list(csv.DictReader(stream))
+            self.assertEqual([r["group_id"] for r in rows],["1","1","2","2"])
+            self.assertEqual([float(r["x"]) for r in rows],[.1,.11,.2,.21])
+            self.assertEqual([r["t"] for r in rows],["0.00","0.01","0.02","0.03"])
+            self.assertEqual(len(viewer._interactive_spray_records),5)
+            self.assertEqual(len(viewer._transfer_previews),1)
+
 
 if __name__ == "__main__":
     unittest.main()

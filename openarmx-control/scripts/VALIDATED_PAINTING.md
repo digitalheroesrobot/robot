@@ -89,8 +89,14 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
 
 ## Design
 
-- Preserve selected seven-joint geometry, section ordering, and earlier
-  spray-off transfer paths. Reuse the first recorded entry when the live
+- Preserve selected seven-joint painting geometry and section ordering.
+  Automatic CAD connection previews are visualization-only. CSVs contain
+  only spray poses; new companion plans keep the initial recorded approach
+  but omit every inter-group transfer. Later sections explicitly request
+  `entry_policy: plan_at_runtime` so the controller plans a fresh spray-off
+  path from the exact previous painting endpoint to the next start.
+  Legacy companion plans can still reuse their recorded transfer paths.
+  Reuse the first recorded entry when the live
   state matches; otherwise connect to its entry and revalidate the remaining
   transfers. If smooth transfer retiming is infeasible, retry the same joint
   edges with rest-to-rest quintic interpolation that cannot round corners;

@@ -17,7 +17,7 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
     ids = list(dict.fromkeys(str(r["group_id"]) for r in output_rows))
     if len(ids) != len(sections):
         raise ValueError("Exported group count differs from analysed sections")
-    for export_id, section in zip(ids, sections):
+    for index, (export_id, section) in enumerate(zip(ids, sections)):
         rows = [r for r in output_rows if str(r["group_id"]) == export_id]
         poses = np.array([[float(r[k]) for k in ("x","y","z","qx","qy","qz","qw")] for r in rows])
         selected = np.array(section["poses"], dtype=float)
@@ -27,6 +27,14 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
                 np.min(np.abs(np.sum(poses[:,3:]*selected[:,3:],axis=1))) < 1-1e-7):
             raise ValueError("Exported poses differ from selected joint path")
         section["group_id"] = export_id
+        # Keep the initial recorded approach, but never export a connector
+        # between painting groups. It is a separate live spray-off plan.
+        segments = section["segments"]
+        if not segments or [s["kind"] for s in segments] != ["transfer"]*(len(segments)-1)+["paint"]:
+            raise ValueError("Missing painting or invalid transfer sequence")
+        if index:
+            section["segments"] = [segments[-1]]
+            section["entry_policy"] = "plan_at_runtime"
     matrix = np.asarray(transform,dtype=float)
     if (matrix.shape != (4,4) or not np.isfinite(matrix).all()
             or not np.allclose(matrix[3], [0,0,0,1], atol=1e-8)

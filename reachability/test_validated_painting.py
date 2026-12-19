@@ -555,6 +555,57 @@ class ContractTests(unittest.TestCase):
         job["sections"].append(second)
         return job,end,mid,target
 
+    def export_two_groups_without_connections(self):
+        self.data["sections"][0]["segments"].insert(0,
+            {"kind":"transfer","positions":path([-.1,0.]).tolist()})
+        self.data["sections"].append({"section":8,"poses":poses([.3,.4]),
+            "segments":[{"kind":"transfer","positions":path([.1,.2,.3]).tolist()},
+                        {"kind":"paint","positions":path([.3,.4]).tolist()}]})
+        self.rows.extend(dict(zip(("x","y","z","qx","qy","qz","qw"),p),
+            t=(i+2)*.01,group_id="2") for i,p in enumerate(poses([.3,.4])))
+        self.records.extend([{},{}])
+        with self.csv.open("w",newline="") as f:
+            writer=csv.DictWriter(f,fieldnames=["t","x","y","z","qx","qy","qz","qw","group_id"])
+            writer.writeheader();writer.writerows(self.rows)
+        return self.export()
+
+    def test_export_omits_intergroup_transfer_and_keeps_initial_approach(self):
+        plan=json.loads(self.export_two_groups_without_connections().read_text())
+        self.assertEqual([s["kind"] for s in plan["sections"][0]["segments"]],["transfer","paint"])
+        second=plan["sections"][1]
+        self.assertEqual(second["entry_policy"],"plan_at_runtime")
+        self.assertEqual(second["segments"],[self.data["sections"][1]["segments"][-1]])
+        self.assertEqual(len(self.data["sections"][1]["segments"]),2) # no mutation
+        job=control.load_job(self.csv)
+        calls=[]
+        def approach(a,b):
+            calls.append((a.copy(),b.copy()))
+            return [a,b]
+        queue=control.make_queue(job,path([-.1])[0],approach,
+                                  lambda p,pose: {"positions":np.asarray(p)})
+        self.assertEqual([k for k,_,_ in queue],["transfer","paint","transfer","paint"])
+        self.assertEqual(len(calls),1)
+        np.testing.assert_array_equal(calls[0],path([.1,.3]))
+        np.testing.assert_array_equal(queue[-1][2]["positions"],path([.3,.4]))
+
+    def test_runtime_transfer_still_fails_closed(self):
+        self.export_two_groups_without_connections()
+        job=control.load_job(self.csv)
+        def prepare(p,pose):
+            if pose is None and p[0][0]>=.1:
+                raise control.ApproachCandidateRejected("collision")
+            return {"positions":np.asarray(p)}
+        with self.assertRaisesRegex(PlanRejected,"Group 2 spray-off transfer failed"):
+            control.make_queue(job,path([-.1])[0],lambda a,b:[a,b],prepare)
+
+    def test_runtime_entry_policy_rejects_embedded_transfer(self):
+        exported=self.export_two_groups_without_connections()
+        data=json.loads(exported.read_text())
+        data["sections"][1]["segments"].insert(0,self.data["sections"][1]["segments"][0])
+        exported.write_text(json.dumps(data))
+        with self.assertRaisesRegex(PlanRejected,"Invalid inter-group entry policy"):
+            control.load_job(self.csv)
+
     def test_valid_intergroup_transfer_is_reused(self):
         job,_,_,_=self.two_group_transfer_job()
         queue=control.make_queue(job,np.zeros(7),lambda *_:self.fail("Unexpected replan"),

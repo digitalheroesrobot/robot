@@ -255,7 +255,7 @@ def load_job(csv_path):
     sections=data["sections"]
     if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
         raise PlanRejected("CSV group order/count mismatch")
-    for section in sections:
+    for index,section in enumerate(sections):
         p=np.asarray(groups[str(section["group_id"])])
         q=np.asarray(section["poses"])
         if (p.shape!=q.shape or len(p)<2 or not np.isfinite(p).all()
@@ -265,6 +265,9 @@ def load_job(csv_path):
         segments=section["segments"]
         if not segments or [s["kind"] for s in segments]!=["transfer"]*(len(segments)-1)+["paint"]:
             raise PlanRejected("Missing painting or invalid transfer sequence")
+        policy=section.get("entry_policy")
+        if policy is not None and (policy!="plan_at_runtime" or index==0 or len(segments)!=1):
+            raise PlanRejected("Invalid inter-group entry policy")
         for segment in segments:
             clean_positions(segment["positions"])
     speed=float(data["painting_speed_mm_s"])
@@ -403,9 +406,12 @@ def first_group_entry(section, initial, approach, prepare, *, initial_group=True
     target=clean_positions(segments[-1]["positions"])[0]
     paths=[clean_positions(seg["positions"]) for seg in segments[:-1]]
     # Subsequent groups must have a structurally continuous exported path.
-    # Replanning repairs only live-infeasible spray-off geometry, never a
-    # disconnected or malformed job. Only the initial live entry may differ.
-    if not initial_group and not exact_q(initial,paths[0][0] if paths else target):
+    # Legacy jobs must be continuous. New paint-only groups explicitly
+    # request a separate live-validated connector to their first joint state.
+    runtime_entry=section.get("entry_policy")=="plan_at_runtime"
+    if runtime_entry and (initial_group or paths):
+        raise PlanRejected(f"Group {gid}: invalid runtime entry policy")
+    if not initial_group and not runtime_entry and not exact_q(initial,paths[0][0] if paths else target):
         raise PlanRejected(f"Group {gid}: disconnected selected joint path")
     if exact_q(initial,target) and (initial_group or not paths):
         return [],np.asarray(initial)

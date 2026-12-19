@@ -1636,7 +1636,10 @@ class ProductViewer(QWidget):
         column is retained for compatibility; simulation playback derives
         its own timing from spatial distance and configured painting speed.
         """
-        records = list(getattr(self, "_interactive_spray_records", []))
+        # CAD connector actors are display-only. Also exclude any imported
+        # legacy spray-off marker: the nine-column CSV has only paint poses.
+        records = [r for r in getattr(self, "_interactive_spray_records", [])
+                   if bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0))]
         if not records:
             QMessageBox.warning(
                 self, "Export trajectory", "There are no recorded spray points to export."
@@ -1831,7 +1834,7 @@ class ProductViewer(QWidget):
                     robot_product_transform,
                     float(self._robot_motion_settings["painting_speed_mm_s"]))
                 plan_message = (f"\n\nJoint candidate: {plan_path} (requires live simulation preflight)."
-                                "\nLoad the corresponding product STL in Control Station for collision validation.")
+                                "\nInter-group transfers are planned by the controller, not exported.\nLoad the corresponding product STL in Control Station for collision validation.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
         recorded_duration = max(
@@ -1849,7 +1852,7 @@ class ProductViewer(QWidget):
             f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local OpenArmX base), XYZ in meters, XYZW quaternion.\\n"
-            "Every consecutive row is timestamped 0.01 s apart; no extra spray points were generated."
+            "Every consecutive row is timestamped 0.01 s apart; visualization connections are excluded."
             + plan_message
             + (f"\n\nUNVALIDATED STATIC WAYPOINTS: {unvalidated_reason} "
                "Not approved for robot execution. Analyze and validate before painting."
