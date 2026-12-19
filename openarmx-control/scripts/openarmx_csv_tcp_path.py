@@ -2727,6 +2727,9 @@ class OpenArmXCSVCircle(Node):
         segment_durations = [
             times[index + 1] - times[index] for index in range(len(times) - 1)
         ]
+        # Never optimize a segment below its original TCP/joint velocity-based
+        # minimum duration.
+        minimum_segment_durations = list(segment_durations)
         max_joint_velocity_ratio = 0.0
         max_acceleration_ratio = 0.0
         max_jerk_ratio = 0.0
@@ -2862,6 +2865,77 @@ class OpenArmXCSVCircle(Node):
                 f'{label}: local trajectory retiming could not satisfy joint '
                 'velocity, acceleration, and jerk limits after 64 iterations.'
             )
+
+        # Feasible-time refinement: reclaim slack one segment at a time while
+        # checking the complete waypoint velocity/acceleration/jerk profile.
+        # Every segment remains at or above its original TCP/joint velocity
+        # lower bound. This is a bounded coordinate-descent heuristic, not a
+        # claim of a globally optimal continuous-time solution.
+        def evaluate_duration_profile(candidate_durations):
+            nonlocal times
+            times = [0.0]
+            for candidate_dt in candidate_durations:
+                times.append(times[-1] + candidate_dt)
+            candidate_velocities, candidate_accelerations = calculate_point_profiles()
+            candidate_jerks = calculate_point_jerks(candidate_accelerations)
+            candidate_worst = profile_limit_metrics(
+                candidate_velocities,
+                candidate_accelerations,
+                candidate_jerks,
+            )
+            return max(item['ratio'] for item in candidate_worst)
+
+        optimization_passes = 6
+        optimization_shrink = 0.90
+        optimization_bisection_steps = 4
+        for optimization_pass in range(optimization_passes):
+            duration_before_optimization = sum(segment_durations)
+            shortened_segments = 0
+            for segment_index in range(len(segment_durations)):
+                current_dt = segment_durations[segment_index]
+                minimum_dt = minimum_segment_durations[segment_index]
+                if current_dt <= minimum_dt * (1.0 + 1e-8):
+                    continue
+
+                trial_dt = max(minimum_dt, current_dt * optimization_shrink)
+                if trial_dt >= current_dt * (1.0 - 1e-8):
+                    continue
+
+                segment_durations[segment_index] = trial_dt
+                trial_ratio = evaluate_duration_profile(segment_durations)
+                if trial_ratio <= 1.0 + 1e-9:
+                    shortened_segments += 1
+                    continue
+
+                # The full 10% reduction was too aggressive. Find a smaller
+                # feasible reduction between the rejected and accepted times.
+                infeasible_dt = trial_dt
+                feasible_dt = current_dt
+                for _ in range(optimization_bisection_steps):
+                    midpoint_dt = 0.5 * (infeasible_dt + feasible_dt)
+                    segment_durations[segment_index] = midpoint_dt
+                    midpoint_ratio = evaluate_duration_profile(segment_durations)
+                    if midpoint_ratio <= 1.0 + 1e-9:
+                        feasible_dt = midpoint_dt
+                    else:
+                        infeasible_dt = midpoint_dt
+
+                segment_durations[segment_index] = feasible_dt
+                if feasible_dt < current_dt * (1.0 - 1e-4):
+                    shortened_segments += 1
+                else:
+                    segment_durations[segment_index] = current_dt
+
+            duration_after_optimization = sum(segment_durations)
+            self.get_logger().info(
+                f'{label}: RETIME_TIME_OPTIMIZATION pass={optimization_pass + 1}; '
+                f'duration_before={duration_before_optimization:.3f}s; '
+                f'duration_after={duration_after_optimization:.3f}s; '
+                f'shortened_segments={shortened_segments}; '
+                f'preserved_velocity_acceleration_jerk_limits=True.'
+            )
+            if shortened_segments == 0:
+                break
 
         times = [0.0]
         for dt in segment_durations:
