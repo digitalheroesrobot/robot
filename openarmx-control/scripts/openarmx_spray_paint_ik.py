@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""OpenArmX spray-paint planner using constrained sequential nullspace QPs.
+"""OpenArmX spray-paint planner using multi-start whole-path nullspace IK.
 
-The planner retains every dense TCP sample and optimizes the seven arm joints
-together with TCP-local-Z roll redundancy under hard dynamic constraints.
-MoveIt state-validity checks remain mandatory before a trajectory is accepted.
+The planner retains every dense TCP sample, searches multiple complete joint
+paths with different joint-limit-centering objectives, and applies hard dynamic
+and MoveIt state-validity checks before accepting any trajectory.
 """
 
 import argparse
@@ -47,7 +47,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with constrained sequential nullspace QP."""
+    """CSV painting executor with multi-start whole-path nullspace IK."""
 
     def __init__(
         self,
@@ -100,7 +100,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count = 0
 
         self.get_logger().info(
-            "Spray-paint sequential nullspace-QP planner initialized: "
+            "Spray-paint multi-start whole-path IK planner initialized: "
             f"TCP-local-Z roll bounds={math.degrees(self.roll_min):.1f}.."
             f"{math.degrees(self.roll_max):.1f} deg; "
             f"TCP speed={self.tcp_speed:.4f} m/s."
@@ -1576,7 +1576,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         final_ratios = limit_ratios
         self.get_logger().info(
-            f"Group {group_id}: SEQUENTIAL_NULLSPACE_QP completed for all {count} "
+            f"Group {group_id}: multi-start nullspace IK completed for all {count} "
             f"samples; fixed painting TCP speed={self.tcp_speed:.4f} m/s; "
             f"startup ramp={self._startup_ramp_segment_count} intervals at "
             f"{self._startup_tcp_acceleration:.2f} m/s^2; "
@@ -1752,7 +1752,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
-            f"{label}: solving all dense TCP samples with constrained sequential nullspace QP.",
+            f"{label}: searching complete dense TCP paths with multi-start nullspace IK.",
         )
         try:
             trajectory, dense = self._compute_group_joint_path(
@@ -1768,7 +1768,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"{label}: IK, collision, FK and fixed-speed checks passed.",
                 extra=(
                     f'{{"dense_waypoints":{len(dense)},'
-                    f'"solver":"SEQUENTIAL_NULLSPACE_QP",'
+                    f'"solver":"MULTISTART_WHOLE_PATH_IK",'
                     f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'
                 ),
             )
@@ -2078,7 +2078,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
 def main(args=None):
     parser = argparse.ArgumentParser(
-        description="OpenArmX spray-paint fast sequential IK planner."
+        description="OpenArmX spray-paint multi-start whole-path IK planner."
     )
     parser.add_argument("--csv", dest="csv_file", default=None)
     parser.add_argument("--executed-csv", default=None)
@@ -2087,7 +2087,7 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.50)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--beam-width", type=int, default=8, help="Deprecated compatibility option; the QP solver does not enumerate roll candidates.")
+    parser.add_argument("--beam-width", type=int, default=8, help="Number of complete-path nullspace-bias candidates to evaluate (1-8).")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
     parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
