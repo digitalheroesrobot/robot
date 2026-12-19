@@ -119,7 +119,7 @@ editor=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(editor)
 
 class EditorTests(TestCase):
-    def test_filter_only_proven_and_preserve_separation(self):
+    def test_filter_final_failures_and_preserve_separation(self):
         records=[dict(group_id=7,stroke_id=3,pose=i,_control_group_id=7) for i in range(6)]
         outcomes=[("PASS","OK",1),("PASS","OK",1),("FAIL",GEOMETRY_STATUS,2),
                   ("PASS","OK",3),("PASS","OK",3),("FAIL",UNSOLVED_STATUS,4)]
@@ -128,13 +128,44 @@ class EditorTests(TestCase):
         filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
         self.assertEqual(removed,[3])
         self.assertEqual(unresolved,[6])
-        self.assertEqual([r["pose"] for r in filtered],[0,1,3,4,5])
-        self.assertEqual([r["group_id"] for r in filtered],[1,1,3,3,4])
-        self.assertEqual([r["stroke_id"] for r in filtered],[0,0,2,2,3])
+        self.assertEqual([r["pose"] for r in filtered],[0,1,3,4])
+        self.assertEqual([r["group_id"] for r in filtered],[1,1,3,3])
+        self.assertEqual([r["stroke_id"] for r in filtered],[0,0,2,2])
         self.assertEqual(groups[7]["corrected"],1)
-        self.assertEqual(filtered[-1]["_reachability_status"],"NOT_ANALYZED")
+        self.assertEqual(groups[7]["passed"],4)
+        self.assertEqual(groups[7]["removed"],1)
+        self.assertEqual(groups[7]["unresolved"],1)
         self.assertTrue(all("_control_group_id" not in r for r in filtered))
         self.assertEqual(len(records),6)
+    def test_unsolved_middle_and_isolated_rows_are_removed_without_bridging(self):
+        statuses=[("PASS","OK",1),("PASS","OK",1),
+                  ("FAIL",UNSOLVED_STATUS,2),("FAIL",ISOLATED_STATUS,3),
+                  ("PASS","OK",4),("PASS","OK",4)]
+        records=[dict(group_id=1,stroke_id=0,pose=i) for i in range(len(statuses))]
+        results=[dict(index=i,status=status,path_status=reason,group_id=gid,corrected=False)
+                 for i,(status,reason,gid) in enumerate(statuses)]
+        filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
+        self.assertEqual([r["pose"] for r in filtered],[0,1,4,5])
+        self.assertEqual([r["group_id"] for r in filtered],[1,1,4,4])
+        self.assertEqual((removed,unresolved),([],[3,4]))
+        self.assertEqual(groups[1]["unresolved"],2)
+
+    def test_all_unsolved_returns_empty_route(self):
+        records=[dict(group_id=1,stroke_id=0)]*2
+        results=[dict(index=i,group_id=1,status="FAIL",path_status=UNSOLVED_STATUS,corrected=False)
+                 for i in range(2)]
+        filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
+        self.assertEqual(filtered,[])
+        self.assertEqual(unresolved,[1,2])
+        self.assertEqual(groups[1]["passed"],0)
+
+    def test_unknown_reason_cannot_delete_route(self):
+        records=[dict(group_id=1,stroke_id=0)]
+        results=[dict(index=0,group_id=1,status="FAIL",path_status="TIMEOUT_OR_TRANSPORT_ERROR",corrected=False)]
+        with self.assertRaises(ValueError):
+            editor.filter_fixed_x_route(records,results)
+        self.assertEqual(len(records),1)
+
     def test_incomplete_report_is_not_applied(self):
         with self.assertRaises(ValueError): editor.filter_fixed_x_route([{}],[])
     def test_reused_section_rejected(self):

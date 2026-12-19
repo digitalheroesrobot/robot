@@ -3,15 +3,17 @@ from collections import Counter
 import copy
 
 GEOMETRY_STATUS = "FIXED_X_OUTSIDE_GEOMETRIC_ENVELOPE"
+UNSOLVED_STATUSES = {"FIXED_X_PATH_NOT_SOLVED", "FIXED_X_ISOLATED_POINT"}
 
 
 def filter_fixed_x_route(records, results):
     """Return filtered records and original-group diagnostics.
 
-    Input records already contain corrected poses. Only proven geometric
-    rejects are deleted. All other failures remain visible, and export is
-    blocked until resolved. Each independently planned section is a unique
-    group/stroke, since the legacy exporter groups by group_id.
+    Input records already contain corrected poses. Delete both geometric
+    rejects and explicitly reported final planning failures. Unsolved points
+    are not necessarily geometrically unreachable. Each independently planned
+    section is a unique group/stroke, since the legacy exporter groups by
+    group_id. Never apply incomplete or unrecognized result reports.
     """
     if len(records) != len(results):
         raise ValueError("Fixed-X report must cover every input row.")
@@ -31,10 +33,19 @@ def filter_fixed_x_route(records, results):
                 raise ValueError("Non-contiguous fixed-X section.")
             seen.add(section)
         previous = key
-        if result["status"] == "FAIL" and result["path_status"] == GEOMETRY_STATUS:
-            removed.append(index+1)
-            summary["removed"] += 1
+        if result["status"] == "FAIL":
+            reason = result["path_status"]
+            if reason == GEOMETRY_STATUS:
+                removed.append(index+1)
+                summary["removed"] += 1
+            elif reason in UNSOLVED_STATUSES:
+                unresolved.append(index+1)
+                summary["unresolved"] += 1
+            else:
+                raise ValueError(f"Unknown fixed-X failure reason at row {index+1}: {reason!r}.")
             continue
+        if result["status"] != "PASS":
+            raise ValueError("Unknown fixed-X result.")
         item = copy.deepcopy(record)
         item["group_id"] = section
         item["stroke_id"] = section-1
@@ -43,14 +54,7 @@ def filter_fixed_x_route(records, results):
         item.pop("_control_group_id", None)
         item.pop("_control_point_index", None)
         item["_is_control_point"] = False
-        if result["status"] == "PASS":
-            summary["passed"] += 1
-            summary["corrected"] += int(bool(result["corrected"]))
-        elif result["status"] == "FAIL":
-            item["_reachability_status"] = "NOT_ANALYZED"
-            unresolved.append(index+1)
-            summary["unresolved"] += 1
-        else:
-            raise ValueError("Unknown fixed-X result.")
+        summary["passed"] += 1
+        summary["corrected"] += int(bool(result["corrected"]))
         filtered.append(item)
     return filtered, groups, removed, unresolved

@@ -634,7 +634,7 @@ class MainWindow(QMainWindow):
                 valid = False
             if not valid:
                 QMessageBox.warning(self, "Export fixed-X CSV",
-                    "No current fully planned retained route. Resolve unplanned points and re-run Analyse Trajectory 2.")
+                    "No current fully planned retained route. Record usable spray strokes or re-run Analyse Trajectory 2.")
                 return
             return self.viewer._export_interactive_trajectory_csv()
         if not getattr(self, "_conveyor_export_requested", False):
@@ -1281,7 +1281,7 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_2_button.setMinimumHeight(40)
         self.analyse_trajectory_2_button.setToolTip(
             "Find corrected stationary painting strokes at the current World X. "
-            "Automatically remove only geometrically impossible waypoints.")
+            "Automatically remove geometrically impossible and finally unsolved waypoints.")
         self.analyse_trajectory_2_button.clicked.connect(self._analyse_fixed_x_trajectory)
         csv_layout.addWidget(self.analyse_trajectory_2_button)
 
@@ -4779,7 +4779,7 @@ class MainWindow(QMainWindow):
             "Read-only robot state and parameter checks; motion planning services are discovered, not executed.")
         self.analyse_trajectory_button.setToolTip(trajectory_reason)
         self.analyse_trajectory_2_button.setToolTip(trajectory_reason if not trajectory_ready else
-            "Stationary product at current World X; automatically remove geometric rejects.")
+            "Stationary product at current World X; remove geometric rejects and finally unsolved points.")
         self.analyse_workspace_button.setToolTip(workspace_reason)
         self._refresh_analysis_buttons()
 
@@ -5154,7 +5154,10 @@ class MainWindow(QMainWindow):
         self.stage_completed[STAGE_SPRAY_SIMULATION] = False
         self._refresh_recorded_spray_path_panel()
         self._fixed_x_export_state = {
-            "complete": not unresolved and bool(route_ready),
+            # All final failed sections have been removed. The remaining
+            # independent, planned strokes can be exported even if original
+            # job coverage is incomplete. Empty/unusable routes stay blocked.
+            "complete": bool(route_ready),
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),
@@ -5168,18 +5171,22 @@ class MainWindow(QMainWindow):
         lines = [f"Stationary product World X: {result['product_world_x_m']:.6f} m",
                  f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
                  f"Geometrically unreachable and removed: {len(removed)}",
-                 f"Not solved (retained): {len(unresolved)}",
-                 "Export: " + ("retained route available" if self._fixed_x_export_state["complete"] else "blocked; no complete retained route"), ""]
+                 f"Finally unsolved and removed: {len(unresolved)}",
+                 "Export: " + ("retained route only; removed coverage omitted" if self._fixed_x_export_state["complete"] else "blocked; no complete retained route"), ""]
         for group, counts in groups.items():
             lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
-                         f"{counts['corrected']} corrected; {counts['removed']} removed; "
-                         f"{counts['unresolved']} not solved.")
-        lines += ["", "Removed original rows: " + (", ".join(map(str, removed)) or "none"),
-                  "Unsolved original rows: " + (", ".join(map(str, unresolved)) or "none"),
+                         f"{counts['corrected']} corrected; {counts['removed']} geometric rejects removed; "
+                         f"{counts['unresolved']} unsolved removed.")
+        lines += ["", "Geometric rejects removed (original rows): " + (", ".join(map(str, removed)) or "none"),
+                  "Final unsolved removed (original rows): " + (", ".join(map(str, unresolved)) or "none"),
+                  f"Total removed: {len(removed)+len(unresolved)}; retained: {len(filtered)}/{len(original)}.",
+                  "Removed row reasons: " + ("; ".join(
+                      f"{row['index']+1}: {row['path_status']}"
+                      for row in result["results"] if row["status"] == "FAIL") or "none"),
                   "The retained route uses independent spray groups; missing coverage is not painted.",
                   "Plans are checked against the current MoveIt scene, not a guarantee of controller execution or painting speed."]
         self._append_reachability_log("[FIXED X] " + "\n".join(lines))
-        self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)} REMOVED | {len(unresolved)} NOT SOLVED")
+        self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)+len(unresolved)} REMOVED | {len(filtered)} RETAINED")
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Analyse trajectory 2 — stationary product")
         dialog.setText("\n".join(lines[:6] + lines[6:6+len(groups)]))
