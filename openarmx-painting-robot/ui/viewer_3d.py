@@ -2879,7 +2879,10 @@ class ProductViewer(QWidget):
                                   shaft_radius=0.06, shaft_resolution=6,
                                   tip_resolution=8),
                 )
+                # Keep spray-OFF direction hints visually subordinate to
+                # the real painting waypoints, without changing status colors.
                 arrows = self.plotter.add_mesh(arrow_mesh, color=color,
+                                               opacity=0.45,
                                                lighting=False, pickable=False)
                 self._transfer_preview_actors.append(arrows)
                 self._interactive_spray_route_actors.append(arrows)
