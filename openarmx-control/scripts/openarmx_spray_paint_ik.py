@@ -500,8 +500,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return np.concatenate((position_error, orientation_error))
 
     @staticmethod
-    def _solve_two_variable_qp(hessian, gradient, matrix, lower, upper):
-        """Solve a convex two-variable QP using vectorized active-set candidates."""
+    def _solve_two_variable_qp(
+        hessian, gradient, matrix, lower, upper, constraint_labels=None
+    ):
+        """Solve a convex two-variable QP with row-scaled active-set constraints."""
         hessian = np.asarray(hessian, dtype=float)
         gradient = np.asarray(gradient, dtype=float)
         matrix = np.asarray(matrix, dtype=float).reshape((-1, 2))
@@ -520,13 +522,23 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         inequality_rows = []
         inequality_bounds = []
-        for row, lo, hi in zip(matrix, lower, upper):
+        inequality_labels = []
+        labels = constraint_labels or [
+            f"constraint[{index}]" for index in range(len(matrix))
+        ]
+        for row, lo, hi, label in zip(matrix, lower, upper, labels):
+            row_norm = float(np.linalg.norm(row))
+            scale = row_norm if row_norm > 1.0e-12 else 1.0
+            scaled_row = row / scale
             if math.isfinite(float(hi)):
-                inequality_rows.append(row)
-                inequality_bounds.append(float(hi))
+                inequality_rows.append(scaled_row)
+                inequality_bounds.append(float(hi) / scale)
+                inequality_labels.append(f"{label}:upper")
             if math.isfinite(float(lo)):
-                inequality_rows.append(-row)
-                inequality_bounds.append(float(-lo))
+                inequality_rows.append(-scaled_row)
+                inequality_bounds.append(float(-lo) / scale)
+                inequality_labels.append(f"{label}:lower")
+
         if not inequality_rows:
             return unconstrained
 
@@ -582,9 +594,20 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 candidates.append(pair_candidates[feasible])
 
         if not candidates:
+            # This is a diagnostic at the unconstrained objective minimizer,
+            # not an infeasibility certificate or a relaxed candidate solution.
+            violations = constraints @ unconstrained - bounds
+            worst = np.argsort(violations)[::-1]
+            details = [
+                f"{inequality_labels[i]}={violations[i]:.3e}"
+                for i in worst[:min(6, len(worst))]
+                if violations[i] > 1.0e-8
+            ]
+            detail_text = "; ".join(details) if details else "no positive residual at objective minimizer"
             raise SprayPaintPlanningError(
-                "Local QP has no feasible solution under TCP-speed, joint "
-                "position, velocity, acceleration and jerk constraints."
+                "Local QP has no feasible solution after row scaling. "
+                "Largest normalized residuals at the unconstrained objective "
+                f"minimizer (diagnostic only): {detail_text}."
             )
         points = np.vstack(candidates)
         costs = (
@@ -717,40 +740,53 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             constraint_maps = []
             constraint_lower = []
             constraint_upper = []
+            constraint_labels = []
 
-            def add_constraint(linear_map, offset, lower, upper):
-                constraint_maps.append(np.asarray(linear_map, dtype=float))
+            def add_constraint(linear_map, offset, lower, upper, label):
+                linear_map = np.asarray(linear_map, dtype=float)
+                constraint_maps.append(linear_map)
                 constraint_lower.extend(
                     (np.asarray(lower, dtype=float) - np.asarray(offset, dtype=float)).tolist()
                 )
                 constraint_upper.extend(
                     (np.asarray(upper, dtype=float) - np.asarray(offset, dtype=float)).tolist()
                 )
+                constraint_labels.extend(
+                    f"{label}[{joint_name}]"
+                    for joint_name in (
+                        JOINT_NAMES if len(linear_map) == len(JOINT_NAMES)
+                        else [str(row) for row in range(len(linear_map))]
+                    )
+                )
 
-            add_constraint(q_map, q_base, joint_lower, joint_upper)
+            add_constraint(q_map, q_base, joint_lower, joint_upper, "joint_position")
             add_constraint(
                 velocity_map, velocity_base,
-                -velocity_limits, velocity_limits,
+                -velocity_limits, velocity_limits, "joint_velocity",
             )
             if index >= 2:
                 add_constraint(
                     acceleration_map, acceleration_base,
-                    -acceleration_limits, acceleration_limits,
+                    -acceleration_limits, acceleration_limits, "joint_acceleration",
                 )
             if index >= 3:
-                add_constraint(jerk_map, jerk_base, -jerk_limits, jerk_limits)
+                add_constraint(
+                    jerk_map, jerk_base, -jerk_limits, jerk_limits, "joint_jerk",
+                )
             add_constraint(
                 roll_map.reshape((1, 2)),
                 np.asarray([roll_base]),
                 np.asarray([self.roll_min]),
                 np.asarray([self.roll_max]),
+                "tcp_local_z_roll",
             )
             qp_matrix = np.vstack(constraint_maps)
             qp_lower = np.asarray(constraint_lower, dtype=float)
             qp_upper = np.asarray(constraint_upper, dtype=float)
             try:
                 solution = self._solve_two_variable_qp(
-                    hessian, gradient, qp_matrix, qp_lower, qp_upper
+                    hessian, gradient, qp_matrix, qp_lower, qp_upper,
+                    constraint_labels=constraint_labels,
                 )
             except SprayPaintPlanningError as error:
                 velocity_ratio = np.abs(velocity_base) / velocity_limits
@@ -768,7 +804,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     f"{float(np.max(velocity_ratio)):.3f} "
                     f"({worst_velocity_joint}), "
                     f"unadjusted joint-position violation={position_violation:.6f} rad. "
-                    f"Original QP error: {error}"
+                    f"QP constraint diagnostics: {error}"
                 )
 
             q_next = q_base + q_map @ solution
