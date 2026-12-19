@@ -82,6 +82,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._startup_ramp_segment_count = 0
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
+        self._planning_timeout_seconds = 30.0
+        self._planning_deadline = None
         self.roll_min = math.radians(float(roll_min_deg))
         self.roll_max = math.radians(float(roll_max_deg))
         self.roll_step = math.radians(float(roll_step_deg))
@@ -276,6 +278,29 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._set_pose_quaternion(result, self.normalize_quaternion(q))
         return result
 
+    def _begin_planning_budget(self):
+        self._planning_deadline = time.monotonic() + self._planning_timeout_seconds
+        self.get_logger().info(
+            f"Whole-path spray IK planning budget: "
+            f"{self._planning_timeout_seconds:.1f} seconds."
+        )
+
+    def _check_planning_deadline(self, stage="planning"):
+        if self._planning_deadline is None:
+            return
+        remaining = self._planning_deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise SprayPaintPlanningError(
+                f"Spray IK planning exceeded the hard "
+                f"{self._planning_timeout_seconds:.1f}-second limit during {stage}; "
+                "all remaining solver candidates and retries were cancelled."
+            )
+
+    def _planning_time_remaining(self):
+        if self._planning_deadline is None:
+            return self._planning_timeout_seconds
+        return max(0.0, self._planning_deadline - time.monotonic())
+
     def _load_spray_position_limits(self):
         if self._spray_position_limits is not None:
             return self._spray_position_limits
@@ -372,9 +397,18 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count += 1
         query_number = self._state_validity_query_count
         started = time.monotonic()
+        self._check_planning_deadline(f"collision validation ({context})")
         future = self.state_validity_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=10.0)
+        wait_limit = min(10.0, self._planning_time_remaining())
+        if wait_limit <= 0.0:
+            raise SprayPaintPlanningError(
+                f"Spray IK planning exceeded the hard "
+                f"{self._planning_timeout_seconds:.1f}-second limit before "
+                f"collision validation ({context})."
+            )
+        rclpy.spin_until_future_complete(self, future, timeout_sec=wait_limit)
         elapsed = time.monotonic() - started
+        self._check_planning_deadline(f"collision validation ({context})")
         if not future.done() or future.result() is None:
             self.get_logger().error(
                 f"MoveIt state-validity query timed out: query={query_number}, "
@@ -631,6 +665,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         best = None
 
         for iteration in range(100):
+            self._check_planning_deadline(
+                f"{solver_name} IK iteration {iteration + 1}/100"
+            )
             position, rotation, jacobian = self._fk_and_jacobian(q)
             target = self._target_matrix(target_pose, roll)
             error = self._pose_residual(position, rotation, target)
@@ -917,6 +954,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         last_reason = "no candidate path"
 
         for backward_span, forward_span in ((12, 12), (18, 18)):
+            self._check_planning_deadline("local IK recovery window setup")
             window_start = max(1, failed_index - backward_span)
             window_end = min(count - 1, failed_index + forward_span)
             anchor_index = window_start - 1
@@ -958,6 +996,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             failure_detail = None
 
             for sample_index in range(window_start, window_end + 1):
+                self._check_planning_deadline(
+                    f"local IK recovery sample {sample_index + 1}/{count}"
+                )
                 distance = self._distance(
                     dense[sample_index - 1], dense[sample_index]
                 )
@@ -1158,6 +1199,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         index = 1
         while index < count:
+            self._check_planning_deadline(
+                f"sequential QP sample {index + 1}/{count}"
+            )
             distance = self._distance(dense[index - 1], dense[index])
             orientation_delta = self.quaternion_difference(
                 dense[index - 1].orientation, dense[index].orientation
@@ -1535,7 +1579,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return any(marker in message for marker in speed_markers)
 
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Search for the highest feasible uniform TCP speed above the 50% threshold."""
+        """Search for the highest feasible uniform TCP speed within one hard time budget."""
+        self._check_planning_deadline("uniform TCP speed search")
         target_speed = float(self._requested_tcp_speed)
         floor_speed = 0.5 * target_speed
         failed_speed = None
@@ -1544,6 +1589,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._speed_search_iterations = 0
 
         while candidate_speed > floor_speed + 1.0e-9:
+            self._check_planning_deadline("uniform TCP speed retry")
             self.tcp_speed = candidate_speed
             self._speed_search_iterations += 1
             self.get_logger().info(
@@ -1561,6 +1607,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     low = selected_speed
                     high = failed_speed
                     for _ in range(10):
+                        self._check_planning_deadline("uniform TCP speed refinement")
                         trial = 0.5 * (low + high)
                         if trial <= floor_speed + 1.0e-9:
                             high = trial
@@ -2153,6 +2200,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Return one preflighted, fixed-TCP-speed joint trajectory per group."""
+        self._begin_planning_budget()
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
@@ -2162,6 +2210,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             trajectory, dense = self._compute_group_joint_path(
                 group_id, waypoints, start_state
             )
+            self._check_planning_deadline("final trajectory verification")
             selected_speed = float(self.tcp_speed)
             self._group_planned_speeds[str(group_id)] = selected_speed
             endpoint_state = self.trajectory_end_state(trajectory, label)
@@ -2187,6 +2236,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self._emit_status("SPRAY_IK_GROUP_FAILED", f"{label}: {error}")
             self.get_logger().error(f"{label}: {error}")
             return None
+        finally:
+            self._planning_deadline = None
 
     @staticmethod
     def _scale_trajectory_time(trajectory, factor):
