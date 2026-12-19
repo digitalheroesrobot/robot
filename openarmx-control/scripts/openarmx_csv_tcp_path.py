@@ -1231,8 +1231,15 @@ class OpenArmXCSVCircle(Node):
 
         goal = MoveGroup.Goal()
         goal.request.group_name = self.group_name
-        goal.request.num_planning_attempts = self.planning_attempts
-        goal.request.allowed_planning_time = self.planning_time
+        is_initial_approach = label.startswith('Initial approach')
+        if is_initial_approach:
+            # Use a fast-connect planner for the one-time entry motion.
+            goal.request.planner_id = 'RRTConnectkConfigDefault'
+            goal.request.num_planning_attempts = 2
+            goal.request.allowed_planning_time = 6.0
+        else:
+            goal.request.num_planning_attempts = self.planning_attempts
+            goal.request.allowed_planning_time = self.planning_time
         if use_measured_start_state or recovery_scaling:
             goal.request.max_velocity_scaling_factor = min(self.velocity_scale, 0.30)
             goal.request.max_acceleration_scaling_factor = min(
@@ -1326,18 +1333,31 @@ class OpenArmXCSVCircle(Node):
             return None
 
         result_future = goal_handle.get_result_async()
-        rclpy.spin_until_future_complete(self, result_future, timeout_sec=60.0)
+        result_timeout = 12.0 if is_initial_approach else 60.0
+        rclpy.spin_until_future_complete(
+            self, result_future, timeout_sec=result_timeout
+        )
         if not result_future.done():
-            if label.startswith('Initial approach'):
+            if is_initial_approach:
                 self._diagnose_initial_approach_failure(
                     label, target_pose, 'planning_result_timeout',
                     action_status=getattr(goal_handle, 'status', None),
                 )
+                self.get_logger().warning(
+                    f'{label}: cancelling the unfinished MoveGroup request '
+                    f'after {result_timeout:.1f}s.'
+                )
+                cancel_future = goal_handle.cancel_goal_async()
+                rclpy.spin_until_future_complete(
+                    self, cancel_future, timeout_sec=2.0
+                )
             self._emit_status(
                 'PLAN_FAIL',
-                f'{label}: planning timed out (60s).'
+                f'{label}: planning timed out ({result_timeout:.1f}s).'
             )
-            self.get_logger().error(f'{label}: planning timed out.')
+            self.get_logger().error(
+                f'{label}: planning timed out ({result_timeout:.1f}s).'
+            )
             return None
 
         result = result_future.result()
