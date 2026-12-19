@@ -68,11 +68,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._requested_tcp_speed = self.tcp_speed
         # Do not accept a painting speed at or below half the requested speed.
         self._minimum_tcp_speed = 0.5 * self._requested_tcp_speed
-        # Use a separate pre-paint lead-in to reach constant TCP speed before the first CSV point.
+        # Keep the initial MoveGroup approach and CSV painting speed independently timed.
         self._startup_tcp_acceleration = 0.50
         self._startup_ramp_segment_count = 0
-        self._initial_lead_in_pose = None
-        self._initial_lead_in_group_id = None
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
