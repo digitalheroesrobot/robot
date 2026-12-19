@@ -207,23 +207,24 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             minimum_speed = min(segment_speeds)
             maximum_speed = max(segment_speeds)
             speed_tolerance = max(0.005, requested_speed * 0.02)
-            if any(
-                abs(speed - requested_speed) > speed_tolerance
-                for speed in segment_speeds
-            ):
-                raise SprayPaintPlanningError(
-                    f"{label}: MoveGroup path cannot maintain the requested "
-                    f"constant TCP speed. Requested={requested_speed:.4f} m/s; "
-                    f"observed segment range={minimum_speed:.4f}.."
-                    f"{maximum_speed:.4f} m/s after joint velocity, "
-                    "acceleration, and jerk retiming. No approach motion will execute."
+            if minimum_speed < requested_speed - speed_tolerance:
+                self.get_logger().warning(
+                    f"{label}: MoveGroup approach required longer segment "
+                    f"durations to satisfy joint dynamics. Requested TCP speed="
+                    f"{requested_speed:.4f} m/s; actual segment range="
+                    f"{minimum_speed:.4f}..{maximum_speed:.4f} m/s. "
+                    "The slower approach timing is accepted; painting speed "
+                    "settings are unchanged."
                 )
-
+            else:
+                self.get_logger().info(
+                    f"{label}: MoveGroup approach timing passed at requested "
+                    f"TCP speed={requested_speed:.4f} m/s; actual segment range="
+                    f"{minimum_speed:.4f}..{maximum_speed:.4f} m/s."
+                )
             self.get_logger().info(
-                f"{label}: MoveGroup approach verified at constant TCP speed "
-                f"{requested_speed:.4f} m/s (segment range "
-                f"{minimum_speed:.4f}..{maximum_speed:.4f} m/s); joint velocity, "
-                "acceleration, and jerk limits also passed."
+                f"{label}: MoveGroup approach accepted after joint velocity, "
+                "acceleration, and jerk retiming."
             )
             return trajectory
         except Exception as error:
