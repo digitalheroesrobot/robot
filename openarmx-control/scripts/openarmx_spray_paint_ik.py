@@ -896,6 +896,225 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         return ramp_time + (distance - ramp_distance) / target_speed
 
+    def _optimize_local_ik_window(
+        self, dense, q_path, roll_path, selected_durations, failed_index,
+        position_limits, velocity_limits, acceleration_limits, jerk_limits,
+    ):
+        """Replan a bounded neighborhood with beam-search IK and hard dynamics."""
+        count = len(dense)
+        joint_lower = np.asarray(
+            [position_limits[name][0] + 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        joint_upper = np.asarray(
+            [position_limits[name][1] - 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        midpoint = 0.5 * (joint_lower + joint_upper)
+        half_range = 0.5 * (joint_upper - joint_lower)
+        solver_names = ("JACOBIAN_TRANSPOSE", "SVD_PINV", "DLS")
+        beam_width = 5
+        last_reason = "no candidate path"
+
+        for backward_span, forward_span in ((12, 12), (18, 18)):
+            window_start = max(1, failed_index - backward_span)
+            window_end = min(count - 1, failed_index + forward_span)
+            anchor_index = window_start - 1
+            anchor_q = np.asarray(q_path[anchor_index], dtype=float).copy()
+
+            if anchor_index >= 1:
+                previous_dt = float(selected_durations[anchor_index - 1])
+                previous_velocity = (
+                    np.asarray(q_path[anchor_index], dtype=float)
+                    - np.asarray(q_path[anchor_index - 1], dtype=float)
+                ) / previous_dt
+                if anchor_index >= 2:
+                    older_dt = float(selected_durations[anchor_index - 2])
+                    older_velocity = (
+                        np.asarray(q_path[anchor_index - 1], dtype=float)
+                        - np.asarray(q_path[anchor_index - 2], dtype=float)
+                    ) / older_dt
+                    previous_acceleration = (
+                        previous_velocity - older_velocity
+                    ) / (0.5 * (previous_dt + older_dt))
+                else:
+                    previous_acceleration = previous_velocity / previous_dt
+            else:
+                previous_dt = None
+                previous_velocity = np.zeros(7, dtype=float)
+                previous_acceleration = np.zeros(7, dtype=float)
+
+            beam = [{
+                "q": anchor_q,
+                "roll": float(roll_path[anchor_index]),
+                "velocity": previous_velocity,
+                "acceleration": previous_acceleration,
+                "previous_dt": previous_dt,
+                "q_values": [],
+                "roll_values": [],
+                "durations": [],
+                "score": 0.0,
+            }]
+            failure_detail = None
+
+            for sample_index in range(window_start, window_end + 1):
+                distance = self._distance(
+                    dense[sample_index - 1], dense[sample_index]
+                )
+                orientation_delta = self.quaternion_difference(
+                    dense[sample_index - 1].orientation,
+                    dense[sample_index].orientation,
+                )
+                dt = (
+                    distance / self.tcp_speed
+                    if distance > 1.0e-6
+                    else max(0.02, orientation_delta / 0.5)
+                )
+                next_beam = []
+                for state in beam:
+                    candidates = []
+                    for solver_name in solver_names:
+                        try:
+                            candidate_q, candidate_roll = self._fallback_ik_candidate(
+                                dense[sample_index],
+                                state["q"],
+                                state["roll"],
+                                position_limits,
+                                solver_name,
+                            )
+                            candidate_q = np.asarray(candidate_q, dtype=float)
+                            if (
+                                not np.all(np.isfinite(candidate_q))
+                                or not math.isfinite(float(candidate_roll))
+                                or np.any(candidate_q < joint_lower)
+                                or np.any(candidate_q > joint_upper)
+                            ):
+                                continue
+                            if any(
+                                np.linalg.norm(candidate_q - item[0]) < 1.0e-4
+                                and abs(float(candidate_roll) - item[1]) < 1.0e-4
+                                for item in candidates
+                            ):
+                                continue
+                            candidates.append((candidate_q, float(candidate_roll)))
+                        except Exception:
+                            continue
+
+                    for candidate_q, candidate_roll in candidates:
+                        velocity = (candidate_q - state["q"]) / dt
+                        mean_dt = (
+                            dt if state["previous_dt"] is None
+                            else 0.5 * (dt + state["previous_dt"])
+                        )
+                        acceleration = (
+                            velocity - state["velocity"]
+                        ) / mean_dt
+                        jerk = (
+                            acceleration - state["acceleration"]
+                        ) / mean_dt
+
+                        velocity_ratio = float(np.max(
+                            np.abs(velocity) / velocity_limits
+                        ))
+                        acceleration_ratio = float(np.max(
+                            np.abs(acceleration) / acceleration_limits
+                        ))
+                        jerk_ratio = float(np.max(
+                            np.abs(jerk) / jerk_limits
+                        ))
+                        if (
+                            velocity_ratio > 1.0 + 1.0e-6
+                            or acceleration_ratio > 1.0 + 1.0e-6
+                            or (
+                                sample_index >= 2
+                                and jerk_ratio > 1.0 + 1.0e-6
+                            )
+                        ):
+                            continue
+
+                        center_cost = float(np.sum(
+                            ((candidate_q - midpoint) / half_range) ** 2
+                        ))
+                        step_cost = (
+                            0.10 * float(np.sum((velocity / velocity_limits) ** 2))
+                            + 0.30 * float(np.sum(
+                                (acceleration / acceleration_limits) ** 2
+                            ))
+                            + 0.50 * float(np.sum((jerk / jerk_limits) ** 2))
+                            + 0.02 * center_cost
+                            + 0.05 * (
+                                (candidate_roll - state["roll"])
+                                / max(self.roll_step, math.radians(1.0))
+                            ) ** 2
+                        )
+                        next_beam.append({
+                            "q": candidate_q.copy(),
+                            "roll": candidate_roll,
+                            "velocity": velocity,
+                            "acceleration": acceleration,
+                            "previous_dt": dt,
+                            "q_values": state["q_values"] + [candidate_q.copy()],
+                            "roll_values": state["roll_values"] + [candidate_roll],
+                            "durations": state["durations"] + [dt],
+                            "score": state["score"] + step_cost,
+                        })
+
+                if not next_beam:
+                    failure_detail = (
+                        f"no dynamically feasible IK branch at sample "
+                        f"{sample_index+1}/{count} in window "
+                        f"{window_start+1}..{window_end+1}"
+                    )
+                    break
+
+                next_beam.sort(key=lambda item: item["score"])
+                # Keep distinct joint configurations so the beam does not
+                # collapse to several numerically identical solver outputs.
+                beam = []
+                for candidate in next_beam:
+                    if any(
+                        np.linalg.norm(candidate["q"] - kept["q"]) < 0.015
+                        and abs(candidate["roll"] - kept["roll"]) < math.radians(0.5)
+                        for kept in beam
+                    ):
+                        continue
+                    beam.append(candidate)
+                    if len(beam) >= beam_width:
+                        break
+
+            if beam and failure_detail is None:
+                selected = min(beam, key=lambda item: item["score"])
+                self.get_logger().warning(
+                    f"Local-window IK optimization recovered the path around "
+                    f"sample {failed_index+1}/{count}: replanned samples "
+                    f"{window_start+1}..{window_end+1} "
+                    f"({window_end-window_start+1} points), "
+                    f"beam width={beam_width}, score={selected['score']:.6g}."
+                )
+                return {
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "q_values": selected["q_values"],
+                    "roll_values": selected["roll_values"],
+                    "durations": selected["durations"],
+                    "last_velocity": selected["velocity"],
+                    "last_acceleration": selected["acceleration"],
+                    "last_dt": selected["previous_dt"],
+                }
+
+            last_reason = failure_detail or "window search produced no complete path"
+            self.get_logger().warning(
+                f"Local-window IK search {window_start+1}..{window_end+1} "
+                f"did not find a feasible path: {last_reason}; expanding window."
+            )
+
+        raise SprayPaintPlanningError(
+            f"Local-window IK optimization failed around sample "
+            f"{failed_index+1}/{count}: {last_reason}. "
+            "No pointwise fallback was accepted; joint position, velocity, "
+            "acceleration and jerk limits remain hard constraints."
+        )
+
     def _differential_seed_path(
         self, dense, start_q, position_limits, apply_startup_ramp=False,
         joint_center_bias=0.0,
@@ -937,7 +1156,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         )
         self._startup_ramp_segment_count = 0
 
-        for index in range(1, count):
+        index = 1
+        while index < count:
             distance = self._distance(dense[index - 1], dense[index])
             orientation_delta = self.quaternion_difference(
                 dense[index - 1].orientation, dense[index].orientation
@@ -1105,15 +1325,39 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
             except SprayPaintPlanningError as error:
                 try:
-                    q_next, roll_next, fallback_solver = self._try_fallback_ik_solvers(
-                        dense[index], q_previous, roll_previous, position_limits
+                    optimized = self._optimize_local_ik_window(
+                        dense,
+                        q_path,
+                        roll_path,
+                        selected_durations,
+                        index,
+                        position_limits,
+                        velocity_limits,
+                        acceleration_limits,
+                        jerk_limits,
                     )
-                    self.get_logger().warning(
-                        f"Group sample {index+1}/{count}: primary QP infeasible; "
-                        f"recovered pose with {fallback_solver}. "
-                        "Joint dynamic constraints remain hard requirements."
+                    window_start = optimized["window_start"]
+                    window_end = optimized["window_end"]
+                    q_path = q_path[:window_start] + [
+                        np.asarray(value, dtype=float).copy()
+                        for value in optimized["q_values"]
+                    ]
+                    roll_path = roll_path[:window_start] + list(
+                        optimized["roll_values"]
                     )
-                except SprayPaintPlanningError as fallback_error:
+                    selected_durations[window_start - 1:window_end] = list(
+                        optimized["durations"]
+                    )
+                    previous_velocity = np.asarray(
+                        optimized["last_velocity"], dtype=float
+                    )
+                    previous_acceleration = np.asarray(
+                        optimized["last_acceleration"], dtype=float
+                    )
+                    previous_dt = float(optimized["last_dt"])
+                    index = window_end + 1
+                    continue
+                except SprayPaintPlanningError as window_error:
                     velocity_ratio = np.abs(velocity_base) / velocity_limits
                     position_low_violation = np.maximum(joint_lower - q_base, 0.0)
                     position_high_violation = np.maximum(q_base - joint_upper, 0.0)
@@ -1129,7 +1373,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         f"{float(np.max(velocity_ratio)):.3f} "
                         f"({worst_velocity_joint}), "
                         f"unadjusted joint-position violation={position_violation:.6f} rad. "
-                        f"QP diagnostics: {error}; fallback diagnostics: {fallback_error}"
+                        f"QP diagnostics: {error}; local-window diagnostics: {window_error}"
                     )
             else:
                 q_next = q_base + q_map @ solution
@@ -1223,6 +1467,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             previous_velocity = velocity
             previous_acceleration = acceleration
             previous_dt = dt
+            index += 1
 
             if index % 50 == 0:
                 self.get_logger().info(
