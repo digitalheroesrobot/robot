@@ -104,6 +104,19 @@ class OpenArmXCSVCircle(Node):
             'openarmx_left_joint6': 60.0,
             'openarmx_left_joint7': 60.0,
         }
+        # User-adjustable per-joint jerk limits (rad/s^3).
+        # Initial values are approximately 2x the configured acceleration
+        # numbers as requested; this is a tuning starting point, not a
+        # universal physical relationship or a manufacturer-rated limit.
+        self.joint_jerk_limits = {
+            'openarmx_left_joint1': 100.0,
+            'openarmx_left_joint2': 100.0,
+            'openarmx_left_joint3': 40.0,
+            'openarmx_left_joint4': 40.0,
+            'openarmx_left_joint5': 120.0,
+            'openarmx_left_joint6': 120.0,
+            'openarmx_left_joint7': 120.0,
+        }
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError(
                 f"tcp_speed must be greater than 0; received {self.tcp_speed}."
@@ -2432,6 +2445,20 @@ class OpenArmXCSVCircle(Node):
                 configured_limit * self.acceleration_scale
             )
 
+        jerk_limits = {}
+        for name in self.expected_joint_names:
+            try:
+                configured_limit = float(self.joint_jerk_limits[name])
+            except (KeyError, TypeError, ValueError) as error:
+                raise RuntimeError(
+                    f"{label}: {name} jerk limit is missing or invalid: {error}"
+                )
+            if not math.isfinite(configured_limit) or configured_limit <= 0.0:
+                raise RuntimeError(
+                    f"{label}: {name} jerk limit must be finite and positive."
+                )
+            jerk_limits[name] = configured_limit
+
         joint_state = self._joint_state
         if (
             joint_state is None
@@ -2635,13 +2662,28 @@ class OpenArmXCSVCircle(Node):
                     ])
             return velocities, accelerations
 
-        def profile_limit_metrics(point_velocities, point_accelerations):
+        def calculate_point_jerks(point_accelerations):
+            jerks = []
+            for index in range(len(qrows) - 1):
+                dt = times[index + 1] - times[index]
+                jerks.append([
+                    (point_accelerations[index + 1][joint_index]
+                     - point_accelerations[index][joint_index]) / dt
+                    for joint_index in range(len(self.expected_joint_names))
+                ])
+            return jerks
+
+        def profile_limit_metrics(point_velocities, point_accelerations, point_jerks):
             worst_velocity = {
                 'ratio': 0.0, 'joint': 'n/a', 'waypoint': -1, 'value': 0.0,
                 'limit': 0.0,
             }
             worst_acceleration = {
                 'ratio': 0.0, 'joint': 'n/a', 'waypoint': -1, 'value': 0.0,
+                'limit': 0.0,
+            }
+            worst_jerk = {
+                'ratio': 0.0, 'joint': 'n/a', 'segment': -1, 'value': 0.0,
                 'limit': 0.0,
             }
             for index in range(len(qrows)):
@@ -2667,7 +2709,17 @@ class OpenArmXCSVCircle(Node):
                                 'waypoint': index + 1, 'value': acceleration,
                                 'limit': acceleration_limit,
                             }
-            return worst_velocity, worst_acceleration
+            for index, row in enumerate(point_jerks):
+                for joint_index, name in enumerate(self.expected_joint_names):
+                    jerk = abs(row[joint_index])
+                    jerk_ratio = jerk / jerk_limits[name]
+                    if jerk_ratio > worst_jerk['ratio']:
+                        worst_jerk = {
+                            'ratio': jerk_ratio, 'joint': name,
+                            'segment': index + 1, 'value': jerk,
+                            'limit': jerk_limits[name],
+                        }
+            return worst_velocity, worst_acceleration, worst_jerk
 
         # Locally expand only the time intervals around violating waypoints.
         # The influence window grows gradually when neighboring points also need
@@ -2683,11 +2735,13 @@ class OpenArmXCSVCircle(Node):
             for dt in segment_durations:
                 times.append(times[-1] + dt)
             point_velocities, point_accelerations = calculate_point_profiles()
-            worst_velocity, worst_acceleration = profile_limit_metrics(
-                point_velocities, point_accelerations
+            point_jerks = calculate_point_jerks(point_accelerations)
+            worst_velocity, worst_acceleration, worst_jerk = profile_limit_metrics(
+                point_velocities, point_accelerations, point_jerks
             )
             max_joint_velocity_ratio = worst_velocity['ratio']
             max_acceleration_ratio = worst_acceleration['ratio']
+            max_jerk_ratio = worst_jerk['ratio']
             if iteration == 0:
                 self.get_logger().info(
                     f'{label}: RETIME_BEFORE_LOCAL_STRETCH duration={times[-1]:.3f}s; '
@@ -2704,6 +2758,7 @@ class OpenArmXCSVCircle(Node):
             if (
                 max_joint_velocity_ratio <= 1.0 + 1e-9
                 and max_acceleration_ratio <= 1.0 + 1e-9
+                and max_jerk_ratio <= 1.0 + 1e-9
             ):
                 self.get_logger().info(
                     f'{label}: RETIME_LOCAL_ITERATION {iteration + 1}: '
@@ -2718,6 +2773,7 @@ class OpenArmXCSVCircle(Node):
             for waypoint_index in range(1, len(qrows) - 1):
                 velocity_ratio = 0.0
                 acceleration_ratio = 0.0
+                jerk_ratio = 0.0
                 for joint_index, name in enumerate(self.expected_joint_names):
                     allowed_velocity = (
                         self._joint_velocity_limits[name] * self.velocity_scale
@@ -2732,9 +2788,19 @@ class OpenArmXCSVCircle(Node):
                         abs(point_accelerations[waypoint_index][joint_index])
                         / acceleration_limits[name],
                     )
+                    for jerk_index in (
+                        waypoint_index - 1, waypoint_index
+                    ):
+                        if 0 <= jerk_index < len(point_jerks):
+                            jerk_ratio = max(
+                                jerk_ratio,
+                                abs(point_jerks[jerk_index][joint_index])
+                                / jerk_limits[name],
+                            )
                 local_factor = max(
                     velocity_ratio,
                     math.sqrt(acceleration_ratio),
+                    jerk_ratio ** (1.0 / 3.0),
                     1.0,
                 ) * 1.001
                 if local_factor <= 1.001:
@@ -2760,6 +2826,8 @@ class OpenArmXCSVCircle(Node):
                 f'({worst_velocity["joint"]}, waypoint={worst_velocity["waypoint"]}); '
                 f'worst_acceleration_ratio={max_acceleration_ratio:.4f} '
                 f'({worst_acceleration["joint"]}, waypoint={worst_acceleration["waypoint"]}); '
+                f'worst_jerk_ratio={max_jerk_ratio:.4f} '
+                f'({worst_jerk["joint"]}, segment={worst_jerk["segment"]}); '
                 f'influence_radius={radius} segment(s); '
                 f'updated_intervals={updates}.'
             )
@@ -2776,6 +2844,7 @@ class OpenArmXCSVCircle(Node):
             times.append(times[-1] + dt)
 
         point_velocities, point_accelerations = calculate_point_profiles()
+        point_jerks = calculate_point_jerks(point_accelerations)
         max_segment_velocity_ratio = 0.0
         max_tcp_speed_ratio = 0.0
         worst_segment_velocity = {
@@ -2811,11 +2880,12 @@ class OpenArmXCSVCircle(Node):
                         'value': segment_velocity, 'limit': allowed_velocity,
                     }
 
-        worst_velocity, worst_acceleration = profile_limit_metrics(
-            point_velocities, point_accelerations
+        worst_velocity, worst_acceleration, worst_jerk = profile_limit_metrics(
+            point_velocities, point_accelerations, point_jerks
         )
         max_joint_velocity_ratio = worst_velocity['ratio']
         max_acceleration_ratio = worst_acceleration['ratio']
+        max_jerk_ratio = worst_jerk['ratio']
         self.get_logger().info(
             f'{label}: RETIME_FINAL initial_duration={initial_duration:.3f}s; '
             f'final_duration={times[-1]:.3f}s; '
@@ -2830,6 +2900,10 @@ class OpenArmXCSVCircle(Node):
             f'({worst_acceleration["ratio"]:.4f}, '
             f'{worst_acceleration["joint"]}, '
             f'waypoint={worst_acceleration["waypoint"]}); '
+            f'jerk_max={worst_jerk["value"]:.5f}/'
+            f'{worst_jerk["limit"]:.5f}rad/s^3 '
+            f'({worst_jerk["ratio"]:.4f}, {worst_jerk["joint"]}, '
+            f'segment={worst_jerk["segment"]}); '
             f'segment_velocity_max={worst_segment_velocity["value"]:.5f}/'
             f'{worst_segment_velocity["limit"]:.5f}rad/s '
             f'({worst_segment_velocity["ratio"]:.4f}, '
@@ -2845,13 +2919,15 @@ class OpenArmXCSVCircle(Node):
             or max_segment_velocity_ratio > 1.0 + 1e-6
             or max_tcp_speed_ratio > 1.0 + 1e-6
             or max_acceleration_ratio > 1.0 + 1e-6
+            or max_jerk_ratio > 1.0 + 1e-6
         ):
             raise RuntimeError(
                 f'{label}: final trajectory limit check failed '
                 f'(waypoint velocity ratio={max_joint_velocity_ratio:.4f}, '
                 f'segment velocity ratio={max_segment_velocity_ratio:.4f}, '
                 f'TCP segment speed ratio={max_tcp_speed_ratio:.4f}, '
-                f'acceleration ratio={max_acceleration_ratio:.4f}).'
+                f'acceleration ratio={max_acceleration_ratio:.4f}, '
+                f'jerk ratio={max_jerk_ratio:.4f}).'
             )
 
         for index, point in enumerate(jt.points):
