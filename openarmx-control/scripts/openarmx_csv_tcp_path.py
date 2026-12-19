@@ -96,13 +96,13 @@ class OpenArmXCSVCircle(Node):
         # These are explicit planning limits, not verified manufacturer ratings.
         # Set each value to a confirmed safe value for the installed robot.
         self.joint_acceleration_limits = {
-            'openarmx_left_joint1': 100.0,
-            'openarmx_left_joint2': 100.0,
-            'openarmx_left_joint3': 30.0,
-            'openarmx_left_joint4': 30.0,
-            'openarmx_left_joint5': 120.0,
-            'openarmx_left_joint6': 120.0,
-            'openarmx_left_joint7': 120.0,
+            'openarmx_left_joint1': 900.0,
+            'openarmx_left_joint2': 900.0,
+            'openarmx_left_joint3': 360.0,
+            'openarmx_left_joint4': 360.0,
+            'openarmx_left_joint5': 1200.0,
+            'openarmx_left_joint6': 1200.0,
+            'openarmx_left_joint7': 1200.0,
         }
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError(
