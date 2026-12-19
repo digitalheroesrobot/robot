@@ -465,7 +465,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
     @staticmethod
     def _solve_two_variable_qp(hessian, gradient, matrix, lower, upper):
-        """Solve a convex two-variable QP by enumerating its active boundaries."""
+        """Solve a convex two-variable QP using vectorized active-set candidates."""
         hessian = np.asarray(hessian, dtype=float)
         gradient = np.asarray(gradient, dtype=float)
         matrix = np.asarray(matrix, dtype=float).reshape((-1, 2))
@@ -475,75 +475,87 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         hessian = 0.5 * (hessian + hessian.T)
         hessian += 1.0e-10 * np.eye(2)
         try:
-            unconstrained = -np.linalg.solve(hessian, gradient)
             inverse = np.linalg.inv(hessian)
+            unconstrained = -inverse @ gradient
         except np.linalg.LinAlgError as error:
             raise SprayPaintPlanningError(
                 f"Local QP Hessian is singular: {error}"
             )
 
-        inequalities = []
-        bounds = []
+        inequality_rows = []
+        inequality_bounds = []
         for row, lo, hi in zip(matrix, lower, upper):
             if math.isfinite(float(hi)):
-                inequalities.append(row)
-                bounds.append(float(hi))
+                inequality_rows.append(row)
+                inequality_bounds.append(float(hi))
             if math.isfinite(float(lo)):
-                inequalities.append(-row)
-                bounds.append(float(-lo))
-        if inequalities:
-            inequalities = np.asarray(inequalities, dtype=float)
-            bounds = np.asarray(bounds, dtype=float)
-        else:
-            inequalities = np.zeros((0, 2), dtype=float)
-            bounds = np.zeros(0, dtype=float)
+                inequality_rows.append(-row)
+                inequality_bounds.append(float(-lo))
+        if not inequality_rows:
+            return unconstrained
 
-        def feasible(point):
-            return (
-                np.all(np.isfinite(point))
-                and (
-                    not len(bounds)
-                    or np.all(inequalities @ point <= bounds + 1.0e-8)
-                )
-            )
-
+        constraints = np.asarray(inequality_rows, dtype=float)
+        bounds = np.asarray(inequality_bounds, dtype=float)
         candidates = []
-        if feasible(unconstrained):
-            candidates.append(unconstrained)
 
-        # The constrained optimum is either on one active line or at an
-        # intersection of two active lines in this two-dimensional nullspace.
-        for row, bound in zip(inequalities, bounds):
-            denominator = float(row @ inverse @ row)
-            if denominator <= 1.0e-14:
-                continue
-            point = unconstrained - (inverse @ row) * (
-                (float(row @ unconstrained) - bound) / denominator
+        if np.all(constraints @ unconstrained <= bounds + 1.0e-8):
+            candidates.append(unconstrained.reshape((1, 2)))
+
+        # Candidate optima on one active boundary.
+        inverse_rows = constraints @ inverse
+        denominators = np.einsum("ij,ij->i", inverse_rows, constraints)
+        valid = denominators > 1.0e-14
+        if np.any(valid):
+            offsets = (
+                constraints[valid] @ unconstrained - bounds[valid]
+            ) / denominators[valid]
+            line_candidates = (
+                unconstrained[None, :]
+                - offsets[:, None] * inverse_rows[valid]
             )
-            if feasible(point):
-                candidates.append(point)
+            feasible = np.all(
+                constraints @ line_candidates.T <= bounds[:, None] + 1.0e-8,
+                axis=0,
+            )
+            if np.any(feasible):
+                candidates.append(line_candidates[feasible])
 
-        for first in range(len(bounds)):
-            for second in range(first + 1, len(bounds)):
-                active = inequalities[[first, second], :]
-                determinant = float(np.linalg.det(active))
-                if abs(determinant) <= 1.0e-12:
-                    continue
-                point = np.linalg.solve(active, bounds[[first, second]])
-                if feasible(point):
-                    candidates.append(point)
+        # Candidate optima at intersections of two active boundaries.
+        first, second = np.triu_indices(len(bounds), k=1)
+        a = constraints[first]
+        b = constraints[second]
+        determinant = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        nonparallel = np.abs(determinant) > 1.0e-12
+        if np.any(nonparallel):
+            first = first[nonparallel]
+            second = second[nonparallel]
+            a = constraints[first]
+            b = constraints[second]
+            determinant = determinant[nonparallel]
+            pair_candidates = np.column_stack((
+                (bounds[first] * b[:, 1] - a[:, 1] * bounds[second])
+                / determinant,
+                (a[:, 0] * bounds[second] - bounds[first] * b[:, 0])
+                / determinant,
+            ))
+            feasible = np.all(
+                constraints @ pair_candidates.T <= bounds[:, None] + 1.0e-8,
+                axis=0,
+            )
+            if np.any(feasible):
+                candidates.append(pair_candidates[feasible])
 
         if not candidates:
             raise SprayPaintPlanningError(
                 "Local QP has no feasible solution under TCP-speed, joint "
                 "position, velocity, acceleration and jerk constraints."
             )
-        return min(
-            candidates,
-            key=lambda point: float(
-                0.5 * point @ hessian @ point + gradient @ point
-            ),
+        points = np.vstack(candidates)
+        costs = (
+            0.5 * np.einsum("ni,ij,nj->n", points, hessian, points)
+            + points @ gradient
         )
+        return points[int(np.argmin(costs))]
 
     def _differential_seed_path(self, dense, start_q, position_limits):
         """Track every TCP sample with a fast two-dimensional nullspace QP."""
