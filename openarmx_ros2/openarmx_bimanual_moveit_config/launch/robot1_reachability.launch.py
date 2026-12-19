@@ -92,10 +92,13 @@ def generate_launch_description():
         }],
     )
 
+    # MoveIt Humble already constructs its primary node as "move_group".
+    # A launch-level name creates a process-wide __node remap and can rename
+    # internal MoveIt/TF nodes to the same name, making parameter services
+    # ambiguous. Let the executable keep its native node names.
     move_group = Node(
         package="moveit_ros_move_group",
         executable="move_group",
-        name="move_group",
         output="screen",
         parameters=[
             moveit_parameters,
