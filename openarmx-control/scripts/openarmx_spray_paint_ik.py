@@ -582,69 +582,96 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q_dense = seed_dense.copy()
         roll_dense = np.zeros(count, dtype=float)
 
-        # Keep Cartesian TCP translation speed uniform over the entire painting
-        # path. Joint limits may reduce that one global speed, but must never
-        # introduce per-segment slowdowns.
+        # Keep every translational painting segment at the requested TCP speed.
+        # Near-zero-translation segments are treated as stationary/orientation
+        # transitions and receive time independently from the painting segments.
         segment_durations = []
-        minimum_segment = (float("inf"), -1, 0.0)
+        rotation_only_indices = []
+        stationary_indices = []
         for index, distance in enumerate(segment_distances):
             joint_delta = float(np.max(np.abs(q_dense[index + 1] - q_dense[index])))
-            if distance < minimum_segment[0]:
-                minimum_segment = (distance, index, joint_delta)
-            if distance <= 1.0e-6:
-                raise SprayPaintPlanningError(
-                    f"Group {group_id}: dense TCP segment {index+1}/{len(segment_distances)} "
-                    f"has only {distance*1.0e6:.3f} micrometers of translation while "
-                    f"maximum joint change is {joint_delta:.6g} rad. Constant nonzero "
-                    "linear TCP speed is undefined for this segment; inspect duplicate "
-                    "or rotation-only consecutive CSV poses."
+            orientation_delta = self.quaternion_difference(
+                dense[index].orientation, dense[index + 1].orientation
+            )
+            if distance > 1.0e-6:
+                segment_durations.append(distance / self.tcp_speed)
+            else:
+                if orientation_delta > 1.0e-6:
+                    rotation_only_indices.append(index)
+                else:
+                    stationary_indices.append(index)
+                minimum_duration = max(
+                    float(np.max(
+                        np.abs(q_dense[index + 1] - q_dense[index]) / vmax
+                    )),
+                    1.0e-4,
                 )
-            segment_durations.append(distance / self.tcp_speed)
-        times = np.concatenate(([0.0], np.cumsum(np.asarray(segment_durations, dtype=float))))
+                segment_durations.append(minimum_duration * 1.02)
 
-        first, second, third = self._difference_operators(times)
-        seed_ratios = (
-            float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
-            float(np.max(np.abs(second @ q_dense) / amax[None, :])),
-            float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
-        )
-        # Uniformly dilate the complete timeline. This preserves the same TCP
-        # speed on every translational segment while satisfying all joint limits.
-        time_scale = max(
-            seed_ratios[0],
-            math.sqrt(seed_ratios[1]),
-            seed_ratios[2] ** (1.0 / 3.0),
-            1.0,
-        )
-        if time_scale > 1.0:
-            time_scale *= 1.02
-            times *= time_scale
-            first, second, third = self._difference_operators(times)
-        effective_tcp_speed = self.tcp_speed / time_scale
-
-        final_ratios = (
-            float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
-            float(np.max(np.abs(second @ q_dense) / amax[None, :])),
-            float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
-        )
-        self.get_logger().info(
-            f"Group {group_id}: FAST_SEQUENTIAL_IK completed for all {count} "
-            f"samples; seed ratios(v/a/j)="
-            f"{seed_ratios[0]:.3f}/{seed_ratios[1]:.3f}/{seed_ratios[2]:.3f}; "
-            f"uniform TCP speed requested/effective="
-            f"{self.tcp_speed:.4f}/{effective_tcp_speed:.4f} m/s; "
-            f"time_scale={time_scale:.3f}; final ratios(v/a/j)="
-            f"{final_ratios[0]:.3f}/{final_ratios[1]:.3f}/{final_ratios[2]:.3f}; "
-            f"duration={times[-1]:.3f}s. No nonlinear optimizer invoked."
-        )
-        if any(value > 1.0 + 1.0e-6 for value in final_ratios):
+        if not segment_durations:
             raise SprayPaintPlanningError(
-                "Fast sequential IK failed the full-path dynamic limits after "
-                f"time allocation: velocity={final_ratios[0]:.4f}, "
-                f"acceleration={final_ratios[1]:.4f}, jerk={final_ratios[2]:.4f}. "
-                "No motion will be executed."
+                f"Group {group_id}: no trajectory segments were generated."
             )
 
+        # Only orientation-only/stationary intervals may be lengthened. The
+        # duration of every translational segment remains distance / tcp_speed.
+        adjustable_indices = rotation_only_indices + stationary_indices
+        times = np.concatenate((
+            [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
+        ))
+        limit_ratios = None
+        for iteration in range(41):
+            first, second, third = self._difference_operators(times)
+            limit_ratios = (
+                float(np.max(np.abs(first @ q_dense) / vmax[None, :])),
+                float(np.max(np.abs(second @ q_dense) / amax[None, :])),
+                float(np.max(np.abs(third @ q_dense) / jmax[None, :])),
+            )
+            if all(value <= 1.0 + 1.0e-6 for value in limit_ratios):
+                break
+            if not adjustable_indices:
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: the requested {self.tcp_speed:.4f} m/s "
+                    "painting speed violates joint velocity/acceleration/jerk "
+                    f"limits (ratios v/a/j={limit_ratios[0]:.3f}/"
+                    f"{limit_ratios[1]:.3f}/{limit_ratios[2]:.3f}). "
+                    "There are no orientation-only intervals that can be "
+                    "lengthened without slowing a painting segment. No motion "
+                    "will be executed."
+                )
+            factor = max(
+                1.05,
+                limit_ratios[0],
+                math.sqrt(limit_ratios[1]),
+                limit_ratios[2] ** (1.0 / 3.0),
+            ) * 1.05
+            for segment_index in adjustable_indices:
+                segment_durations[segment_index] *= factor
+            times = np.concatenate((
+                [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
+            ))
+        else:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: joint dynamic limits could not be met by "
+                "lengthening orientation-only intervals while preserving the "
+                f"requested {self.tcp_speed:.4f} m/s translational painting "
+                "speed. Last ratios v/a/j={limit_ratios[0]:.3f}/"
+                f"{limit_ratios[1]:.3f}/{limit_ratios[2]:.3f}. No motion will "
+                "be executed."
+            )
+
+        final_ratios = limit_ratios
+        self.get_logger().info(
+            f"Group {group_id}: FAST_SEQUENTIAL_IK completed for all {count} "
+            f"samples; fixed painting TCP speed={self.tcp_speed:.4f} m/s; "
+            f"orientation-only intervals={len(rotation_only_indices)}, "
+            f"stationary intervals={len(stationary_indices)}, "
+            f"rotation-time adjustment iterations={iteration}; "
+            f"final ratios(v/a/j)={final_ratios[0]:.3f}/"
+            f"{final_ratios[1]:.3f}/{final_ratios[2]:.3f}; "
+            f"duration={times[-1]:.3f}s. Translational segment times were "
+            "not dilated."
+        )
         target_positions = np.asarray(
             [[p.position.x, p.position.y, p.position.z] for p in dense]
         )
