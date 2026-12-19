@@ -748,9 +748,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return ramp_time + (distance - ramp_distance) / target_speed
 
     def _differential_seed_path(
-        self, dense, start_q, position_limits, apply_startup_ramp=False
+        self, dense, start_q, position_limits, apply_startup_ramp=False,
+        joint_center_bias=0.0,
     ):
-        """Track every TCP sample with a fast two-dimensional nullspace QP."""
+        """Track every TCP sample with a nullspace QP and joint-center bias."""
         count = len(dense)
         velocity_limits = np.asarray(
             [self._joint_velocity_limits[name] * self.velocity_scale
@@ -890,6 +891,17 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 normalized_roll_map, normalized_roll_map
             )
             gradient += 0.2 * normalized_roll_map * normalized_roll_base
+
+            # Bias each complete-path candidate toward the center of the active
+            # URDF joint ranges. This is a soft objective only; position limits
+            # remain hard QP constraints and are never relaxed.
+            if joint_center_bias > 0.0:
+                joint_midpoint = 0.5 * (joint_lower + joint_upper)
+                joint_half_range = 0.5 * (joint_upper - joint_lower)
+                center_map = q_map / joint_half_range[:, None]
+                center_offset = (q_base - joint_midpoint) / joint_half_range
+                hessian += 2.0 * joint_center_bias * (center_map.T @ center_map)
+                gradient += 2.0 * joint_center_bias * (center_map.T @ center_offset)
 
             constraint_maps = []
             constraint_lower = []
@@ -1262,17 +1274,96 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         amax = np.asarray([self.joint_acceleration_limits[n] * self.acceleration_scale for n in JOINT_NAMES])
         jmax = np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
 
-        # Solve a small constrained QP in the two-dimensional IK nullspace
-        # at each dense sample. No discrete roll candidates are enumerated.
-        seed_dense = self._differential_seed_path(
-            dense, start_q, limits, apply_startup_ramp=False
-        )
-        q_dense = seed_dense.copy()
-        roll_dense = self._selected_roll_path.copy()
-        if len(roll_dense) != count:
+        # Deterministic multi-start whole-path search. Each candidate is a
+        # complete sequential IK path generated with a different joint-center
+        # objective. Rank complete paths globally instead of accepting the first
+        # locally attractive nullspace solution. All hard constraints are still
+        # enforced by the QP and the full-path checks below.
+        bias_schedule = (0.0, 0.01, 0.04, 0.15, 0.5, 1.5, 4.0, 10.0)
+        candidate_count = min(max(1, self.beam_width), len(bias_schedule))
+        path_candidates = []
+        candidate_errors = []
+        for candidate_index, center_bias in enumerate(bias_schedule[:candidate_count], 1):
+            try:
+                candidate_q = self._differential_seed_path(
+                    dense, start_q, limits, apply_startup_ramp=False,
+                    joint_center_bias=center_bias,
+                )
+                candidate_roll = self._selected_roll_path.copy()
+                candidate_durations = self._selected_segment_durations.copy()
+                if len(candidate_roll) != count or len(candidate_durations) != count - 1:
+                    raise SprayPaintPlanningError(
+                        "Multi-start IK candidate returned incomplete path metadata."
+                    )
+
+                # Score the entire candidate, including joint-limit margin and
+                # normalized velocity, acceleration and jerk at fixed TCP timing.
+                midpoint = 0.5 * (joint_lower + joint_upper)
+                half_range = 0.5 * (joint_upper - joint_lower)
+                center_cost = float(np.mean(np.sum(
+                    ((candidate_q - midpoint[None, :]) / half_range[None, :]) ** 2,
+                    axis=1,
+                )))
+                first_op, second_op, third_op = self._difference_operators(
+                    candidate_durations
+                )
+                velocity_cost = float(np.mean((first_op @ candidate_q / vmax[None, :]) ** 2))
+                acceleration_cost = (
+                    float(np.mean((second_op @ candidate_q / amax[None, :]) ** 2))
+                    if second_op.size else 0.0
+                )
+                jerk_cost = (
+                    float(np.mean((third_op @ candidate_q / jmax[None, :]) ** 2))
+                    if third_op.size else 0.0
+                )
+                score = (
+                    center_cost + 0.20 * velocity_cost
+                    + 0.30 * acceleration_cost + 0.50 * jerk_cost
+                )
+                path_candidates.append((
+                    score, candidate_q.copy(), candidate_roll,
+                    candidate_durations, center_bias,
+                    (center_cost, velocity_cost, acceleration_cost, jerk_cost),
+                ))
+                self.get_logger().info(
+                    f"Group {group_id}: complete IK candidate "
+                    f"{candidate_index}/{candidate_count} succeeded; "
+                    f"joint-center bias={center_bias:.3g}, whole-path score={score:.6g}."
+                )
+            except Exception as candidate_error:
+                candidate_errors.append(
+                    f"bias={center_bias:.3g}: {candidate_error}"
+                )
+                self.get_logger().warning(
+                    f"Group {group_id}: whole-path IK candidate "
+                    f"{candidate_index}/{candidate_count} failed "
+                    f"(joint-center bias={center_bias:.3g}): {candidate_error}"
+                )
+
+        if not path_candidates:
+            details = " | ".join(candidate_errors[-3:])
             raise SprayPaintPlanningError(
-                "Nullspace QP returned an incomplete path."
+                f"Group {group_id}: all {candidate_count} complete-path IK "
+                f"candidates failed before full-path validation. {details}"
             )
+
+        path_candidates.sort(key=lambda item: item[0])
+        (
+            selected_score, q_dense, roll_dense, selected_durations,
+            selected_bias, selected_costs,
+        ) = path_candidates[0]
+        self._selected_roll_path = roll_dense.copy()
+        self._selected_segment_durations = selected_durations.copy()
+        self.get_logger().info(
+            f"Group {group_id}: selected globally best complete IK candidate "
+            f"from {len(path_candidates)}/{candidate_count}; "
+            f"joint-center bias={selected_bias:.3g}, score={selected_score:.6g}, "
+            f"costs(center/velocity/acceleration/jerk)="
+            f"{selected_costs[0]:.5g}/{selected_costs[1]:.5g}/"
+            f"{selected_costs[2]:.5g}/{selected_costs[3]:.5g}. "
+            "The selected path will now undergo full FK, dynamic and collision validation."
+        )
+        q_dense = q_dense.copy()
 
         # The initial MoveGroup approach ends at the first CSV pose.
         # All CSV painting translation segments use the selected fixed TCP speed.
