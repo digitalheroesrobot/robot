@@ -68,6 +68,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._requested_tcp_speed = self.tcp_speed
         # Do not accept a painting speed at or below half the requested speed.
         self._minimum_tcp_speed = 0.5 * self._requested_tcp_speed
+        # The CSV path begins at rest; accelerate before entering constant-speed painting.
+        self._startup_tcp_acceleration = 0.50
+        self._startup_ramp_segment_count = 0
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
@@ -617,6 +620,17 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         )
         return points[int(np.argmin(costs))]
 
+    def _startup_time_at_distance(self, distance, target_speed):
+        """Return elapsed time for a rest-to-speed constant-acceleration ramp."""
+        distance = max(0.0, float(distance))
+        target_speed = float(target_speed)
+        acceleration = float(self._startup_tcp_acceleration)
+        ramp_distance = target_speed * target_speed / (2.0 * acceleration)
+        if distance <= ramp_distance:
+            return math.sqrt(2.0 * distance / acceleration)
+        ramp_time = target_speed / acceleration
+        return ramp_time + (distance - ramp_distance) / target_speed
+
     def _differential_seed_path(self, dense, start_q, position_limits):
         """Track every TCP sample with a fast two-dimensional nullspace QP."""
         count = len(dense)
@@ -647,17 +661,31 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         previous_acceleration = np.zeros(7, dtype=float)
         previous_dt = None
         selected_durations = []
+        cumulative_tcp_distance = 0.0
+        startup_ramp_distance = (
+            self.tcp_speed * self.tcp_speed
+            / (2.0 * self._startup_tcp_acceleration)
+        )
+        self._startup_ramp_segment_count = 0
 
         for index in range(1, count):
             distance = self._distance(dense[index - 1], dense[index])
             orientation_delta = self.quaternion_difference(
                 dense[index - 1].orientation, dense[index].orientation
             )
-            dt = (
-                distance / self.tcp_speed
-                if distance > 1.0e-6
-                else max(0.02, orientation_delta / 0.5)
-            )
+            if distance > 1.0e-6:
+                next_distance = cumulative_tcp_distance + distance
+                dt = (
+                    self._startup_time_at_distance(next_distance, self.tcp_speed)
+                    - self._startup_time_at_distance(
+                        cumulative_tcp_distance, self.tcp_speed
+                    )
+                )
+                if cumulative_tcp_distance < startup_ramp_distance - 1.0e-9:
+                    self._startup_ramp_segment_count += 1
+                cumulative_tcp_distance = next_distance
+            else:
+                dt = max(0.02, orientation_delta / 0.5)
             selected_durations.append(dt)
 
             q_previous = q_path[-1]
@@ -1124,7 +1152,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 dense[index].orientation, dense[index + 1].orientation
             )
             if distance > 1.0e-6:
-                segment_durations.append(distance / self.tcp_speed)
+                if index < self._startup_ramp_segment_count:
+                    segment_durations.append(
+                        float(self._selected_segment_durations[index])
+                    )
+                else:
+                    segment_durations.append(distance / self.tcp_speed)
             else:
                 if orientation_delta > 1.0e-6:
                     rotation_only_indices.append(index)
@@ -1166,9 +1199,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 float(np.max(acceleration_matrix)) if acceleration_matrix.size else 0.0,
                 float(np.max(jerk_matrix)) if jerk_matrix.size else 0.0,
             )
+            startup_ramp_indices = set(
+                range(min(self._startup_ramp_segment_count, len(segment_durations)))
+            )
             fixed_translation = [
                 index for index in range(len(segment_durations))
                 if index not in adjustable_indices
+                and index not in startup_ramp_indices
             ]
             fixed_set = set(fixed_translation)
             if fixed_translation:
