@@ -2,13 +2,13 @@
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import importlib.util
 import tempfile
 import types
 import numpy as np
 
-from Painting_Workspace import Target, scan_group, grid, intervals, geometry_envelope
+from Painting_Workspace import Target, scan_group, grid, intervals, geometry_envelope, read_ros_service, live_model, JOINTS, BASE, TIP
 from test_conveyor_search import Model
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
@@ -123,6 +123,105 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(request["groups"][0]),2)
         with self.assertRaises(ValueError):
             workspace_request([{**rec,"_hole_route":False},rec],"mm",np.eye(4),np.eye(4),motion,150,5)
+
+class WorkspaceServiceTests(unittest.TestCase):
+    @staticmethod
+    def future(done=True,response=None,error=None):
+        f=Mock()
+        f.done.return_value=done
+        f.exception.return_value=error
+        f.result.return_value=response
+        return f
+
+    def test_timeout_then_success_cleans_pending_request(self):
+        client=Mock()
+        client.wait_for_service.return_value=True
+        pending=self.future(False)
+        response=object()
+        client.call_async.side_effect=[pending,self.future(response=response)]
+        spin=Mock()
+        lines=[]
+        result=read_ros_service(client,object(),spin,name="/move_group/get_parameters",
+                                 stage="Robot description",timeouts=(10.,20.),log=lines.append)
+        self.assertIs(result,response)
+        client.remove_pending_request.assert_called_once_with(pending)
+        pending.cancel.assert_called_once()
+        self.assertEqual([c.kwargs["timeout_sec"] for c in spin.call_args_list],[10.,20.])
+        self.assertIn("received",lines[-1])
+
+    def test_persistent_timeout_fails_closed(self):
+        client=Mock()
+        client.wait_for_service.return_value=True
+        client.call_async.side_effect=[self.future(False),self.future(False)]
+        with self.assertRaisesRegex(RuntimeError,"Joint acceleration limits failed.*after 2 attempts"):
+            read_ros_service(client,object(),Mock(),name="/move_group/get_parameters",
+                             stage="Joint acceleration limits",timeouts=(1.,2.),log=lambda _:None)
+        self.assertEqual(client.remove_pending_request.call_count,2)
+
+    def test_unavailable_service_does_not_send_request(self):
+        client=Mock()
+        client.wait_for_service.return_value=False
+        with self.assertRaisesRegex(RuntimeError,"service unavailable"):
+            read_ros_service(client,object(),Mock(),name="/get_planning_scene",
+                             stage="Current state",timeouts=(1.,2.),log=lambda _:None)
+        client.call_async.assert_not_called()
+
+    def test_service_exception_retries(self):
+        client=Mock()
+        client.wait_for_service.return_value=True
+        response=object()
+        client.call_async.side_effect=[self.future(error=RuntimeError("DDS error")),
+                                      self.future(response=response)]
+        self.assertIs(read_ros_service(client,object(),Mock(),name="/service",
+                      stage="Read",timeouts=(1.,2.),log=lambda _:None),response)
+
+    def test_live_model_splits_parameter_requests_and_keeps_lower_urdf_limit(self):
+        def ns(**kwargs): return types.SimpleNamespace(**kwargs)
+        class Request:
+            def __init__(self):
+                self.names=[]
+                self.components=ns(components=0)
+        class PType:
+            PARAMETER_BOOL=1; PARAMETER_INTEGER=2; PARAMETER_DOUBLE=3; PARAMETER_STRING=4
+        robot='<robot name="test">'
+        parent=BASE
+        for i,joint in enumerate(JOINTS):
+            child=TIP if i==len(JOINTS)-1 else f"l{i}"
+            robot+=f'<joint name="{joint}" type="revolute"><parent link="{parent}"/><child link="{child}"/><origin xyz="0 0 .1"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" velocity="1.5"/></joint>'
+            parent=child
+        robot+="</robot>"
+        requests=[]
+        def read(client,request,spin,**kwargs):
+            requests.append((kwargs["stage"],list(request.names)))
+            if kwargs["stage"]=="Robot description":
+                return ns(values=[ns(type=4,string_value=robot)])
+            if "limits" in kwargs["stage"]:
+                return ns(values=[v for _ in JOINTS for v in
+                                  (ns(type=1,bool_value=True),ns(type=3,double_value=2.0))])
+            return ns(scene=ns(robot_state=ns(joint_state=ns(name=JOINTS,position=[0.]*7))))
+        rclpy=types.ModuleType("rclpy")
+        rclpy.init=Mock();rclpy.ok=Mock(return_value=True);rclpy.shutdown=Mock()
+        node=Mock();rclpy.create_node=Mock(return_value=node)
+        executors=types.ModuleType("rclpy.executors")
+        executor=Mock();executors.SingleThreadedExecutor=Mock(return_value=executor)
+        ri=types.ModuleType("rcl_interfaces")
+        ris=types.ModuleType("rcl_interfaces.srv");ris.GetParameters=ns(Request=Request)
+        rim=types.ModuleType("rcl_interfaces.msg");rim.ParameterType=PType
+        mi=types.ModuleType("moveit_msgs")
+        mis=types.ModuleType("moveit_msgs.srv");mis.GetPlanningScene=ns(Request=Request)
+        mim=types.ModuleType("moveit_msgs.msg");mim.PlanningSceneComponents=ns(ROBOT_STATE=2)
+        modules={"rclpy":rclpy,"rclpy.executors":executors,"rcl_interfaces":ri,
+                 "rcl_interfaces.srv":ris,"rcl_interfaces.msg":rim,"moveit_msgs":mi,
+                 "moveit_msgs.srv":mis,"moveit_msgs.msg":mim}
+        with patch.dict(sys.modules,modules),patch("Painting_Workspace.read_ros_service",side_effect=read):
+            model,seed,vel,acc=live_model()
+        self.assertEqual([len(names) for stage,names in requests],[1,14,14,0])
+        self.assertEqual(seed,[0.]*7)
+        self.assertEqual(vel,[1.5]*7)
+        self.assertEqual(acc,[2.]*7)
+        executor.shutdown.assert_called_once()
+        node.destroy_node.assert_called_once()
+
 
 class WorkspaceSettingsTests(unittest.TestCase):
     def load_module(self):

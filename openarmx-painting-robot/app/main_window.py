@@ -473,6 +473,10 @@ class MainWindow(QMainWindow):
 
         self._worker = None
         self._operation_running = False
+        self._trajectory_runtime_ready = False
+        self._workspace_runtime_ready = False
+        self._trajectory_runtime_reason = "Waiting for MoveIt readiness check."
+        self._workspace_runtime_reason = "Waiting for MoveIt readiness check."
         self._simulation_loading = False
         self._reachability_stop_event = None
 
@@ -760,10 +764,7 @@ class MainWindow(QMainWindow):
             return
         self.selected_robot = name
         if hasattr(self, "analyse_workspace_button"):
-            self.analyse_workspace_button.setEnabled(
-                name == "robot1" and self.active_stage == STAGE_SPRAY_SIMULATION
-                and not self._operation_running
-                and len(getattr(self.viewer, "_interactive_spray_records", []) or []) >= 2)
+            self._refresh_analysis_buttons()
         self.world_robot_settings["selected_robot"] = name
         try:
             save_world_robot_settings(
@@ -1243,6 +1244,9 @@ class MainWindow(QMainWindow):
         self.open_conveyor_preview_button.clicked.connect(self._open_conveyor_preview)
         csv_layout.addWidget(self.open_conveyor_preview_button)
 
+        self.runtime_readiness_label = QLabel("MOVEIT: CHECKING READINESS")
+        self.runtime_readiness_label.setWordWrap(True)
+        csv_layout.addWidget(self.runtime_readiness_label)
         self.analyse_trajectory_button = QPushButton("ANALYSE TRAJECTORY")
         self.analyse_trajectory_button.setToolTip(
             "Check every recorded spray pose in the selected robot base frame using the existing left-arm MoveIt model."
@@ -3441,15 +3445,7 @@ class MainWindow(QMainWindow):
                 recorded_path_button.setChecked(True)
         self._refresh_recorded_spray_path_panel()
         self.simulation_csv_footer.setVisible(simulation_page)
-        analysis_records = getattr(self.viewer, "_interactive_spray_records", []) or []
-        self.analyse_trajectory_button.setEnabled(
-            simulation_page and len(analysis_records) >= 2
-            and not self._operation_running
-        )
-        self.analyse_workspace_button.setEnabled(
-            simulation_page and len(analysis_records) >= 2
-            and self.selected_robot == "robot1" and not self._operation_running
-        )
+        self._refresh_analysis_buttons()
         # Product setup loads the default model automatically when the
         # application starts, so the redundant LOAD STL PRODUCT action is
         # not shown. Keep this shared action button for later workflow stages.
@@ -4732,9 +4728,37 @@ class MainWindow(QMainWindow):
         )
         self.viewer._interactive_refresh_recorded_paint_color()
 
+    def _refresh_analysis_buttons(self):
+        records = getattr(self.viewer, "_interactive_spray_records", []) or []
+        enabled = self.active_stage == STAGE_SPRAY_SIMULATION and len(records) >= 2 and not self._operation_running
+        self.analyse_trajectory_button.setEnabled(enabled and self._trajectory_runtime_ready)
+        self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1" and self._workspace_runtime_ready)
+
+    def set_runtime_readiness(self, trajectory_ready, workspace_ready, trajectory_reason, workspace_reason):
+        self._trajectory_runtime_ready = bool(trajectory_ready)
+        self._workspace_runtime_ready = bool(workspace_ready)
+        self._trajectory_runtime_reason = trajectory_reason
+        self._workspace_runtime_reason = workspace_reason
+        if trajectory_ready and workspace_ready:
+            self.runtime_readiness_label.setText("MOVEIT: READY")
+            self.runtime_readiness_label.setStyleSheet("color: #00E676; font-weight: bold;")
+        else:
+            self.runtime_readiness_label.setText(
+                ("TRAJECTORY: READY" if trajectory_ready else "TRAJECTORY: " + trajectory_reason) +
+                "\n" + ("WORKSPACE: READY" if workspace_ready else "WORKSPACE: " + workspace_reason))
+            self.runtime_readiness_label.setStyleSheet("color: #FFD740;")
+        self.runtime_readiness_label.setToolTip(
+            "Read-only robot state and parameter checks; motion planning services are discovered, not executed.")
+        self.analyse_trajectory_button.setToolTip(trajectory_reason)
+        self.analyse_workspace_button.setToolTip(workspace_reason)
+        self._refresh_analysis_buttons()
+
     def _analyse_painting_workspace(self):
         """Independent read-only scan of the current Robot 1 waypoint groups."""
         if self._operation_running or self.selected_robot != "robot1":
+            return
+        if not self._workspace_runtime_ready:
+            QMessageBox.warning(self, "MoveIt not ready", self._workspace_runtime_reason)
             return
         if self.current_mesh is None or not self._source_unit_ready():
             QMessageBox.warning(self, "Painting workspace", "Load the product and set its coordinate unit first.")
@@ -4855,6 +4879,9 @@ class MainWindow(QMainWindow):
 
     def _analyse_interactive_trajectory(self):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
+        if not self._trajectory_runtime_ready:
+            QMessageBox.warning(self, "MoveIt not ready", self._trajectory_runtime_reason)
+            return
         if (
             self._operation_running
             or self.active_stage != STAGE_SPRAY_SIMULATION

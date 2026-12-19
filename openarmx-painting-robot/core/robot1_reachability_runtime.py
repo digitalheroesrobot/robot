@@ -2,6 +2,8 @@
 """Manage the dedicated Robot1 reachability MoveIt runtime."""
 
 import os
+import json
+import shlex
 from pathlib import Path
 import signal
 import subprocess
@@ -11,13 +13,17 @@ import threading
 class Robot1ReachabilityRuntime:
     """Start the Robot1 reachability launch once and stop only our own process."""
 
-    REQUIRED_SERVICES = ("/compute_ik", "/check_state_validity")
+    # Any one of these at the global namespace indicates an existing
+    # (possibly still starting) runtime. Do not start a duplicate.
+    REQUIRED_SERVICES = ("/compute_ik", "/check_state_validity", "/move_group/get_parameters",
+                         "/get_planning_scene", "/compute_cartesian_path", "/plan_kinematic_path")
 
     def __init__(self, workspace_root: Path):
         self.workspace_root = Path(workspace_root).expanduser().resolve()
         self.ros_setup = Path("/opt/ros/humble/setup.bash")
         self.install_setup = self.workspace_root / "install" / "setup.bash"
         self.log_path = Path("/tmp/openarmx_robot1_reachability.log")
+        self.probe_path = self.workspace_root / "reachability" / "Robot1_Readiness.py"
         self._process = None
         self._log_file = None
         self._lock = threading.Lock()
@@ -29,29 +35,25 @@ class Robot1ReachabilityRuntime:
             f"source {subprocess.list2cmdline([str(self.install_setup)])}; "
         )
 
-    def _services_available(self):
-        command = (
-            self._shell_prefix()
-            + "ros2 service list"
-        )
+    def _existing_runtime(self):
+        """Inspect the live graph directly instead of trusting cached CLI services."""
+        command = self._shell_prefix() + "exec python3 " + shlex.quote(str(self.probe_path)) + " --discover"
         try:
             result = subprocess.run(
-                ["bash", "-lc", command],
-                cwd=str(self.workspace_root),
-                env=os.environ.copy(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5.0,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-
-        if result.returncode != 0:
-            return False
-        available = set(result.stdout.splitlines())
-        return all(service in available for service in self.REQUIRED_SERVICES)
+                ["bash","-lc",command], cwd=str(self.workspace_root),
+                env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, timeout=12., check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("ROS graph discovery failed; not starting a possible duplicate MoveIt runtime.") from exc
+        prefix="ROBOT1_READINESS_JSON="
+        records=[line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+        if result.returncode!=0 or not records:
+            raise RuntimeError("ROS graph discovery failed; not starting a possible duplicate MoveIt runtime. "
+                               + result.stderr[-500:])
+        graph=json.loads(records[-1])
+        if graph["move_group_count"]>1:
+            raise RuntimeError("Multiple global /move_group nodes found. Resolve duplicates before analysis.")
+        return graph["move_group_count"]==1 or bool(set(graph["services"])&set(self.REQUIRED_SERVICES))
 
     def start(self):
         """Start the launch unless a compatible Robot1 MoveIt runtime exists."""
@@ -59,22 +61,17 @@ class Robot1ReachabilityRuntime:
             if self._process is not None and self._process.poll() is None:
                 return "already_started"
 
-            if self._services_available():
+            if not self.ros_setup.is_file():
+                raise FileNotFoundError(f"ROS setup file not found: {self.ros_setup}")
+            if not self.install_setup.is_file():
+                raise FileNotFoundError(f"Workspace setup file not found: {self.install_setup}")
+            if self._existing_runtime():
                 print(
-                    "[REACHABILITY] Robot1 MoveIt services are already available; "
+                    "[REACHABILITY] Existing Robot1 MoveIt runtime discovered; "
                     "leaving the existing runtime untouched.",
                     flush=True,
                 )
                 return "already_available"
-
-            if not self.ros_setup.is_file():
-                raise FileNotFoundError(
-                    f"ROS setup file not found: {self.ros_setup}"
-                )
-            if not self.install_setup.is_file():
-                raise FileNotFoundError(
-                    f"Workspace setup file not found: {self.install_setup}"
-                )
 
             command = (
                 self._shell_prefix()

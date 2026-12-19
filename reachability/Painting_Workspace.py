@@ -317,53 +317,136 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
     return report
 
 
+def read_ros_service(client, request, spin, *, name, stage,
+                     timeouts=(10.,20.,30.), discovery_timeout=10.,
+                     log=lambda message: print(message,flush=True)):
+    """Bounded retry for read-only ROS requests. No stale or fallback values."""
+    last_error="no response"
+    for attempt,timeout in enumerate(timeouts,1):
+        log(f"[WORKSPACE] {stage}: {name}, attempt {attempt}/{len(timeouts)}, timeout {timeout:g}s")
+        if not client.wait_for_service(timeout_sec=discovery_timeout):
+            last_error="service unavailable"
+            log(f"[WORKSPACE] {stage}: {last_error}")
+            continue
+        future=None
+        try:
+            future=client.call_async(request)
+            spin(future,timeout_sec=timeout)
+            if not future.done():
+                last_error=f"no response within {timeout:g}s"
+            elif future.exception() is not None:
+                last_error=f"service exception: {future.exception()}"
+            else:
+                response=future.result()
+                if response is not None:
+                    log(f"[WORKSPACE] {stage}: received")
+                    return response
+                last_error="empty service response"
+        except (RuntimeError,TimeoutError) as exc:
+            last_error=str(exc)
+        finally:
+            if future is not None and not future.done():
+                # Do not accumulate pending requests when a slow server
+                # later replies to a previous attempt.
+                try:
+                    client.remove_pending_request(future)
+                except (AttributeError,KeyError):
+                    pass
+                future.cancel()
+        log(f"[WORKSPACE] {stage}: {last_error}; retrying" if attempt<len(timeouts)
+            else f"[WORKSPACE] {stage}: {last_error}")
+    raise RuntimeError(f"{stage} failed: {name}: {last_error} after {len(timeouts)} attempts. "
+                       "Check that MoveIt is running, idle and responding to ROS 2 service calls. "
+                       "No workspace result was generated.")
+
+
 def live_model():
     """Read the running Robot 1 model, current joints and MoveIt limits only."""
     import rclpy
+    from rclpy.executors import SingleThreadedExecutor
     from rcl_interfaces.srv import GetParameters
+    from rcl_interfaces.msg import ParameterType
     from moveit_msgs.srv import GetPlanningScene
     from moveit_msgs.msg import PlanningSceneComponents
     rclpy.init()
-    node=rclpy.create_node("painting_workspace_reader")
+    node=None
+    executor=None
     try:
-        def call(service, name, req):
-            client=node.create_client(service,name)
-            if not client.wait_for_service(timeout_sec=10.):
-                raise RuntimeError(f"Service unavailable: {name}")
-            future=client.call_async(req)
-            rclpy.spin_until_future_complete(node,future,timeout_sec=10.)
-            if not future.done() or future.result() is None:
-                raise RuntimeError(f"Service timeout: {name}")
-            return future.result()
-        prefix="robot_description_planning.joint_limits."
-        req=GetParameters.Request()
-        req.names=["robot_description"]+[prefix+j+"."+k for j in JOINTS for k in
-                    ("has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration")]
-        vals=call(GetParameters,"/move_group/get_parameters",req).values
-        if len(vals)!=1+4*len(JOINTS) or not vals[0].string_value:
-            raise RuntimeError("Live robot model or planning limits unavailable.")
-        urdf=vals[0].string_value
+        node=rclpy.create_node("painting_workspace_reader")
+        executor=SingleThreadedExecutor()
+        executor.add_node(node)
+        params=node.create_client(GetParameters,"/move_group/get_parameters")
+        scene_client=node.create_client(GetPlanningScene,"/get_planning_scene")
+
+        def get_params(names, stage):
+            request=GetParameters.Request()
+            request.names=names
+            response=read_ros_service(params,request,executor.spin_until_future_complete,
+                name="/move_group/get_parameters",stage=stage)
+            if len(response.values)!=len(names):
+                raise RuntimeError(f"{stage}: incomplete parameter response")
+            return response.values
+
+        # Large URDF and small joint-limit fields are intentionally separate
+        # requests, allowing a slow/unresponsive service stage to be identified.
+        description=get_params(["robot_description"],"Robot description")[0]
+        if description.type!=ParameterType.PARAMETER_STRING or not description.string_value:
+            raise RuntimeError("Live robot_description unavailable from /move_group.")
+        urdf=description.string_value
         model=AxialIK(urdf,BASE,TIP,JOINTS)
         urdf_limits={j.get("name"):j.find("limit") for j in ET.fromstring(urdf).findall("joint")}
-        velocity=[];accel=[]
-        for i,j in enumerate(JOINTS):
-            hv,v,ha,a=vals[1+4*i:5+4*i]
-            if not hv.bool_value or not ha.bool_value:
-                raise RuntimeError(f"Missing enabled velocity/acceleration limits for {j}")
-            velocity.append(min(float(v.integer_value if v.type==2 else v.double_value),
-                                float(urdf_limits[j].get("velocity"))))
-            accel.append(float(a.integer_value if a.type==2 else a.double_value))
+        prefix="robot_description_planning.joint_limits."
+
+        def limits(kind):
+            names=[prefix+j+"."+k for j in JOINTS for k in (f"has_{kind}_limits",f"max_{kind}")]
+            values=get_params(names,f"Joint {kind} limits")
+            result=[]
+            for i,joint in enumerate(JOINTS):
+                flag,value=values[2*i:2*i+2]
+                if flag.type!=ParameterType.PARAMETER_BOOL or not flag.bool_value:
+                    raise RuntimeError(f"Missing enabled {kind} limits for {joint}")
+                if value.type==ParameterType.PARAMETER_INTEGER:
+                    number=float(value.integer_value)
+                elif value.type==ParameterType.PARAMETER_DOUBLE:
+                    number=float(value.double_value)
+                else:
+                    raise RuntimeError(f"Missing numeric {kind} limit for {joint}")
+                if not math.isfinite(number) or number<=0:
+                    raise RuntimeError(f"Invalid {kind} limit for {joint}")
+                result.append(number)
+            return result
+
+        velocity=limits("velocity")
+        accel=limits("acceleration")
+        for i,joint in enumerate(JOINTS):
+            urdf_velocity=float(urdf_limits[joint].get("velocity"))
+            if not math.isfinite(urdf_velocity) or urdf_velocity<=0:
+                raise RuntimeError(f"Invalid URDF velocity limit for {joint}")
+            velocity[i]=min(velocity[i],urdf_velocity)
         scene_req=GetPlanningScene.Request()
         scene_req.components.components=PlanningSceneComponents.ROBOT_STATE
-        state=call(GetPlanningScene,"/get_planning_scene",scene_req).scene.robot_state.joint_state
+        scene=read_ros_service(scene_client,scene_req,executor.spin_until_future_complete,
+                               name="/get_planning_scene",stage="Current Robot 1 state")
+        state=scene.scene.robot_state.joint_state
+        if len(state.name)!=len(state.position) or len(set(state.name))!=len(state.name):
+            raise RuntimeError("Invalid current robot joint state.")
         positions=dict(zip(state.name,state.position))
+        if any(j not in positions for j in JOINTS):
+            raise RuntimeError("Current robot state does not contain all Robot 1 arm joints.")
         seed=[positions[j] for j in JOINTS]
         if not np.all(np.isfinite(seed)) or np.any(np.asarray(seed)<model.lower) or np.any(np.asarray(seed)>model.upper):
             raise RuntimeError("Current Robot 1 joints are outside the URDF limits.")
+        print("[WORKSPACE] Live model, joint limits and current robot state verified.",flush=True)
         return model,seed,velocity,accel
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        if executor is not None:
+            if node is not None:
+                executor.remove_node(node)
+            executor.shutdown()
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 def main():
