@@ -3,8 +3,12 @@
 
 from pathlib import Path
 import json
+import runpy
 import sys
 import threading
+
+# Set the same domain for all ROS subprocesses before loading the application.
+runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts" / "ros_network.py"))["bootstrap"]("painting")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import QObject, QProcess, QTimer, QThread
@@ -45,7 +49,7 @@ class RuntimeReadinessMonitor(QObject):
         self.window.runtime_retry_button.clicked.connect(self.retry)
         self.process=QProcess(self)
         self.process.setProgram("bash")
-        self.process.setArguments(["-lc",runtime.probe_command()])
+        self.process.setArguments(["-c",runtime.probe_command()])
         self.process.setWorkingDirectory(str(runtime.workspace_root))
         self.process.finished.connect(self._finished)
         self.process.errorOccurred.connect(self._error)

@@ -401,7 +401,7 @@ class DevicePage(QWidget):
                 self, command, workspace / "controlstation",
                 self.terminal_output, "MOTOR CALIBRATION"
             )
-            self.motor_process.start("setsid", ["bash", "-lc", command])
+            self.motor_process.start("setsid", ["bash", "-c", command])
             self.write_terminal(
                 f"Motor calibration dashboard launched as a managed child process (PID {self.motor_process.processId()})."
             )
@@ -441,7 +441,7 @@ class DevicePage(QWidget):
             self.motor_manager_process = start_embedded_command(
                 self, command, manager_dir, self.terminal_output, "MOTOR MANAGER"
             )
-            self.motor_manager_process.start("setsid", ["bash", "-lc", command])
+            self.motor_manager_process.start("setsid", ["bash", "-c", command])
             self.write_terminal(
                 f"Motor Manager launched as a managed child process (PID {self.motor_manager_process.processId()})."
             )

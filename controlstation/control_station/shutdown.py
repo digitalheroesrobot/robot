@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .common import _current_process_ancestors, _is_ros_or_rviz_process
+from .ros_process_scope import owns_process
 
 
 def _process_snapshot():
@@ -69,7 +70,7 @@ def stop_process_category(category, graceful_seconds=3.0):
     processes, errors = _process_snapshot()
     if errors:
         return False, [], errors
-    targets = [p for p in processes if p["category"] == category]
+    targets = [p for p in processes if p["category"] == category and owns_process(p["pid"])]
 
     for sig, wait_seconds in (
         (signal.SIGINT, graceful_seconds),
@@ -77,7 +78,7 @@ def stop_process_category(category, graceful_seconds=3.0):
         (signal.SIGKILL, 1.0),
     ):
         for proc in targets:
-            if _alive(proc["pid"]):
+            if _alive(proc["pid"]) and owns_process(proc["pid"]):
                 try:
                     os.kill(proc["pid"], sig)
                 except ProcessLookupError:
@@ -123,7 +124,7 @@ def stop_ros2_daemon():
 
 
 def verify_ros_rviz_stopped():
-    """Verify no detected ROS 2 or RViz process remains."""
+    """Verify no detected ROS 2 or RViz process remains in this domain."""
     processes, errors = _process_snapshot()
     if errors:
         return False, errors

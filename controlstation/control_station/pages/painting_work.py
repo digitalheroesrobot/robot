@@ -1,5 +1,6 @@
 """Painting workspace with tabbed views and isolated robot processes."""
 
+from ..ros_process_scope import owns_process
 from ..common import (
     COLORS,
     QApplication,
@@ -3545,7 +3546,7 @@ class PaintingWorkPage(QFrame):
 
     @staticmethod
     def _rviz_process_ids():
-        """Return live RViz 2 PIDs, regardless of which terminal launched them."""
+        """Return only RViz 2 PIDs owned by this Control Station/domain."""
         pids = []
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
@@ -3554,7 +3555,7 @@ class PaintingWorkPage(QFrame):
                 if (entry / "comm").read_text().strip() != "rviz2":
                     continue
                 stat_fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-                if stat_fields[0] != "Z":
+                if stat_fields[0] != "Z" and owns_process(int(entry.name)):
                     pids.append(int(entry.name))
             except (
                 FileNotFoundError, ProcessLookupError, PermissionError,
@@ -3586,7 +3587,8 @@ class PaintingWorkPage(QFrame):
 
         for pid in sorted(pids):
             try:
-                os.kill(pid, signal.SIGINT)
+                if owns_process(pid) or (process is not None and int(process.processId()) == pid):
+                    os.kill(pid, signal.SIGINT)
             except ProcessLookupError:
                 pass
 
@@ -3611,7 +3613,8 @@ class PaintingWorkPage(QFrame):
             self._log(f"RViz did not exit after SIGINT; sending SIGTERM only to RViz PIDs: {remaining}")
             for pid in remaining:
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    if owns_process(pid) or (process is not None and int(process.processId()) == pid):
+                        os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
             deadline = time.monotonic() + 1.0
@@ -3621,7 +3624,8 @@ class PaintingWorkPage(QFrame):
 
         for pid in remaining:
             try:
-                os.kill(pid, signal.SIGKILL)
+                if owns_process(pid) or (process is not None and int(process.processId()) == pid):
+                    os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         self._log("Ctrl+C-equivalent stop sent only to RViz; MoveIt and other ROS nodes were not signaled.")
@@ -5188,7 +5192,7 @@ class PaintingWorkPage(QFrame):
         bootstrap = (
             "import os, sys; "
             "os.setpgid(0, 0); "
-            "os.execvpe('bash', ['bash', '-lc', sys.argv[1]], os.environ)"
+            "os.execvpe('bash', ['bash', '-c', sys.argv[1]], os.environ)"
         )
         process.start(sys.executable, ["-c", bootstrap, command])
 

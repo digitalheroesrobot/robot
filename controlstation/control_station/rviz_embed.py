@@ -106,7 +106,7 @@ class RvizRenderPanelWidget(QWidget):
         try:
             self._log_file = open(log_path, "ab", buffering=0)
             self._process = subprocess.Popen(
-                ["/bin/bash", "-lc", command],
+                ["/bin/bash", "-c", command],
                 stdin=subprocess.DEVNULL,
                 stdout=self._log_file,
                 stderr=subprocess.STDOUT,

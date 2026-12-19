@@ -143,8 +143,11 @@ ros2 param get /move_group \
   robot_description_kinematics.left_arm.position_only_ik
 
 
-  export ROS_DOMAIN_ID=77
-export ROS_LOCALHOST_ONLY=1
+# Select the configured application domain for manual ROS commands.
+# Run from the workspace root; use "painting" instead of "control" if needed.
+cd ~/openarmx_ws
+ROS_DOMAIN_ID="$(python3 scripts/ros_network.py get control)" && export ROS_DOMAIN_ID
+# Optional for local-only ROS discovery: export ROS_LOCALHOST_ONLY=1
 
 echo "ROS_DOMAIN_ID=$ROS_DOMAIN_ID"
 echo "ROS_LOCALHOST_ONLY=$ROS_LOCALHOST_ONLY"

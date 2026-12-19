@@ -45,7 +45,7 @@ class Robot1ReachabilityRuntime:
         command = self.probe_command(discover=discover)
         try:
             result = subprocess.run(
-                ["bash","-lc",command], cwd=str(self.workspace_root),
+                ["bash","-c",command], cwd=str(self.workspace_root),
                 env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, timeout=12. if discover else 30., check=False)
         except (OSError,subprocess.TimeoutExpired) as exc:
@@ -179,7 +179,7 @@ class Robot1ReachabilityRuntime:
 
             try:
                 self._process = subprocess.Popen(
-                    ["bash", "-lc", command],
+                    ["bash", "-c", command],
                     cwd=str(self.workspace_root),
                     env=os.environ.copy(),
                     stdin=subprocess.DEVNULL,

@@ -29,14 +29,6 @@ import re
 import shlex
 import time
 
-# Clear inherited ROS network overrides once at application startup so every
-# child process launched by any page uses the user's normal ROS 2 defaults.
-os.environ.pop("ROS_DOMAIN_ID", None)
-os.environ.pop("ROS_LOCALHOST_ONLY", None)
-
-# Do not force ROS_DOMAIN_ID or ROS_LOCALHOST_ONLY.
-# ROS 2 processes inherit the user's normal ROS environment.
-
 import signal
 import shutil
 import subprocess
@@ -82,6 +74,7 @@ from PySide6.QtWidgets import (
 
 
 from .i18n import register_widget, translate
+from .ros_process_scope import process_environment, in_current_domain, owned_environment, owns_process
 
 
 class QLabel(_QLabel):
@@ -751,32 +744,26 @@ def _is_ros_or_rviz_process(pid, protected_pids):
         if exe in shell_or_terminal and not explicit_ros_command:
             return False
 
-        env = (proc / "environ").read_bytes().split(b"\0")
-        env_map = {}
-        for item in env:
-            if b"=" in item:
-                key, value = item.split(b"=", 1)
-                env_map[key] = value
+        env_map = process_environment(pid)
+        if not in_current_domain(env_map):
+            return False
 
         ros_env = (
             env_map.get(b"ROS_VERSION") == b"2"
             or b"AMENT_PREFIX_PATH" in env_map
             or b"RMW_IMPLEMENTATION" in env_map
         )
-        return ros_env or explicit_ros_command
+        return explicit_ros_command or (owned_environment(env_map) and ros_env)
 
     except (OSError, PermissionError):
         return False
 
 
 def cleanup_all_ros_rviz_processes():
-    """
-    Stop ROS 2/RViz processes before starting a new Control Station session.
+    """Stop only stale, explicitly owned ROS/RViz processes in this domain.
 
-    The Control Station is the exclusive ROS 2/RViz session on the robot PC
-    while it is being launched. Therefore startup cleanup intentionally keeps
-    the existing behavior of removing stale ROS/RViz sessions left by prior
-    terminals, launches, or crashed Control Station instances.
+    Unowned same-domain processes remain visible to verification but are never
+    signaled automatically. Other domains are excluded from detection.
     """
     protected = _current_process_ancestors()
     targets = []
@@ -790,7 +777,7 @@ def cleanup_all_ros_rviz_processes():
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
-        if _is_ros_or_rviz_process(pid, protected):
+        if _is_ros_or_rviz_process(pid, protected) and owns_process(pid):
             targets.append(pid)
 
     stopped = []
@@ -799,7 +786,8 @@ def cleanup_all_ros_rviz_processes():
     # Give ROS nodes a chance to shut down their child processes cleanly.
     for pid in targets:
         try:
-            os.kill(pid, signal.SIGINT)
+            if owns_process(pid):
+                os.kill(pid, signal.SIGINT)
             stopped.append(pid)
         except ProcessLookupError:
             pass
@@ -824,7 +812,8 @@ def cleanup_all_ros_rviz_processes():
 
     for pid in list(stopped):
         try:
-            os.kill(pid, signal.SIGTERM)
+            if owns_process(pid):
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             stopped.remove(pid)
         except PermissionError:
@@ -849,7 +838,8 @@ def cleanup_all_ros_rviz_processes():
     # Last resort, but only for the ROS/RViz PIDs identified above.
     for pid in list(stopped):
         try:
-            os.kill(pid, signal.SIGKILL)
+            if owns_process(pid):
+                os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             stopped.remove(pid)
         except PermissionError:

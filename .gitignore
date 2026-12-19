@@ -16,3 +16,6 @@ megapose6d_cpu/roi_tracking/*
 /openarmx-painting-robot/results/valvemodel/stage1/surface_patches.png
 /openarmx-painting-robot/results/valvemodel/stage2/surface_identification.json
 /openarmx-painting-robot/results/valvemodel/stage2/surface_patch_inspection.json
+
+# Local installation ROS network settings
+/.openarmx_ros_network.json

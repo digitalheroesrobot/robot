@@ -440,7 +440,7 @@ class RobotControlPage(PlaceholderPage):
         process_group_bootstrap = (
             "import os, sys; "
             "os.setpgid(0, 0); "
-            "os.execvpe('bash', ['bash', '-lc', sys.argv[1]], os.environ)"
+            "os.execvpe('bash', ['bash', '-c', sys.argv[1]], os.environ)"
         )
         process.start(
             sys.executable,
