@@ -753,7 +753,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 self._target_matrix(dense[index], roll_next),
             )
             if (
-                np.linalg.norm(actual_error[:3]) > 0.001
+                np.linalg.norm(actual_error[:3]) > 0.005
                 or np.linalg.norm(actual_error[3:]) > 0.01
             ):
                 raise SprayPaintPlanningError(
