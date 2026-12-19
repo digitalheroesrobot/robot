@@ -1140,9 +1140,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 "Nullspace QP returned an incomplete path."
             )
 
-        # Keep every translational painting segment at the requested TCP speed.
-        # Near-zero-translation segments are treated as stationary/orientation
-        # transitions and receive time independently from the painting segments.
+        # The startup ramp accelerates from rest; remaining translational
+        # segments retain the selected constant TCP speed. Near-zero translation
+        # segments receive independently validated durations.
         segment_durations = []
         rotation_only_indices = []
         stationary_indices = []
@@ -1177,8 +1177,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"Group {group_id}: no trajectory segments were generated."
             )
 
-        # Only orientation-only/stationary intervals may be lengthened. The
-        # duration of every translational segment remains distance / tcp_speed.
+        # Only orientation-only/stationary intervals may be lengthened. Startup
+        # ramp intervals retain their acceleration profile; later translational
+        # intervals remain fixed at distance / tcp_speed.
         adjustable_indices = rotation_only_indices + stationary_indices
         times = np.concatenate((
             [0.0], np.cumsum(np.asarray(segment_durations, dtype=float))
