@@ -37,6 +37,52 @@ def poses(x):
     return [[float(v),0.,0.,0.,0.,0.,1.] for v in x]
 
 
+class HardwareCompatibilityTests(unittest.TestCase):
+    def component(self, **identity):
+        return SimpleNamespace(name="openarmx_hardware_interface",
+            state=SimpleNamespace(label="active"),
+            command_interfaces=[SimpleNamespace(name=j+"/position") for j in control.JOINTS],
+            **identity)
+
+    def test_humble_class_type_only(self):
+        c=self.component(class_type="fake_components/GenericSystem")
+        control.verify_fake_hardware_components([c])
+
+    def test_newer_plugin_name_only(self):
+        c=self.component(plugin_name="mock_components/GenericSystem")
+        control.verify_fake_hardware_components([c])
+
+    def test_jazzy_with_deprecated_empty_field(self):
+        c=self.component(plugin_name="mock_components/GenericSystem",class_type="")
+        control.verify_fake_hardware_components([c])
+
+    def test_unknown_and_real_hardware_fail_closed(self):
+        for c in [self.component(),self.component(class_type="openarmx/RealSystem"),
+                  self.component(plugin_name="openarmx/RealSystem"),
+                  self.component(plugin_name="",class_type="fake_components/GenericSystem"),
+                  self.component(plugin_name="mock_components/GenericSystem",class_type="openarmx/RealSystem")]:
+            with self.subTest(component=c),self.assertRaises(PlanRejected):
+                control.verify_fake_hardware_components([c])
+        with self.assertRaises(PlanRejected):
+            control.verify_fake_hardware_components([])
+
+    def test_inactive_or_missing_joint_rejected(self):
+        c=self.component(class_type="fake_components/GenericSystem")
+        c.state.label="inactive"
+        with self.assertRaises(PlanRejected):
+            control.verify_fake_hardware_components([c])
+        c.state.label="active"
+        c.command_interfaces.pop()
+        with self.assertRaises(PlanRejected):
+            control.verify_fake_hardware_components([c])
+
+    def test_mixed_fake_and_real_rejected(self):
+        fake=self.component(class_type="fake_components/GenericSystem")
+        real=self.component(class_type="openarmx/RealSystem")
+        with self.assertRaises(PlanRejected):
+            control.verify_fake_hardware_components([fake,real])
+
+
 class TimingTests(unittest.TestCase):
     def setUp(self):
         self.model=LinearModel()

@@ -112,6 +112,32 @@ def meshes_match(actual, actual_faces, expected, expected_faces):
     return np.allclose(canonical(actual,actual_faces),canonical(expected,expected_faces),atol=1e-7,rtol=0)
 
 
+def verify_fake_hardware_components(components):
+    """Read the actual ROS control service on Humble and later releases.
+
+    Humble exposes the loaded plugin as class_type. Newer releases expose
+    plugin_name. Missing or unknown identity must never authorize motion.
+    """
+    allowed={"fake_components/GenericSystem","mock_components/GenericSystem"}
+    if not components:
+        raise PlanRejected("Simulation-only: no live hardware components")
+    names=set()
+    for component in components:
+        plugin=getattr(component,"plugin_name",None)
+        if not hasattr(component,"plugin_name"):
+            plugin=getattr(component,"class_type",None)
+        old_type=getattr(component,"class_type",None)
+        if (plugin not in allowed
+                or (old_type and old_type!=plugin)
+                or getattr(getattr(component,"state",None),"label",None)!="active"):
+            raise PlanRejected(
+                f"Simulation-only: {getattr(component,'name','unknown')} "
+                f"has unverified or inactive hardware plugin {plugin!r}")
+        names.update(i.name.split("/")[0] for i in component.command_interfaces)
+    if not set(JOINTS)<=names:
+        raise PlanRejected("Fake hardware does not expose all Robot 1 joints")
+
+
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
@@ -221,12 +247,7 @@ class Runtime:
     def verify_simulation(self):
         from controller_manager_msgs.srv import ListHardwareComponents
         components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
-        if (not components or any(c.plugin_name not in ("fake_components/GenericSystem","mock_components/GenericSystem")
-                                  or c.state.label!="active" for c in components)):
-            raise PlanRejected("Simulation-only: active fake hardware could not be verified")
-        names={i.name.split("/")[0] for c in components for i in c.command_interfaces}
-        if not set(JOINTS)<=names:
-            raise PlanRejected("Fake hardware does not expose all Robot 1 joints")
+        verify_fake_hardware_components(components)
         from controller_manager_msgs.srv import ListControllers
         from rcl_interfaces.srv import GetParameters
         controllers=self.call("/controller_manager/list_controllers",ListControllers.Request()).controller
@@ -495,6 +516,7 @@ class Runtime:
 
     def run(self,job):
         self.verify_simulation()
+        print("[SIMULATION VERIFIED] Active fake hardware and spline controller.",flush=True)
         self.load_model(job)
         scene=self.verify_product_mesh(job)
         self.base_state=scene.robot_state
