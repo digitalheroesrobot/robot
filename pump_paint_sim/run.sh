@@ -56,20 +56,25 @@ if [[ -n "$CSV_PATH" ]]; then
   ACTUAL_TCP_PID=$!
 fi
 
+if [[ -n "$CSV_PATH" ]]; then
+  SNAPSHOT=/tmp/openarmx_paint_visualization_snapshot.json
+  ACK=/tmp/openarmx_robot1_product_collision_scene_ack.json
+else
+  SNAPSHOT=/tmp/openarmx_stl_visualization_snapshot.json
+  ACK=/tmp/openarmx_robot1_stl_collision_scene_ack.json
+fi
 VISUALIZER_ARGS=(
   --mesh "$VISUAL_MESH"
-  --snapshot-file /tmp/openarmx_paint_visualization_snapshot.json
+  --snapshot-file "$SNAPSHOT"
+)
+# Register the selected STL even when no CSV has been loaded.
+VISUALIZER_ARGS+=(
+  --product-pose-is-mesh-origin
+  --collision-mesh "$VISUAL_MESH"
+  --collision-ack-file "$ACK"
 )
 if [[ -n "$CSV_PATH" ]]; then
-  VISUALIZER_ARGS+=(
-    --csv "$CSV_PATH"
-    --product-pose-is-mesh-origin
-    --collision-mesh "$VISUAL_MESH"
-    --collision-ack-file /tmp/openarmx_robot1_product_collision_scene_ack.json
-  )
-else
-  # STL-only loading remains a visualization operation without MoveIt scene changes.
-  VISUALIZER_ARGS+=(--product-pose-is-mesh-origin --disable-collision-object)
+  VISUALIZER_ARGS+=(--csv "$CSV_PATH")
 fi
 
 nice -n 10 python3 "$VISUALIZER" "${VISUALIZER_ARGS[@]}" "$@"

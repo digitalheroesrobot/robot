@@ -700,10 +700,9 @@ class PaintingWorkPage(QFrame):
                 settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
             settings.sync()
 
-            real_mode = self._environment_mode == "real"
-            stl_frame = "openarmx_body_link0" if real_mode else "world"
-            stl_position = robot1_position if real_mode else world_position
-            stl_rpy = robot1_rpy if real_mode else world_rpy
+            stl_frame = "openarmx_body_link0"
+            stl_position = robot1_position
+            stl_rpy = robot1_rpy
 
             if (
                 self.product_stl_path is not None
@@ -2204,7 +2203,7 @@ class PaintingWorkPage(QFrame):
                 path, register_collision=False, mesh_path=self.product_stl_path
             )
         else:
-            self._start_csv_visualization(path)
+            self._start_csv_visualization(path, register_collision=False, mesh_path=self.product_stl_path)
         self._refresh_controls()
 
     def open_robot2_csv(self):
@@ -2973,7 +2972,7 @@ class PaintingWorkPage(QFrame):
         )
 
     def _start_stl_visualization(self, product_x=None, robot1_local_pose=None):
-        """Display the selected product STL without requiring any robot CSV path."""
+        """Display and register the selected STL without requiring a CSV."""
         if self._closing or self.product_stl_path is None:
             return
         if (
@@ -3019,50 +3018,42 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        product_frame = "world"
-        pose = world_pose
-        if self._environment_mode == "real":
-            if robot1_local_pose is None:
-                robot1_base_position = (0.9400, 0.6550, 0.8000)
-                robot1_base_rpy = (0.0, 0.0, 180.0)
-                local_position, local_rpy = _world_pose_to_robot_base(
-                    world_position, world_rpy,
-                    robot1_base_position, robot1_base_rpy,
-                )
-            else:
-                local_position = tuple(
-                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
-                )
-                local_rpy = tuple(
-                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
-                )
-            pose = dict(zip(
-                ("x", "y", "z", "roll", "pitch", "yaw"),
-                (*local_position, *local_rpy),
-            ))
-            if not all(math.isfinite(value) for value in pose.values()):
-                QMessageBox.warning(
-                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
-                    translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
-                )
-                return
-            product_frame = "openarmx_body_link0"
-            for key in ("x", "y", "z", "roll", "pitch", "yaw"):
-                settings.setValue(f"robot1/product_pose/{key}", pose[key])
-                settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
-            settings.sync()
-            self._log(
-                "REAL ROBOT LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
-                f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
-                f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
-                f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
-                f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+        if robot1_local_pose is None:
+            robot1_base_position = (0.9400, 0.6550, 0.8000)
+            robot1_base_rpy = (0.0, 0.0, 180.0)
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy,
+                robot1_base_position, robot1_base_rpy,
             )
         else:
-            self._log_robot2_stl_pose_comparison(
-                settings, world_position, world_rpy, "Load STL World visualization"
+            local_position = tuple(
+                float(robot1_local_pose[key]) for key in ("x", "y", "z")
             )
-
+            local_rpy = tuple(
+                float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+            )
+        pose = dict(zip(
+            ("x", "y", "z", "roll", "pitch", "yaw"),
+            (*local_position, *local_rpy),
+        ))
+        if not all(math.isfinite(value) for value in pose.values()):
+            QMessageBox.warning(
+                self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
+            )
+            return
+        product_frame = "openarmx_body_link0"
+        for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+            settings.setValue(f"robot1/product_pose/{key}", pose[key])
+            settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
+        settings.sync()
+        self._log(
+            "LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
+            f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
+            f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
+            f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
+            f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+        )
         position = [pose[key] for key in ("x", "y", "z")]
         rpy = [pose[key] for key in ("roll", "pitch", "yaw")]
         snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
@@ -3078,7 +3069,7 @@ class PaintingWorkPage(QFrame):
                 json.dumps(snapshot_payload), encoding="utf-8"
             )
             temporary_snapshot.replace(snapshot_path)
-            Path("/tmp/openarmx_product_collision_scene_ack.json").unlink(missing_ok=True)
+            Path("/tmp/openarmx_robot1_stl_collision_scene_ack.json").unlink(missing_ok=True)
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
@@ -3088,9 +3079,9 @@ class PaintingWorkPage(QFrame):
         pose_arguments = (
             "--product-frame " + shlex.quote(product_frame)
             + " --product-position "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
+            + " ".join(shlex.quote(repr(float(pose[key]))) for key in ("x", "y", "z"))
             + " --product-rpy "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
+            + " ".join(shlex.quote(repr(float(pose[key]))) for key in ("roll", "pitch", "yaw"))
         )
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -3103,8 +3094,10 @@ class PaintingWorkPage(QFrame):
             + " "
             + pose_arguments
             + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
+            + " --collision-ack-file /tmp/openarmx_robot1_stl_collision_scene_ack.json"
+            + " --node-name paint_product_stl_visualizer"
         )
-        self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
+        self._log(f"Starting STL product visualization and MoveIt collision registration: {self.product_stl_path}")
         self._launch_managed_process(
             "stl_visualization_process", command, self.PUMP_SIM_DIR,
             "PRODUCT STL VISUALIZATION",
@@ -3130,8 +3123,15 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.setValue("pump_paint_sim/product_stl_path", str(path))
         self.load_stl_button.setToolTip(str(path))
-        self._log(f"PRODUCT STL SELECTED: {path}")
+        self._log(f"PRODUCT STL SELECTED: {path}; registering in Robot 1 MoveIt.")
+        if self.csv_path is not None and self.csv_path.is_file():
+            self._start_csv_visualization(self.csv_path, register_collision=False, mesh_path=path)
+        started_at = time.time()
         self._start_stl_visualization()
+        if self._process_active("environment_process"):
+            self._wait_for_collision_registration(
+                1, lambda: self._log("SELECTED STL COLLISION REGISTERED."),
+                started_at, expected_mesh_path=path, stl_only=True, load_only=True)
 
     def _update_csv_status(self):
         if self.csv_path is None:
@@ -3424,6 +3424,8 @@ class PaintingWorkPage(QFrame):
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
         self._start_joint_telemetry()
+        if self.product_stl_path is not None and self.product_stl_path.is_file():
+            self._start_stl_visualization()
         if self.rviz_renderpanel_widget is not None:
             self._log(
                 "Launching the RViz RenderPanel asynchronously alongside MoveIt."
@@ -3849,10 +3851,12 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def _wait_for_collision_registration(
-        self, robot_number, callback, started_at, attempt=0, expected_mesh_path=None
+        self, robot_number, callback, started_at, attempt=0, expected_mesh_path=None, stl_only=False, load_only=False
     ):
         """Start motion only after this robot's current product mesh is in its MoveIt scene."""
         robot_number = int(robot_number)
+        if self._closing or (load_only and self.product_stl_path != expected_mesh_path):
+            return
         ack_paths = {
             1: Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
             2: Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
@@ -3879,15 +3883,24 @@ class PaintingWorkPage(QFrame):
             float(settings.value(f"{pose_prefix}/{axis}", 0.0))
             for axis in ("roll", "pitch", "yaw")
         ]
-        ack_path = ack_paths[robot_number]
+        ack_path = (Path("/tmp/openarmx_robot1_stl_collision_scene_ack.json")
+                    if stl_only and robot_number == 1 else ack_paths[robot_number])
         try:
             if ack_path.is_file():
                 ack = json.loads(ack_path.read_text(encoding="utf-8"))
                 actual_position = [float(value) for value in ack.get("position", [])]
                 actual_rpy = [float(value) for value in ack.get("rpy", [])]
                 ack_time = float(ack.get("acknowledged_wall_time", 0.0))
+                fresh_stl_snapshot = True
+                if stl_only:
+                    snapshot = json.loads(Path("/tmp/openarmx_stl_visualization_snapshot.json").read_text(encoding="utf-8"))
+                    sequence = int(snapshot["sequence"])
+                    fresh_stl_snapshot = (sequence >= int(started_at * 1e9)
+                                          and int(ack.get("sequence", -1)) == sequence
+                                          and ack_time >= started_at)
                 registered = (
-                    ack.get("frame_id") == frames[robot_number]
+                    fresh_stl_snapshot
+                    and ack.get("frame_id") == frames[robot_number]
                     and ack.get("collision_object_id") == "pump_collision"
                     and services[robot_number] in ack.get("scene_services", [])
                     and Path(ack.get("collision_mesh_path") or "").resolve()
@@ -3907,10 +3920,14 @@ class PaintingWorkPage(QFrame):
                     )
                     callback()
                     return
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             pass
 
         if attempt >= 120:
+            if load_only:
+                self._log("SELECTED STL COLLISION NOT YET CONFIRMED; MoveIt may not be ready. "
+                          "Check the MoveIt and STL visualizer logs.")
+                return
             if robot_number == 1:
                 self._product_arrival_pending = False
             self._log(
@@ -3929,7 +3946,7 @@ class PaintingWorkPage(QFrame):
             250,
             lambda: self._wait_for_collision_registration(
                 robot_number, callback, started_at, attempt + 1,
-                expected_mesh_path,
+                expected_mesh_path, stl_only, load_only,
             ),
         )
 
@@ -4088,12 +4105,13 @@ class PaintingWorkPage(QFrame):
             return
 
         selected_mesh = None
-        if self._environment_mode == "real":
+        if self.product_stl_path is not None:
             selected_mesh = self.product_stl_path
+        if use_validated or self._environment_mode == "real":
             if selected_mesh is None or not selected_mesh.is_file():
                 QMessageBox.warning(
                     self, translate("STL FILE REQUIRED"),
-                    translate("Load the product STL before running the real-robot CSV."),
+                    translate("Load the product STL before running this CSV."),
                 )
                 return
 
@@ -4128,16 +4146,18 @@ class PaintingWorkPage(QFrame):
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
         if use_validated:
-            # The new controller registers and reads back the exact exported
-            # product mesh in MoveIt before permitting motion. Do not require
-            # the legacy pump_A.STL acknowledge file or register a second
-            # default product. Keep visualization independent of collision.
+            # The STL-only visualizer owns registration; the CSV viewer never
+            # registers a second/default mesh. Wait for this exact fresh STL.
+            started_at = time.time()
             self._start_csv_visualization(source_csv, product_x=initial_x,
-                                          register_collision=False)
-            self._log("RUN ORIGINAL CSV: validated Robot 1 controller selected; "
-                      "exported product collision and full-job preflight required.")
+                                          register_collision=False, mesh_path=selected_mesh)
+            self._start_stl_visualization()
+            self._log("RUN ORIGINAL CSV: waiting for selected STL collision registration; "
+                      "validated Robot 1 controller will verify live geometry and pose.")
             self._product_arrival_pending = True
-            self.toggle_painting(validated_csv=source_csv)
+            self._wait_for_collision_registration(
+                1, lambda: self.toggle_painting(validated_csv=source_csv),
+                started_at, expected_mesh_path=selected_mesh, stl_only=True)
             return
         collision_wait_started_at = time.time()
         robot1_local_pose = None
@@ -4818,6 +4838,9 @@ class PaintingWorkPage(QFrame):
                     "Validated control requires the selected stationary Robot 1 simulation CSV.")
                 return
             try:
+                selected_mesh = self.product_stl_path
+                if selected_mesh is None or not selected_mesh.is_file():
+                    raise ValueError("Load the corresponding product STL first")
                 validated_plan = Path(str(validated_csv)+".plan.json")
                 plan_x = float(json.loads(validated_plan.read_text(encoding="utf-8"))["world_x_m"])
                 settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
@@ -4833,7 +4856,7 @@ class PaintingWorkPage(QFrame):
                 return
             if QMessageBox.question(
                 self, "Validated painting — simulation only",
-                f"Confirm the product is stationary at World X={plan_x:.6f} m with the exported pose. "
+                f"Confirm the product is stationary at World X={plan_x:.6f} m with the exported pose, and that the selected STL is the same product and CAD origin (mm). "
                 "The full plan will be collision- and timing-checked before any simulated motion. "
                 "No physical spray control will be issued. Continue?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
@@ -5081,7 +5104,8 @@ class PaintingWorkPage(QFrame):
         else:
             arguments = (
                 f"--velocity-scale {velocity_scale!r} --acceleration-scale {acceleration_scale!r} "
-                f"--stationary-world-x {plan_x!r} --execute-simulation"
+                f"--stationary-world-x {plan_x!r} --execute-simulation "
+                f"--product-stl {shlex.quote(str(selected_mesh))}"
                 if use_validated_plan else
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
@@ -5791,6 +5815,7 @@ class PaintingWorkPage(QFrame):
             )
         self.load_stl_button.setEnabled(
             not paint_active and not home_active and not self._closing
+            and not self._product_arrival_pending
         )
         self.original_csv_button.setText(
             translate("RUN ORIGINAL CSV (REAL)")

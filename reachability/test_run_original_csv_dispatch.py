@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import shlex
+import subprocess
 import tempfile
 import threading
 import time
@@ -31,18 +32,24 @@ class DispatchTests(unittest.TestCase):
         self.messages.question.return_value = self.messages.Yes
         methods = [node for node in ast.walk(ast.parse(SOURCE.read_text()))
                    if isinstance(node, ast.FunctionDef)
-                   and node.name in ("run_original_csv", "toggle_painting")]
-        ns = dict(Path=Path, math=math, json=json, time=time, shlex=shlex,
+                   and node.name in ("run_original_csv", "toggle_painting", "open_product_stl", "_wait_for_collision_registration")]
+        self.file_dialog=Mock()
+        ns = dict(Path=Path, math=math, json=json, time=time, shlex=shlex, QFileDialog=self.file_dialog,
                   QSettings=lambda *a: settings, QMessageBox=self.messages,
-                  translate=lambda x:x, terminal_process_group_exists=lambda _:False)
+                  translate=lambda x:x, terminal_process_group_exists=lambda _:False, QTimer=Mock())
         exec(compile(ast.Module(body=methods, type_ignores=[]), str(SOURCE), "exec"), ns)
         self.run = ns["run_original_csv"]
         self.toggle = ns["toggle_painting"]
+        self.load_stl = ns["open_product_stl"]
+        self.wait_for_collision = ns["_wait_for_collision_registration"]
+        self.ns = ns
         w = self.w = Mock()
         w._product_wait_armed = w._product_arrival_pending = False
         w._live_trajectory_process = None
         w._conveyor_sequence = w._conveyor_job_config = None
         w._environment_mode = "simulation"
+        w.product_stl_path = root / "valve mesh.stl"
+        w.product_stl_path.touch()
         w._source_csv_path = w.csv_path = self.csv
         w._csv_test_product_pose_ready_for = 1
         w._validate_csv.return_value = (2,1,.01)
@@ -56,11 +63,82 @@ class DispatchTests(unittest.TestCase):
         w._joint_telemetry_lock = threading.Lock()
         w._joint_telemetry_data = {}
 
-    def test_direct_button_hands_off_selected_csv_without_legacy_ack(self):
+    def test_direct_button_waits_for_selected_stl_ack(self):
         self.run(self.w)
+        self.w.toggle_painting.assert_not_called()
+        self.w._start_stl_visualization.assert_called_once()
+        wait=self.w._wait_for_collision_registration.call_args
+        self.assertTrue(wait.kwargs["stl_only"])
+        self.assertEqual(wait.kwargs["expected_mesh_path"],self.w.product_stl_path)
+        wait.args[1]()
         self.w.toggle_painting.assert_called_once_with(validated_csv=self.csv)
-        self.w._wait_for_collision_registration.assert_not_called()
         self.assertFalse(self.w._start_csv_visualization.call_args.kwargs["register_collision"])
+        self.assertEqual(self.w._start_csv_visualization.call_args.kwargs["mesh_path"],self.w.product_stl_path)
+
+    def test_load_stl_without_csv_registers_immediately(self):
+        self.w.csv_path=None
+        self.file_dialog.getOpenFileName.return_value=(str(self.w.product_stl_path),"")
+        self.load_stl(self.w)
+        self.w._start_stl_visualization.assert_called_once()
+        self.w._start_csv_visualization.assert_not_called()
+        wait=self.w._wait_for_collision_registration.call_args
+        self.assertTrue(wait.kwargs["stl_only"])
+        self.assertTrue(wait.kwargs["load_only"])
+        self.assertEqual(wait.kwargs["expected_mesh_path"],self.w.product_stl_path)
+
+    def test_stl_ack_must_match_fresh_snapshot(self):
+        root=Path(self.tmp.name)
+        ack_path=root/"openarmx_robot1_stl_collision_scene_ack.json"
+        snapshot_path=root/"openarmx_stl_visualization_snapshot.json"
+        def local_path(value):
+            return root/Path(value).name if str(value).startswith("/tmp/openarmx_") else Path(value)
+        self.ns["Path"]=local_path
+        self.w._closing=False
+        started=time.time()-.1
+        sequence=time.time_ns()
+        snapshot_path.write_text(json.dumps({"sequence":sequence}))
+        ack={"sequence":sequence-1,"frame_id":"openarmx_body_link0",
+             "collision_object_id":"pump_collision","scene_services":["/apply_planning_scene"],
+             "collision_mesh_path":str(self.w.product_stl_path),
+             "position":[0,0,0],"rpy":[0,0,0],"acknowledged_wall_time":time.time()}
+        callback=Mock()
+        ack_path.write_text(json.dumps(ack))
+        self.wait_for_collision(self.w,1,callback,started,expected_mesh_path=self.w.product_stl_path,stl_only=True)
+        callback.assert_not_called()
+        ack["sequence"]=sequence
+        ack_path.write_text(json.dumps(ack))
+        self.wait_for_collision(self.w,1,callback,started,expected_mesh_path=self.w.product_stl_path,stl_only=True)
+        callback.assert_called_once()
+
+    def test_stl_only_shell_launcher_does_not_disable_collision(self):
+        # Run the actual launcher's argument handling in a fake ROS workspace.
+        # Only replace the ROS sourcing line, then capture the visualizer argv.
+        root=Path(self.tmp.name)/"launch_workspace"
+        sim=root/"pump_paint_sim"
+        (sim/"scripts").mkdir(parents=True)
+        (root/"install").mkdir()
+        (root/"install/setup.bash").touch()
+        launcher=(ROOT/"pump_paint_sim/run.sh").read_text()
+        launcher=launcher.replace("source /opt/ros/humble/setup.bash",":")
+        (sim/"run.sh").write_text(launcher)
+        (sim/"scripts/paint_collision_visualizer.py").write_text(
+            "import json,sys; print(json.dumps(sys.argv[1:]))")
+        import os
+        env=dict(os.environ,OPENARMX_PRODUCT_STL=str(self.w.product_stl_path))
+        out=subprocess.check_output(["bash",str(sim/"run.sh")],env=env,text=True)
+        args=json.loads(out)
+        self.assertEqual(args[args.index("--mesh")+1],str(self.w.product_stl_path))
+        self.assertEqual(args[args.index("--collision-mesh")+1],str(self.w.product_stl_path))
+        self.assertNotIn("--disable-collision-object",args)
+        self.assertIn("/tmp/openarmx_robot1_stl_collision_scene_ack.json",args)
+        self.assertNotIn("--csv",args)
+
+    def test_validated_no_stl_blocks(self):
+        self.w.product_stl_path=None
+        self.run(self.w)
+        self.w._wait_for_collision_registration.assert_not_called()
+        self.w.toggle_painting.assert_not_called()
+        self.messages.warning.assert_called_once()
 
     def test_plain_csv_prompts_and_preserves_legacy_registration(self):
         self.plan.unlink()
@@ -101,6 +179,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("--csv "+shlex.quote(str(self.csv)),args[1])
         self.assertIn("--velocity-scale 0.731 --acceleration-scale 0.427",args[1])
         self.assertIn("--stationary-world-x 0.59 --execute-simulation",args[1])
+        self.assertIn("--product-stl "+shlex.quote(str(self.w.product_stl_path)),args[1])
 
     def test_missing_companion_after_dispatch_does_not_fall_back(self):
         self.plan.unlink()

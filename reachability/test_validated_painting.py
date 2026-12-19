@@ -96,7 +96,7 @@ class ContractTests(unittest.TestCase):
              faces=[[0,1,2],[0,3,1],[1,3,2],[2,3,0]],is_watertight=True)
         self.records=[{},{}]
     def export(self):
-        return write_plan(self.csv,self.rows,self.data,self.records,self.mesh,1.,np.eye(4),150.)
+        return write_plan(self.csv,self.rows,self.data,self.records,np.eye(4),150.)
     def test_export_and_load(self):
         self.export()
         plan=control.load_job(self.csv)
@@ -110,9 +110,69 @@ class ContractTests(unittest.TestCase):
     def test_repeat_not_approved(self):
         self.records[0]["_repeat_count"]=2
         with self.assertRaises(ValueError): self.export()
-    def test_open_mesh_not_approved(self):
-        self.mesh.is_watertight=False
-        with self.assertRaises(ValueError): self.export()
+    def test_export_does_not_depend_on_step_mesh(self):
+        self.mesh.faces=self.mesh.faces[:-1]
+        plan=json.loads(self.export().read_text())
+        self.assertEqual(plan["collision_source"],"control_station_stl")
+        self.assertNotIn("product_mesh",plan)
+
+    def test_stl_geometry_units_pose_and_closed_gate(self):
+        import trimesh
+        stl=Path(self.tmp.name)/"product.stl"
+        mesh=trimesh.Trimesh(vertices=np.asarray(self.mesh.vertices)*100,
+                             faces=self.mesh.faces)
+        mesh.export(stl)
+        self.export()
+        job=control.load_job(self.csv)
+        job["robot_product_transform"][0][3]=.42
+        vertices,faces=control.expected_stl(stl,job)
+        np.testing.assert_allclose(vertices.min(axis=0),[.42,0,0])
+        np.testing.assert_allclose(vertices.max(axis=0),[.52,.1,.1])
+        self.assertEqual(len(faces),4)
+        self.assertTrue(control.meshes_match(vertices,faces,vertices,faces))
+        # The same geometry with reordered vertices and triangles is accepted.
+        order=np.array([3,2,1,0])
+        inverse=np.argsort(order)
+        self.assertTrue(control.meshes_match(vertices[order],inverse[faces[::-1,::-1]],vertices,faces))
+        self.assertFalse(control.meshes_match(vertices+[.001,0,0],faces,vertices,faces))
+        self.assertFalse(control.meshes_match(vertices*.001,faces,vertices,faces))
+        mesh.update_faces([True,True,True,False])
+        mesh.export(stl)
+        with self.assertRaises(PlanRejected): control.expected_stl(stl,job)
+
+    def test_runtime_checks_live_stl_and_rejects_wrong_pose_or_exemption(self):
+        import trimesh
+        stl=Path(self.tmp.name)/"product.stl"
+        trimesh.Trimesh(vertices=np.asarray(self.mesh.vertices)*100,
+                        faces=self.mesh.faces).export(stl)
+        self.export()
+        job=control.load_job(self.csv)
+        vertices,faces=control.expected_stl(stl,job)
+        point=lambda v: SimpleNamespace(x=v[0],y=v[1],z=v[2])
+        pose=SimpleNamespace(position=point([0,0,0]),
+                             orientation=SimpleNamespace(x=0,y=0,z=0,w=1))
+        obj=SimpleNamespace(id=control.MESH_ID,header=SimpleNamespace(frame_id=control.FRAME),
+                            meshes=[SimpleNamespace(vertices=[point(v) for v in vertices],
+                                triangles=[SimpleNamespace(vertex_indices=f) for f in faces])],
+                            mesh_poses=[pose],primitives=[],planes=[])
+        acm=SimpleNamespace(entry_names=[],entry_values=[],default_entry_values=[])
+        scene=SimpleNamespace(world=SimpleNamespace(collision_objects=[obj]),
+                              allowed_collision_matrix=acm)
+        runtime=SimpleNamespace(args=SimpleNamespace(product_stl=stl),scene=lambda:scene)
+        self.assertIs(control.Runtime.verify_product_mesh(runtime,job),scene)
+        pose.position.x=.001
+        with self.assertRaises(PlanRejected): control.Runtime.verify_product_mesh(runtime,job)
+        pose.position.x=0
+        acm.entry_names=[control.MESH_ID]
+        acm.entry_values=[SimpleNamespace(enabled=[True])]
+        with self.assertRaises(PlanRejected): control.Runtime.verify_product_mesh(runtime,job)
+        scene.world.collision_objects=[]
+        with self.assertRaises(PlanRejected): control.Runtime.verify_product_mesh(runtime,job)
+
+    def test_stl_missing_rejected(self):
+        self.export()
+        with self.assertRaises(PlanRejected):
+            control.expected_stl(Path(self.tmp.name)/"missing.stl",control.load_job(self.csv))
     def test_pose_edit_rejected(self):
         self.rows[0]["x"]=.02
         with self.assertRaises(ValueError): self.export()

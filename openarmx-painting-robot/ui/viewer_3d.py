@@ -1828,9 +1828,10 @@ class ProductViewer(QWidget):
             if painting_plan is not None and not unvalidated_reason:
                 from core.painting_plan_export import write_plan
                 plan_path = write_plan(filename, output_rows, painting_plan, records,
-                    self.current_mesh, mm_factor*0.001, robot_product_transform,
+                    robot_product_transform,
                     float(self._robot_motion_settings["painting_speed_mm_s"]))
-                plan_message = f"\n\nJoint candidate: {plan_path} (requires live simulation preflight)."
+                plan_message = (f"\n\nJoint candidate: {plan_path} (requires live simulation preflight)."
+                                "\nLoad the corresponding product STL in Control Station for collision validation.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
         recorded_duration = max(

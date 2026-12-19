@@ -28,7 +28,7 @@ JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
 TIP="openarmx_left_hand_tcp"
 GROUP="left_arm"
-MESH_ID="openarmx_fixed_x_painting_product"
+MESH_ID="pump_collision"
 START_TOL=0.001  # rad; conservative simulation start-state gate
 
 
@@ -69,6 +69,47 @@ def load_job(csv_path):
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
     return data
+
+
+def expected_stl(path, job):
+    """Use exactly the same mesh loader, units and CAD origin as RViz."""
+    import trimesh
+    path=Path(path)
+    if not path.is_file() or path.suffix.lower()!=".stl":
+        raise PlanRejected("Load a valid product STL in Control Station")
+    mesh=trimesh.load(str(path),force="mesh",process=True)
+    if not isinstance(mesh,trimesh.Trimesh):
+        raise PlanRejected("Invalid product STL")
+    vertices=np.asarray(mesh.vertices,dtype=float)*.001
+    faces=np.asarray(mesh.faces)
+    if (not len(vertices) or not len(faces) or not np.isfinite(vertices).all()
+            or not mesh.is_watertight or np.any(mesh.area_faces<=0)):
+        raise PlanRejected("Selected product STL must be a closed, nondegenerate collision mesh")
+    matrix=np.asarray(job["robot_product_transform"],dtype=float)
+    if (matrix.shape!=(4,4) or not np.isfinite(matrix).all()
+            or not np.allclose(matrix[3],[0,0,0,1],atol=1e-8)
+            or not np.allclose(matrix[:3,:3].T@matrix[:3,:3],np.eye(3),atol=1e-7)
+            or not np.isclose(np.linalg.det(matrix[:3,:3]),1.,atol=1e-7)):
+        raise PlanRejected("Invalid analysed product pose")
+    return vertices@matrix[:3,:3].T+matrix[:3,3],faces
+
+
+def meshes_match(actual, actual_faces, expected, expected_faces):
+    if (actual.shape!=expected.shape or actual_faces.shape!=expected_faces.shape
+            or not np.issubdtype(actual_faces.dtype,np.integer)
+            or not np.isfinite(actual).all() or np.any(actual_faces<0)
+            or np.any(actual_faces>=len(actual))):
+        return False
+    if np.array_equal(actual_faces,expected_faces) and np.allclose(actual,expected,atol=1e-7,rtol=0):
+        return True
+    # Compare full triangles, not just bounds or a file name. Canonicalize their
+    # vertex order and triangle order to tolerate MoveIt index rearrangements.
+    def canonical(v,f):
+        t=v[f]
+        t=np.take_along_axis(t,np.lexsort((t[:,:,2],t[:,:,1],t[:,:,0]),axis=1)[:,:,None],axis=1)
+        t=t.reshape(-1,9)
+        return t[np.lexsort(t.T[::-1])]
+    return np.allclose(canonical(actual,actual_faces),canonical(expected,expected_faces),atol=1e-7,rtol=0)
 
 
 def same(a,b):
@@ -122,7 +163,7 @@ class Runtime:
         from rclpy.serialization import serialize_message
         from controller_manager_msgs.srv import ListHardwareComponents, ListControllers
         from rcl_interfaces.srv import GetParameters
-        from moveit_msgs.srv import GetPlanningScene, ApplyPlanningScene, GetStateValidity, GetMotionPlan
+        from moveit_msgs.srv import GetPlanningScene, GetStateValidity, GetMotionPlan
         from moveit_msgs.action import ExecuteTrajectory
         from moveit_msgs.msg import RobotTrajectory
         from std_msgs.msg import String
@@ -138,7 +179,6 @@ class Runtime:
                          (GetParameters,"/left_joint_trajectory_controller/get_parameters"),
                          (ListControllers,"/controller_manager/list_controllers"),
                          (GetPlanningScene,"/get_planning_scene"),
-                         (ApplyPlanningScene,"/apply_planning_scene"),
                          (GetStateValidity,"/check_state_validity"),
                          (GetMotionPlan,"/plan_kinematic_path")]:
             self.clients[name]=self.node.create_client(typ,name)
@@ -293,47 +333,19 @@ class Runtime:
             raise PlanRejected("Nonfinite live state")
         return p
 
-    def register_mesh(self,job):
-        from geometry_msgs.msg import Point,Pose
-        from shape_msgs.msg import Mesh,MeshTriangle
-        from moveit_msgs.msg import CollisionObject
-        from moveit_msgs.srv import ApplyPlanningScene
-        vertices=np.asarray(job["product_mesh"]["vertices"],dtype=float)
-        faces=np.asarray(job["product_mesh"]["triangles"])
-        if (vertices.ndim!=2 or vertices.shape[1]!=3 or not len(vertices)
-            or not np.isfinite(vertices).all() or faces.ndim!=2 or faces.shape[1]!=3
-            or not len(faces) or not np.issubdtype(faces.dtype,np.integer)
-            or np.any(faces<0) or np.any(faces>=len(vertices))):
-            raise PlanRejected("Invalid collision mesh")
-        # Each undirected edge must be shared by two faces (closed boundary).
-        edges=np.sort(np.concatenate([faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]]]),axis=1)
-        if np.any(np.unique(edges,axis=0,return_counts=True)[1]!=2):
-            raise PlanRejected("Product mesh is not closed")
-        mesh=Mesh(vertices=[Point(x=float(x),y=float(y),z=float(z)) for x,y,z in vertices],
-                  triangles=[MeshTriangle(vertex_indices=[int(v) for v in f]) for f in faces])
-        obj=CollisionObject()
-        obj.id=MESH_ID
-        obj.header.frame_id=FRAME
-        obj.operation=CollisionObject.ADD
-        pose=Pose()
-        pose.orientation.w=1.
-        if hasattr(obj,"pose"):
-            obj.pose.orientation.w=1.
-        obj.meshes=[mesh]
-        obj.mesh_poses=[pose]
-        req=ApplyPlanningScene.Request()
-        req.scene.is_diff=True
-        req.scene.robot_state.is_diff=True
-        req.scene.world.collision_objects=[obj]
-        if not self.call("/apply_planning_scene",req).success:
-            raise PlanRejected("Product collision registration failed")
+    def verify_product_mesh(self,job):
+        vertices,faces=expected_stl(self.args.product_stl, job)
         scene=self.scene()
+        if any(o.id=="openarmx_fixed_x_painting_product" for o in scene.world.collision_objects):
+            raise PlanRejected("Old embedded product collision object still present; restart the simulation")
         registered=[o for o in scene.world.collision_objects if o.id==MESH_ID]
-        if len(registered)!=1 or len(registered[0].meshes)!=1:
+        if (len(registered)!=1 or len(registered[0].meshes)!=1
+                or len(registered[0].mesh_poses)!=1 or registered[0].primitives
+                or registered[0].planes):
             raise PlanRejected("Product collision object missing in live planning scene")
         live=registered[0].meshes[0]
         if (len(live.vertices)!=len(vertices) or len(live.triangles)!=len(faces)):
-            raise PlanRejected("Live product mesh differs from exported product")
+            raise PlanRejected("Live product mesh differs from selected STL")
         # MoveIt can return geometry in its planning frame rather than FRAME.
         # Compare the complete actual mesh in Robot 1 base coordinates.
         o=registered[0]
@@ -359,8 +371,8 @@ class Runtime:
         tf=tf@pose_matrix(o.mesh_poses[0])
         actual=np.array([[p.x,p.y,p.z] for p in live.vertices])@tf[:3,:3].T+tf[:3,3]
         actual_faces=np.array([list(f.vertex_indices) for f in live.triangles])
-        if not np.allclose(actual,vertices,atol=1e-7,rtol=0) or not np.array_equal(actual_faces,faces):
-            raise PlanRejected("Live product mesh pose or triangles differ from export")
+        if not meshes_match(actual,actual_faces,vertices,faces):
+            raise PlanRejected("Live product mesh pose or triangles differ from selected STL / analysed pose")
         # Never use a collision allow-list exemption for the product.
         acm=scene.allowed_collision_matrix
         if MESH_ID in acm.entry_names:
@@ -369,6 +381,7 @@ class Runtime:
                 raise PlanRejected("Product collision exemptions present")
         if any(acm.default_entry_values):
             raise PlanRejected("Default collision exemptions prevent strict product validation")
+        print(f"[COLLISION VERIFIED] {self.args.product_stl}: {len(faces)} triangles at analysed Robot 1 pose.",flush=True)
         return scene
 
     def state_with(self,q):
@@ -483,7 +496,7 @@ class Runtime:
     def run(self,job):
         self.verify_simulation()
         self.load_model(job)
-        scene=self.register_mesh(job)
+        scene=self.verify_product_mesh(job)
         self.base_state=scene.robot_state
         self.initial_scene_signature=self.scene_signature(scene)
         self.speed=float(job["painting_speed_mm_s"])/1000.
@@ -519,6 +532,7 @@ class Runtime:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv",required=True)
+    parser.add_argument("--product-stl",required=True,help="Same millimetre STL loaded in Control Station")
     parser.add_argument("--velocity-scale",type=float,required=True)
     parser.add_argument("--acceleration-scale",type=float,required=True)
     parser.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")

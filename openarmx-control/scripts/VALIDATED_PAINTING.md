@@ -8,21 +8,25 @@ The existing TCP controller and nine-column CSV remain unchanged.
 1. Set the stationary product pose in Painting Robot and run **Analyse
    Trajectory 2**. Review unresolved or geometrically removed points; the
    retained path is not proof of full painted-surface coverage.
-2. Export CSV. A complete, unchanged fixed-X result with a closed CAD mesh and
+2. Export CSV. A complete, unchanged fixed-X result with
    one pass per group also exports `<filename>.csv.plan.json`. This is selected
    **joint geometry, not an execution certificate**. If the export reports no
-   companion plan, the ordinary CSV is still available.
-3. Start Robot 1 simulation in Control Station. Load the CSV. With its companion
+   companion plan, the ordinary CSV is still available. STEP display mesh
+   topology is not used for execution collision checks.
+3. Start Robot 1 simulation in Control Station. Click **LOAD STL** and select
+   the corresponding product STL, in millimetres and with the same CAD origin
+   as the STEP used for analysis. This automatically registers the STL in
+   Robot 1 MoveIt, even without a CSV. Load the CSV. With its companion
    present, click **RUN ORIGINAL CSV**. The standalone Robot 1 simulation
    dispatches directly to the new controller, checks the configured World X,
    and asks for confirmation of the stationary product pose. The new controller
-   registers and validates the exported product mesh without waiting for the
-   legacy default-STL acknowledgement. Refusal or preflight failure does not
+   waits for the selected STL registration, then independently verifies every
+   triangle and the full analysed product pose in the live planning scene. Refusal or preflight failure does not
    fall back to the legacy controller. Ordinary CSVs without a companion can
    still run with the legacy controller after explicit confirmation. Conveyor
    jobs and Robot 2/3 buttons retain the legacy workflow.
-4. For read-only motion preflight from a terminal (registers the product mesh in
-   the fake-hardware MoveIt scene, **does not send motion**):
+4. For read-only motion preflight from a terminal (load the STL in Control
+   Station first; **does not send motion**):
 
    ```bash
    cd ~/openarmx_ws
@@ -30,6 +34,7 @@ The existing TCP controller and nine-column CSV remain unchanged.
      bash -c 'source /opt/ros/humble/setup.bash; source install/setup.bash; \
      python3 openarmx-control/scripts/openarmx_validated_painting.py \
        --csv /absolute/path/route.csv --stationary-world-x 0.59 \
+       --product-stl /absolute/path/product.stl \
        --velocity-scale 1.0 --acceleration-scale 0.8'
    ```
 
@@ -43,8 +48,9 @@ The existing TCP controller and nine-column CSV remain unchanged.
   spray-off approach from the live state to the first selected joint state.
 - Verify the CSV hash, ordered poses, model TCP chain, live enabled limits,
   active fake hardware and spline trajectory controller.
-- Register the closed product mesh at the exported robot-base pose and read it
-  back from MoveIt. No collision exemptions are added. Product pose is
+- Register the selected STL at the configured Robot 1 base pose and read it
+  back from MoveIt. The STL must itself be closed and nondegenerate for this
+  strict simulation controller; STEP tessellation does not affect export. No collision exemptions are added. Product pose is
   operator-confirmed; there is no conveyor or live sensor tracking.
 - Retime with joint-position splines and a smooth velocity ramp. Validate the
   quintic controller interpolation against joint position, velocity,
@@ -67,7 +73,7 @@ Offline tests exercise export binding, queue construction, retiming and path
 validation. Live ROS2 Humble/RViz execution is required before this branch can
 be considered ready. Sampled collision checks are not continuous collision
 certification. The strict checks may reject previously accepted paths (notably
-very short strokes, orientation-only moves, sharp corners, open CAD meshes or
+very short strokes, orientation-only moves, sharp corners, open collision STLs or
 missing live acceleration limits). No automatic corner relaxation is applied.
 An external change to product pose must stop the job; do not move the product
 during this fixed-X test. Conveyor tracking, real robot execution, measured
