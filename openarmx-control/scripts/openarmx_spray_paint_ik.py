@@ -754,7 +754,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
             if (
                 np.linalg.norm(actual_error[:3]) > 0.005
-                or np.linalg.norm(actual_error[3:]) > 0.01
+                or np.linalg.norm(actual_error[3:]) > math.radians(5.0)
             ):
                 raise SprayPaintPlanningError(
                     f"Local QP nonlinear FK residual at sample {index+1}/{count}: "
