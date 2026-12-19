@@ -541,6 +541,7 @@ class ProductViewer(QWidget):
         self._interactive_recorded_replay_timer = QTimer(self)
         self._interactive_recorded_replay_timer.setInterval(150)
         self._fast_coverage_job = None
+        self._fast_coverage_restart_pending = False
         self._fast_coverage_actor = None
         self._fast_coverage_base = None
         self._fast_coverage_result = None
@@ -2384,9 +2385,11 @@ class ProductViewer(QWidget):
         })
         return ranges
 
-    def _refresh_interactive_recorded_path_actor(self):
-        if (getattr(self, "_fast_coverage_actor", None) is not None
-                or getattr(self, "_fast_coverage_job", None) is not None):
+    def _refresh_interactive_recorded_path_actor(self, *, invalidate_coverage=True):
+        if invalidate_coverage and (
+            getattr(self, "_fast_coverage_actor", None) is not None
+            or getattr(self, "_fast_coverage_job", None) is not None
+        ):
             self._clear_fast_coverage()
         # Remove the legacy consolidated route actor explicitly. Older route
         # renderers stored this red line outside _interactive_spray_route_actors,
@@ -2871,7 +2874,9 @@ class ProductViewer(QWidget):
                 mesh.close()
         self._transfer_preview_context = context
         self._transfer_previews = previews
-        self._refresh_interactive_recorded_path_actor()
+        # Only transfer actors changed; the spray geometry and coverage are
+        # unchanged. Do not remove a valid coverage overlay after an edit.
+        self._refresh_interactive_recorded_path_actor(invalidate_coverage=False)
         details = []
         for first, second in pairs:
             a, b = records[first], records[second]
@@ -3195,6 +3200,7 @@ class ProductViewer(QWidget):
 
     def _clear_fast_coverage(self):
         """Cancel stale work and remove only the simulation overlay."""
+        self._fast_coverage_restart_pending = False
         job = getattr(self, "_fast_coverage_job", None)
         if job is not None:
             job.cancel.set()
@@ -3231,7 +3237,20 @@ class ProductViewer(QWidget):
         """Fast, product-relative geometric prediction; no real-time deposition."""
         old_job = getattr(self, "_fast_coverage_job", None)
         if old_job is not None and old_job.thread.is_alive():
-            self.recorded_path_status_label.setText("Coverage analysis is still running or stopping.")
+            if (old_job.cancel.is_set()
+                    or not self._interactive_recorded_replay_timer.isActive()):
+                # An edit or Stop can cancel a worker before its private VTK
+                # query returns. Retain this Start request without blocking the
+                # GUI or running two coverage workers simultaneously.
+                old_job.cancel.set()
+                self._fast_coverage_restart_pending = True
+                self.recorded_path_replay_button.setEnabled(False)
+                self.recorded_path_stop_button.setEnabled(True)
+                self.recorded_path_status_label.setText(
+                    "SIMULATION RESTART QUEUED · waiting for previous analysis to stop")
+                self._interactive_recorded_replay_timer.start()
+            elif not getattr(self, "_fast_coverage_restart_pending", False):
+                self.recorded_path_status_label.setText("Coverage analysis is already running.")
             return
         self._clear_fast_coverage()
         records = self._interactive_spray_records
@@ -3252,15 +3271,30 @@ class ProductViewer(QWidget):
                 raise ValueError("Classify the complete paintable surface first.")
             if np.all(excluded):
                 raise ValueError("No classified paintable surface.")
+            # The editor's working-distance field reflects the selected
+            # waypoint (zero for an insertion-plane hole pose). It is not the
+            # sprayer's nominal spray range. Read the current saved profile.
+            profile = dict(getattr(self, "_transfer_sprayer_profile", None)
+                           or self._interactive_sprayer_profile or {})
+            standoff_mm = float(profile.get(
+                "standoff_mm", self._interactive_spray_standoff * factor))
+            cone_deg = float(profile.get(
+                "spray_cone_angle_deg", self._interactive_spray_cone_angle_deg))
+            if not np.isfinite(standoff_mm) or standoff_mm <= 0.0:
+                raise ValueError("Configure a positive sprayer working distance.")
+            if not np.isfinite(cone_deg) or not 0.0 < cone_deg < 150.0:
+                raise ValueError("Fast Analysis requires a spray cone angle between 0 and 150 degrees.")
             snapshot = []
-            for record in records:
+            for number, record in enumerate(records, 1):
                 active = bool(record.get("spray_on",int(record["stroke_id"])>=0))
                 face = int(record.get("face_index",-1))
                 # An imported hole route deliberately has no selected CAD face;
                 # the ray intersection determines its target instead.
                 if active and not record.get("_hole_route",False):
                     if face < 0 or face >= len(excluded) or excluded[face]:
-                        raise ValueError("A spray waypoint targets an unclassified or excluded face.")
+                        raise ValueError(
+                            f"Group {record['group_id']}, waypoint {number}: "
+                            "targets an unclassified or excluded face.")
                 snapshot.append(dict(
                     position_mm=np.asarray(record["nozzle_point_product"],dtype=float)*factor,
                     direction=np.asarray(record["spray_direction_product"],dtype=float).copy(),
@@ -3270,6 +3304,9 @@ class ProductViewer(QWidget):
             self._interactive_selected_spray_point_indices = set()
             self._interactive_spray_selection_anchor_index = None
             self._interactive_spray_point_drag_state = None
+            self._interactive_spray_angle_dragging = False
+            self._interactive_spray_angle_last_position = None
+            self._interactive_spray_angle_anchor_pose = None
             self._interactive_remove_selected_point_visuals()
             self._interactive_end_point_edit_mode()
             self._interactive_remove_live_actors()
@@ -3277,11 +3314,10 @@ class ProductViewer(QWidget):
                 vertices=np.asarray(self.current_mesh.vertices,dtype=float)*factor,
                 faces=np.asarray(self.current_mesh.faces,dtype=np.int64).copy(),
                 excluded=np.asarray(excluded,dtype=bool).copy(), records=snapshot,
-                profile=dict(self._interactive_sprayer_profile or {}),
+                profile=profile,
                 source_mm_factor=float(factor),
                 spacing_mm=float(self._robot_motion_settings.get("waypoint_spacing_mm",5.)),
-                cone_deg=float(self._interactive_spray_cone_angle_deg),
-                standoff_mm=float(self._interactive_spray_standoff)*factor)
+                cone_deg=cone_deg, standoff_mm=standoff_mm)
             self._fast_coverage_excluded = np.asarray(excluded,dtype=bool).copy()
             self._fast_coverage_mesh = self.current_mesh
             self.recorded_path_replay_button.setEnabled(False)
@@ -3334,7 +3370,16 @@ class ProductViewer(QWidget):
     def _advance_interactive_recorded_replay(self):
         """Poll latest result only; never calculate deposition in a GUI tick."""
         job = getattr(self,"_fast_coverage_job",None)
-        if job is None:
+        if getattr(self, "_fast_coverage_restart_pending", False):
+            if job is not None and job.thread.is_alive():
+                return
+            self._fast_coverage_restart_pending = False
+            self._fast_coverage_job = None
+            self._interactive_recorded_replay_timer.stop()
+            self._start_interactive_recorded_replay()
+            return
+        if job is None or job.cancel.is_set():
+            # Ignore a late Qt timer callback or stale mailbox after an edit.
             self._interactive_recorded_replay_timer.stop()
             return
         message = job.poll()
@@ -3354,10 +3399,14 @@ class ProductViewer(QWidget):
             self.recorded_path_status_label.setText("SIMULATION FAILED · " + str(exc))
         if kind != "progress":
             self._interactive_recorded_replay_timer.stop()
-            self.recorded_path_replay_button.setEnabled(True)
+            # The terminal message may arrive just before thread teardown.
+            # Mark it retired so an immediate Start can queue a new run.
+            job.cancel.set()
+            self.recorded_path_replay_button.setEnabled(bool(self._interactive_spray_records))
             self.recorded_path_stop_button.setEnabled(False)
 
     def _stop_interactive_recorded_replay(self, completed=False):
+        self._fast_coverage_restart_pending = False
         job = getattr(self,"_fast_coverage_job",None)
         if job is not None:
             job.cancel.set()

@@ -13,10 +13,12 @@ class ViewerTests(unittest.TestCase):
     def setUp(self):
         self.job = Mock()
         self.job.thread.is_alive.return_value = False
+        self.job.cancel.is_set.return_value = False
         self.factory = Mock(return_value=self.job)
         methods = load_methods(APP/"ui/viewer_3d.py",{
             "_clear_fast_coverage","_start_interactive_recorded_replay","_show_fast_coverage",
-            "_advance_interactive_recorded_replay","_stop_interactive_recorded_replay"},
+            "_advance_interactive_recorded_replay","_stop_interactive_recorded_replay",
+            "_select_interactive_waypoint_from_input"},
             dict(np=np,CoverageJob=self.factory))
         viewer = type("Viewer",(),methods)()
         self.v=viewer
@@ -58,6 +60,93 @@ class ViewerTests(unittest.TestCase):
         self.v._interactive_recorded_replay_timer.start.assert_called_once()
         self.v.recorded_path_stop_button.setEnabled.assert_called_with(True)
         self.v.plotter.add_mesh.assert_not_called()
+
+    def test_selecting_zero_gap_hole_uses_nominal_sprayer_geometry(self):
+        v = self.v
+        v._get_source_mm_factor = lambda: 1000.
+        v._interactive_sprayer_profile = dict(standoff_mm=50., spray_cone_angle_deg=50.)
+        v._transfer_sprayer_profile = dict(standoff_mm=75., spray_cone_angle_deg=40.)
+        record = v._interactive_spray_records[0]
+        record["nozzle_point_world"] = record["surface_point_world"] = [0., 0., .05]
+        v.interactive_waypoint_index_spin = Mock()
+        v.interactive_waypoint_index_spin.value.return_value = 1
+        v._interactive_is_postfinish_point_editing = Mock(return_value=True)
+        v._interactive_begin_point_edit_mode = Mock()
+        v._sync_interactive_waypoint_index_input = Mock()
+        v._interactive_show_selected_point = Mock()
+        v._select_interactive_waypoint_from_input()
+        self.assertEqual(v._interactive_spray_standoff, 0.)
+        v._start_interactive_recorded_replay()
+        snapshot = self.factory.call_args.kwargs
+        self.assertEqual(snapshot["standoff_mm"], 75.)
+        self.assertEqual(snapshot["cone_deg"], 40.)
+        self.assertEqual(v._interactive_spray_standoff, 0.)
+
+    def test_nonzero_edit_does_not_change_nominal_range_for_all_waypoints(self):
+        self.v._interactive_sprayer_profile = {"standoff_mm": 50.}
+        self.v._interactive_spray_standoff = 12.
+        self.v._start_interactive_recorded_replay()
+        self.assertEqual(self.factory.call_args.kwargs["standoff_mm"], 50.)
+
+    def test_restart_after_edit_waits_for_old_worker_then_uses_latest_poses(self):
+        v = self.v
+        v._start_interactive_recorded_replay()
+        self.job.thread.is_alive.return_value = True
+        v._clear_fast_coverage()
+        self.job.cancel.is_set.return_value = True
+        v._interactive_spray_records[0]["nozzle_point_product"] = [12., 0., 50.]
+        v._start_interactive_recorded_replay()
+        self.assertTrue(v._fast_coverage_restart_pending)
+        self.assertEqual(self.factory.call_count, 1)
+        v._advance_interactive_recorded_replay()
+        self.job.poll.assert_not_called()
+        self.assertEqual(self.factory.call_count, 1)
+        self.job.thread.is_alive.return_value = False
+        new_job = Mock()
+        self.factory.return_value = new_job
+        v._advance_interactive_recorded_replay()
+        self.assertFalse(v._fast_coverage_restart_pending)
+        self.assertIs(v._fast_coverage_job, new_job)
+        self.assertEqual(self.factory.call_count, 2)
+        np.testing.assert_equal(self.factory.call_args.kwargs["records"][0]["position_mm"],
+                                [12., 0., 50.])
+        self.job.thread.join.assert_not_called()
+        self.job.poll.assert_not_called()
+
+    def test_stop_during_queued_restart_does_not_launch(self):
+        v = self.v
+        v._start_interactive_recorded_replay()
+        self.job.thread.is_alive.return_value = True
+        self.job.cancel.is_set.return_value = True
+        v._start_interactive_recorded_replay()
+        self.assertTrue(v._fast_coverage_restart_pending)
+        v._stop_interactive_recorded_replay()
+        self.assertFalse(v._fast_coverage_restart_pending)
+        self.job.thread.is_alive.return_value = False
+        v._advance_interactive_recorded_replay()
+        self.assertEqual(self.factory.call_count, 1)
+        self.job.poll.assert_not_called()
+
+    def test_invalidation_while_restart_queued_discards_request_and_stale_messages(self):
+        v = self.v
+        v._start_interactive_recorded_replay()
+        self.job.thread.is_alive.return_value = True
+        self.job.cancel.is_set.return_value = True
+        v._start_interactive_recorded_replay()
+        v._clear_fast_coverage()
+        self.assertFalse(v._fast_coverage_restart_pending)
+        v._advance_interactive_recorded_replay()
+        self.assertEqual(self.factory.call_count, 1)
+        self.job.poll.assert_not_called()
+        v.plotter.add_mesh.assert_not_called()
+
+    def test_invalid_nominal_distance_has_explicit_message(self):
+        self.v._interactive_sprayer_profile = {"standoff_mm": 0.}
+        self.v._start_interactive_recorded_replay()
+        self.factory.assert_not_called()
+        self.assertIn("positive sprayer working distance",
+                      self.v.recorded_path_status_label.setText.call_args.args[0])
+        self.v.recorded_path_replay_button.setEnabled.assert_called_with(True)
 
     def test_missing_or_excluded_ordinary_face_is_not_simulated(self):
         self.v._interactive_spray_records[0]["_hole_route"]=False

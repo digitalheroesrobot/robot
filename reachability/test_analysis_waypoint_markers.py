@@ -136,6 +136,15 @@ class AnalysisMarkersTests(unittest.TestCase):
         self.assertCountEqual(viewer.plotter.removed, previous)
         self.assertTrue(set(previous).isdisjoint(viewer._interactive_spray_route_actors))
 
+    def test_transfer_only_refresh_preserves_coverage_but_route_edit_invalidates(self):
+        viewer = self.draw([record(0), record(5)])
+        viewer._fast_coverage_actor = object()
+        viewer._clear_fast_coverage = Mock()
+        viewer._refresh_interactive_recorded_path_actor(invalidate_coverage=False)
+        viewer._clear_fast_coverage.assert_not_called()
+        viewer._refresh_interactive_recorded_path_actor()
+        viewer._clear_fast_coverage.assert_called_once()
+
     def test_unchanged_analysis_always_has_legend(self):
         viewer = self.draw([record(0, "ORIGINAL_REACHABLE"), record(5, "ORIGINAL_REACHABLE")])
         self.assertIn("GREEN · Unchanged: 2", viewer.plotter.texts[0][0])
