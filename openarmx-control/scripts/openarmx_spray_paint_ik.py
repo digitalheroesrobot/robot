@@ -46,7 +46,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with whole-path SQP and roll redundancy."""
+    """CSV painting executor with fast sequential differential IK."""
 
     def __init__(
         self,
@@ -480,15 +480,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return first, second, third
 
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
-        """Optimize all painting samples together with an SQP/QP solver."""
+        """Build and verify a fast sequential differential-IK path."""
         if not waypoints:
             raise SprayPaintPlanningError(f"Group {group_id} has no TCP waypoints.")
-        try:
-            from scipy.optimize import Bounds, minimize
-        except Exception as error:
-            raise SprayPaintPlanningError(
-                f"SciPy SLSQP is required for the SQP planner: {error}"
-            )
         if not self._joint_velocity_limits:
             self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
@@ -757,7 +751,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         label = f"Spray functional-redundancy group {group_id}"
         self._emit_status(
             "SPRAY_IK_GROUP_START",
-            f"{label}: solving the complete TCP path with SQP and local-Z roll redundancy.",
+            f"{label}: solving all dense TCP samples with fast sequential differential IK.",
         )
         try:
             trajectory, dense = self._compute_group_joint_path(
@@ -970,7 +964,7 @@ def main(args=None):
     parser.add_argument("--velocity-scale", type=float, default=0.20)
     parser.add_argument("--tcp-speed", type=float, default=0.25)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
-    parser.add_argument("--beam-width", type=int, default=8, help="Legacy compatibility option; ignored by the SQP solver.")
+    parser.add_argument("--beam-width", type=int, default=8, help="Legacy compatibility option; ignored by the sequential IK solver.")
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
     parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
