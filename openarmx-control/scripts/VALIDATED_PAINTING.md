@@ -99,6 +99,14 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
   gate. Acceleration/deceleration ramps are required at stationary section
   boundaries; the speed target applies to cruise, not the zero-speed endpoints.
   These are simulation validation parameters, not approved coating tolerances.
+- If the recorded spray-off transfer is infeasible, the controller registers a
+  dedicated simulation-only OMPL RRTConnect configuration via the planner
+  parameter services (fraction 0.0001, joint state space, range 0.25). It
+  reads this configuration back before planning, does not change the default
+  planner, and tries a reverse search on the second of three bounded
+  candidates. The reverse path is checked in the actual forward direction.
+  Collinear interpolated samples are compressed, but all remaining controller
+  interpolation samples must pass the unchanged collision and dynamic checks.
 - A failed section rejects the entire job before execution. No skipped
   waypoints, alternative IK branch or automatic replan of painting sections.
 - Use MoveIt's existing ExecuteTrajectory action. Check the scene, limits and

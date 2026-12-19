@@ -32,6 +32,55 @@ TIP="openarmx_left_hand_tcp"
 GROUP="left_arm"
 MESH_ID="pump_collision"
 START_TOL=0.001  # rad; conservative simulation start-state gate
+APPROACH_PLANNER="OpenArmXValidatedApproach"
+APPROACH_CONFIG={
+    "type":"geometric::RRTConnect",
+    "longest_valid_segment_fraction":"0.0001",
+    "range":"0.25",
+    "enforce_joint_model_state_space":"1",
+}
+
+
+def approach_config_matches(params):
+    """MoveIt serializes planner parameters as strings; verify actual values."""
+    if len(params.keys)!=len(params.values) or len(set(params.keys))!=len(params.keys):
+        return False
+    live=dict(zip(params.keys,params.values))
+    try:
+        return (live.get("type")==APPROACH_CONFIG["type"]
+                and float(live["longest_valid_segment_fraction"])==float(APPROACH_CONFIG["longest_valid_segment_fraction"])
+                and float(live["range"])==float(APPROACH_CONFIG["range"])
+                and live.get("enforce_joint_model_state_space")=="1")
+    except (KeyError,ValueError,TypeError):
+        return False
+
+
+def compress_collinear_edges(points):
+    """Remove only redundant points on straight, monotonic spray-off edges.
+
+    Dense OMPL interpolation otherwise adds unnecessary stops if the exact
+    rest-to-rest fallback is needed. Retimed output is independently checked.
+    """
+    q=clean_positions(points)
+    if len(q)<3:
+        return q
+    kept=[0]
+    for end in range(2,len(q)):
+        a=kept[-1]
+        delta=q[end]-q[a]
+        norm=float(delta@delta)
+        if norm<=1e-20:
+            kept.append(end-1)
+            continue
+        intermediate=q[a+1:end]
+        fraction=(intermediate-q[a])@delta/norm
+        error=intermediate-(q[a]+fraction[:,None]*delta)
+        if (np.max(np.abs(error))>1e-9 or np.any(fraction<0.) or np.any(fraction>1.)
+                or np.any(np.diff(fraction)<0.)):
+            kept.append(end-1)
+    kept.append(len(q)-1)
+    return q[kept]
+
 
 
 
@@ -314,10 +363,12 @@ def first_group_entry(section, initial, approach, prepare):
         queue.append((kind,gid,item))
         return item["positions"][-1]
 
-    def connector(queue,start,end):
+    def connector(queue,start,end,*,reverse=False):
         if exact_q(start,end):
             return np.asarray(start)
-        points=approach(start,end)
+        points=approach(end,start) if reverse else approach(start,end)
+        if reverse and points is not None:
+            points=list(reversed(points))
         if points is None:
             raise ApproachCandidateRejected("MoveIt did not return an exact joint approach")
         return append(queue,"approach",np.asarray(points),start,end)
@@ -355,7 +406,13 @@ def first_group_entry(section, initial, approach, prepare):
     for attempt in range(3):
         queue=[]
         try:
-            current=connector(queue,np.asarray(initial),target)
+            # Search from the tight painting endpoint on the second attempt.
+            # Static-scene joint edges are reversible; the actual forward path
+            # must still pass the same endpoint, timing and collision checks.
+            reverse=attempt==1
+            if reverse:
+                print("[APPROACH] Planning reverse spray-off path, then validating forward motion.",flush=True)
+            current=connector(queue,np.asarray(initial),target,reverse=reverse)
             return queue,current
         except ApproachCandidateRejected as exc:
             last_error=exc
@@ -396,7 +453,7 @@ class Runtime:
         from rclpy.action import ActionClient
         from controller_manager_msgs.srv import ListHardwareComponents, ListControllers
         from rcl_interfaces.srv import GetParameters
-        from moveit_msgs.srv import GetPlanningScene, GetStateValidity, GetMotionPlan
+        from moveit_msgs.srv import GetPlanningScene, GetStateValidity, GetMotionPlan, GetPlannerParams, SetPlannerParams
         from moveit_msgs.action import ExecuteTrajectory
         from moveit_msgs.msg import RobotTrajectory
         from std_msgs.msg import String
@@ -412,7 +469,9 @@ class Runtime:
                          (ListControllers,"/controller_manager/list_controllers"),
                          (GetPlanningScene,"/get_planning_scene"),
                          (GetStateValidity,"/check_state_validity"),
-                         (GetMotionPlan,"/plan_kinematic_path")]:
+                         (GetMotionPlan,"/plan_kinematic_path"),
+                         (GetPlannerParams,"/get_planner_params"),
+                         (SetPlannerParams,"/set_planner_params")]:
             self.clients[name]=self.node.create_client(typ,name)
         self.executor=ActionClient(self.node,ExecuteTrajectory,"/execute_trajectory")
         self.status=self.node.create_publisher(String,"/monitor_status",10)
@@ -582,21 +641,49 @@ class Runtime:
             state.joint_state.position[state.joint_state.name.index(n)]=float(p)
         return state
 
+    def ensure_approach_planner(self):
+        from moveit_msgs.srv import GetPlannerParams, SetPlannerParams
+        def get():
+            req=GetPlannerParams.Request()
+            req.pipeline_id="ompl"
+            req.group=GROUP
+            req.planner_config=APPROACH_PLANNER
+            return self.call("/get_planner_params",req).params
+        if not approach_config_matches(get()):
+            # Never write default/group planner parameters. Register just this
+            # controller's named configuration in verified fake hardware.
+            self.verify_simulation()
+            req=SetPlannerParams.Request()
+            req.pipeline_id="ompl"
+            req.group=GROUP
+            req.planner_config=APPROACH_PLANNER
+            req.replace=True
+            req.params.keys=list(APPROACH_CONFIG)
+            req.params.values=list(APPROACH_CONFIG.values())
+            self.call("/set_planner_params",req)
+            if not approach_config_matches(get()):
+                raise PlanRejected("Dedicated dense approach planner configuration was not accepted")
+            print("[APPROACH PLANNER] Verified dedicated RRTConnect configuration; "
+                  "longest_valid_segment_fraction=0.0001; default planner unchanged.",flush=True)
+
     def approach(self,start,target):
         from moveit_msgs.msg import Constraints,JointConstraint
         from moveit_msgs.srv import GetMotionPlan
+        self.ensure_approach_planner()
         req=GetMotionPlan.Request()
         m=req.motion_plan_request
+        m.pipeline_id="ompl"
+        m.planner_id=APPROACH_PLANNER
         m.group_name=GROUP
         m.start_state=self.state_with(start)
-        m.num_planning_attempts=3
-        m.allowed_planning_time=10.
+        m.num_planning_attempts=1
+        m.allowed_planning_time=15.
         m.max_velocity_scaling_factor=self.args.velocity_scale
         m.max_acceleration_scaling_factor=self.args.acceleration_scale
         m.goal_constraints=[Constraints(joint_constraints=[
             JointConstraint(joint_name=n,position=float(p),tolerance_above=.0001,
                            tolerance_below=.0001,weight=1.) for n,p in zip(JOINTS,target)])]
-        res=self.call("/plan_kinematic_path",req,20.).motion_plan_response
+        res=self.call("/plan_kinematic_path",req,25.).motion_plan_response
         if res.error_code.val!=1:
             from moveit_msgs.msg import MoveItErrorCodes
             code=res.error_code.val
@@ -606,14 +693,22 @@ class Runtime:
                   f"({', '.join(names) or 'unknown error'}).",flush=True)
             return None
         jt=res.trajectory.joint_trajectory
-        idx=[list(jt.joint_names).index(n) for n in JOINTS]
+        names=list(jt.joint_names)
+        if (len(names)!=len(set(names)) or not set(JOINTS)<=set(names)
+                or not jt.points or any(len(p.positions)!=len(names) for p in jt.points)):
+            print("[APPROACH] MoveIt returned an empty or malformed joint trajectory.",flush=True)
+            return None
+        idx=[names.index(n) for n in JOINTS]
         q=[start]+[[point.positions[i] for i in idx] for point in jt.points]
-        if not jt.points or not same(q[-1],target):
+        if not np.isfinite(q).all() or not same(q[-1],target):
             print(f"[APPROACH] MoveIt endpoint mismatch: "
                   f"{np.max(np.abs(np.asarray(q[-1])-target)):.6f} rad.",flush=True)
             return None
         # Close tiny joint-target tolerance explicitly, then validate that bridge.
-        return [*q,target]
+        points=compress_collinear_edges([*q,target])
+        print(f"[APPROACH PLANNER] Dense planner returned {len(q)+1} points; "
+              f"{len(points)} after removing redundant straight-edge samples.",flush=True)
+        return points
 
     def validity(self,q,label,*,candidate=False):
         from moveit_msgs.srv import GetStateValidity

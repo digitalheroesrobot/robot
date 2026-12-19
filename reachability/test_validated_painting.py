@@ -497,7 +497,33 @@ class ContractTests(unittest.TestCase):
             return {"positions":np.asarray(p)}
         queue=control.make_queue(job,path([-.2])[0],approach,prepare)
         self.assertEqual(len(calls),2)
-        np.testing.assert_array_equal(calls[0],calls[1])
+        np.testing.assert_array_equal(calls[0],np.zeros(7))
+        np.testing.assert_array_equal(calls[1],path([-.2])[0])
+        np.testing.assert_array_equal(queue[0][2]["positions"][[0,-1]],path([-.2,0.]))
+        self.assertEqual([k for k,_,_ in queue],["approach","paint"])
+
+    def test_reverse_candidate_still_requires_forward_collision_validation(self):
+        self.export()
+        job=control.load_job(self.csv)
+        calls=[]
+        checked=[]
+        initial=path([-.2])[0]
+        target=np.zeros(7)
+        def approach(a,b):
+            calls.append((a.copy(),b.copy()))
+            return [a,b]
+        def prepare(p,pose):
+            if pose is None:
+                checked.append(np.asarray(p))
+                if len(checked)<3:
+                    raise control.ApproachCandidateRejected("collision in actual forward path")
+            return {"positions":np.asarray(p)}
+        queue=control.make_queue(job,initial,approach,prepare)
+        self.assertEqual(len(calls),3)
+        np.testing.assert_array_equal(calls[1][0],target)
+        np.testing.assert_array_equal(calls[1][1],initial)
+        for candidate in checked:
+            np.testing.assert_array_equal(candidate,path([-.2,0.]))
         self.assertEqual([k for k,_,_ in queue],["approach","paint"])
 
     def test_service_or_cancel_error_is_not_retried(self):
@@ -618,6 +644,100 @@ class SceneFingerprintTests(unittest.TestCase):
             change(scene)
             with self.assertRaises(PlanRejected):
                 control.scene_fingerprints(scene)
+
+
+class DenseApproachTests(unittest.TestCase):
+    def params(self,values=None):
+        values=control.APPROACH_CONFIG if values is None else values
+        return SimpleNamespace(keys=list(values),values=list(values.values()))
+
+    def test_config_readback_is_strict(self):
+        self.assertTrue(control.approach_config_matches(self.params()))
+        for key,value in (("type","geometric::RRT"),("range","bad"),
+                          ("longest_valid_segment_fraction","0.01"),
+                          ("enforce_joint_model_state_space","false"),
+                          ("enforce_joint_model_state_space","true")):
+            self.assertFalse(control.approach_config_matches(self.params(
+                dict(control.APPROACH_CONFIG,**{key:value}))))
+        self.assertFalse(control.approach_config_matches(self.params({})))
+
+    def test_register_only_named_fake_hardware_planner_and_read_back(self):
+        from unittest.mock import patch
+        from types import ModuleType
+        srv=ModuleType("moveit_msgs.srv")
+        srv.GetPlannerParams=SimpleNamespace(Request=lambda: SimpleNamespace())
+        srv.SetPlannerParams=SimpleNamespace(Request=lambda: SimpleNamespace(params=SimpleNamespace()))
+        live={}
+        events=[]
+        def call(name,req):
+            events.append(name)
+            self.assertEqual(req.pipeline_id,"ompl")
+            self.assertEqual(req.group,control.GROUP)
+            self.assertEqual(req.planner_config,control.APPROACH_PLANNER)
+            if name=="/set_planner_params":
+                self.assertTrue(req.replace)
+                live.update(zip(req.params.keys,req.params.values))
+                return SimpleNamespace()
+            return SimpleNamespace(params=self.params(live))
+        runtime=SimpleNamespace(call=call,verify_simulation=lambda:events.append("fake hardware verified"))
+        with patch.dict(sys.modules,{"moveit_msgs.srv":srv}):
+            control.Runtime.ensure_approach_planner(runtime)
+            control.Runtime.ensure_approach_planner(runtime)
+        self.assertEqual(events,["/get_planner_params","fake hardware verified",
+                                "/set_planner_params","/get_planner_params","/get_planner_params"])
+        self.assertEqual(live,control.APPROACH_CONFIG)
+
+    def test_missing_readback_fails_before_planning(self):
+        from unittest.mock import patch
+        from types import ModuleType
+        srv=ModuleType("moveit_msgs.srv")
+        srv.GetPlannerParams=SimpleNamespace(Request=lambda: SimpleNamespace())
+        srv.SetPlannerParams=SimpleNamespace(Request=lambda: SimpleNamespace(params=SimpleNamespace()))
+        runtime=SimpleNamespace(call=lambda *_:SimpleNamespace(params=self.params({})),
+                                verify_simulation=lambda:None)
+        with patch.dict(sys.modules,{"moveit_msgs.srv":srv}):
+            with self.assertRaisesRegex(PlanRejected,"not accepted"):
+                control.Runtime.ensure_approach_planner(runtime)
+
+    def test_dense_straight_segments_compressed_without_cutting_corners(self):
+        left=path(np.linspace(0.,.5,101))
+        right=left[-1]+np.column_stack([np.zeros(101),np.linspace(0.,.4,101),np.zeros((101,5))])
+        dense=np.vstack([left,right[1:]])
+        expected=np.vstack([left[0],left[-1],right[-1]])
+        np.testing.assert_array_equal(control.compress_collinear_edges(dense),expected)
+
+    def test_backtracking_and_deviation_preserved(self):
+        q=path([0.,.2,.1,.4])
+        np.testing.assert_array_equal(control.compress_collinear_edges(q),q)
+        q=path([0.,.1,.2])
+        q[1,1]=1e-5
+        np.testing.assert_array_equal(control.compress_collinear_edges(q),q)
+
+    def test_named_planner_selected_with_exact_target(self):
+        from unittest.mock import patch
+        from types import ModuleType
+        srv=ModuleType("moveit_msgs.srv")
+        msg=ModuleType("moveit_msgs.msg")
+        msg.Constraints=msg.JointConstraint=SimpleNamespace
+        srv.GetMotionPlan=SimpleNamespace(Request=lambda:SimpleNamespace(motion_plan_request=SimpleNamespace()))
+        a,b=path([0.,.4])
+        events=[]
+        def call(name,req,timeout):
+            events.append(name)
+            m=req.motion_plan_request
+            self.assertEqual(m.planner_id,control.APPROACH_PLANNER)
+            self.assertEqual(m.pipeline_id,"ompl")
+            np.testing.assert_array_equal([j.position for j in m.goal_constraints[0].joint_constraints],b)
+            jt=SimpleNamespace(joint_names=control.JOINTS,
+                               points=[SimpleNamespace(positions=q) for q in path([0.,.1,.2,.4])])
+            return SimpleNamespace(motion_plan_response=SimpleNamespace(error_code=SimpleNamespace(val=1),
+                trajectory=SimpleNamespace(joint_trajectory=jt)))
+        runtime=SimpleNamespace(ensure_approach_planner=lambda:events.append("verified"),
+                                state_with=lambda q:q,call=call,args=SimpleNamespace(velocity_scale=.5,acceleration_scale=.8))
+        with patch.dict(sys.modules,{"moveit_msgs.srv":srv,"moveit_msgs.msg":msg}):
+            result=control.Runtime.approach(runtime,a,b)
+        self.assertEqual(events,["verified","/plan_kinematic_path"])
+        np.testing.assert_array_equal(result,path([0.,.4]))
 
 
 if __name__=="__main__":
