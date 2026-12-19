@@ -291,6 +291,38 @@ class BackendTests(unittest.TestCase):
         self.assertTrue(node.run_strokes(strokes))
         self.assertEqual(calls,[(strokes,"initial")])
 
+    def test_fixed_x_rescue_success_returns_validated_poses_and_logs_count(self):
+        from unittest.mock import Mock
+        node = self.make_node()
+        targets = self.make_stroke()
+        start = types.SimpleNamespace(joints=[0., 0.])
+        node.args.fixed_x_filter = True
+        node.args.fixed_x_max_tilt_deg = 45.
+        node.args.orientation_limit_deg = 180.
+        node.axial_model = object()
+        node.alternative_constraints = {t.row_index: object() for t in targets}
+        node.joint_velocity_limits = {"j1": 2., "j2": 2.}
+        logger = Mock()
+        node.get_logger = lambda: logger
+        corrected = [types.SimpleNamespace(**vars(t)) for t in targets]
+        selected = [(t, [0., 0.], 0., 0.) for t in corrected]
+        audit = [{"standoff_mm": 50., "tilt_deg": 20.} for t in corrected]
+        expected = ("end", "trajectory", [0.] * len(targets))
+        # Exercise the real validation wrapper and rescue loop. The first
+        # hypothesis fails live validation; only the second may be returned.
+        node.sampled_axial_stroke = Mock(side_effect=[None, expected])
+        with patch("Waypoint_Alternatives.alternative_candidate", return_value=None), \
+             patch("Fixed_X_Rescue.fixed_x_candidates",
+                   return_value=iter([(selected, audit), (selected, audit)])):
+            result = node.surface_alternative_stroke(start, targets)
+        self.assertEqual(result, (*expected, "SURFACE_ALTERNATIVE_GRAPH_SAMPLED_COMPLETE", corrected))
+        self.assertEqual(node.sampled_axial_stroke.call_count, 2)
+        logger.info.assert_any_call(
+            "[FIXED X RESCUE] Live validation rejected hypothesis; trying next branch")
+        logger.info.assert_any_call(
+            f"[FIXED X RESCUE] Validated {len(corrected)} waypoints; "
+            "standoff 50.000–50.000 mm; maximum tilt 20.000 deg")
+
     def test_full_path_needs_final_collision_validation(self):
         node = self.make_node()
         node.get_logger = lambda: types.SimpleNamespace(info=lambda msg: None)

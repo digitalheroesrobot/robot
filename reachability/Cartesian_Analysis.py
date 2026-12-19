@@ -588,7 +588,7 @@ class CartesianAnalysis(SequentialPathBuilder):
                 result = self.validate_fixed_x_recovery_run(start, selected)
                 if result is not None:
                     self.get_logger().info(
-                        f"[FIXED X RESCUE] Validated {len(poses)} waypoints; "
+                        f"[FIXED X RESCUE] Validated {len(selected)} waypoints; "
                         f"standoff {min(a['standoff_mm'] for a in audit):.3f}–"
                         f"{max(a['standoff_mm'] for a in audit):.3f} mm; "
                         f"maximum tilt {max(a['tilt_deg'] for a in audit):.3f} deg")
