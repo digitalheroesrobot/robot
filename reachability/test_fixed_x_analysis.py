@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 import numpy as np
-from Fixed_X_Analysis import (outside_geometry, split_geometry, run_fixed_x,
+from Fixed_X_Analysis import (outside_geometry, geometry_diagnostics, format_geometry_rejection, split_geometry, run_fixed_x,
     GEOMETRY_STATUS, UNSOLVED_STATUS, ISOLATED_STATUS)
 from Waypoint_Alternatives import SurfaceConstraint
 
@@ -59,6 +59,25 @@ class GeometryTests(TestCase):
         self.assertTrue(outside_geometry(Target(1,1.1),reach,{},{}))
         self.assertFalse(outside_geometry(Target(1,.99),reach,{},{}))
         self.assertFalse(outside_geometry(Target(1,1.0005),reach,{},{}))
+    def test_rejection_details_include_actual_margin_and_advance(self):
+        d=geometry_diagnostics(Target(3,0,z=-1.05),(np.zeros(3),1.,0.),
+                               {3:.02},{})
+        self.assertTrue(d["outside"])
+        self.assertAlmostEqual(d["axial_min_distance_mm"],1030.)
+        self.assertAlmostEqual(d["axial_limit_mm"],1001.)
+        self.assertAlmostEqual(d["excess_lower_bound_mm"],29.)
+        self.assertAlmostEqual(d["max_advance_mm"],20.)
+        self.assertIn("waypoint 3",format_geometry_rejection(d))
+        self.assertIn("29.000 mm",format_geometry_rejection(d))
+
+    def test_tilt_rejection_reports_both_bounds(self):
+        d=geometry_diagnostics(Target(3,1.2),(np.zeros(3),1.,0.),{},
+                               {3:SurfaceConstraint((0,0,.05),.05,.05,"PICKED_SURFACE")})
+        self.assertTrue(d["outside"])
+        self.assertGreater(d["alternative_min_distance_mm"],d["alternative_limit_mm"])
+        self.assertEqual(d["max_tilt_deg"],10.)
+        self.assertIn("tilt",format_geometry_rejection(d))
+
     def test_standoff_budget_prevents_false_removal(self):
         reach=(np.zeros(3),1.,0.)
         target=Target(1,0.,z=-1.02)
@@ -89,6 +108,19 @@ class BackendTests(TestCase):
         self.assertEqual([r["group_id"] for r in node.report_rows],["1","1","2","3","3"])
         self.assertEqual(node.report_rows[2]["path_status"],GEOMETRY_STATUS)
         self.assertEqual(node.world_x_context.current_x,.59)
+        self.assertTrue(any("[GEOMETRY REJECT]" in line and "waypoint 3" in line
+                            for line in node.logs))
+    def test_complete_analysis_persists_rejection_proof(self):
+        import tempfile,json
+        node=Node()
+        with tempfile.TemporaryDirectory() as tmp:
+            node.args=SimpleNamespace(report_csv=str(Path(tmp)/"report.csv"))
+            run_fixed_x(node,[[Target(1,.2),Target(2,.3),Target(3,2.)]],Stopped)
+            data=json.loads(Path(node.args.report_csv+".geometry.json").read_text())
+            self.assertEqual(list(data),["3"])
+            self.assertTrue(data["3"]["outside"])
+            self.assertAlmostEqual(data["3"]["excess_lower_bound_mm"],999.)
+
     def test_local_failure_subdivides_and_reports_unsolved(self):
         node=Node(lambda ts:any(t.row_index==3 for t in ts))
         ts=[Target(i,.2) for i in range(1,5)]
@@ -128,16 +160,17 @@ class EditorTests(TestCase):
         filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
         self.assertEqual(removed,[3])
         self.assertEqual(unresolved,[6])
-        self.assertEqual([r["pose"] for r in filtered],[0,1,3,4])
-        self.assertEqual([r["group_id"] for r in filtered],[1,1,3,3])
-        self.assertEqual([r["stroke_id"] for r in filtered],[0,0,2,2])
+        self.assertEqual([r["pose"] for r in filtered],[0,1,3,4,5])
+        self.assertEqual([r["group_id"] for r in filtered],[1,1,3,3,3])
+        self.assertEqual([r["stroke_id"] for r in filtered],[0,0,2,2,2])
+        self.assertEqual(filtered[-1]["_reachability_status"],"UNRESOLVED")
         self.assertEqual(groups[7]["corrected"],1)
         self.assertEqual(groups[7]["passed"],4)
         self.assertEqual(groups[7]["removed"],1)
         self.assertEqual(groups[7]["unresolved"],1)
         self.assertTrue(all("_control_group_id" not in r for r in filtered))
         self.assertEqual(len(records),6)
-    def test_unsolved_middle_and_isolated_rows_are_removed_without_bridging(self):
+    def test_unsolved_middle_and_isolated_rows_retained_with_neighbors(self):
         statuses=[("PASS","OK",1),("PASS","OK",1),
                   ("FAIL",UNSOLVED_STATUS,2),("FAIL",ISOLATED_STATUS,3),
                   ("PASS","OK",4),("PASS","OK",4)]
@@ -145,19 +178,30 @@ class EditorTests(TestCase):
         results=[dict(index=i,status=status,path_status=reason,group_id=gid,corrected=False)
                  for i,(status,reason,gid) in enumerate(statuses)]
         filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
-        self.assertEqual([r["pose"] for r in filtered],[0,1,4,5])
-        self.assertEqual([r["group_id"] for r in filtered],[1,1,4,4])
+        self.assertEqual([r["pose"] for r in filtered],list(range(6)))
+        self.assertEqual([r["group_id"] for r in filtered],[1]*6)
+        self.assertEqual([filtered[i]["_reachability_status"] for i in (2,3)],["UNRESOLVED"]*2)
         self.assertEqual((removed,unresolved),([],[3,4]))
         self.assertEqual(groups[1]["unresolved"],2)
 
-    def test_all_unsolved_returns_empty_route(self):
+    def test_all_unsolved_preserves_entire_route(self):
         records=[dict(group_id=1,stroke_id=0)]*2
         results=[dict(index=i,group_id=1,status="FAIL",path_status=UNSOLVED_STATUS,corrected=False)
                  for i in range(2)]
         filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
-        self.assertEqual(filtered,[])
+        self.assertEqual(len(filtered),2)
+        self.assertTrue(all(r["_reachability_status"]=="UNRESOLVED" for r in filtered))
+        self.assertEqual(removed,[])
         self.assertEqual(unresolved,[1,2])
         self.assertEqual(groups[1]["passed"],0)
+
+    def test_completed_independent_sections_are_not_merged(self):
+        records=[dict(group_id=1,stroke_id=0)]*4
+        results=[dict(index=i,group_id=g,status="PASS",path_status="OK",corrected=False)
+                 for i,g in enumerate([1,1,2,2])]
+        filtered,groups,removed,unresolved=editor.filter_fixed_x_route(records,results)
+        self.assertEqual([r["group_id"] for r in filtered],[1,1,2,2])
+        self.assertEqual(unresolved,[])
 
     def test_unknown_reason_cannot_delete_route(self):
         records=[dict(group_id=1,stroke_id=0)]
@@ -176,6 +220,22 @@ class EditorTests(TestCase):
 
 
 class BridgeTests(TestCase):
+    def test_nearest_validated_sample_uses_corrected_pose_and_group(self):
+        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        spec=importlib.util.spec_from_file_location("fixed_bridge_nearest",path)
+        bridge=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        rows=[dict(result="FAIL",original_x=0.,original_y=0.,original_z=0.),
+              dict(result="PASS",selected_x=.01,selected_y=0.,selected_z=0.),
+              dict(result="PASS",selected_x=.025,selected_y=0.,selected_z=0.)]
+        records=[dict(group_id=g) for g in (1,2,1)]
+        nearest=bridge.nearest_validated_waypoints(rows,records)[0]
+        self.assertEqual(nearest["row"],2)
+        self.assertAlmostEqual(nearest["distance_mm"],10.)
+        self.assertEqual(nearest["same_group"]["row"],3)
+        self.assertAlmostEqual(nearest["same_group"]["distance_mm"],25.)
+        self.assertIsNone(bridge.nearest_validated_waypoints(rows[:1],records[:1])[0])
+
     def test_fixed_flag_and_stationary_metadata(self):
         import csv
         import tempfile

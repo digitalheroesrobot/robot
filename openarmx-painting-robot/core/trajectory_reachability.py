@@ -109,6 +109,58 @@ def fixed_x_hole_review(records, source_unit):
     return groups
 
 
+def nearest_validated_waypoints(report_rows, records):
+    """Nearest successfully planned sampled TCP, not maximum robot reach.
+
+    Distances are Euclidean in robot-base millimeters, from the original
+    failed TCP to the actual selected PASS pose, including any correction.
+    """
+    from scipy.spatial import cKDTree
+    if len(report_rows)!=len(records):
+        raise ValueError("Nearest-waypoint report length mismatch")
+    passed=[i for i,row in enumerate(report_rows) if row["result"].strip().upper()=="PASS"]
+    failed=[i for i,row in enumerate(report_rows) if row["result"].strip().upper()=="FAIL"]
+    if not passed:
+        return {i:None for i in failed}
+    def coords(row,prefix):
+        p=np.array([float(row[prefix+k]) for k in ("x","y","z")])
+        if not np.all(np.isfinite(p)):
+            raise ValueError("Invalid pose for nearest-waypoint diagnostics")
+        return p
+    positions=np.array([coords(report_rows[i],"selected_") for i in passed])
+    tree=cKDTree(positions)
+    groups={}
+    for i,p in zip(passed,positions):
+        group=int(records[i].get("group_id",1))
+        groups.setdefault(group,[]).append((i,p))
+    group_trees={g:(items,cKDTree([p for _,p in items])) for g,items in groups.items()}
+    output={}
+    for i in failed:
+        p=coords(report_rows[i],"original_")
+        distance,j=tree.query(p)
+        nearest=passed[int(j)]
+        group=int(records[i].get("group_id",1))
+        entry=dict(row=nearest+1,source_group=int(records[nearest].get("group_id",1)),
+                   distance_mm=float(distance*1000),same_group=None)
+        if group in group_trees:
+            items,local_tree=group_trees[group]
+            d,j=local_tree.query(p)
+            entry["same_group"]=dict(row=items[int(j)][0]+1,distance_mm=float(d*1000))
+        output[i]=entry
+    return output
+
+
+def format_nearest_waypoint(value):
+    if value is None:
+        return "Nearest validated sampled TCP: unavailable (no PASS waypoints)."
+    message=(f"Nearest validated sampled TCP: source group {value['source_group']}, "
+             f"row {value['row']}, {value['distance_mm']:.3f} mm away.")
+    local=value.get("same_group")
+    if local is not None and local["row"]!=value["row"]:
+        message+=f" Nearest in same source group: row {local['row']}, {local['distance_mm']:.3f} mm."
+    return message
+
+
 def analyze_interactive_trajectory(
     records,
     product_transform,
@@ -513,6 +565,24 @@ def analyze_interactive_trajectory(
                     "corrected": bool(position_changed or orientation_changed),
                 })
             results.append(result)
+
+        if fixed_x_filter and not stopped:
+            geometry_path=Path(str(report_csv)+".geometry.json")
+            geometry_details=json.loads(geometry_path.read_text(encoding="utf-8")) if geometry_path.is_file() else {}
+            nearest=nearest_validated_waypoints(report_rows,records)
+            for item in results:
+                if item["status"]!="FAIL":
+                    continue
+                index=item["index"]
+                item["nearest_validated"]=nearest[index]
+                if item["path_status"]=="FIXED_X_OUTSIDE_GEOMETRIC_ENVELOPE":
+                    detail=geometry_details.get(str(index+1))
+                    if not detail or detail.get("outside") is not True:
+                        raise RuntimeError(f"Missing geometric rejection proof for row {index+1}; route unchanged.")
+                    item["geometry_diagnostic"]=detail
+                if progress_callback:
+                    progress_callback(f"[FIXED X] Source row {index+1}: {item['path_status']}. "
+                                      +format_nearest_waypoint(nearest[index]))
 
         conveyor_preview = None
         preview_path = Path(str(report_csv) + ".conveyor.json")

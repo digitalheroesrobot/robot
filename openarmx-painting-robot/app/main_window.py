@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
                 valid = False
             if not valid:
                 QMessageBox.warning(self, "Export fixed-X CSV",
-                    "No current fully planned retained route. Record usable spray strokes or re-run Analyse Trajectory 2.")
+                    "No current fully planned retained route. Resolve retained unsolved waypoints and re-run Analyse Trajectory 2.")
                 return
             return self.viewer._export_interactive_trajectory_csv()
         if not getattr(self, "_conveyor_export_requested", False):
@@ -1291,7 +1291,7 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_2_button.setMinimumHeight(40)
         self.analyse_trajectory_2_button.setToolTip(
             "Find corrected stationary painting strokes at the current World X. "
-            "Automatically remove geometrically impossible and finally unsolved waypoints.")
+            "Remove proven geometric rejects only; preserve unsolved waypoints for reanalysis.")
         self.analyse_trajectory_2_button.clicked.connect(self._analyse_fixed_x_trajectory)
         csv_layout.addWidget(self.analyse_trajectory_2_button)
 
@@ -4800,7 +4800,7 @@ class MainWindow(QMainWindow):
             "Read-only robot state and parameter checks; motion planning services are discovered, not executed.")
         self.analyse_trajectory_button.setToolTip(trajectory_reason)
         self.analyse_trajectory_2_button.setToolTip(trajectory_reason if not trajectory_ready else
-            "Stationary product at current World X; remove geometric rejects and finally unsolved points.")
+            "Stationary product at current World X; remove proven geometric rejects only.")
         self.analyse_workspace_button.setToolTip(workspace_reason)
         self.runtime_retry_button.setVisible(self._runtime_retry_busy or not (
             trajectory_ready and workspace_ready))
@@ -5132,6 +5132,7 @@ class MainWindow(QMainWindow):
 
     def _apply_fixed_x_result(self, result, current_records):
         from core.fixed_x_route import filter_fixed_x_route
+        from core.trajectory_reachability import format_nearest_waypoint
         from core.conveyor_group_report import route_signature
         if result.get("stopped"):
             self._reachability_input_snapshot = None
@@ -5177,10 +5178,9 @@ class MainWindow(QMainWindow):
         self.stage_completed[STAGE_SPRAY_SIMULATION] = False
         self._refresh_recorded_spray_path_panel()
         self._fixed_x_export_state = {
-            # All final failed sections have been removed. The remaining
-            # independent, planned strokes can be exported even if original
-            # job coverage is incomplete. Empty/unusable routes stay blocked.
-            "complete": bool(route_ready),
+            # Only proven geometric rejects are removed. Any retained
+            # numerical failure or isolated point blocks validated export.
+            "complete": bool(route_ready and not unresolved),
             "signature": route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),
@@ -5194,22 +5194,42 @@ class MainWindow(QMainWindow):
         lines = [f"Stationary product World X: {result['product_world_x_m']:.6f} m",
                  f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
                  f"Geometrically unreachable and removed: {len(removed)}",
-                 f"Finally unsolved and removed: {len(unresolved)}",
-                 "Export: " + ("retained route only; removed coverage omitted" if self._fixed_x_export_state["complete"] else "blocked; no complete retained route"), ""]
+                 f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
+                 "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "blocked; no complete validated route"), ""]
         for group, counts in groups.items():
             lines.append(f"Source group {group}: {counts['passed']}/{counts['total']} planned; "
                          f"{counts['corrected']} corrected; {counts['removed']} geometric rejects removed; "
-                         f"{counts['unresolved']} unsolved removed.")
+                         f"{counts['unresolved']} unsolved retained.")
         lines += ["", "Geometric rejects removed (original rows): " + (", ".join(map(str, removed)) or "none"),
-                  "Final unsolved removed (original rows): " + (", ".join(map(str, unresolved)) or "none"),
-                  f"Total removed: {len(removed)+len(unresolved)}; retained: {len(filtered)}/{len(original)}.",
-                  "Removed row reasons: " + ("; ".join(
-                      f"{row['index']+1}: {row['path_status']}"
-                      for row in result["results"] if row["status"] == "FAIL") or "none"),
-                  "The retained route uses independent spray groups; missing coverage is not painted.",
+                  "Unsolved retained (original rows): " + (", ".join(map(str, unresolved)) or "none"),
+                  f"Total removed: {len(removed)}; retained: {len(filtered)}/{len(original)}.",
+                  "Nearest distances refer to actual PASS TCP samples, not the nearest feasible pose in continuous workspace."]
+        for row in result["results"]:
+            if row["status"]!="FAIL":
+                continue
+            lines.append(f"Source waypoint {row['index']+1}: {row['path_status']}")
+            d=row.get("geometry_diagnostic")
+            if d:
+                lines.append(
+                    f"  {d['reason']} URDF radius {d['radius_mm']:.3f} mm; "
+                    f"wrist/tool offset {d['axial_offset_mm']:.3f} mm; "
+                    f"max axial advance {d['max_advance_mm']:.3f} mm; "
+                    f"best axial distance {d['axial_min_distance_mm']:.3f} vs "
+                    f"limit {d['axial_limit_mm']:.3f} mm.")
+                if d["alternative_min_distance_mm"] is not None:
+                    lines.append(f"  Tilt envelope: {d['alternative_min_distance_mm']:.3f} vs "
+                                 f"{d['alternative_limit_mm']:.3f} mm; "
+                                 f"max tilt {d['max_tilt_deg']:.1f}°.")
+                lines.append(f"  Excess lower bound: {d['excess_lower_bound_mm']:.3f} mm "
+                             "(not a proven distance to a feasible pose).")
+            else:
+                lines.append("  No geometric impossibility proof; original pose retained for correction.")
+            lines.append("  "+format_nearest_waypoint(row.get("nearest_validated")))
+        lines += ["", "Unsolved points remain editable; re-run analysis before exporting them.",
                   "Plans are checked against the current MoveIt scene, not a guarantee of controller execution or painting speed."]
         self._append_reachability_log("[FIXED X] " + "\n".join(lines))
-        self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)+len(unresolved)} REMOVED | {len(filtered)} RETAINED")
+        self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)} GEOMETRIC REMOVED | "
+                                    f"{len(unresolved)} UNSOLVED RETAINED | {len(filtered)} TOTAL RETAINED")
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Analyse trajectory 2 — stationary product")
         dialog.setText("\n".join(lines[:6] + lines[6:6+len(groups)]))
@@ -5222,7 +5242,7 @@ class MainWindow(QMainWindow):
             self.viewer._interactive_route_control_groups = original_controls
             self.viewer._interactive_spray_stroke_id = max((int(r["stroke_id"]) for r in original), default=-1)
             self._fixed_x_export_state = None
-            self._fixed_x_export_requested = False
+            self._fixed_x_export_requested = True
             self.viewer._optimize_interactive_recorded_path()
             self.viewer._refresh_interactive_recorded_path_actor()
             self._refresh_recorded_spray_path_panel()

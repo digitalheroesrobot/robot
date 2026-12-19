@@ -1,5 +1,7 @@
 """Stationary-product analysis. No conveyor search, scene motion or execution."""
 import math
+import json
+from pathlib import Path
 import time
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -18,29 +20,72 @@ def segment_distance(p, axis, lo, hi):
     return float(np.linalg.norm(p + a*axis))
 
 
-def outside_geometry(target, reach, bounds, constraints):
-    """Prove impossibility only outside a conservative URDF reach envelope.
-
-    Include *all* permitted axial advancement, free roll and surface-preserving
-    tilt, not just the original pose. An inside result is not an IK proof.
-    """
+def geometry_diagnostics(target, reach, bounds, constraints):
+    """Conservative rejection proof and its measurable lower-bound distances."""
     center, radius, axial = reach
     p = np.array([target.x, target.y, target.z])
     axis = Rotation.from_quat([target.qx,target.qy,target.qz,target.qw]).as_matrix()[:,2]
-    cap = bounds.get(target.row_index, 0.)
+    cap = float(bounds.get(target.row_index, 0.))
+    if not np.all(np.isfinite(np.r_[center,radius,axial,p,axis,cap])) or radius < 0 or cap < 0:
+        raise ValueError("Invalid geometric reach context; cannot reject waypoint")
     original = segment_distance(p-center-axial*axis, axis, 0., cap)
-    if original <= radius + MARGIN_M:
-        return False
+    limit = radius + MARGIN_M
+    details = dict(row_index=int(target.row_index), source_group=str(target.group_id),
+                   robot_position_m=p.tolist(), envelope_center_m=np.asarray(center).tolist(),
+                   radius_mm=float(radius*1000), tolerance_mm=MARGIN_M*1000,
+                   axial_offset_mm=float(axial*1000), max_advance_mm=cap*1000,
+                   axial_min_distance_mm=original*1000, axial_limit_mm=limit*1000,
+                   alternative_min_distance_mm=None, alternative_limit_mm=None,
+                   tilt_allowance_mm=None, max_tilt_deg=0., aim_tolerance_mm=None,
+                   outside=False, excess_lower_bound_mm=0.)
+    if original <= limit:
+        return details
     constraint = constraints.get(target.row_index)
-    if constraint is None:  # includes hole method: no tilt or standoff correction
-        return True
+    if constraint is None:
+        details.update(outside=True,excess_lower_bound_mm=(original-limit)*1000,
+                       reason="Outside reach envelope even with all allowed axial adjustment; no surface-preserving tilt constraint available.")
+        return details
     surface, _ = pose_geometry(target, constraint)
     lo, hi = constraint.minimum_m+axial, constraint.maximum_m+axial
-    # All allowed tilted wrist positions are contained within this expanded
-    # axis-aligned segment envelope (triangle inequality).
+    if not np.all(np.isfinite(np.r_[surface,lo,hi])) or lo > hi:
+        raise ValueError("Invalid surface correction interval; cannot reject waypoint")
+    # All allowed tilted wrist positions are inside this expanded envelope.
     alternative = segment_distance(surface-center, axis, -hi, -lo)
-    tilt_allowance = max(abs(lo), abs(hi))*2*math.sin(math.radians(MAX_TILT_DEG)/2)
-    return alternative > radius + tilt_allowance + AIM_TOL_M + MARGIN_M
+    allowance = max(abs(lo), abs(hi))*2*math.sin(math.radians(MAX_TILT_DEG)/2)
+    alternative_limit=radius+allowance+AIM_TOL_M+MARGIN_M
+    outside=alternative > alternative_limit
+    details.update(alternative_min_distance_mm=alternative*1000,
+                   alternative_limit_mm=alternative_limit*1000,
+                   tilt_allowance_mm=allowance*1000, max_tilt_deg=MAX_TILT_DEG,
+                   aim_tolerance_mm=AIM_TOL_M*1000,
+                   allowed_distance_min_mm=constraint.minimum_m*1000,
+                   allowed_distance_max_mm=constraint.maximum_m*1000,
+                   outside=bool(outside),
+                   excess_lower_bound_mm=max(0.,min(original-limit,alternative-alternative_limit))*1000)
+    if outside:
+        details["reason"]="Outside both axial and conservative surface-preserving tilt envelopes."
+    return details
+
+
+def outside_geometry(target, reach, bounds, constraints):
+    """Return True only if all permitted corrections are geometrically excluded."""
+    return geometry_diagnostics(target,reach,bounds,constraints)["outside"]
+
+
+def format_geometry_rejection(d):
+    text=(f"[GEOMETRY REJECT] Group {d['source_group']} waypoint {d['row_index']}: "
+          f"TCP robot XYZ (m)={d['robot_position_m']}; envelope center (m)={d['envelope_center_m']}; "
+          f"URDF radius={d['radius_mm']:.3f} mm; axial tool offset={d['axial_offset_mm']:.3f} mm; "
+          f"max forward adjustment={d['max_advance_mm']:.3f} mm; "
+          f"minimum axial reach={d['axial_min_distance_mm']:.3f} mm vs limit={d['axial_limit_mm']:.3f} mm "
+          f"(includes {d['tolerance_mm']:.3f} mm tolerance). ")
+    if d["alternative_min_distance_mm"] is not None:
+        text+=(f"Surface gap={d['allowed_distance_min_mm']:.3f}–{d['allowed_distance_max_mm']:.3f} mm; "
+               f"tilt ≤{d['max_tilt_deg']:.1f}°: alternative minimum={d['alternative_min_distance_mm']:.3f} mm "
+               f"vs expanded limit={d['alternative_limit_mm']:.3f} mm; ")
+    else:
+        text+="No surface-preserving tilt permitted for this row; "
+    return text+f"outside by at least {d['excess_lower_bound_mm']:.3f} mm (envelope lower bound). {d['reason']}"
 
 
 def split_geometry(targets, reject):
@@ -96,6 +141,7 @@ def run_fixed_x(node, strokes, stopped_error):
     node.get_logger().info(f"[FIXED X] Stationary World X={node.world_x_context.current_x:.6f} m; no conveyor search")
     next_id = 0
     all_ok = True
+    geometric_rejects = {}
     extra_attempts = 16
     split_deadline = time.monotonic()+120.
     def record(targets, result, method):
@@ -138,8 +184,13 @@ def run_fixed_x(node, strokes, stopped_error):
     try:
         for stroke in strokes:
             node.check_stop()
-            reject = lambda t: outside_geometry(t, reach, node.standoff_bounds,
-                                                node.alternative_constraints)
+            def reject(t):
+                node.check_stop()
+                diagnostic=geometry_diagnostics(t,reach,node.standoff_bounds,node.alternative_constraints)
+                if diagnostic["outside"]:
+                    geometric_rejects[t.row_index]=diagnostic
+                    node.get_logger().info(format_geometry_rejection(diagnostic))
+                return diagnostic["outside"]
             for failed, section in split_geometry(stroke, reject):
                 if failed:
                     record(section, None, GEOMETRY_STATUS)
@@ -148,5 +199,9 @@ def run_fixed_x(node, strokes, stopped_error):
     except stopped_error:
         node.get_logger().info("[FIXED X] Stopped; original route will not be modified.")
         return False
+    # Separate private diagnostic file: no change to the original CSV schema.
+    if getattr(getattr(node,"args",None),"report_csv",None):
+        path=Path(str(node.args.report_csv)+".geometry.json")
+        path.write_text(json.dumps(geometric_rejects,allow_nan=False),encoding="utf-8")
     node.make_markers(node.selected_points)
     return all_ok

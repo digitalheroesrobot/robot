@@ -2669,6 +2669,22 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(failed_actor)
 
+        # Unsolved fixed-X samples are still editable and are not proven
+        # unreachable. Purple distinguishes them from ordinary black failures.
+        unresolved_points = np.asarray([
+            item["nozzle_point_world"] for item in records
+            if item.get("_reachability_status") == "UNRESOLVED"
+        ],dtype=np.float64).reshape(-1,3)
+        if len(unresolved_points):
+            actor=self.plotter.add_mesh(pv.PolyData(unresolved_points),color="#DA70FF",
+                                        point_size=19.,render_points_as_spheres=True,
+                                        lighting=False,pickable=False)
+            self._interactive_spray_route_actors.append(actor)
+            legend=self.plotter.add_text("PURPLE: UNSOLVED · RETAINED FOR REANALYSIS",
+                                         position="upper_right",font_size=9,color="#FFFFFF",
+                                         name="fixed_x_unresolved_legend")
+            self._interactive_spray_route_actors.append(legend)
+
         # Reachability status overlays are separate from the editable route actor.
         original_reachable = np.asarray([
             item["nozzle_point_world"] for item in records
@@ -3019,7 +3035,10 @@ class ProductViewer(QWidget):
 
             status = str(result.get("status", "")).upper()
             if status == "FAIL":
-                record["_reachability_status"] = "UNREACHABLE"
+                record["_reachability_status"] = (
+                    "UNRESOLVED" if analysis.get("fixed_x_filter")
+                    and result.get("path_status") != "FIXED_X_OUTSIDE_GEOMETRIC_ENVELOPE"
+                    else "UNREACHABLE")
                 continue
             if status != "PASS":
                 raise ValueError(f"Unknown reachability status at point {index + 1}.")
