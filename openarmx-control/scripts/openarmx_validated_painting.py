@@ -138,6 +138,77 @@ def verify_fake_hardware_components(components):
         raise PlanRejected("Fake hardware does not expose all Robot 1 joints")
 
 
+LIMIT_KEYS=("has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration",
+            "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk")
+
+
+def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
+    """Use live URDF bounds plus explicit MoveIt position overrides.
+
+    Humble leaves optional min/max_position parameters unset when the URDF
+    already defines position limits. Dynamics must still be positive and
+    explicitly enabled; no replacement velocity/acceleration is invented.
+    """
+    if len(values)!=len(JOINTS)*len(LIMIT_KEYS):
+        raise PlanRejected("Incomplete live joint limits")
+    lower=np.asarray(model.lower,dtype=float).copy()
+    upper=np.asarray(model.upper,dtype=float).copy()
+    if (lower.shape!=(len(JOINTS),) or upper.shape!=lower.shape
+            or not np.isfinite(lower).all() or not np.isfinite(upper).all()
+            or np.any(lower>=upper)):
+        raise PlanRejected("Invalid live URDF joint position bounds")
+    if not 0<velocity_scale<=1 or not 0<acceleration_scale<=1:
+        raise PlanRejected("Motion scales must be in (0, 1]")
+    velocity,acceleration,jerk=[],[],[]
+    inherited=[]
+    for i,j in enumerate(JOINTS):
+        k=dict(zip(LIMIT_KEYS,values[i*len(LIMIT_KEYS):(i+1)*len(LIMIT_KEYS)]))
+        def flag(key, optional=False):
+            v=k[key]
+            if optional and v.type==PT.PARAMETER_NOT_SET:
+                return False
+            if v.type!=PT.PARAMETER_BOOL:
+                raise PlanRejected(f"{j}.{key}: missing or invalid Boolean limit flag")
+            return bool(v.bool_value)
+        def number(key, optional=False, positive=False):
+            v=k[key]
+            if optional and v.type==PT.PARAMETER_NOT_SET:
+                return None
+            if v.type==PT.PARAMETER_DOUBLE:
+                n=float(v.double_value)
+            elif v.type==PT.PARAMETER_INTEGER:
+                n=float(v.integer_value)
+            else:
+                raise PlanRejected(f"{j}.{key}: missing or invalid numeric joint limit")
+            if not math.isfinite(n) or (positive and n<=0.):
+                raise PlanRejected(f"{j}.{key}: invalid numeric joint limit {n}")
+            return n
+        if not flag("has_velocity_limits") or not flag("has_acceleration_limits"):
+            raise PlanRejected(f"{j}: enabled velocity/acceleration limits required")
+        velocity.append(number("max_velocity",positive=True)*velocity_scale)
+        acceleration.append(number("max_acceleration",positive=True)*acceleration_scale)
+
+        # MoveIt's robot model loader applies each explicit position override
+        # independently. Keep the URDF side wherever no override exists,
+        # and never widen a URDF bound, even if a YAML override is wider.
+        flag("has_position_limits",optional=True)
+        lo=number("min_position",optional=True)
+        hi=number("max_position",optional=True)
+        if lo is None or hi is None:
+            inherited.append(j)
+        if lo is not None:
+            lower[i]=max(lower[i],lo)
+        if hi is not None:
+            upper[i]=min(upper[i],hi)
+        if lower[i]>=upper[i]:
+            raise PlanRejected(f"{j}: incompatible URDF and MoveIt position bounds")
+        jerk.append(number("max_jerk",positive=True) if flag("has_jerk_limits",optional=True) else np.inf)
+
+    model.lower=lower
+    model.upper=upper
+    return np.asarray(velocity),np.asarray(acceleration),np.asarray(jerk),inherited
+
+
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
@@ -277,32 +348,16 @@ class Runtime:
         model=AxialIK(urdf,FRAME,TIP,JOINTS)
         if model_signature(model)!=job["model_signature"]:
             raise PlanRejected("Robot TCP chain changed since analysis")
-        keys=["has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration",
-              "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk"]
-        values=self.parameters([f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in keys])
-        def number(v):
-            if v.type==PT.PARAMETER_DOUBLE: return v.double_value
-            if v.type==PT.PARAMETER_INTEGER: return float(v.integer_value)
-            raise PlanRejected("Missing numeric joint limit")
-        velocity,acceleration,jerk=[],[],[]
-        for i,j in enumerate(JOINTS):
-            k=dict(zip(keys,values[i*len(keys):(i+1)*len(keys)]))
-            if not k["has_velocity_limits"].bool_value or not k["has_acceleration_limits"].bool_value:
-                raise PlanRejected(f"{j}: enabled velocity/acceleration limits required")
-            velocity.append(number(k["max_velocity"])*self.args.velocity_scale)
-            acceleration.append(number(k["max_acceleration"])*self.args.acceleration_scale)
-            if k["has_position_limits"].bool_value:
-                model.lower[i]=max(model.lower[i],number(k["min_position"]))
-                model.upper[i]=min(model.upper[i],number(k["max_position"]))
-            jerk.append(number(k["max_jerk"]) if k["has_jerk_limits"].bool_value else np.inf)
+        self.parameter_names=[f"robot_description_planning.joint_limits.{j}.{k}"
+                              for j in JOINTS for k in LIMIT_KEYS]
+        values=self.parameters(self.parameter_names)
+        self.velocity,self.acceleration,self.jerk,inherited=resolve_joint_limits(
+            model,values,PT,self.args.velocity_scale,self.args.acceleration_scale)
         self.model=model
-        self.velocity=np.asarray(velocity)
-        self.acceleration=np.asarray(acceleration)
-        self.jerk=np.asarray(jerk)
-        if np.any(self.jerk<=0):
-            raise PlanRejected("Invalid live jerk limit")
         self.limit_parameters=values
-        self.parameter_names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in keys]
+        print(f"[JOINT LIMITS VERIFIED] URDF position bounds retained where MoveIt overrides "
+              f"are unset ({len(inherited)}/{len(JOINTS)} joints). "
+              f"Live velocity, acceleration and enabled jerk limits verified.",flush=True)
         self.robot_description=urdf
 
     def scene(self):

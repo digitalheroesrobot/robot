@@ -83,6 +83,86 @@ class HardwareCompatibilityTests(unittest.TestCase):
             control.verify_fake_hardware_components([fake,real])
 
 
+class JointLimitCompatibilityTests(unittest.TestCase):
+    PT=SimpleNamespace(PARAMETER_NOT_SET=0,PARAMETER_BOOL=1,
+                       PARAMETER_INTEGER=2,PARAMETER_DOUBLE=3)
+
+    def setUp(self):
+        self.model=SimpleNamespace(lower=np.full(7,-2.),upper=np.full(7,2.))
+        self.configs=[dict(has_velocity_limits=True,max_velocity=4.,
+                           has_acceleration_limits=True,max_acceleration=2.,
+                           has_position_limits=True) for _ in control.JOINTS]
+
+    def params(self):
+        def param(v):
+            if v is None: return SimpleNamespace(type=0)
+            if isinstance(v,bool): return SimpleNamespace(type=1,bool_value=v)
+            if isinstance(v,int): return SimpleNamespace(type=2,integer_value=v)
+            if isinstance(v,float): return SimpleNamespace(type=3,double_value=v)
+            return SimpleNamespace(type=4,string_value=v)
+        return [param(conf.get(k)) for conf in self.configs for k in control.LIMIT_KEYS]
+
+    def resolve(self):
+        return control.resolve_joint_limits(self.model,self.params(),self.PT,.5,.8)
+
+    def test_humble_yaml_without_min_max_uses_urdf(self):
+        v,a,j,inherited=self.resolve()
+        np.testing.assert_array_equal(self.model.lower,np.full(7,-2.))
+        np.testing.assert_array_equal(self.model.upper,np.full(7,2.))
+        np.testing.assert_allclose(v,2.)
+        np.testing.assert_allclose(a,1.6)
+        self.assertTrue(np.isinf(j).all())
+        self.assertEqual(inherited,control.JOINTS)
+
+    def test_one_sided_and_wider_override(self):
+        self.configs[0].update(min_position=-1.5)
+        self.configs[1].update(max_position=1.)
+        self.configs[2].update(min_position=-4.,max_position=4.)
+        self.resolve()
+        np.testing.assert_array_equal(self.model.lower,[-1.5,-2,-2,-2,-2,-2,-2])
+        np.testing.assert_array_equal(self.model.upper,[2,1,2,2,2,2,2])
+
+    def test_explicit_override_without_flag(self):
+        del self.configs[0]["has_position_limits"]
+        self.configs[0]["max_position"]=1.5
+        self.resolve()
+        self.assertEqual(self.model.upper[0],1.5)
+
+    def test_missing_dynamics_still_rejected_with_exact_field(self):
+        del self.configs[2]["max_acceleration"]
+        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint3.max_acceleration"):
+            self.resolve()
+
+    def test_missing_velocity_still_rejected(self):
+        del self.configs[0]["max_velocity"]
+        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1.max_velocity"):
+            self.resolve()
+
+    def test_invalid_override_and_dynamics_rejected(self):
+        for key,value in [("max_position","wrong"),("min_position",float("nan")),
+                          ("max_position",-3.),("max_velocity",0.),
+                          ("max_acceleration",float("inf"))]:
+            with self.subTest(key=key,value=value):
+                original=self.configs[0].copy()
+                self.configs[0][key]=value
+                with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1"):
+                    self.resolve()
+                self.configs[0]=original
+
+    def test_enabled_jerk_requires_value(self):
+        self.configs[0]["has_jerk_limits"]=True
+        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1.max_jerk"):
+            self.resolve()
+        self.configs[0]["max_jerk"]=3
+        _,_,j,_=self.resolve()
+        self.assertEqual(j[0],3.)
+
+    def test_disabled_acceleration_still_rejected(self):
+        self.configs[1]["has_acceleration_limits"]=False
+        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint2"):
+            self.resolve()
+
+
 class TimingTests(unittest.TestCase):
     def setUp(self):
         self.model=LinearModel()
