@@ -71,6 +71,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         # The CSV path begins at rest; accelerate before entering constant-speed painting.
         self._startup_tcp_acceleration = 0.50
         self._startup_ramp_segment_count = 0
+        self._initial_lead_in_pose = None
+        self._initial_lead_in_group_id = None
         self._group_planned_speeds = {}
         self._speed_search_iterations = 0
         self.roll_min = math.radians(float(roll_min_deg))
@@ -106,6 +108,66 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
 
+    def _prepare_initial_lead_in_pose(self, first_pose):
+        """Extend the first CSV segment backward for a separate TCP speed ramp."""
+        try:
+            groups, _metadata = self.load_csv_groups(self.csv_file)
+        except Exception as error:
+            raise SprayPaintPlanningError(
+                f"Could not load the first CSV segment for the approach lead-in: {error}"
+            )
+
+        if not groups:
+            raise SprayPaintPlanningError("The spray CSV contains no groups.")
+        group_id, waypoints = next(iter(groups.items()))
+        if len(waypoints) < 2:
+            raise SprayPaintPlanningError(
+                "A separate pre-paint acceleration lead-in requires at least "
+                "two waypoints in the first CSV group."
+            )
+
+        first = waypoints[0]
+        if self._distance(first, first_pose) > 1.0e-5:
+            raise SprayPaintPlanningError(
+                "The initial MoveGroup target does not match the first CSV waypoint."
+            )
+
+        second = None
+        for candidate in waypoints[1:]:
+            delta = np.asarray([
+                float(candidate.position.x - first.position.x),
+                float(candidate.position.y - first.position.y),
+                float(candidate.position.z - first.position.z),
+            ], dtype=float)
+            length = float(np.linalg.norm(delta))
+            if length > 1.0e-6:
+                second = (delta / length, length)
+                break
+        if second is None:
+            raise SprayPaintPlanningError(
+                "The first CSV group has no translational segment for a lead-in."
+            )
+
+        ramp_distance = (
+            0.9375 * self._requested_tcp_speed * self._requested_tcp_speed
+            / self._startup_tcp_acceleration
+        )
+        lead_in = self.copy_pose(first_pose)
+        direction, _segment_length = second
+        lead_in.position.x -= float(direction[0]) * ramp_distance
+        lead_in.position.y -= float(direction[1]) * ramp_distance
+        lead_in.position.z -= float(direction[2]) * ramp_distance
+
+        self._initial_lead_in_pose = self.copy_pose(lead_in)
+        self._initial_lead_in_group_id = str(group_id)
+        self.get_logger().info(
+            f"Initial approach target extended {ramp_distance:.4f} m "
+            "before the first CSV painting point. MoveGroup will solve only "
+            "the approach to this lead-in pose; the separate lead-in segment "
+            "will accelerate to the selected constant painting speed."
+        )
+        return lead_in
+
     def compute_pose_goal_plan(
         self, target_pose, label, use_measured_start_state=False,
         start_state=None, recovery_scaling=False,
@@ -120,15 +182,16 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 recovery_scaling=recovery_scaling,
             )
 
+        lead_in_pose = self._prepare_initial_lead_in_pose(target_pose)
         collision_checking_enabled = self.collision_checking_enabled
         self.collision_checking_enabled = True
         try:
             self.get_logger().info(
-                f"{label}: spray initial approach is MoveGroup-only; "
-                "using the configured OMPL planner retry sequence."
+                f"{label}: MoveGroup-only approach to the pre-paint lead-in pose; "
+                "no 0.5 m/s TCP constant-speed constraint is applied to MoveGroup."
             )
             return super().compute_pose_goal_plan(
-                target_pose,
+                lead_in_pose,
                 label,
                 use_measured_start_state=use_measured_start_state,
                 start_state=start_state,
@@ -1124,15 +1187,39 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         start_pose = self._get_tcp_fk(template, f"Group {group_id} start FK")
         if start_pose is None:
             raise SprayPaintPlanningError("Could not calculate the initial-approach endpoint FK.")
-        position_error = self._distance(start_pose, waypoints[0])
-        orientation_error = self.quaternion_difference(start_pose.orientation, waypoints[0].orientation)
-        if position_error > self.verify_position_tolerance or orientation_error > self.verify_orientation_tolerance:
+
+        is_initial_lead_in = (
+            self._initial_lead_in_pose is not None
+            and str(group_id) == self._initial_lead_in_group_id
+        )
+        expected_start_pose = (
+            self._initial_lead_in_pose if is_initial_lead_in else waypoints[0]
+        )
+        position_error = self._distance(start_pose, expected_start_pose)
+        orientation_error = self.quaternion_difference(
+            start_pose.orientation, expected_start_pose.orientation
+        )
+        if (
+            position_error > self.verify_position_tolerance
+            or orientation_error > self.verify_orientation_tolerance
+        ):
+            target_description = (
+                "pre-paint lead-in pose" if is_initial_lead_in else "first CSV pose"
+            )
             raise SprayPaintPlanningError(
-                "Initial approach does not reach the first CSV pose: "
+                f"Initial approach does not reach the {target_description}: "
                 f"position={position_error*1000.0:.2f} mm, "
                 f"orientation={math.degrees(orientation_error):.3f} deg."
             )
-        anchored = [self.copy_pose(start_pose)] + [self.copy_pose(p) for p in waypoints[1:]]
+
+        if is_initial_lead_in:
+            anchored = [self.copy_pose(start_pose)] + [
+                self.copy_pose(p) for p in waypoints
+            ]
+        else:
+            anchored = [self.copy_pose(start_pose)] + [
+                self.copy_pose(p) for p in waypoints[1:]
+            ]
         dense = self._densify_group(anchored)
         count = len(dense)
         if count < 2:
