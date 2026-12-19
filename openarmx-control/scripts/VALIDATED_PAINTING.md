@@ -95,7 +95,18 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
   but omit every inter-group transfer. Later sections explicitly request
   `entry_policy: plan_at_runtime` so the controller plans a fresh spray-off
   path from the exact previous painting endpoint to the next start.
-  Legacy companion plans can still reuse their recorded transfer paths.
+  For these runtime inter-group entries, first try a synchronized scalar
+  jerk-limited S-curve directly between the seven-joint endpoints. It is
+  rest-to-rest, with continuous acceleration and conservative derivative
+  bounds. If no live jerk limit is enabled, a finite design jerk cap is
+  applied for smoothness, never to widen a live limit. A colliding direct
+  path triggers RRTConnect. Compare the validated baseline detour and up
+  to three distinct shorter joint-space shortcut candidates per attempt;
+  choose fewer internal stationary knots within 5% of the fastest valid
+  duration. Every tested trajectory uses the same live collision gate;
+  this is a bounded search, not a global optimality guarantee. Additional
+  candidate validation can increase preflight time. Legacy companion plans
+  can still reuse their recorded transfer paths.
   Reuse the first recorded entry when the live
   state matches; otherwise connect to its entry and revalidate the remaining
   transfers. In the simulation controller, tighten certified spray-off timing

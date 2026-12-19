@@ -197,6 +197,81 @@ def retime_transfer_exact(points, model, velocity, acceleration, *, jerk=None):
             "transfer_mode":"EXACT_JOINT_EDGES"}
 
 
+def retime_transfer_scurve(points, model, velocity, acceleration, *, jerk=None):
+    """Synchronized, jerk-limited scalar S-curve on a single joint-space edge.
+
+    An optional finite design jerk cap supplies a smooth ramp even when MoveIt
+    has no enabled jerk limit. It never raises a configured limit. All seven
+    joints share progress; original endpoints and straight geometry are kept.
+    """
+    q=clean_positions(points)
+    if len(q)!=2:
+        raise TransferPathRejected("S-curve requires two distinct joint states")
+    velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
+    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+           for x in (velocity,acceleration)):
+        raise TransferPathRejected("Missing live velocity or acceleration limits")
+    if jerk is not None:
+        jerk=np.asarray(jerk)
+        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+            raise TransferPathRejected("Invalid live jerk limits")
+    delta=q[1]-q[0]
+    active=np.abs(delta)>0.
+    distance=np.abs(delta[active])
+    vmax=float(np.min(velocity[active]/distance))
+    amax=float(np.min(acceleration[active]/distance))
+    # Design a minimum nominal 50 ms acceleration ramp if jerk is unbounded.
+    jmax=amax/.05
+    if jerk is not None:
+        jmax=min(jmax,float(np.min(jerk[active]/distance)))
+    if not all(math.isfinite(x) and x>0 for x in (vmax,amax,jmax)):
+        raise TransferPathRejected("Invalid scalar transfer limits")
+    tj=min(amax/jmax,math.sqrt(vmax/jmax))
+    ta=max(0.,vmax/(jmax*tj)-tj)
+    tv=0.
+    d_at_v=vmax*(2*tj+ta)
+    if d_at_v<=1.:
+        tv=(1.-d_at_v)/vmax
+    else:
+        tj_triangle=np.cbrt(1./(2*jmax))
+        if tj_triangle<=amax/jmax:
+            tj=float(tj_triangle); ta=0.
+        else:
+            tj=amax/jmax
+            ta=max(0.,(-3*tj+math.sqrt(tj*tj+4./amax))/2)
+    durations=(tj,ta,tj,tv,tj,ta,tj)
+    jerks=(jmax,0.,-jmax,0.,-jmax,0.,jmax)
+    ts=[0.]; ps=[0.]; vs=[0.]; acc=[0.]
+    for h,k in zip(durations,jerks):
+        if h<=1e-12:
+            continue
+        ps.append(ps[-1]+vs[-1]*h+.5*acc[-1]*h*h+k*h**3/6)
+        vs.append(vs[-1]+acc[-1]*h+.5*k*h*h)
+        acc.append(acc[-1]+k*h)
+        ts.append(ts[-1]+h)
+    if (not np.isclose(ps[-1],1.,atol=1e-9,rtol=0) or
+            abs(vs[-1])>1e-8 or abs(acc[-1])>1e-8):
+        raise TransferPathRejected("S-curve endpoint integration mismatch")
+    ps[-1],vs[-1],acc[-1]=1.,0.,0.
+    # Uniform time margin and quantization, followed by exact polynomial
+    # validation. If quantization prevents certification, caller can fall back.
+    dilation=max(1.005,.02/ts[-1])
+    times=np.round(np.asarray(ts)*dilation*1e9).astype(np.int64)/1e9
+    if times[-1]>600. or np.any(np.diff(times)<=0):
+        raise TransferPathRejected("S-curve exceeds simulation sample budget")
+    pos=q[0]+np.asarray(ps)[:,None]*delta
+    pos[[0,-1]]=q
+    vel=np.asarray(vs)[:,None]*delta/dilation
+    accel=np.asarray(acc)[:,None]*delta/dilation**2
+    spline=BPoly.from_derivatives(times,np.stack((pos,vel,accel),axis=1))
+    # Re-certify also the design jerk cap when no hardware jerk is enabled.
+    design_jerk=np.where(active,jmax*np.abs(delta),np.inf)
+    effective_jerk=design_jerk if jerk is None else np.minimum(design_jerk,jerk)
+    validate_bounds(spline,model.lower,model.upper,velocity,acceleration,effective_jerk)
+    return {"times":times,"positions":pos,"velocities":vel,"accelerations":accel,
+            "spline":spline,"duration":times[-1],"paint":False,"transfer_mode":"SYNC_SCURVE"}
+
+
 def retime_transfer_blended(points, model, velocity, acceleration, *, jerk=None,
                            blend_radius=.12):
     """Locally round spray-off corners with continuously changing joint velocity.

@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
 from core.painting_plan_export import write_plan
 from Painting_Timing import (retime,validation_samples,validate_paint_geometry,PlanRejected,
-                             TransferPathRejected,retime_transfer_exact,retime_transfer_blended,tighten_transfer_timing,checked_transfer,validate_bounds)
+                             TransferPathRejected,retime_transfer_exact,retime_transfer_scurve,retime_transfer_blended,tighten_transfer_timing,checked_transfer,validate_bounds)
 spec=importlib.util.spec_from_file_location("validated",ROOT/"openarmx-control/scripts/openarmx_validated_painting.py")
 control=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
@@ -61,6 +61,50 @@ class ExactTransferTests(unittest.TestCase):
             self.assertLessEqual(q[0],.4+1e-12)
             self.assertLessEqual(q[1],.4+1e-12)
             self.assertTrue(abs(q[1])<1e-12 or abs(q[0]-.4)<1e-12)
+
+    def test_synchronized_scurve_is_faster_and_stays_on_joint_edge(self):
+        q=np.zeros((2,7)); q[1]=[.4,-.1,.2,0,0,0,0]
+        old=retime_transfer_exact(q,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        new=retime_transfer_scurve(q,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        self.assertLess(new["duration"],old["duration"]*.9)
+        np.testing.assert_array_equal(new["positions"][[0,-1]],q)
+        np.testing.assert_array_equal(new["velocities"][[0,-1]],np.zeros((2,7)))
+        np.testing.assert_array_equal(new["accelerations"][[0,-1]],np.zeros((2,7)))
+        validate_bounds(new["spline"],self.model.lower,self.model.upper,
+                        self.velocity,self.acceleration,self.jerk)
+        last=-1.
+        for _,point in validation_samples(new):
+            progress=point[0]/.4
+            self.assertGreaterEqual(progress,last-1e-10)
+            np.testing.assert_allclose(point,q[1]*progress,atol=1e-10)
+            last=progress
+
+    def test_scurve_short_acceleration_and_velocity_limited_cases(self):
+        for distance,v,a,j in [(.001,2,2,10),(.4,2,2,10),(1.8,.3,2,10),
+                               (1.2,2,.3,10),(.4,2,2,np.inf)]:
+            q=np.zeros((2,7)); q[1,2]=-distance
+            with self.subTest(distance=distance,v=v,a=a,j=j):
+                vel=np.full(7,v); acc=np.full(7,a); jerk=np.full(7,j)
+                plan=retime_transfer_scurve(q,self.model,vel,acc,jerk=jerk)
+                validate_bounds(plan["spline"],self.model.lower,self.model.upper,vel,acc,jerk)
+                np.testing.assert_array_equal(plan["positions"][-1],q[-1])
+
+    def test_runtime_direct_scurve_uses_full_collision_gate(self):
+        seen=[]
+        runtime=SimpleNamespace(model=self.model,velocity=self.velocity,acceleration=self.acceleration,
+                jerk=self.jerk,checked=set(),check_cancel=lambda:None,
+                validity=lambda q,label,**kw:seen.append(q.copy()))
+        q=path([0.,.4])
+        plan=control.Runtime.prepare(runtime,q,None,fast_intergroup=True)
+        self.assertEqual(plan["transfer_mode"],"SYNC_SCURVE")
+        self.assertGreater(len(seen),10)
+        np.testing.assert_array_equal(seen[-1],q[-1])
+        def reject(q,label,**kw):
+            if .19<q[0]<.21:
+                raise control.ApproachCandidateRejected("collision")
+        runtime.checked=set(); runtime.validity=reject
+        with self.assertRaisesRegex(control.ApproachCandidateRejected,"collision"):
+            control.Runtime.prepare(runtime,q,None,fast_intergroup=True)
 
     def test_smooth_interpolation_collision_uses_exact_edge_fallback(self):
         attempts=[]
@@ -676,6 +720,19 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"Invalid inter-group entry policy"):
             control.load_job(self.csv)
 
+    def test_new_group_uses_optimizer_without_touching_paint_or_initial_approach(self):
+        self.export_two_groups_without_connections()
+        job=control.load_job(self.csv)
+        calls=[]
+        def optimizer(a,b):
+            calls.append((a.copy(),b.copy()))
+            return {"positions":np.asarray([a,b])}
+        queue=control.make_queue(job,path([-.1])[0],lambda *_:self.fail("Unexpected legacy planning"),
+            lambda p,pose:{"positions":np.asarray(p)},intergroup_optimizer=optimizer)
+        self.assertEqual([k for k,_,_ in queue],["transfer","paint","transfer","paint"])
+        np.testing.assert_array_equal(calls[0],path([.1,.3]))
+        np.testing.assert_array_equal(queue[-1][2]["positions"],path([.3,.4]))
+
     def test_valid_intergroup_transfer_is_reused(self):
         job,_,_,_=self.two_group_transfer_job()
         queue=control.make_queue(job,np.zeros(7),lambda *_:self.fail("Unexpected replan"),
@@ -765,6 +822,58 @@ class ContractTests(unittest.TestCase):
         job=control.load_job(self.csv)
         with self.assertRaises(PlanRejected):
             control.make_queue(job,np.zeros(7),lambda a,b:[a,b],lambda p,pose:None)
+
+
+class IntergroupOptimizationTests(unittest.TestCase):
+    def setUp(self):
+        self.q=np.zeros((5,7))
+        self.q[:,0]=[0,.1,.2,.3,.4]
+        self.q[:,1]=[0,.3,.2,.3,0]
+        self.velocity=np.ones(7)
+        self.logs=[]
+    def prepare(self,q,pose):
+        return dict(positions=q,velocities=np.zeros_like(q),
+                    duration=float(np.linalg.norm(np.diff(q,axis=0),axis=1).sum()))
+    def test_direct_success_avoids_rrt(self):
+        plan=control.optimize_group_transfer(self.q[0],self.q[-1],
+            lambda *_:self.fail("Unexpected RRT"),self.prepare,self.velocity,log=self.logs.append)
+        np.testing.assert_array_equal(plan["positions"],self.q[[0,-1]])
+    def test_shortcuts_preserve_endpoints_and_reduce_travel(self):
+        candidates=control.shortcut_variants(self.q,self.velocity)
+        self.assertTrue(1<=len(candidates)<=3)
+        for candidate in candidates:
+            np.testing.assert_array_equal(candidate[[0,-1]],self.q[[0,-1]])
+            self.assertLess(len(candidate),len(self.q))
+            self.assertLess(self.prepare(candidate,None)["duration"],self.prepare(self.q,None)["duration"])
+    def test_chooses_fastest_valid_detour_not_rejected_candidate(self):
+        calls=[]
+        def prepare(q,pose):
+            calls.append(q.copy())
+            if len(q)==2 or (len(calls)==3):
+                raise control.ApproachCandidateRejected("obstacle")
+            return self.prepare(q,pose)
+        plan=control.optimize_group_transfer(self.q[0],self.q[-1],lambda *_:self.q,
+                                               prepare,self.velocity,log=self.logs.append)
+        self.assertLess(plan["duration"],self.prepare(self.q,None)["duration"])
+        self.assertFalse(np.array_equal(plan["positions"],calls[2]))
+        np.testing.assert_array_equal(plan["positions"][[0,-1]],self.q[[0,-1]])
+    def test_fatal_service_error_does_not_trigger_any_detour(self):
+        def prepare(*_):
+            raise PlanRejected("Service timeout")
+        with self.assertRaisesRegex(PlanRejected,"Service timeout"):
+            control.optimize_group_transfer(self.q[0],self.q[-1],
+                lambda *_:self.fail("Unexpected RRT"),prepare,self.velocity,log=self.logs.append)
+    def test_all_candidates_fail_closed(self):
+        def prepare(*_):
+            raise control.ApproachCandidateRejected("collision")
+        calls=[]
+        def approach(a,b):
+            calls.append((a.copy(),b.copy()))
+            return self.q if np.array_equal(a,self.q[0]) else self.q[::-1]
+        with self.assertRaisesRegex(control.ApproachCandidateRejected,"No collision-valid"):
+            control.optimize_group_transfer(self.q[0],self.q[-1],approach,prepare,self.velocity,log=self.logs.append)
+        self.assertEqual(len(calls),3)
+        np.testing.assert_array_equal(calls[1],[self.q[-1],self.q[0]])
 
 
 class SceneFingerprintTests(unittest.TestCase):

@@ -24,7 +24,7 @@ from Axial_IK import AxialIK
 from Painting_Plan import model_signature
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
-                             validation_samples, validate_paint_geometry, checked_transfer)
+                             validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve)
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -394,7 +394,113 @@ def exact_q(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=1e-8
 
 
-def first_group_entry(section, initial, approach, prepare, *, initial_group=True):
+def shortcut_variants(points, velocity, *, limit=3):
+    """Propose a bounded number of shorter spray-off paths; not collision claims.
+
+    Rank shortcuts by velocity-weighted joint travel. Every proposed path must
+    subsequently pass the same full spline timing and live collision preflight.
+    Endpoints remain exact; the unmodified RRT path is retained as fallback.
+    """
+    q=compress_collinear_edges(points)
+    if len(q)<4:
+        return []
+    velocity=np.asarray(velocity,float)
+    if velocity.shape!=(7,) or not np.isfinite(velocity).all() or np.any(velocity<=0):
+        raise PlanRejected("Missing live transfer velocity limits")
+    # Bound combinatorial work even for dense planner results.
+    anchors=np.unique(np.linspace(0,len(q)-1,min(24,len(q)),dtype=int))
+    edge_cost=np.linalg.norm(np.diff(q,axis=0)/velocity,axis=1)
+    prefix=np.r_[0.,np.cumsum(edge_cost)]
+    ranked=[]
+    for i in anchors:
+        for j in anchors:
+            if j<=i+1 or (i==0 and j==len(q)-1):
+                continue
+            estimate=prefix[-1]-(prefix[j]-prefix[i])+np.linalg.norm((q[j]-q[i])/velocity)
+            saving=prefix[-1]-estimate
+            if saving>1e-10:
+                ranked.append((estimate,-(j-i),i,j))
+    ranked.sort()
+    variants=[]
+    seen={q.tobytes()}
+    for _,__,i,j in ranked:
+        candidate=compress_collinear_edges(np.concatenate((q[:i+1],q[j:])))
+        key=candidate.tobytes()
+        if len(candidate)<3 or key in seen:
+            continue
+        seen.add(key)
+        variants.append(candidate)
+        if len(variants)>=limit:
+            break
+    return variants
+
+
+def optimize_group_transfer(start, target, approach, prepare, velocity, *, log=print):
+    """Direct synchronized transfer first; otherwise compare verified detours.
+
+    Only actual collision/dynamic candidate rejections trigger recovery.
+    Service errors, cancellation and malformed jobs remain hard failures.
+    """
+    start,target=np.asarray(start),np.asarray(target)
+    def checked(points):
+        q=clean_positions(points)
+        if not exact_q(q[0],start) or not exact_q(q[-1],target):
+            raise ApproachCandidateRejected("Incorrect optimized transfer endpoints")
+        plan=prepare(q,None)
+        if plan is None or not exact_q(plan["positions"][0],start) or not exact_q(plan["positions"][-1],target):
+            raise ApproachCandidateRejected("Invalid optimized transfer result")
+        duration=float(plan["duration"])
+        if not math.isfinite(duration) or duration<=0:
+            raise ApproachCandidateRejected("Invalid optimized transfer duration")
+        return plan
+    try:
+        direct=checked([start,target])
+        log(f"[INTERGROUP OPT] Direct joint transfer passed: {direct['duration']:.3f}s; no RRT detour.")
+        return direct
+    except ApproachCandidateRejected as exc:
+        last_error=exc
+        log(f"[INTERGROUP OPT] Direct transfer rejected: {exc}; planning a detour.")
+    for attempt in range(3):
+        reverse=attempt==1
+        points=approach(target,start) if reverse else approach(start,target)
+        if points is None:
+            last_error=ApproachCandidateRejected("MoveIt did not return an exact joint transfer")
+            continue
+        if reverse:
+            points=list(reversed(points))
+        q=compress_collinear_edges(points)
+        if not exact_q(q[0],start) or not exact_q(q[-1],target):
+            last_error=ApproachCandidateRejected("Incorrect detour endpoints")
+            continue
+        # The straight route already failed. There is no point validating it
+        # twice with the same scene and interpolation.
+        if len(q)<3:
+            continue
+        valid=[]
+        variants=shortcut_variants(q,velocity)
+        for name,candidate in [("RRT baseline",q)]+[(f"shortcut {i+1}",p) for i,p in enumerate(variants)]:
+            if len(candidate)<3:
+                continue
+            try:
+                plan=checked(candidate)
+                stops=int(np.sum(np.linalg.norm(np.asarray(plan["velocities"])[1:-1],axis=1)<1e-8))
+                valid.append((name,plan,stops))
+                log(f"[INTERGROUP OPT] {name}: {plan['duration']:.3f}s; {stops} internal stationary knots.")
+            except ApproachCandidateRejected as exc:
+                last_error=exc
+                log(f"[INTERGROUP OPT] {name} rejected: {exc}")
+        if valid:
+            fastest=min(float(item[1]["duration"]) for item in valid)
+            # Prefer fewer intermediate stops if the runtime is within 5%
+            # of the fastest validated path; otherwise prefer speed.
+            pool=[item for item in valid if item[1]["duration"]<=1.05*fastest]
+            name,plan,stops=min(pool,key=lambda item:(item[2],item[1]["duration"]))
+            log(f"[INTERGROUP OPT] Selected {name}: {plan['duration']:.3f}s; {stops} internal stops.")
+            return plan
+    raise ApproachCandidateRejected(f"No collision-valid inter-group transfer: {last_error}") from last_error
+
+
+def first_group_entry(section, initial, approach, prepare, *, initial_group=True, intergroup_optimizer=None):
     """Reuse the recorded spray-off geometry before asking MoveIt to replan.
 
     Only a short, live-validated connection or a new spray-off path is allowed.
@@ -415,6 +521,14 @@ def first_group_entry(section, initial, approach, prepare, *, initial_group=True
         raise PlanRejected(f"Group {gid}: disconnected selected joint path")
     if exact_q(initial,target) and (initial_group or not paths):
         return [],np.asarray(initial)
+    if runtime_entry and intergroup_optimizer is not None:
+        try:
+            item=intergroup_optimizer(np.asarray(initial),target)
+        except ApproachCandidateRejected as exc:
+            raise PlanRejected(f"Group {gid} spray-off transfer failed: {exc}") from exc
+        if item is None or not exact_q(item["positions"][0],initial) or not exact_q(item["positions"][-1],target):
+            raise PlanRejected(f"Group {gid}: optimizer returned incorrect transfer endpoints")
+        return [("transfer",gid,item)],item["positions"][-1]
     for first,second in zip(paths,paths[1:]+[np.asarray([target])]):
         if not exact_q(first[-1],second[0]):
             raise PlanRejected(f"Group {gid}: disconnected recorded approach")
@@ -495,13 +609,14 @@ def first_group_entry(section, initial, approach, prepare, *, initial_group=True
     raise PlanRejected(f"{failure} failed: {last_error}") from last_error
 
 
-def make_queue(job, initial, approach, prepare):
+def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None):
     """No motion here. Only spray-off approaches/transfers may be replanned."""
     queue=[]
     current=np.asarray(initial)
     for i,section in enumerate(job["sections"]):
         segments=section["segments"]
-        entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0))
+        entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0),
+                                        intergroup_optimizer=intergroup_optimizer)
         queue.extend(entry)
         segments=segments[-1:]
         for segment in segments:
@@ -799,7 +914,12 @@ class Runtime:
             raise error(f"{label}: collision or invalid joint state ({detail}); "
                         f"joints={np.round(q,6).tolist()}")
 
-    def prepare(self,points,poses):
+    def optimized_intergroup(self,start,target):
+        return optimize_group_transfer(start,target,self.approach,
+                    lambda points,poses:self.prepare(points,poses,fast_intergroup=True),
+                    self.velocity,log=lambda msg:print(msg,flush=True))
+
+    def prepare(self,points,poses,*,fast_intergroup=False):
         def check(plan):
             samples=list(validation_samples(plan))
             if poses is not None:
@@ -814,6 +934,16 @@ class Runtime:
             print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
                   f"{plan['duration']:.3f}s, {len(samples)} collision samples",flush=True)
         if poses is None:
+            if fast_intergroup and len(clean_positions(points))==2:
+                try:
+                    direct=retime_transfer_scurve(points,self.model,self.velocity,self.acceleration,jerk=self.jerk)
+                except PlanRejected as exc:
+                    print(f"[INTERGROUP OPT] S-curve numerical certification failed: {exc}; using original retimer.",flush=True)
+                else:
+                    # Any actual collision invalidates the direct geometry.
+                    # Do not retry the same line with a different timing.
+                    check(direct)
+                    return direct
             try:
                 return checked_transfer(points,self.model,self.velocity,self.acceleration,
                     jerk=self.jerk,check=check,smooth_corners=True,
@@ -896,7 +1026,7 @@ class Runtime:
         self.validity(start,"Current simulation robot state")
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
-        queue=make_queue(job,start,self.approach,self.prepare)
+        queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
         if not self.args.execute_simulation:
