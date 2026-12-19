@@ -94,6 +94,13 @@ simulation. Analyse Trajectory 1 and conveyor analysis are unchanged.
   quintic controller interpolation against joint position, velocity,
   acceleration and enabled jerk limits, and sample the entire motion against
   MoveIt collision/state checks. No automatic reduction of painting cruise speed.
+  Inconclusive position-only Bernstein hulls are subdivided without changing the
+  polynomial or limits. If the natural cubic cannot satisfy the position bound,
+  a C2 bounded joint interpolant preserves the exact source knots; the actual
+  timed controller spline still must pass the same position, dynamic, pose,
+  speed and collision checks. If optimization is necessary, sparse or offset
+  source matches can use ordered interpolated/arc-length seeds, never a
+  substitute for the final geometric and live validation.
 - Initial experimental acceptance tolerances: 0.5 mm TCP path, 0.5 degrees full
   orientation, +/-5% of the requested cruise speed, 0.001 rad live start-state
   gate. Acceleration/deceleration ramps are required at stationary section

@@ -12,22 +12,70 @@ from Waypoint_Alternatives import (pose_geometry, valid_replacement, SurfaceCons
                                    axial_roll_deg, validate_alternative_path)
 
 
-def source_seeds(model, points, poses):
-    """Extract an ordered seed from the accepted joint path; never re-order a loop."""
+def source_seeds(model, points, poses, stop=lambda:None, log=lambda _:None):
+    """Find ordered IK initializers, not certified waypoint solutions.
+
+    Prefer the first chronological local match on the selected joint route.
+    If MoveIt's samples are sparse, subdivide its joint edges before matching.
+    If the selected geometry itself is offset, use ordered arc-length seeds
+    for the whole stroke rather than jumping to a different loop or failing
+    before the pose-constrained optimizer can run.
+    """
     q=clean_positions(points)
-    xyz=np.array([model.fk(x)[0] for x in q])
-    indices=[0]
-    for i,p in enumerate(np.asarray(poses)[1:-1,:3],1):
-        # Search the first local minimum, not a later crossing of the path.
-        error=np.linalg.norm(xyz[indices[-1]:]-p,axis=1)
-        window=np.flatnonzero(error<=.002)
-        if not len(window):
-            raise PlanRejected(f"Cannot identify seed for source waypoint {i+1}")
-        end=np.flatnonzero(np.diff(window)>1)
-        window=window[:end[0]+1] if len(end) else window
-        indices.append(indices[-1]+int(window[np.argmin(error[window])]))
-    indices.append(len(q)-1)
-    return q[indices]
+    poses=np.asarray(poses,float)
+    if (len(q)<2 or poses.ndim!=2 or poses.shape[1]!=7 or len(poses)<2
+            or not np.isfinite(poses).all()):
+        raise PlanRejected("Invalid source geometry for dynamics seeds")
+    source=poses[:,:3]
+    def fk_points(path):
+        out=[]
+        for x in path:
+            stop()
+            out.append(model.fk(x)[0])
+        return np.asarray(out)
+    def match(path,xyz):
+        indices=[0]
+        for i,p in enumerate(source[1:-1],1):
+            stop()
+            error=np.linalg.norm(xyz[indices[-1]:]-p,axis=1)
+            window=np.flatnonzero(error<=.002)
+            if not len(window):
+                return None,i+1,float(np.min(error))
+            end=np.flatnonzero(np.diff(window)>1)
+            window=window[:end[0]+1] if len(end) else window
+            indices.append(indices[-1]+int(window[np.argmin(error[window])]))
+        indices.append(len(path)-1)
+        return path[indices],None,None
+    xyz=fk_points(q)
+    seeds,missing,error=match(q,xyz)
+    if seeds is not None:
+        return seeds
+    log(f"Source waypoint {missing}: nearest remaining recorded sample {error*1000:.3f} mm; searching joint edges")
+    steps=np.maximum(1,np.maximum(np.ceil(np.max(np.abs(np.diff(q,axis=0)),axis=1)/np.radians(.25)),
+                                  np.ceil(np.linalg.norm(np.diff(xyz,axis=0),axis=1)/.001))).astype(int)
+    if int(np.sum(steps))<=30000:
+        dense=np.vstack([q[0],*[a+u[:,None]*(b-a) for a,b,n in zip(q,q[1:],steps)
+                              for u in [np.arange(1,n+1)/n]]])
+        dense_xyz=fk_points(dense)
+        seeds,missing,error=match(dense,dense_xyz)
+        if seeds is not None:
+            log("Recovered ordered source seeds between recorded joint samples")
+            return seeds
+        q,xyz=dense,dense_xyz
+    # Approximate only: preserve overall traversal order and endpoints.
+    # All resulting configurations must subsequently satisfy the exact pose /
+    # surface constraints, live collision checks and dynamic preflight.
+    path_s=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+    source_s=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(source,axis=0),axis=1))]
+    if path_s[-1]<=1e-8 or source_s[-1]<=1e-8:
+        raise PlanRejected("Degenerate TCP length for ordered dynamics seeds")
+    progress=source_s/source_s[-1]*path_s[-1]
+    keep=np.r_[True,np.diff(path_s)>1e-12]
+    seeds=np.column_stack([np.interp(progress,path_s[keep],q[keep,j]) for j in range(7)])
+    seeds[0],seeds[-1]=q[0],q[-1]
+    delta=np.linalg.norm(fk_points(seeds)-source,axis=1)
+    log(f"Using approximate ordered arc-length seeds; max TCP deviation {np.max(delta)*1000:.3f} mm (not certified)")
+    return seeds
 
 
 def get_limits(node):
@@ -71,7 +119,8 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                     raise error(f"{segment['kind']} collision or invalid state at {t:.4f}s: "
                                 + ("; ".join(contacts[:8]) or "no contact details"))
             node.get_logger().info(f"[FIXED X DYNAMICS] {segment['kind']} certified: "
-                                   f"{plan['duration']:.3f}s, {len(samples)} collision samples")
+                                   f"{plan['duration']:.3f}s, {len(samples)} collision samples"
+                                   + (f", {plan.get('path_mode','NATURAL_CUBIC')}" if paint else ""))
         if paint:
             plan=retime(segment["positions"],model,v,a,paint_speed=speed,jerk=j)
             if plan is None:
@@ -101,7 +150,8 @@ def certify_or_optimize(node,start,targets,result,method=None):
     try:
         model,v,a,j=limits
         constraints=node.alternative_constraints
-        seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"])
+        seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
+                           node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         q,poses,distance=optimize_configurations(model,targets,section["poses"],seeds,
             constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
             node.check_stop)

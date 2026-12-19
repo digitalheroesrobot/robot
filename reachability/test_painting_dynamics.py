@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
 from Painting_Dynamics import optimize_configurations
-from Painting_Timing import retime, validation_samples, validate_paint_geometry, PlanRejected
+from Painting_Timing import (retime, validation_samples, validate_paint_geometry, PlanRejected,
+                             validate_bounds, _bounded_joint_path)
 from Fixed_X_Dynamics import source_seeds, certify_or_optimize
 from Waypoint_Alternatives import confirmed_nominal_constraints
 
@@ -45,6 +46,61 @@ class DynamicsTests(unittest.TestCase):
         q=np.column_stack((p,np.arange(len(p))*.1,np.zeros((len(p),3))))
         poses=np.column_stack((p,np.zeros((len(p),3)),np.ones(len(p))))
         np.testing.assert_array_equal(source_seeds(LinearModel(),q,poses),q)
+
+    def test_sparse_joint_samples_recover_between_waypoint_seeds(self):
+        q=np.zeros((2,7)); q[1,0]=.12; q[1,4]=.2
+        p=np.column_stack((np.linspace(0,.12,25),np.zeros((25,5)),np.ones(25)))
+        logs=[]
+        seeds=source_seeds(LinearModel(),q,p,log=logs.append)
+        np.testing.assert_allclose(seeds[:,0],p[:,0],atol=.00051)
+        np.testing.assert_allclose(seeds[:,4],seeds[:,0]/.12*.2,atol=1e-12)
+        self.assertTrue(any("between recorded" in line for line in logs))
+
+    def test_missing_geometric_match_uses_ordered_arc_length_initializers(self):
+        q=np.zeros((3,7)); q[:,0]=[0,.1,.2]; q[:,4]=[0,.2,.4]
+        p=np.column_stack((np.linspace(0,.2,11),np.ones(11)*.005,
+                           np.zeros((11,4)),np.ones(11)))
+        logs=[]
+        seeds=source_seeds(LinearModel(),q,p,log=logs.append)
+        np.testing.assert_allclose(seeds[:,0],p[:,0],atol=1e-12)
+        np.testing.assert_array_equal(seeds[[0,-1]],q[[0,-1]])
+        self.assertTrue(any("not certified" in line for line in logs))
+
+    def test_position_hull_subdivision_distinguishes_real_overshoot(self):
+        from scipy.interpolate import BPoly
+        coeff=np.zeros((3,1,7)); coeff[1,0,4]=2.0
+        model=LinearModel(); model.upper[4]=1.0
+        # Quadratic peak is exactly 1, despite its original Bernstein hull.
+        spline=BPoly(coeff,[0.,1.])
+        validate_bounds(spline,model.lower,model.upper,np.ones(7)*100,np.ones(7)*100)
+        coeff[1,0,4]=2.02
+        with self.assertRaisesRegex(PlanRejected,"Position limit exceeded.*joint 5"):
+            validate_bounds(BPoly(coeff,[0.,1.]),model.lower,model.upper,np.ones(7)*100,np.ones(7)*100)
+
+    def test_bounded_c2_retiming_preserves_knots_and_paint_speed(self):
+        from scipy.interpolate import CubicSpline
+        model=LinearModel()
+        x=np.linspace(0,.6,31)
+        q=np.zeros((len(x),7)); q[:,0]=x
+        q[:,4]=1.998
+        q[12:19,4]=2.0
+        natural=CubicSpline(x,q,axis=0,bc_type="natural")
+        self.assertGreater(np.max(natural(np.linspace(0,.6,3001))[:,4]),2.00001)
+        bounded=_bounded_joint_path(x,q)
+        np.testing.assert_allclose(bounded(x),q,atol=1e-12)
+        self.assertLessEqual(float(np.max(bounded.c[:,:,4])),2.+1e-12)
+        plan=retime(q,model,np.full(7,2.),np.full(7,3.),paint_speed=.15)
+        self.assertEqual(plan["path_mode"],"BOUNDED_C2")
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        validate_paint_geometry(plan,model,poses,list(validation_samples(plan)))
+        self.assertEqual(plan["cruise_speed"],.15)
+        self.assertLessEqual(float(np.max(plan["positions"][:,4])),2.+1e-9)
+
+    def test_true_out_of_bounds_source_knot_not_clipped(self):
+        model=LinearModel()
+        q=np.zeros((5,7)); q[:,0]=np.linspace(0,.4,5); q[2,4]=2.001
+        with self.assertRaisesRegex(PlanRejected,"Position limit exceeded"):
+            retime(q,model,np.full(7,100.),np.full(7,100.),paint_speed=.15)
 
     def test_fast_path_not_replanned(self):
         node=SimpleNamespace(args=SimpleNamespace(fixed_x_paint_speed_mm_s=150.),

@@ -6,7 +6,7 @@ automatic painting speed reduction or relaxed collision tolerances.
 """
 import math
 import numpy as np
-from scipy.interpolate import CubicSpline, BPoly
+from scipy.interpolate import CubicSpline, BPoly, PchipInterpolator
 from scipy.spatial.transform import Rotation, Slerp
 
 
@@ -36,7 +36,24 @@ def _profile(t, duration, ramp, speed):
     return progress,v,acc
 
 
-def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None):
+def _bounded_joint_path(s,q):
+    """C2 quintics through the exact knots, with bounded Bernstein hulls.
+
+    PCHIP supplies local tangent directions. Limit each tangent so all six
+    quintic coefficients lie between its adjacent joint positions. Zero
+    second derivatives at knots give C2 continuity without clipping joints.
+    """
+    tangents=PchipInterpolator(s,q,axis=0)(s,1)
+    slopes=np.diff(q,axis=0)/np.diff(s)[:,None]
+    cap=np.empty_like(q)
+    cap[0]=2.5*np.abs(slopes[0]); cap[-1]=2.5*np.abs(slopes[-1])
+    cap[1:-1]=2.5*np.minimum(np.abs(slopes[:-1]),np.abs(slopes[1:]))
+    tangents=np.clip(tangents,-cap,cap)
+    return BPoly.from_derivatives(s,np.stack((q,tangents,np.zeros_like(q)),axis=1))
+
+
+def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None,
+           _bounded_path=False):
     """Fit the selected geometry; validate exact quintic controller interpolation.
 
     For painting use measured TCP chord lengths, then verify actual TCP speed
@@ -51,6 +68,11 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
            for a in (velocity,acceleration)):
         raise PlanRejected("Missing live velocity or acceleration limits")
     if paint_speed is not None:
+        invalid=np.argwhere((q<model.lower-1e-9)|(q>model.upper+1e-9))
+        if len(invalid):
+            knot,joint=invalid[0]
+            raise PlanRejected(f"Position limit exceeded at source joint knot {knot+1}, "
+                               f"joint {joint+1}; requested painting speed preserved")
         p = np.array([model.fk(x)[0] for x in q])
         lengths = np.linalg.norm(np.diff(p,axis=0),axis=1)
         if np.any(lengths<1e-8):
@@ -58,7 +80,8 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
     else:
         lengths = np.linalg.norm(np.diff(q,axis=0),axis=1)
     s = np.r_[0.,np.cumsum(lengths)]
-    path = CubicSpline(s,q,axis=0,bc_type="natural")
+    path = (_bounded_joint_path(s,q) if _bounded_path else
+            CubicSpline(s,q,axis=0,bc_type="natural"))
     length = s[-1]
     if paint_speed is not None:
         if not math.isfinite(paint_speed) or paint_speed<=0:
@@ -71,6 +94,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         # Transfer only: progressively lower joint-path speed.
         trials = [(length/d, .3*d) for d in np.geomspace(.25, max(60.,length*30.),24)]
     last_error = "No feasible acceleration ramp"
+    position_failed=False
     for speed,ramp in trials:
         duration = length/speed+ramp
         n = max(2,int(math.ceil(duration/.02)))
@@ -95,10 +119,25 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
             validate_bounds(spline, model.lower,model.upper,velocity,acceleration,jerk)
         except PlanRejected as exc:
             last_error=str(exc)
+            if last_error.startswith("Position limit exceeded"):
+                position_failed=True
+                # A real geometric joint overshoot cannot be solved by a
+                # different time ramp. Stop wasting trials and try bounded
+                # interpolation instead, only for painting.
+                if paint_speed is not None and not _bounded_path:
+                    if _position_violations(BPoly.from_power_basis(path).c,model.lower,model.upper):
+                        break
             continue
         return {"times":times,"positions":pos,"velocities":vel,"accelerations":acc,
                 "spline":spline,"ramp":ramp,"duration":times[-1],"cruise_speed":speed,
-                "paint":paint_speed is not None}
+                "paint":paint_speed is not None,
+                "path_mode":"BOUNDED_C2" if _bounded_path else "NATURAL_CUBIC"}
+    if paint_speed is not None and position_failed and not _bounded_path:
+        try:
+            return retime(q,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk,
+                          _bounded_path=True)
+        except PlanRejected as exc:
+            last_error+=f"; bounded C2 interpolation rejected: {exc}"
     raise PlanRejected(last_error+"; requested painting speed preserved" if paint_speed is not None else last_error)
 
 
@@ -186,9 +225,37 @@ def checked_transfer(points, model, velocity, acceleration, *, jerk=None,
         return candidate
 
 
+def _position_violations(coeff,lower,upper):
+    """Return only position hulls that cannot be certified by subdivision.
+
+    de Casteljau subdivision preserves the exact polynomial. Each child hull
+    is a rigorous enclosure; endpoints outside limits reject immediately.
+    The original 1e-9 numerical comparison allowance is unchanged.
+    """
+    lower=np.asarray(lower)-1e-9
+    upper=np.asarray(upper)+1e-9
+    bad=np.any((coeff<lower)|(coeff>upper),axis=0)
+    def certified(c,lo,hi,depth):
+        if np.min(c)>=lo and np.max(c)<=hi:
+            return True
+        if min(c[0],c[-1])<lo or max(c[0],c[-1])>hi or depth==0:
+            return False
+        levels=[c]
+        while len(levels[-1])>1:
+            a=levels[-1]
+            levels.append((a[:-1]+a[1:])*.5)
+        left=np.array([a[0] for a in levels])
+        right=np.array([a[-1] for a in reversed(levels)])
+        return certified(left,lo,hi,depth-1) and certified(right,lo,hi,depth-1)
+    return [(i,j) for i,j in np.argwhere(bad)
+            if not certified(coeff[:,i,j],lower[j],upper[j],12)]
+
+
+
 def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
     # Bernstein control points bound the full polynomial on each interval,
-    # including between trajectory points. Conservative rejection is intentional.
+    # including between trajectory points. For position only, subdivide an
+    # inconclusive hull before rejecting; derivative bounds remain unchanged.
     for order,lo,hi in [(0,lower,upper),(1,-velocity,velocity),(2,-acceleration,acceleration)] + (
             [(3,-jerk,jerk)] if jerk is not None else []):
         coeff=spline.derivative(order).c
@@ -197,8 +264,15 @@ def validate_bounds(spline, lower, upper, velocity, acceleration, jerk=None):
             raise PlanRejected(f"{label} interpolation contains a nonfinite coefficient")
         if np.any(coeff < lo-1e-9) or np.any(coeff > hi+1e-9):
             violation=np.maximum(lo-coeff,coeff-hi)
-            _,interval,joint=np.unravel_index(np.argmax(violation),violation.shape)
-            excess=float(np.max(violation))
+            if order==0:
+                bad=_position_violations(coeff,lo,hi)
+                if not bad:
+                    continue
+                interval,joint=max(bad,key=lambda item:float(np.max(violation[:,item[0],item[1]])))
+                excess=float(np.max(violation[:,interval,joint]))
+            else:
+                _,interval,joint=np.unravel_index(np.argmax(violation),violation.shape)
+                excess=float(np.max(violation))
             raise PlanRejected(f"{label} limit exceeded in conservative spline bound: "
                                f"joint {joint+1}, interval {interval+1}, "
                                f"coefficient outside allowed range by {excess:.6g}")
