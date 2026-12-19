@@ -26,6 +26,7 @@ from core.coating_process import coating_model_readiness
 from core.coating_process import DEFAULT_COATING_PROCESS
 from core.world_pose import build_cad_to_world_transform
 from core.trajectory_csv_transform import transform_csv_rows, inverse_transform_pose
+from core.fast_paint_coverage import CoverageJob
 from core.spray_coverage_optimizer import (
     append_correction_strokes_to_trajectory,
     build_coverage_correction_plan,
@@ -538,7 +539,11 @@ class ProductViewer(QWidget):
         self._interactive_point_edit_saved_style_enabled = False
         self._interactive_point_edit_input_style = None
         self._interactive_recorded_replay_timer = QTimer(self)
-        self._interactive_recorded_replay_timer.setInterval(40)
+        self._interactive_recorded_replay_timer.setInterval(150)
+        self._fast_coverage_job = None
+        self._fast_coverage_actor = None
+        self._fast_coverage_base = None
+        self._fast_coverage_result = None
         self._interactive_recorded_replay_timer.timeout.connect(
             self._advance_interactive_recorded_replay
         )
@@ -1392,6 +1397,7 @@ class ProductViewer(QWidget):
         self.recorded_path_replay_button.clicked.connect(
             self._start_interactive_recorded_replay
         )
+        self.recorded_path_replay_button.setToolTip("Fast geometric surface coverage prediction; no robot execution or film-thickness certification.")
         self.recorded_path_replay_button.setMinimumHeight(36)
         row.addWidget(self.recorded_path_replay_button)
         self.recorded_path_stop_button = QPushButton("■ STOP SIMULATION")
@@ -1444,6 +1450,9 @@ class ProductViewer(QWidget):
 
     def set_robot_motion_settings(self, settings):
         """Apply robot speed and spatial waypoint spacing to interactive routes."""
+        if (getattr(self, "_fast_coverage_actor", None) is not None
+                or getattr(self, "_fast_coverage_job", None) is not None):
+            self._clear_fast_coverage()
         values = dict(settings or {})
         speed = float(values.get("painting_speed_mm_s", 150.0))
         spacing_mm = float(values.get("waypoint_spacing_mm", 5.0))
@@ -1535,6 +1544,8 @@ class ProductViewer(QWidget):
             raise ValueError("Recorded path page must be 'route' or 'simulation'.")
         route_page = page == "route"
         self._interactive_route_generation_only = route_page
+        if route_page:
+            self._clear_fast_coverage()
         # Verification replay intentionally uses a temporary bare-product
         # coating field. When the operator returns to route generation, restore
         # the saved route coating so ADD / EDIT starts from the actual recorded
@@ -1560,19 +1571,19 @@ class ProductViewer(QWidget):
             self._interactive_spray_texture_layout = {}
             self._interactive_spray_texture_objects = {}
             self._interactive_build_excluded_face_overlay()
-        elif not route_page and not self._interactive_spray_texture_actors:
-            # Coating textures are created only after entering simulation.
-            self._interactive_build_brep_texture_actors()
+        # Fast Analysis uses a single mesh color buffer, never B-Rep textures.
 
         self.recorded_path_replay_button.setVisible(not route_page)
         self.recorded_path_stop_button.setVisible(not route_page)
         self.recorded_path_export_button.setVisible(not route_page)
         self.recorded_path_import_button.setVisible(not route_page)
-        self.recorded_path_color_view_button.setVisible(not route_page)
-        self.interactive_paint_color_view_button.setVisible(not route_page)
+        self.recorded_path_color_view_button.setVisible(False)
+        self.interactive_paint_color_view_button.setVisible(False)
         self.recorded_path_time_label.setVisible(True)
         has_route = len(getattr(self, "_interactive_spray_records", [])) >= 2
-        self.recorded_path_replay_button.setEnabled(has_route)
+        self.recorded_path_replay_button.setEnabled(
+            has_route and not self._interactive_recorded_replay_timer.isActive()
+        )
         if not self._interactive_recorded_replay_timer.isActive():
             self.recorded_path_stop_button.setEnabled(False)
         self.interactive_recorded_path_panel.setVisible(has_route and not route_page)
@@ -2128,6 +2139,7 @@ class ProductViewer(QWidget):
             QMessageBox.warning(self, "Import trajectory", "CSV contains no playable time intervals.")
             return False
 
+        self._clear_fast_coverage()
         self._interactive_recorded_replay_timer.stop()
         self._interactive_deleted_point_undo_stack = []
         self._interactive_spray_records = records
@@ -2351,6 +2363,9 @@ class ProductViewer(QWidget):
         return ranges
 
     def _refresh_interactive_recorded_path_actor(self):
+        if (getattr(self, "_fast_coverage_actor", None) is not None
+                or getattr(self, "_fast_coverage_job", None) is not None):
+            self._clear_fast_coverage()
         # Remove the legacy consolidated route actor explicitly. Older route
         # renderers stored this red line outside _interactive_spray_route_actors,
         # so rebuilding the newer per-stroke actors could leave it visible.
@@ -3156,260 +3171,180 @@ class ProductViewer(QWidget):
         self._interactive_refresh_paint_visual(render=False)
         return True
 
+    def _clear_fast_coverage(self):
+        """Cancel stale work and remove only the simulation overlay."""
+        job = getattr(self, "_fast_coverage_job", None)
+        if job is not None:
+            job.cancel.set()
+        timer = getattr(self, "_interactive_recorded_replay_timer", None)
+        if timer is not None:
+            timer.stop()
+        actor = getattr(self, "_fast_coverage_actor", None)
+        if actor is not None:
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except (RuntimeError, AttributeError):
+                pass
+        base = getattr(self, "_fast_coverage_base", None)
+        if base is not None:
+            try:
+                base.SetVisibility(True)
+            except (RuntimeError, AttributeError):
+                pass
+        had_result = getattr(self, "_fast_coverage_result", None) is not None
+        self._fast_coverage_actor = None
+        self._fast_coverage_base = None
+        self._fast_coverage_polydata = None
+        self._fast_coverage_result = None
+        if (had_result or job is not None) and hasattr(self, "recorded_path_status_label"):
+            self.recorded_path_status_label.setText("Coverage cleared · start simulation for a new estimate")
+        if job is not None and not job.thread.is_alive():
+            self._fast_coverage_job = None
+        if hasattr(self, "recorded_path_stop_button"):
+            self.recorded_path_stop_button.setEnabled(False)
+        if hasattr(self, "recorded_path_replay_button"):
+            self.recorded_path_replay_button.setEnabled(bool(self._interactive_spray_records))
+
     def _start_interactive_recorded_replay(self):
-        self._interactive_selected_spray_point_index = None
-        self._interactive_selected_spray_point_indices = set()
-        self._interactive_spray_selection_anchor_index = None
-        self._interactive_spray_point_drag_state = None
-        self._interactive_remove_selected_point_visuals()
-        self._interactive_end_point_edit_mode()
+        """Fast, product-relative geometric prediction; no real-time deposition."""
+        old_job = getattr(self, "_fast_coverage_job", None)
+        if old_job is not None and old_job.thread.is_alive():
+            self.recorded_path_status_label.setText("Coverage analysis is still running or stopping.")
+            return
+        self._clear_fast_coverage()
         records = self._interactive_spray_records
-        if len(records) < 2:
-            self.recorded_path_status_label.setText("No replayable recorded path")
+        if not records or self.current_mesh is None:
+            self.recorded_path_status_label.setText("No recorded spray path.")
             return
-        if not self._interactive_recorded_replay_timing:
-            self._optimize_interactive_recorded_path()
         timing = self._interactive_recorded_replay_timing
-        if timing and timing.get("safety_status") not in (None, "SAFE"):
-            reason = str(timing.get(
-                "safety_reason", "Spray route timing is unavailable"
-            ))
+        if timing and timing.get("safety_status") not in (None,"SAFE"):
             self.recorded_path_status_label.setText(
-                "REPLAY BLOCKED · " + reason[:100]
-            )
+                "SIMULATION BLOCKED · " + str(timing.get("safety_reason","Route not ready")))
+            return
+        try:
+            factor = self._get_source_mm_factor()
+            if factor is None or not np.isfinite(factor) or factor <= 0.0:
+                raise ValueError("Set the CAD source unit.")
+            excluded = getattr(self,"_interactive_spray_excluded_face_mask",None)
+            if excluded is None or len(excluded) != len(self.current_mesh.faces):
+                raise ValueError("Classify the complete paintable surface first.")
+            if np.all(excluded):
+                raise ValueError("No classified paintable surface.")
+            snapshot = []
+            for record in records:
+                active = bool(record.get("spray_on",int(record["stroke_id"])>=0))
+                face = int(record.get("face_index",-1))
+                # An imported hole route deliberately has no selected CAD face;
+                # the ray intersection determines its target instead.
+                if active and not record.get("_hole_route",False):
+                    if face < 0 or face >= len(excluded) or excluded[face]:
+                        raise ValueError("A spray waypoint targets an unclassified or excluded face.")
+                snapshot.append(dict(
+                    position_mm=np.asarray(record["nozzle_point_product"],dtype=float)*factor,
+                    direction=np.asarray(record["spray_direction_product"],dtype=float).copy(),
+                    stroke_id=int(record["stroke_id"]),group_id=int(record["group_id"]),
+                    spray_on=active))
+            self._interactive_selected_spray_point_index = None
+            self._interactive_selected_spray_point_indices = set()
+            self._interactive_spray_selection_anchor_index = None
+            self._interactive_spray_point_drag_state = None
+            self._interactive_remove_selected_point_visuals()
+            self._interactive_end_point_edit_mode()
+            self._interactive_remove_live_actors()
+            self._fast_coverage_job = CoverageJob(
+                vertices=np.asarray(self.current_mesh.vertices,dtype=float)*factor,
+                faces=np.asarray(self.current_mesh.faces,dtype=np.int64).copy(),
+                excluded=np.asarray(excluded,dtype=bool).copy(), records=snapshot,
+                profile=dict(self._interactive_sprayer_profile or {}),
+                source_mm_factor=float(factor),
+                spacing_mm=float(self._robot_motion_settings.get("waypoint_spacing_mm",5.)),
+                cone_deg=float(self._interactive_spray_cone_angle_deg),
+                standoff_mm=float(self._interactive_spray_standoff)*factor)
+            self._fast_coverage_excluded = np.asarray(excluded,dtype=bool).copy()
+            self._fast_coverage_mesh = self.current_mesh
             self.recorded_path_replay_button.setEnabled(False)
-            return
-        timeline = timing.get("timeline", []) if timing else []
-        if not timeline:
-            self.recorded_path_status_label.setText("Route timing unavailable")
-            return
+            self.recorded_path_stop_button.setEnabled(True)
+            self.recorded_path_status_label.setText(
+                "FAST ANALYSIS · preparing surface samples and collision geometry…")
+            self._interactive_recorded_replay_timer.start()
+        except (ValueError,TypeError,KeyError,RuntimeError) as exc:
+            self.recorded_path_status_label.setText("SIMULATION BLOCKED · " + str(exc))
 
-        self._interactive_recorded_replay_timer.stop()
-        self._interactive_remove_live_actors()
-
-        # Snapshot the actual route coating before verification resets the
-        # product to an unpainted state. This snapshot is used only when the
-        # operator goes back to route editing.
-        self._interactive_saved_route_face_thickness_um = (
-            self._interactive_spray_face_thickness_um.copy()
-            if self._interactive_spray_face_thickness_um is not None
-            else None
-        )
-        self._interactive_saved_route_surface_field = (
-            copy.deepcopy(self._interactive_spray_surface_field)
-            if isinstance(self._interactive_spray_surface_field, dict)
-            else None
-        )
-        self._interactive_reset_coating_for_replay()
-        self._interactive_recorded_replay_timeline = timeline
-        self._interactive_recorded_replay_end_times = np.asarray(
-            [edge["end_s"] for edge in timeline], dtype=np.float64
-        )
-        self._interactive_recorded_replay_started_at = time.monotonic()
-        self._interactive_recorded_replay_last_elapsed = 0.0
-        self._interactive_recorded_replay_index = 0
-        self.recorded_path_replay_button.setEnabled(False)
-        self.recorded_path_stop_button.setEnabled(True)
-        self._advance_interactive_recorded_replay()
-        self._interactive_recorded_replay_timer.start()
+    def _show_fast_coverage(self, result):
+        """Update one persistent triangle color array on the GUI thread."""
+        if (self.current_mesh is None or self.current_mesh is not self._fast_coverage_mesh
+                or len(result.face_fraction) != len(self.current_mesh.faces)):
+            raise ValueError("Product changed during coverage analysis.")
+        coverage = np.clip(result.face_fraction,0.,1.)
+        red = np.array([225.,72.,72.])
+        green = np.array([32.,185.,112.])
+        rgb = np.rint(red + coverage[:,None]*(green-red)).astype(np.uint8)
+        rgb[self._fast_coverage_excluded] = [110,125,140]
+        if self._fast_coverage_actor is None:
+            data = self._to_polydata(self.current_mesh)
+            data.cell_data["Theoretical Coverage RGB"] = rgb
+            actor = self.plotter.add_mesh(
+                data,scalars="Theoretical Coverage RGB",rgb=True,
+                lighting=False,show_edges=False,pickable=False,render=False)
+            actor.SetUserMatrix(self._vtk_matrix_from_numpy(self._actor_matrix_array()))
+            self._fast_coverage_polydata = data
+            self._fast_coverage_actor = actor
+            self._fast_coverage_base = self._pose_actor
+            if self._pose_actor is not None:
+                self._pose_actor.SetVisibility(False)
+        else:
+            data = self._fast_coverage_polydata
+            data.cell_data["Theoretical Coverage RGB"] = rgb
+            data.Modified()
+            self._fast_coverage_actor.GetMapper().Modified()
+        self._fast_coverage_result = result
+        prefix = ("COLLISION · PARTIAL" if result.blocked else
+                  "FAST ANALYSIS" if result.processed < result.total else "COMPLETE")
+        self.recorded_path_status_label.setText(
+            f"{prefix} · THEORETICAL COVERAGE {result.percent_text}\n"
+            f"{result.covered_area_mm2:,.1f} / {result.target_area_mm2:,.1f} mm² · "
+            f"{result.processed}/{result.total} spray poses · {result.samples:,} surface samples · {result.elapsed_s:.2f}s\n"
+            f"Sampling resolution ≤ {result.resolution_mm:.2f} mm\n"
+            "Green: reached · Red: not reached · Grey: excluded\n"
+            "Product-relative geometric estimate · Robot motion, conveyor timing, transfers and film thickness not validated")
         self.plotter.render()
-
-    def _integrate_interactive_replay_interval(self, start_s, end_s):
-        """Deposit at fixed spatial samples along the recorded spray route.
-
-        The UI timer is only a clock. Every edge is divided once by distance,
-        and those immutable sample times are consumed across timer callbacks.
-        """
-        timeline = getattr(self, "_interactive_recorded_replay_timeline", [])
-        end_times = np.asarray(
-            getattr(self, "_interactive_recorded_replay_end_times", []),
-            dtype=np.float64,
-        )
-        if not timeline or not len(end_times):
-            return
-
-        cursor = max(float(start_s), 0.0)
-        target = min(float(end_s), float(timeline[-1]["end_s"]))
-        epsilon = 1e-10
-        source_factor = float(self._get_source_mm_factor() or 1.0)
-        spacing_mm = max(
-            float(self._interactive_spray_sampling_spacing) * source_factor,
-            1e-6,
-        )
-
-        while cursor < target - epsilon:
-            edge_index = int(np.searchsorted(
-                end_times, cursor + epsilon, side="right"
-            ))
-            if edge_index >= len(timeline):
-                break
-            edge = timeline[edge_index]
-            edge_start = float(edge["start_s"])
-            edge_end = float(edge["end_s"])
-            interval_end = min(target, edge_end)
-            if interval_end <= cursor + epsilon:
-                cursor = max(cursor, edge_end)
-                continue
-
-            if not edge["spray_on"]:
-                self._interactive_spray_last_deposition_timestamp = None
-                self._interactive_spray_previous_nozzle_world = None
-                cursor = interval_end
-                continue
-
-            first_record = edge["start_record"]
-            last_record = edge["end_record"]
-            p0 = np.asarray(first_record["nozzle_point_world"], dtype=np.float64)
-            p1 = np.asarray(last_record["nozzle_point_world"], dtype=np.float64)
-            edge_distance_mm = float(np.linalg.norm(p1 - p0)) * source_factor
-            spatial_steps = max(1, int(math.ceil(edge_distance_mm / spacing_mm)))
-            edge_duration = max(edge_end - edge_start, 1e-12)
-            sample_duration = edge_duration / spatial_steps
-
-            if self._interactive_spray_previous_nozzle_world is None:
-                self._interactive_spray_previous_nozzle_world = p0.copy()
-                self._interactive_spray_last_deposition_timestamp = time.monotonic()
-
-            # Process only fixed sample endpoints whose scheduled times fall
-            # inside this UI interval. No sample is shifted by timer jitter.
-            first_sample = max(
-                1,
-                int(math.floor((cursor - edge_start) / sample_duration + 1e-9)) + 1,
-            )
-            last_sample = min(
-                spatial_steps,
-                int(math.floor((interval_end - edge_start) / sample_duration + 1e-9)),
-            )
-            for sample_index in range(first_sample, last_sample + 1):
-                fraction = float(sample_index) / float(spatial_steps)
-                pose = self._interpolate_replay_record(
-                    first_record, last_record, fraction
-                )
-                self._interactive_remove_live_actors()
-                gun_actors, gun_polydata = self._interactive_build_gun_visual(
-                    pose["nozzle_point_world"], pose["spray_direction_world"]
-                )
-                self._interactive_spray_live_actors.extend(gun_actors)
-                self._interactive_spray_gun_collision = (
-                    self._interactive_check_gun_collision(gun_polydata)
-                )
-                self._interactive_add_replay_cone_visual(pose)
-                self._interactive_replay_deposition_step(
-                    pose, float(sample_duration)
-                )
-            cursor = interval_end
 
     def _advance_interactive_recorded_replay(self):
-        timeline = getattr(self, "_interactive_recorded_replay_timeline", [])
-        if not timeline:
-            self._stop_interactive_recorded_replay()
-            return
-        elapsed = max(
-            0.0,
-            time.monotonic() - float(self._interactive_recorded_replay_started_at),
-        )
-        total = float(timeline[-1]["end_s"])
-        target_elapsed = min(elapsed, total)
-        previous_elapsed = float(getattr(
-            self, "_interactive_recorded_replay_last_elapsed", 0.0
-        ))
-
-        # Process all elapsed timeline pieces before updating the display pose.
-        # This includes the final interval when the wall clock reaches the end.
-        if target_elapsed > previous_elapsed:
-            self._integrate_interactive_replay_interval(
-                previous_elapsed, target_elapsed
-            )
-        self._interactive_recorded_replay_last_elapsed = target_elapsed
-
-        if target_elapsed >= total - 1e-10:
-            self._stop_interactive_recorded_replay(completed=True)
-            return
-
-        edge_index = int(np.searchsorted(
-            self._interactive_recorded_replay_end_times,
-            target_elapsed,
-            side="right",
-        ))
-        edge_index = min(edge_index, len(timeline) - 1)
-        edge = timeline[edge_index]
-        duration = max(float(edge["end_s"] - edge["start_s"]), 1e-9)
-        fraction = np.clip(
-            (target_elapsed - float(edge["start_s"])) / duration, 0.0, 1.0
-        )
-        pose = self._interpolate_replay_record(
-            edge["start_record"], edge["end_record"], fraction
-        )
-
-        self._interactive_remove_live_actors()
-        gun_actors, gun_polydata = self._interactive_build_gun_visual(
-            pose["nozzle_point_world"], pose["spray_direction_world"]
-        )
-        self._interactive_spray_live_actors.extend(gun_actors)
-        self._interactive_spray_gun_collision = (
-            self._interactive_check_gun_collision(gun_polydata)
-        )
-        if self._interactive_spray_gun_collision:
-            # A failed runtime safety check must stop the replay immediately;
-            # never continue moving a colliding gun through the product.
+        """Poll latest result only; never calculate deposition in a GUI tick."""
+        job = getattr(self,"_fast_coverage_job",None)
+        if job is None:
             self._interactive_recorded_replay_timer.stop()
-            self.recorded_path_replay_button.setEnabled(False)
-            self.recorded_path_stop_button.setEnabled(False)
-            self._interactive_remove_live_actors()
-            self._interactive_recorded_replay_timeline = []
-            self._interactive_recorded_replay_end_times = np.empty(
-                0, dtype=np.float64
-            )
-            self._interactive_recorded_replay_started_at = None
-            self.recorded_path_status_label.setText(
-                "REPLAY HALTED · GUN COLLISION DETECTED"
-            )
-            self.plotter.render()
             return
-        if edge["spray_on"]:
-            self._interactive_add_replay_cone_visual(pose)
-        else:
-            self._interactive_spray_surface_excluded = False
-
-        if self._interactive_recorded_replay_actor is not None:
-            try:
-                self.plotter.remove_actor(self._interactive_recorded_replay_actor, render=False)
-            except Exception:
-                pass
-            self._interactive_recorded_replay_actor = None
-
-        self._interactive_recorded_replay_index = edge_index
-        mode = "SPRAY ON" if edge["spray_on"] else "SPRAY OFF · SAFE MOVE"
-        if self._interactive_spray_gun_collision:
-            mode = "MOVE BLOCKED · GUN COLLISION"
-        elif edge["spray_on"] and self._interactive_spray_surface_excluded:
-            mode = "SPRAY BLOCKED · STAGE 2 EXCLUDED"
-        current = self._format_route_time(target_elapsed)
-        total_text = self._format_route_time(total)
-        self.recorded_path_status_label.setText(
-            f"{mode} · {edge['kind']} · {current} / {total_text}"
-        )
-        self.plotter.render()
+        message = job.poll()
+        if message is None:
+            return
+        kind, result = message
+        try:
+            if kind in ("progress","done"):
+                self._show_fast_coverage(result)
+            elif kind == "error":
+                self.recorded_path_status_label.setText("SIMULATION FAILED · incomplete · " + result)
+            else:
+                self.recorded_path_status_label.setText("SIMULATION CANCELLED · incomplete coverage")
+        except (ValueError,RuntimeError,AttributeError) as exc:
+            job.cancel.set()
+            kind = "error"
+            self.recorded_path_status_label.setText("SIMULATION FAILED · " + str(exc))
+        if kind != "progress":
+            self._interactive_recorded_replay_timer.stop()
+            self.recorded_path_replay_button.setEnabled(True)
+            self.recorded_path_stop_button.setEnabled(False)
 
     def _stop_interactive_recorded_replay(self, completed=False):
+        job = getattr(self,"_fast_coverage_job",None)
+        if job is not None:
+            job.cancel.set()
         self._interactive_recorded_replay_timer.stop()
         self.recorded_path_replay_button.setEnabled(bool(self._interactive_spray_records))
         self.recorded_path_stop_button.setEnabled(False)
-        self._interactive_remove_live_actors()
-        self._interactive_recorded_replay_timeline = []
-        self._interactive_recorded_replay_end_times = np.empty(0, dtype=np.float64)
-        self._interactive_recorded_replay_started_at = None
-        self._interactive_recorded_replay_last_elapsed = 0.0
-        self._interactive_spray_last_deposition_timestamp = None
-        self._interactive_spray_previous_nozzle_world = None
-        self._interactive_refresh_paint_visual(render=False)
-        if completed:
-            self.recorded_path_status_label.setText(
-                f"Replay complete · {len(self._interactive_spray_records)} poses"
-            )
-        elif self._interactive_spray_records:
-            self.recorded_path_status_label.setText("Replay stopped")
-        self.plotter.render()
+        result = getattr(self,"_fast_coverage_result",None)
+        partial = f" · {result.percent_text} partial" if result is not None else ""
+        self.recorded_path_status_label.setText("SIMULATION STOPPED · incomplete"+partial)
 
     def _build_trajectory_controls(self):
         panel = QFrame()
@@ -4148,6 +4083,9 @@ class ProductViewer(QWidget):
 
     def _apply_product_transform_to_display_actors(self, matrix):
         """Apply World orientation at the viewport origin to the product and CAD axes."""
+        if (getattr(self, "_fast_coverage_actor", None) is not None
+                or getattr(self, "_fast_coverage_job", None) is not None):
+            self._clear_fast_coverage()
         matrix = np.asarray(matrix, dtype=np.float64).copy()
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
             raise ValueError("Product transform must be a finite 4x4 matrix.")
@@ -5475,6 +5413,9 @@ class ProductViewer(QWidget):
 
     def update_interactive_sprayer_profile(self, sprayer_profile, sampling_spacing):
         """Apply changed sprayer geometry to the active route preview immediately."""
+        if (getattr(self, "_fast_coverage_actor", None) is not None
+                or getattr(self, "_fast_coverage_job", None) is not None):
+            self._clear_fast_coverage()
         self.set_transfer_sprayer_profile(sprayer_profile)
         if not self._interactive_spray_active:
             return False
@@ -14457,6 +14398,9 @@ class ProductViewer(QWidget):
 
     
     def _render_product(self, reset_camera=False):
+        if (getattr(self, "_fast_coverage_actor", None) is not None
+                or getattr(self, "_fast_coverage_job", None) is not None):
+            self._clear_fast_coverage()
         self._stop_trajectory_playback(reset=True)
         if self.current_mesh is None:
             self._draw_empty_scene()
@@ -15465,6 +15409,7 @@ class ProductViewer(QWidget):
     # =========================================================
 
     def closeEvent(self, event):
+        self._clear_fast_coverage()
         try:
             self.plotter.close()
         except (RuntimeError, AttributeError):
