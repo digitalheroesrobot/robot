@@ -1657,6 +1657,144 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return any(marker in message for marker in speed_markers)
 
 
+    def _generate_continuation_ik_seed(
+        self, dense, start_q, position_limits, group_id,
+    ):
+        """Build a pose-accurate, temporally continuous seed without dynamic pruning."""
+        count = len(dense)
+        lower = np.asarray(
+            [position_limits[name][0] + 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        upper = np.asarray(
+            [position_limits[name][1] - 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        midpoint = 0.5 * (lower + upper)
+        half_range = 0.5 * (upper - lower)
+        q_path = [np.asarray(start_q, dtype=float).copy()]
+        roll_path = [0.0]
+
+        for sample in range(1, count):
+            self._check_planning_deadline(
+                f"continuation IK seed sample {sample + 1}/{count}"
+            )
+            q = q_path[-1].copy()
+            roll = float(roll_path[-1])
+            target_pose = dense[sample]
+            best_merit = float("inf")
+
+            for iteration in range(24):
+                position, rotation, jacobian = self._fk_and_jacobian(q)
+                target = self._target_matrix(target_pose, roll)
+                error = self._pose_residual(position, rotation, target)
+                position_error = float(np.linalg.norm(error[:3]))
+                orientation_error = float(np.linalg.norm(error[3:]))
+                merit = position_error + 0.10 * orientation_error
+                best_merit = min(best_merit, merit)
+                if (
+                    position_error <= 2.0e-4
+                    and orientation_error <= math.radians(0.10)
+                ):
+                    break
+
+                augmented = np.zeros((6, 8), dtype=float)
+                augmented[:, :7] = jacobian
+                augmented[3:, 7] = -target[:3, 3]
+                delta, *_ = np.linalg.lstsq(
+                    augmented, -error, rcond=1.0e-8
+                )
+                if not np.all(np.isfinite(delta)):
+                    break
+
+                # A small nullspace preference keeps the continuation branch
+                # away from joint limits without disturbing the Cartesian step.
+                try:
+                    _, _, right_vectors = np.linalg.svd(
+                        augmented, full_matrices=True
+                    )
+                    nullspace = right_vectors[6:, :].T
+                    center_gradient = np.concatenate((
+                        (q - midpoint) / np.maximum(half_range, 1.0e-6),
+                        [roll / max(abs(self.roll_min), abs(self.roll_max), 1.0e-3)],
+                    ))
+                    delta += (
+                        -0.015 * nullspace @ (nullspace.T @ center_gradient)
+                    )
+                except np.linalg.LinAlgError:
+                    pass
+
+                delta_norm = float(np.linalg.norm(delta))
+                if delta_norm > 0.12:
+                    delta *= 0.12 / delta_norm
+
+                accepted = False
+                for line_search in range(9):
+                    scale = 0.5 ** line_search
+                    candidate_q = q + scale * delta[:7]
+                    candidate_roll = roll + scale * float(delta[7])
+                    if (
+                        np.any(candidate_q < lower)
+                        or np.any(candidate_q > upper)
+                        or candidate_roll < self.roll_min
+                        or candidate_roll > self.roll_max
+                    ):
+                        continue
+                    candidate_position, candidate_rotation, _ = (
+                        self._fk_and_jacobian(candidate_q)
+                    )
+                    candidate_error = self._pose_residual(
+                        candidate_position,
+                        candidate_rotation,
+                        self._target_matrix(target_pose, candidate_roll),
+                    )
+                    candidate_merit = (
+                        float(np.linalg.norm(candidate_error[:3]))
+                        + 0.10 * float(np.linalg.norm(candidate_error[3:]))
+                    )
+                    if candidate_merit < merit - 1.0e-11:
+                        q = candidate_q
+                        roll = candidate_roll
+                        accepted = True
+                        break
+                if not accepted:
+                    break
+
+            final_position, final_rotation, _ = self._fk_and_jacobian(q)
+            final_error = self._pose_residual(
+                final_position,
+                final_rotation,
+                self._target_matrix(target_pose, roll),
+            )
+            final_position_error = float(np.linalg.norm(final_error[:3]))
+            final_orientation_error = float(np.linalg.norm(final_error[3:]))
+            if (
+                final_position_error > 0.0015
+                or final_orientation_error > math.radians(0.75)
+            ):
+                raise SprayPaintPlanningError(
+                    f"Continuation IK seed cannot reach dense sample "
+                    f"{sample + 1}/{count}: position="
+                    f"{final_position_error * 1000.0:.3f} mm, orientation="
+                    f"{math.degrees(final_orientation_error):.3f} deg; "
+                    f"best merit={best_merit:.6g}."
+                )
+
+            q_path.append(q.copy())
+            roll_path.append(float(roll))
+            if sample % 50 == 0:
+                self.get_logger().info(
+                    f"Continuation IK seed: solved {sample + 1}/{count} "
+                    "Cartesian samples; no dynamic limits have been relaxed."
+                )
+
+        self.get_logger().info(
+            f"Group {group_id}: pose-accurate continuation seed generated "
+            f"for all {count} samples; dynamic feasibility will be optimized "
+            "and independently hard-validated over the complete horizon."
+        )
+        return np.asarray(q_path, dtype=float), np.asarray(roll_path, dtype=float)
+
     def _optimize_complete_ik_horizon(
         self, dense, seed_q, seed_roll, durations, position_limits,
         velocity_limits, acceleration_limits, jerk_limits, group_id,
@@ -1834,7 +1972,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             ftol=2.0e-3,
             xtol=2.0e-3,
             gtol=2.0e-3,
-            max_nfev=8,
+            max_nfev=12,
             verbose=0,
         )
         self._check_planning_deadline("global IK horizon optimizer completion")
@@ -2010,31 +2148,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
             for index, distance in enumerate(segment_distances)
         ], dtype=float)
-        global_seed_q = np.tile(start_q, (count, 1))
-        global_seed_roll = np.zeros(count, dtype=float)
-        base_position, base_rotation, base_jacobian = self._fk_and_jacobian(start_q)
-        for sample in range(1, count):
-            target = self._target_matrix(dense[sample], 0.0)
-            pose_error = self._pose_residual(
-                base_position, base_rotation, target
-            )
-            augmented = np.zeros((6, 8), dtype=float)
-            augmented[:, :7] = base_jacobian
-            augmented[3:, 7] = -target[:3, 3]
-            delta, *_ = np.linalg.lstsq(
-                augmented, -pose_error, rcond=1.0e-8
-            )
-            if not np.all(np.isfinite(delta)):
-                raise SprayPaintPlanningError(
-                    f"Group {group_id}: non-finite first-order global IK seed "
-                    f"at sample {sample + 1}/{count}."
-                )
-            global_seed_q[sample] = np.clip(
-                start_q + delta[:7], joint_lower, joint_upper
-            )
-            global_seed_roll[sample] = float(np.clip(
-                delta[7], self.roll_min, self.roll_max
-            ))
+        # Build a continuous pose-accurate seed by tracking each dense TCP
+        # sample from the preceding solved configuration. Do not impose joint
+        # dynamic limits here: the following sparse horizon solve considers
+        # the complete path and the final validator enforces hard limits.
+        global_seed_q, global_seed_roll = self._generate_continuation_ik_seed(
+            dense, start_q, limits, group_id
+        )
 
         saved_deadline = self._planning_deadline
         global_deadline = time.monotonic() + 12.0
