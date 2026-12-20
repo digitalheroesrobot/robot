@@ -19,6 +19,8 @@ This launch file starts the bimanual OpenArm in simulation mode without hardware
 
 import math
 import os
+import copy
+import xml.etree.ElementTree as ET
 import xacro
 from ament_index_python.packages import (
     get_package_share_directory,
@@ -40,6 +42,49 @@ from moveit_configs_utils import MoveItConfigsBuilder
 
 SIMULATION_ROBOT_WORLD_XYZ = "0.940 0.655 0.800"
 SIMULATION_ROBOT_WORLD_RPY = "0.0 0.0 3.141592653589793"
+
+
+def joint4_simulation_experiment(robot_description, moveit_params, fake_hardware):
+    """Private simulated model only; never modify the installed or real URDF."""
+    if fake_hardware.strip().lower() not in ("true", "1"):
+        raise RuntimeError("Joint 4 experiment requires fake hardware.")
+    root = ET.fromstring(robot_description)
+    controls = root.findall("./ros2_control")
+    allowed = {"fake_components/GenericSystem", "mock_components/GenericSystem"}
+    if not controls or any(
+        len(control.findall("./hardware/plugin")) != 1
+        or (control.findtext("./hardware/plugin") or "").strip() not in allowed
+        for control in controls
+    ):
+        raise RuntimeError("Joint 4 experiment refuses unverified ros2_control hardware.")
+    name = "openarmx_left_joint4"
+    joints = root.findall(f"./joint[@name='{name}']")
+    if len(joints) != 1 or joints[0].get("type") != "revolute":
+        raise RuntimeError("Joint 4 experiment requires the original V10 revolute joint.")
+    limit = joints[0].find("limit")
+    if limit is None or float(limit.get("lower", "nan")) != 0.0 or float(limit.get("upper", "nan")) != 1.8:
+        raise RuntimeError("Joint 4 experiment requires the original [0, 1.8] rad bounds.")
+    # Keep the fake position command interface consistent if it specifies a
+    # minimum explicitly. Do not widen any other configured constraint.
+    found_position = False
+    for control in controls:
+        for interface in control.findall(f"./joint[@name='{name}']/command_interface[@name='position']"):
+            found_position = True
+            for minimum in interface.findall("./param[@name='min']"):
+                if float(minimum.text or "nan") != 0.0:
+                    raise RuntimeError("Unexpected Joint 4 fake position interface minimum.")
+                minimum.text = "-0.02"
+    if not found_position:
+        raise RuntimeError("Joint 4 experiment requires a fake position interface.")
+    limit.set("lower", "-0.02")
+    parameters = copy.deepcopy(moveit_params)
+    joint_limit = parameters["robot_description_planning"]["joint_limits"][name]
+    if (joint_limit.get("has_position_limits", True) is not True
+            or float(joint_limit.get("min_position", 0.0)) != 0.0):
+        raise RuntimeError("Unexpected original MoveIt Joint 4 position configuration.")
+    joint_limit["min_position"] = -0.02
+    # Real launches retain original URDF and YAML; collision config is untouched.
+    return ET.tostring(root, encoding="unicode"), parameters
 
 
 def generate_robot_description(
@@ -202,6 +247,15 @@ def robot_nodes_spawner(
         arm_prefix,
     )
 
+    if context.perform_substitution(
+        LaunchConfiguration("joint4_simulation_experiment")
+    ).strip().lower() == "true":
+        robot_description, moveit_params = joint4_simulation_experiment(
+            robot_description, moveit_params, context.perform_substitution(use_fake_hardware)
+        )
+        print("[SIMULATION ONLY] Experimental Joint 4 lower bound -0.02 rad; "
+              "not a real-hardware limit or execution approval.")
+
     controllers_file_str = context.perform_substitution(controllers_file)
     robot_description_param = {"robot_description": robot_description}
 
@@ -279,6 +333,11 @@ def generate_launch_description():
             "use_fake_hardware",
             default_value="true",
             description="Use fake hardware (simulation mode)",
+        ),
+        DeclareLaunchArgument(
+            "joint4_simulation_experiment", default_value="false",
+            choices=["true", "false"],
+            description="Opt-in fake-hardware study of Joint 4 lower bound -0.02 rad; never for real hardware.",
         ),
         DeclareLaunchArgument(
             "joint_acceleration_limit",
