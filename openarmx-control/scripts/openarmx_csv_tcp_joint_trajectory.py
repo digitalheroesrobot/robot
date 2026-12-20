@@ -1361,7 +1361,10 @@ class OpenArmXCSVCircle(Node):
         dz = second.position.z - first.position.z
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=5):
+    def _solve_continuous_ik_paths(
+        self, waypoints, start_state, label, max_paths=5,
+        terminal_joint_state=None
+    ):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1379,15 +1382,23 @@ class OpenArmXCSVCircle(Node):
                 'joint_limit_rejection': 0, 'ik_success': 0,
                 'joint_limit_rejection_details': [],
             }
-            for seed in seeds:
-                solution = self._request_waypoint_ik(
-                    pose, seed, full_state, label, ik_diagnostics
-                )
-                if solution is None:
-                    continue
-                if any(max(abs(solution[n]-c[n]) for n in self.expected_joint_names) < .015 for c in solutions):
-                    continue
-                solutions.append(solution)
+            if terminal_joint_state is not None and wi == len(waypoints) - 1:
+                # End the local repair at the exact original right-anchor
+                # joint state, rather than merely scoring a nearby IK result.
+                solutions = [{
+                    name: float(terminal_joint_state[name])
+                    for name in self.expected_joint_names
+                }]
+            else:
+                for seed in seeds:
+                    solution = self._request_waypoint_ik(
+                        pose, seed, full_state, label, ik_diagnostics
+                    )
+                    if solution is None:
+                        continue
+                    if any(max(abs(solution[n]-c[n]) for n in self.expected_joint_names) < .015 for c in solutions):
+                        continue
+                    solutions.append(solution)
             if not solutions:
                 detail_rows = ik_diagnostics.get('joint_limit_rejection_details', [])
                 counters = {
@@ -1512,7 +1523,12 @@ class OpenArmXCSVCircle(Node):
                     for name in self.expected_joint_names
                 )
                 endpoint_signatures.add(signature)
-                if endpoint_counts.get(signature, 0) >= 2:
+                endpoint_history_limit = (
+                    max_paths
+                    if terminal_joint_state is not None and wi == len(waypoints) - 1
+                    else 2
+                )
+                if endpoint_counts.get(signature, 0) >= endpoint_history_limit:
                     continue
                 endpoint_counts[signature] = endpoint_counts.get(signature, 0) + 1
                 parents.append(candidate)
@@ -1828,11 +1844,12 @@ class OpenArmXCSVCircle(Node):
                     repair_state.joint_state.position = [float(merged_state[n]) for n in merged_state]
                     repair_state.is_diff = True
                     try:
+                        right_anchor = source_path[right+1]
                         local_paths, local_full_state = self._solve_continuous_ik_paths(
                             poses[left:right+1], repair_state,
-                            f'{label} local repair {left+1}-{right}', max_paths=5
+                            f'{label} local repair {left+1}-{right}',
+                            max_paths=5, terminal_joint_state=right_anchor
                         )
-                        right_anchor = source_path[right+1]
                         feasible_repairs = []
                         repair_failures = []
                         for local_index, local_path in enumerate(local_paths, start=1):
