@@ -1656,6 +1656,229 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         )
         return any(marker in message for marker in speed_markers)
 
+
+    def _optimize_complete_ik_horizon(
+        self, dense, seed_q, seed_roll, durations, position_limits,
+        velocity_limits, acceleration_limits, jerk_limits, group_id,
+    ):
+        """Refine every joint and TCP-local-Z roll sample in one sparse horizon solve."""
+        self._check_planning_deadline("global IK horizon optimizer setup")
+        try:
+            from scipy.optimize import least_squares
+            from scipy.sparse import lil_matrix
+        except Exception as error:
+            raise SprayPaintPlanningError(
+                f"SciPy global IK optimizer is unavailable: {error}"
+            )
+
+        seed_q = np.asarray(seed_q, dtype=float)
+        seed_roll = np.asarray(seed_roll, dtype=float)
+        durations = np.asarray(durations, dtype=float)
+        count = len(dense)
+        if (
+            seed_q.shape != (count, 7)
+            or seed_roll.shape != (count,)
+            or durations.shape != (count - 1,)
+            or np.any(durations <= 0.0)
+        ):
+            raise SprayPaintPlanningError(
+                "Global IK optimizer received inconsistent whole-path dimensions."
+            )
+
+        # The approach endpoint is fixed. Every later joint and roll sample is
+        # optimized together; no CSV/dense TCP sample is removed or retimed.
+        variable_samples = count - 1
+        variables_per_sample = 8
+        variable_count = variable_samples * variables_per_sample
+        lower_q = np.asarray(
+            [position_limits[name][0] + 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        upper_q = np.asarray(
+            [position_limits[name][1] - 1.0e-5 for name in JOINT_NAMES],
+            dtype=float,
+        )
+        lower = np.tile(np.concatenate((lower_q, [self.roll_min])), variable_samples)
+        upper = np.tile(np.concatenate((upper_q, [self.roll_max])), variable_samples)
+        x0 = np.column_stack((seed_q[1:], seed_roll[1:])).reshape(-1)
+        x0 = np.minimum(np.maximum(x0, lower + 1.0e-9), upper - 1.0e-9)
+
+        first_scale = 1.0 / durations[:, None]
+        second_dt = 0.5 * (durations[:-1] + durations[1:])
+        third_dt = 0.5 * (durations[1:-1] + durations[2:])
+        velocity_scale = np.asarray(velocity_limits, dtype=float)
+        acceleration_scale = np.asarray(acceleration_limits, dtype=float)
+        jerk_scale = np.asarray(jerk_limits, dtype=float)
+
+        pose_rows = 6 * variable_samples
+        velocity_rows = 7 * (count - 1)
+        acceleration_rows = 7 * max(0, count - 2)
+        jerk_rows = 7 * max(0, count - 3)
+        roll_rows = max(0, count - 2)
+        residual_count = (
+            pose_rows + velocity_rows + acceleration_rows + jerk_rows + roll_rows
+        )
+
+        sparsity = lil_matrix((residual_count, variable_count), dtype=np.int8)
+        row = 0
+        for sample in range(1, count):
+            col = (sample - 1) * variables_per_sample
+            sparsity[row:row + 6, col:col + 8] = 1
+            row += 6
+        for sample in range(count - 1):
+            for joint in range(7):
+                r = row + sample * 7 + joint
+                if sample > 0:
+                    c = (sample - 1) * 8 + joint
+                    sparsity[r, c] = 1
+                c = sample * 8 + joint
+                sparsity[r, c] = 1
+        row += velocity_rows
+        for sample in range(count - 2):
+            for joint in range(7):
+                r = row + sample * 7 + joint
+                for point in (sample, sample + 1, sample + 2):
+                    if point > 0:
+                        sparsity[r, (point - 1) * 8 + joint] = 1
+        row += acceleration_rows
+        for sample in range(count - 3):
+            for joint in range(7):
+                r = row + sample * 7 + joint
+                for point in (sample, sample + 1, sample + 2, sample + 3):
+                    if point > 0:
+                        sparsity[r, (point - 1) * 8 + joint] = 1
+        row += jerk_rows
+        for sample in range(1, count - 1):
+            r = row + sample - 1
+            for point in (sample, sample + 1):
+                sparsity[r, (point - 1) * 8 + 7] = 1
+
+        evaluation_count = 0
+        def residual(vector):
+            nonlocal evaluation_count
+            evaluation_count += 1
+            if evaluation_count % 2 == 1:
+                self._check_planning_deadline(
+                    f"global IK horizon residual evaluation {evaluation_count}"
+                )
+            path = np.empty((count, 7), dtype=float)
+            rolls = np.empty(count, dtype=float)
+            path[0] = seed_q[0]
+            rolls[0] = seed_roll[0]
+            values = vector.reshape((variable_samples, 8))
+            path[1:] = values[:, :7]
+            rolls[1:] = values[:, 7]
+
+            output = np.empty(residual_count, dtype=float)
+            cursor = 0
+            # Cartesian pose equations are weighted strongly; final acceptance
+            # still uses independent hard FK tolerances.
+            for sample in range(1, count):
+                position, rotation, _ = self._fk_and_jacobian(path[sample])
+                error = self._pose_residual(
+                    position, rotation, self._target_matrix(dense[sample], rolls[sample])
+                )
+                output[cursor:cursor + 3] = error[:3] * 1000.0
+                output[cursor + 3:cursor + 6] = error[3:] * (180.0 / math.pi)
+                cursor += 6
+
+            velocity = np.diff(path, axis=0) / durations[:, None]
+            output[cursor:cursor + velocity_rows] = (
+                0.10 * velocity / velocity_scale[None, :]
+            ).reshape(-1)
+            cursor += velocity_rows
+            if acceleration_rows:
+                acceleration = np.diff(velocity, axis=0) / second_dt[:, None]
+                normalized_acceleration = acceleration / acceleration_scale[None, :]
+                output[cursor:cursor + acceleration_rows] = (
+                    0.45 * normalized_acceleration
+                    + 8.0 * np.maximum(np.abs(normalized_acceleration) - 0.85, 0.0)
+                    * np.sign(normalized_acceleration)
+                ).reshape(-1)
+                cursor += acceleration_rows
+            if jerk_rows:
+                jerk = np.diff(acceleration, axis=0) / third_dt[:, None]
+                normalized_jerk = jerk / jerk_scale[None, :]
+                output[cursor:cursor + jerk_rows] = (
+                    0.65 * normalized_jerk
+                    + 8.0 * np.maximum(np.abs(normalized_jerk) - 0.85, 0.0)
+                    * np.sign(normalized_jerk)
+                ).reshape(-1)
+                cursor += jerk_rows
+            if roll_rows:
+                roll_delta = np.diff(rolls, n=2)
+                output[cursor:cursor + roll_rows] = (
+                    0.15 * roll_delta / max(self.roll_step, math.radians(1.0))
+                )
+            return output
+
+        self.get_logger().info(
+            f"Group {group_id}: starting sparse whole-horizon IK optimization; "
+            f"samples={count}, variables={variable_count}, "
+            f"hard TCP timing fixed, all waypoints retained."
+        )
+        result = least_squares(
+            residual,
+            x0,
+            bounds=(lower, upper),
+            jac="2-point",
+            jac_sparsity=sparsity.tocsr(),
+            method="trf",
+            tr_solver="lsmr",
+            x_scale="jac",
+            ftol=2.0e-3,
+            xtol=2.0e-3,
+            gtol=2.0e-3,
+            max_nfev=8,
+            verbose=0,
+        )
+        self._check_planning_deadline("global IK horizon optimizer completion")
+        optimized = result.x.reshape((variable_samples, 8))
+        path = np.vstack((seed_q[0], optimized[:, :7]))
+        rolls = np.concatenate(([seed_roll[0]], optimized[:, 7]))
+        if (
+            not np.all(np.isfinite(path))
+            or not np.all(np.isfinite(rolls))
+        ):
+            raise SprayPaintPlanningError(
+                "Global IK horizon optimizer returned non-finite joint values."
+            )
+
+        max_position_error = 0.0
+        max_orientation_error = 0.0
+        for sample in range(count):
+            self._check_planning_deadline(
+                f"global IK optimized FK verification {sample + 1}/{count}"
+            )
+            position, rotation, _ = self._fk_and_jacobian(path[sample])
+            error = self._pose_residual(
+                position, rotation, self._target_matrix(dense[sample], rolls[sample])
+            )
+            max_position_error = max(max_position_error, float(np.linalg.norm(error[:3])))
+            max_orientation_error = max(
+                max_orientation_error, float(np.linalg.norm(error[3:]))
+            )
+        if (
+            max_position_error > 0.001
+            or max_orientation_error > math.radians(0.5)
+        ):
+            raise SprayPaintPlanningError(
+                "Global IK horizon optimization did not preserve the complete TCP path: "
+                f"max position error={max_position_error*1000.0:.3f} mm, "
+                f"max orientation error={math.degrees(max_orientation_error):.3f} deg."
+            )
+
+        self.get_logger().info(
+            f"Group {group_id}: sparse whole-horizon IK optimization finished "
+            f"(status={result.status}, evaluations={result.nfev}, "
+            f"cost={result.cost:.6g}); maximum FK error="
+            f"{max_position_error*1000.0:.3f} mm/"
+            f"{math.degrees(max_orientation_error):.3f} deg. "
+            "Independent hard joint velocity/acceleration/jerk and collision "
+            "validation remains mandatory."
+        )
+        return path, rolls
+
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
         """Plan once at the requested painting speed; never slow the CSV path."""
         self._check_planning_deadline("fixed requested TCP speed planning")
@@ -1769,6 +1992,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     raise SprayPaintPlanningError(
                         "Multi-start IK candidate returned incomplete path metadata."
                     )
+
+                # Refine the entire dense trajectory at once. The optimizer may
+                # redistribute redundant joint/roll motion globally, but it may
+                # not move the TCP samples or alter translational segment times.
+                candidate_q, candidate_roll = self._optimize_complete_ik_horizon(
+                    dense, candidate_q, candidate_roll, candidate_durations,
+                    limits, vmax, amax, jmax, group_id,
+                )
 
                 # Score the entire candidate, including joint-limit margin and
                 # normalized velocity, acceleration and jerk at fixed TCP timing.
