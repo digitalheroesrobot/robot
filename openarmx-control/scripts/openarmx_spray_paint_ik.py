@@ -830,13 +830,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     float(err[:3] @ err[:3]) / (p_tol * p_tol)
                     + float(err[3:] @ err[3:]) / (r_tol * r_tol)
                 )
-            # Mean costs keep objective magnitude independent of collocation count.
+            # Preserve the established objective weights; only variable and
+            # constraint scaling are changed for numerical conditioning.
             return {
-                "pose": 100.0 * float(np.mean(pose_errors)),
-                "seed": 8.0 * float(np.mean(dev**2)),
-                "acceleration": float(np.mean(acc**2)),
-                "jerk": 0.01 * float(np.mean(jerk**2)),
-                "roll": 0.02 * float(np.mean(roll**2)),
+                "pose": 100.0 * float(np.sum(pose_errors)),
+                "seed": 8.0 * float(np.sum(dev**2)),
+                "acceleration": float(np.sum(acc**2)),
+                "jerk": 0.01 * float(np.sum(jerk**2)),
+                "roll": 0.02 * float(np.sum(roll**2)),
             }
 
         def objective(x):
