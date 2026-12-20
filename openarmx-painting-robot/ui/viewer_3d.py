@@ -1640,6 +1640,10 @@ class ProductViewer(QWidget):
         # legacy spray-off marker: the nine-column CSV has only paint poses.
         records = [r for r in getattr(self, "_interactive_spray_records", [])
                    if bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0))]
+        from core.standard_drafts import has_standard_drafts
+        if has_standard_drafts(records):
+            painting_plan=None
+            unvalidated_reason="Standard control-point preview only. Finish Spray Path to materialize the full trajectory."
         if not records:
             QMessageBox.warning(
                 self, "Export trajectory", "There are no recorded spray points to export."
@@ -2331,6 +2335,15 @@ class ProductViewer(QWidget):
     def _optimize_interactive_recorded_path(self, refresh_actor=True):
         """Finalize spray strokes; schedule separate, non-executable CAD previews."""
         records = list(self._interactive_spray_records)
+        from core.standard_drafts import has_standard_drafts
+        if has_standard_drafts(records):
+            self.clear_transfer_previews(render=False)
+            self._interactive_recorded_replay_timing = None
+            self.recorded_path_status_label.setText("STANDARD CONTROL WAYPOINTS · FINISH SPRAY PATH FIRST")
+            self.recorded_path_replay_button.setEnabled(False)
+            self.recorded_path_export_button.setEnabled(bool(records))
+            self.route_readiness_changed.emit(False)
+            return False
         if len(records) < 2:
             self.clear_transfer_previews(render=False)
             self.recorded_path_status_label.setText("DRAW AT LEAST TWO SPRAY POINTS")
@@ -2496,11 +2509,22 @@ class ProductViewer(QWidget):
                 route_progress = np.linspace(0.0, 1.0, len(points))
             sample_progress[int(start_index):int(end_index)] = route_progress
 
-            path = pv.PolyData(points)
+            # Display the checked curve without drawing its interpolated
+            # markers until Finish Spray. All other strokes are unchanged.
+            guide=records[int(start_index)].get("_standard_guide")
+            if guide:
+                transform=self._actor_matrix_array()
+                line_points=np.asarray([item["nozzle_point_product"] for item in guide])@transform[:3,:3].T+transform[:3,3]
+                lengths=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(line_points,axis=0),axis=1))]
+                line_progress=lengths/max(float(lengths[-1]),1e-12)
+            else:
+                line_points=points
+                line_progress=route_progress
+            path = pv.PolyData(line_points)
             path.lines = np.asarray(
-                [len(points), *range(len(points))], dtype=np.int64
+                [len(line_points), *range(len(line_points))], dtype=np.int64
             )
-            path["route_progress"] = route_progress
+            path["route_progress"] = line_progress
             actor = self.plotter.add_mesh(
                 path,
                 scalars="route_progress",
@@ -3260,6 +3284,10 @@ class ProductViewer(QWidget):
 
     def _start_interactive_recorded_replay(self):
         """Fast, product-relative geometric prediction; no real-time deposition."""
+        from core.standard_drafts import has_standard_drafts
+        if has_standard_drafts(self._interactive_spray_records):
+            self.recorded_path_status_label.setText("FINISH SPRAY PATH BEFORE SIMULATION")
+            return
         old_job = getattr(self, "_fast_coverage_job", None)
         if old_job is not None and old_job.thread.is_alive():
             if (old_job.cancel.is_set()
@@ -12141,6 +12169,14 @@ class ProductViewer(QWidget):
             raise ValueError(
                 "Save the current control points with GROUP SAVE before finishing the route."
             )
+        # Standard proposals have already been sampled privately for coverage
+        # and IK. Materialize only now, before the original manual-group logic.
+        from core.standard_drafts import has_standard_drafts,expand_standard_drafts
+        if has_standard_drafts(self._interactive_spray_records):
+            factor=float(self._get_source_mm_factor() or 1.)
+            self._interactive_spray_records=expand_standard_drafts(
+                self._interactive_spray_records,factor,self._actor_matrix_array(),
+                float(self._interactive_spray_sampling_spacing)*factor)
         pending_strokes = list(
             getattr(self, "_interactive_pending_spray_strokes", [])
         )

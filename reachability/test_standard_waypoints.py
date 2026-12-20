@@ -15,6 +15,8 @@ from core.standard_waypoints import (generate, route_records, patch_neighbors, c
     preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX,
     visible_patch_ids, surface_list_state)
 from core.trajectory_csv_import import append_route_records
+from core.standard_drafts import control_indices,draft_route_records,expand_standard_drafts,has_standard_drafts
+from core.standard_coverage import optimize_coverage,refine_tcp_spacing
 from Standard_Workspace import screen
 
 
@@ -27,6 +29,91 @@ class Clear:
 
 
 class StandardTests(unittest.TestCase):
+    def test_coverage_repair_real_vtk_selected_area_and_gain(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        v=np.r_[V,V+[200,0,0]]; f=np.r_[F,F+4]
+        labels=[1,1,2,2]; allowed=[1,1,1,1]
+        surface=VTKSurface(v,f,PROFILE,1.)
+        initial=generate(v,f,labels,allowed,[1],PROFILE,5.,surface=surface)
+        extra,complete=optimize_coverage(v,f,labels,allowed,[1],initial["strokes"],
+            PROFILE,5.,initial["pitch_mm"],surface,lambda:None,lambda _:None)
+        self.assertTrue(complete["all_samples_covered"])
+        self.assertEqual(extra,[])  # no unnecessary waypoints
+        repairs,coverage=optimize_coverage(v,f,labels,allowed,[1],initial["strokes"][:1],
+            PROFILE,5.,initial["pitch_mm"],surface,lambda:None,lambda _:None)
+        self.assertGreater(len(repairs),0)
+        self.assertGreater(coverage["after_percent"],coverage["before_percent"])
+        self.assertTrue(coverage["all_samples_covered"])
+        self.assertAlmostEqual(coverage["target_area_mm2"],6000.)
+        self.assertEqual(coverage["uncovered_area_mm2"],0.)
+        self.assertFalse(coverage["target_mask"][2:].any())
+        for stroke in repairs:
+            self.assertEqual(stroke["patch_id"],1)
+            for p in stroke["points"]:
+                self.assertLess(p["face"],2)
+                self.assertAlmostEqual(np.linalg.norm(p["nozzle"]-p["surface"]),50.)
+                self.assertFalse(surface.collides(p["nozzle"],-p["normal"]))
+
+    def test_coverage_repair_no_gain_or_collision_never_admitted(self):
+        class Block(Clear):
+            def collides(self,origin,axis): return True
+        baseline=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())["strokes"][:1]
+        repairs,coverage=optimize_coverage(V,F,[1,1],[1,1],[1],baseline,PROFILE,5.,23.3,
+            Block(),lambda:None,lambda _:None,max_attempts=5)
+        self.assertEqual(repairs,[])
+        self.assertEqual(coverage["after_percent"],0.)
+        self.assertFalse(coverage["all_samples_covered"])
+        self.assertEqual(coverage["blocked_stroke_indices"],[0])
+        self.assertLessEqual(coverage["attempts"],5)
+
+    def test_sparse_preview_and_finish_exact_dense_guides_independent_groups(self):
+        v,f=self.annulus()
+        generated=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,surface=Clear(),methods={1:"circular"})
+        strokes=generated["strokes"]
+        dense=route_records(strokes,1.,np.eye(4),150.)
+        draft=draft_route_records(strokes,1.,np.eye(4),150.,5.)
+        self.assertTrue(has_standard_drafts(draft))
+        self.assertLess(len(draft),len(dense)/2)
+        self.assertTrue(all(r["_is_control_point"] for r in draft))
+        old=route_records(generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())["strokes"][:1],1.,np.eye(4),150.)
+        merged=append_route_records(old,draft,gap_s=.01)
+        finished=expand_standard_drafts(merged,1.,np.eye(4),5.)
+        self.assertFalse(has_standard_drafts(finished))
+        self.assertEqual(len(finished),len(old)+len(dense))
+        self.assertTrue(all(a is b for a,b in zip(old,finished)))
+        np.testing.assert_array_equal([r["nozzle_point_product"] for r in finished[len(old):]],
+                                      [r["nozzle_point_product"] for r in dense])
+        self.assertEqual(len({r["group_id"] for r in finished}),len(strokes)+1)
+        self.assertEqual(sum(r["_is_control_point"] for r in finished[len(old):]),len(draft))
+        with self.assertRaisesRegex(ValueError,"spacing changed"):
+            expand_standard_drafts(draft,1.,np.eye(4),4.)
+        with self.assertRaisesRegex(ValueError,"deleted or reordered"):
+            expand_standard_drafts(draft[:1]+draft[2:],1.,np.eye(4),5.)
+        draft[1]["nozzle_point_product"]+=1.
+        with self.assertRaisesRegex(ValueError,"edited"):
+            expand_standard_drafts(draft,1.,np.eye(4),5.)
+
+    def test_curved_tcp_guide_respects_configured_spacing(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        n=48; theta=np.arange(n)*2*np.pi/n
+        ring=np.column_stack((30*np.cos(theta),30*np.sin(theta),np.zeros(n)))
+        v=np.r_[ring,ring+[0,0,30]]
+        f=np.array([t for i in range(n) for t in ((i,(i+1)%n,(i+1)%n+n),(i,(i+1)%n+n,i+n))])
+        surface=VTKSurface(v,f,PROFILE,1.)
+        original=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,surface=surface,methods={1:"circular"})
+        refined,split=refine_tcp_spacing(original["strokes"],v,f,[1]*len(f),[1]*len(f),surface,5.,50.,lambda:None)
+        self.assertTrue(refined)
+        self.assertEqual(split,0)
+        for stroke in refined:
+            points=np.asarray([p["nozzle"] for p in stroke["points"]])
+            self.assertLessEqual(np.linalg.norm(np.diff(points,axis=0),axis=1).max(),5.+1e-8)
+            for p in stroke["points"]:
+                self.assertAlmostEqual(np.linalg.norm(p["nozzle"]-p["surface"]),50.)
+
     @staticmethod
     def annulus(inner=20.,outer=80.,count=64):
         theta=np.arange(count)*2*np.pi/count

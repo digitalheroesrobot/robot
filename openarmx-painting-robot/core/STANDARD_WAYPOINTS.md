@@ -48,6 +48,44 @@ surface painting is not the separate hole method; it does not enable a
 short-distance exception. The operator must still complete Analyse Trajectory 2
 and the validated simulation workflow.
 
+## Coverage optimization and deferred route materialization
+
+Generate Standard Waypoints now uses the same sampled cone, facing,
+first-hit visibility and area-weighting tests as Fast Analysis, restricted
+to the selected approved triangles. The full product mesh still participates
+in occlusion and gun collision. The initial contour/circular routes are
+screened, including interpolated nozzle poses; strokes with a sampled gun
+collision are reported and excluded from the proposal. Uncovered samples
+seed short, independent local surface strokes. Every candidate must remain
+on the same approved CAD patch, preserve the configured standoff and
+surface-normal spray direction, pass clearance and add previously uncovered
+area. Covered samples are accumulated only once. No stationary spray dwell
+or spray-on inter-group connector is added. Search is bounded to 32 repairs,
+128 seeds and a 20-second repair-search budget, and reports residual area
+rather than claiming complete coverage. Sampling does not certify coating
+thickness, continuous-arm collision freedom or execution.
+
+The results dialog shows the initial/final selected-surface area estimate,
+per-patch coverage, residual surface shading and the repair strokes. The
+estimate refers to all proposed strokes, not a subset filtered by numerical
+IK. Numerical screening still considers the private dense guide, not merely
+the sparse displayed controls. On the main route page the guide is drawn as
+a line, with geometry-reduced control point markers only. The dense guide
+is retained privately because coverage and IK require it, and is not inserted
+into the actual route until **Finish Spray Path**. The configured waypoint
+spacing is a maximum TCP interval; tighter intervals are retained when
+required by curves or local clearance checks. This keeps review sparse while
+preserving the checked path geometry at finalization.
+
+Whole draft groups can be removed or reordered before Finish. If individual
+draft controls or sampling units/spacing are changed, Finish reports that
+the affected standard group must be regenerated rather than silently
+restoring old geometry. Individual waypoint editing remains available after
+Finish as before. The normal manual/imported groups are not resampled by
+this workflow. Export remains available while reviewing, but exports of
+control-only drafts explicitly remain unvalidated and cannot carry a
+validated joint plan. Finish must precede simulation and trajectory analysis.
+
 The optional fixed-X screen queries the live Robot 1 robot_description on the
 painting ROS domain, then uses that same URDF as a *numerical proxy* for all
 three configured robot installations. Every pose is transformed into each robot

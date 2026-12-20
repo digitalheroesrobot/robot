@@ -357,7 +357,36 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     def cancel():
         if cancel_event.is_set():
             raise RuntimeError("Standard waypoint generation cancelled")
-    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,progress=progress_callback,methods=methods)
+    from core.fast_paint_coverage import VTKSurface
+    from core.standard_coverage import optimize_coverage,refine_tcp_spacing
+    from core.standard_drafts import control_indices
+    cancel()
+    surface=VTKSurface(vertices,faces,profile,1.)
+    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
+                    progress=progress_callback,methods=methods,surface=surface)
+    result["strokes"],splits=refine_tcp_spacing(result["strokes"],vertices,faces,labels,allowed,
+        surface,spacing,float(profile["standoff_mm"]),cancel)
+    if splits:
+        result["rejected"]["tcp_spacing_split"]=splits
+    for patch,summary in result["patch_summary"].items():
+        summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
+    repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
+        profile,spacing,result["pitch_mm"],surface,cancel,progress_callback)
+    blocked=set(coverage["blocked_stroke_indices"])
+    if blocked:
+        result["rejected"]["interpolated_collision_strokes"]=len(blocked)
+        for i in blocked:
+            stroke=result["strokes"][i]
+            result["patch_summary"][stroke["patch_id"]]["groups"]-=1
+        result["strokes"]=[s for i,s in enumerate(result["strokes"]) if i not in blocked]
+    result["strokes"].extend(repairs)
+    result["coverage"]=coverage
+    for stroke in repairs:
+        summary=result["patch_summary"][stroke["patch_id"]]
+        summary["groups"]+=1
+        summary["repair_groups"]=summary.get("repair_groups",0)+1
+    for stroke in result["strokes"]:
+        stroke["control_indices"]=control_indices(stroke["points"],spacing)
     result["screen"]=None
     if not result["strokes"]:
         return result

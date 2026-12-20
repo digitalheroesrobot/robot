@@ -129,6 +129,26 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
     return np.concatenate(points), np.concatenate(face_ids), np.concatenate(weights), cross, areas
 
 
+def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axial,radius,surface,cancel):
+    """The original fast-analysis cone, facing and first-hit visibility test."""
+    candidates=np.asarray(tree.query_ball_point(origin,radius),dtype=np.int64)
+    candidates=candidates[~covered[candidates]]
+    if not len(candidates):
+        return candidates
+    delta=points[candidates]-origin
+    axial=np.einsum('ij,j->i',delta,axis)
+    length=np.linalg.norm(delta,axis=1)
+    radial2=np.maximum(0.,length**2-axial**2)
+    facing=np.einsum("ij,ij->i",normals[ids[candidates]],-delta)>.02*length
+    candidates=candidates[(axial>0)&(axial<=max_axial)&(radial2<=(axial*tangent)**2)&facing]
+    hits=[]
+    for offset in range(0,len(candidates),2048):
+        cancel()
+        sub=candidates[offset:offset+2048]
+        hits.append(sub[surface.visible(origin,points[sub])])
+    return np.concatenate(hits) if hits else np.empty(0,dtype=np.int64)
+
+
 class VTKSurface:
     """One private full-resolution locator and reusable collision filter per job."""
     def __init__(self, vertices, faces, profile, source_mm_factor):
@@ -209,6 +229,13 @@ class VTKSurface:
 
     def _on_collision_error(self, *_):
         self.collision_error = True
+
+    def closest_point(self,point):
+        """Nearest full-mesh triangle; caller must check approval and patch."""
+        closest=[0.,0.,0.]
+        cell=self.ref(0); sub=self.ref(0); dist2=self.ref(0.)
+        self.locator.FindClosestPoint(point,closest,cell,sub,dist2)
+        return np.asarray(closest),int(cell),math.sqrt(max(0.,float(dist2)))
 
     def collides(self, origin, axis):
         ref = np.array([0.,0.,1.]) if abs(axis[2]) < .9 else np.array([1.,0.,0.])
@@ -294,22 +321,10 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
         _check(cancel)
         if surface.collides(origin,axis):
             return result(True)
-        candidates = np.asarray(tree.query_ball_point(origin,radius),dtype=np.int64)
-        candidates = candidates[~covered[candidates]]
-        if len(candidates):
-            delta = points[candidates]-origin
-            axial = np.einsum('ij,j->i',delta,axis)
-            length = np.linalg.norm(delta,axis=1)
-            radial2 = np.maximum(0., length**2-axial**2)
-            facing = np.einsum("ij,ij->i",normals[ids[candidates]],-delta) > .02*length
-            candidates = candidates[(axial>0)&(axial<=max_axial)&
-                                    (radial2<=(axial*tangent)**2)&facing]
-            for offset in range(0,len(candidates),2048):
-                _check(cancel)
-                sub = candidates[offset:offset+2048]
-                hit = sub[surface.visible(origin,points[sub])]
-                covered[hit] = True
-                np.add.at(covered_per_face,ids[hit],weights[hit])
+        hit=cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,
+                             max_axial,radius,surface,lambda:_check(cancel))
+        covered[hit] = True
+        np.add.at(covered_per_face,ids[hit],weights[hit])
         processed += 1
         if time.monotonic()-last_report >= .15:
             report(result())

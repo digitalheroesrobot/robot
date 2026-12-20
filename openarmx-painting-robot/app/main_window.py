@@ -621,6 +621,9 @@ class MainWindow(QMainWindow):
 
     def _export_analysis_route_csv(self):
         """Export the current route even when analysis is unavailable or incomplete."""
+        from core.standard_drafts import has_standard_drafts
+        if has_standard_drafts(getattr(self.viewer,"_interactive_spray_records",[])):
+            return self._export_current_route_csv("Standard control-point preview only. Finish Spray Path to materialize the full trajectory.")
         # During analysis, export a snapshot of the currently visible records,
         # not a schedule that may be replaced when the worker completes.
         if self._operation_running:
@@ -5017,6 +5020,10 @@ class MainWindow(QMainWindow):
         records = copy.deepcopy(
             getattr(self.viewer, "_interactive_spray_records", []) or []
         )
+        from core.standard_drafts import has_standard_drafts
+        if has_standard_drafts(records):
+            QMessageBox.warning(self,"Analyse trajectory","Finish Spray Path before analysing standard control waypoints.")
+            return
         if len(records) < 2:
             QMessageBox.warning(
                 self,
@@ -5672,7 +5679,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("STANDARD WAYPOINT GENERATION CANCELLED")
 
     def _standard_waypoints_completed(self,result):
-        from core.standard_waypoints import route_records
+        from core.standard_drafts import draft_route_records
         from core.trajectory_csv_import import append_route_records
         event=getattr(self,"_standard_cancel_event",None)
         self._finish_standard_progress()
@@ -5693,13 +5700,23 @@ class MainWindow(QMainWindow):
             if not strokes:
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"]))
             total=sum(len(s["points"]) for s in strokes)
+            controls=sum(len(s["control_indices"]) for s in strokes)
+            coverage=result["coverage"]
             screen=result["screen"]
             report=[f"Fixed World X: {product[0,3]:.4f} m",
-                f"{total} ideal waypoints in {len(strokes)} separate strokes; pass spacing {result['pitch_mm']:.2f} mm",
+                f"{controls} visible control waypoints; {total} guide samples after Finish Spray; {len(strokes)} separate strokes",
+                f"Selected-surface geometric coverage: {coverage['before_percent']:.2f}% → {coverage['after_percent']:.2f}%"
+                + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
+                f"Added {coverage['repair_strokes']} repair strokes; uncovered area {coverage['uncovered_area_mm2']:.2f} mm²; pass spacing {result['pitch_mm']:.2f} mm",
+                f"Coverage search: {coverage['stop_reason']}.",
+                f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
                 "Numerical candidates only: shared Robot 1 URDF model (position limits), no robot collision, connected IK, dynamics or transfer certification."]
             for patch,summary in sorted(result["patch_summary"].items()):
                 report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
+                stats=coverage["patches"].get(patch)
+                if stats:
+                    report.append(f"  Selected area: {stats['covered_mm2']:.1f}/{stats['area_mm2']:.1f} mm² covered; {summary.get('repair_groups',0)} repair strokes")
             full=[]
             if screen is not None:
                 for name,groups in screen.items():
@@ -5731,10 +5748,11 @@ class MainWindow(QMainWindow):
                 self._start_interactive_spray_path(resume_existing=True)
             if not self.viewer._interactive_spray_active:
                 raise ValueError("Route recording could not be initialized.")
-            records=route_records(strokes,factor,actor,speed)
+            records=draft_route_records(strokes,factor,actor,speed,float(self.robot_settings["waypoint_spacing_mm"]))
             merged=append_route_records(self.viewer._interactive_spray_records,records,gap_s=.01)
             self.viewer.clear_transfer_previews(render=False)
             self.viewer._interactive_spray_records=merged
+            self.viewer.recorded_path_replay_button.setEnabled(False)
             self.viewer._interactive_spray_stroke_id=max(int(r["stroke_id"]) for r in merged)
             import time
             self.viewer._interactive_spray_start_timestamp=time.monotonic()-max(
@@ -5749,7 +5767,7 @@ class MainWindow(QMainWindow):
             self.viewer._refresh_interactive_recorded_path_actor()
             self._refresh_recorded_spray_path_panel()
             self._refresh_workflow_ui()
-            self.status_bar.showMessage("STANDARD STROKES ADDED · FINISH ROUTE AND ANALYSE TRAJECTORY 2 BEFORE EXECUTION")
+            self.status_bar.showMessage("STANDARD CONTROL WAYPOINTS ADDED · FINISH SPRAY PATH TO MATERIALIZE THE FULL ROUTE")
         except Exception as exc:
             QMessageBox.warning(self,"Standard waypoints",str(exc))
 
@@ -5939,6 +5957,7 @@ class MainWindow(QMainWindow):
                 runs.setdefault(segment_id, []).append(record)
             distance_units = 0.0
             for run_records in runs.values():
+                run_records=run_records[0].get("_standard_guide") or run_records
                 points = np.asarray(
                     [record["nozzle_point_product"] for record in run_records],
                     dtype=np.float64,

@@ -391,12 +391,22 @@ class StandardWaypointReport(QDialog):
         self.world_product=world_product
         self.choice=None
         root=QVBoxLayout(self)
-        root.addWidget(QLabel("Green: IK candidate   Orange: unresolved   Gray: untested / no model. Numerical only — not collision certified."))
+        note=QLabel("Only control waypoints shown. Green: IK candidate; orange: unresolved; gray: untested. "
+                    "Surface: green = covered, amber = not fully covered. Finish Spray materializes guide samples.")
+        note.setWordWrap(True); root.addWidget(note)
         row=QHBoxLayout(); root.addLayout(row,1)
         self.plot=QtInteractor(self); row.addWidget(self.plot,3)
         vertices=preview_world_points(vertices,world_product)
         mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
-        self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
+        coverage=result.get("coverage")
+        if coverage is not None:
+            fraction=np.asarray(coverage["face_fraction"])
+            target=np.asarray(coverage["target_mask"],bool)
+            mesh.cell_data["coverage"]=np.where(target,np.where(fraction>=1.-1e-9,2,1),0)
+            self.plot.add_mesh(mesh,scalars="coverage",cmap=["#8291a2","#dca24c","#4c9885"],
+                               clim=[0,2],show_scalar_bar=False,preference="cell",opacity=.65)
+        else:
+            self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
         sidebar=QVBoxLayout(); row.addLayout(sidebar,2)
         self.robot=QComboBox(); self.robot.addItems(["robot1","robot2","robot3"]); self.robot.setCurrentText(robot)
         sidebar.addWidget(QLabel("Preview robot")); sidebar.addWidget(self.robot)
@@ -428,8 +438,18 @@ class StandardWaypointReport(QDialog):
         samples={k:[] for k in colors}
         for i,s in enumerate(self.result["strokes"]):
             states=groups[i] if groups is not None else ["UNTESTED"]*len(s["points"])
-            for point,state in zip(s["points"],states):
-                samples[state].append(point["surface"])
+            indexes=s.get("control_indices",list(range(len(s["points"]))))
+            for j,index in enumerate(indexes):
+                end=indexes[j+1] if j+1<len(indexes) else index
+                span=states[index:end+1]
+                state="UNRESOLVED" if "UNRESOLVED" in span else ("UNTESTED" if "UNTESTED" in span else "IK_CANDIDATE")
+                samples[state].append(s["points"][index]["surface"])
+            guide=preview_world_points([p["surface"] for p in s["points"]],self.world_product)
+            if len(guide)>1:
+                line=pv.PolyData(guide)
+                line.lines=np.asarray([len(guide),*range(len(guide))],dtype=np.int64)
+                self.actors.append(self.plot.add_mesh(line,color="#ffffff" if not s.get("coverage_repair") else "#fbbf24",
+                    opacity=.45,line_width=2,reset_camera=False,pickable=False))
         for state,points in samples.items():
             if points:
                 self.actors.append(self.plot.add_points(preview_world_points(points,self.world_product),color=colors[state],

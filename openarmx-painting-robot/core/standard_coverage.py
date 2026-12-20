@@ -1,0 +1,206 @@
+"""Bounded, selected-surface geometric coverage repair for standard strokes."""
+import math
+import time
+import numpy as np
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+from core.fast_paint_coverage import _triangle_samples,cone_hit_indices,route_samples
+
+
+def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,standoff,cancel):
+    """Keep the configured maximum TCP spacing, including offset curved walls."""
+    from core.standard_waypoints import _axis
+    labels=np.asarray(labels); allowed=np.asarray(allowed,bool)
+    output=[]; rejected=0; count=0
+    for stroke in strokes:
+        points=stroke["points"]
+        run=[points[0]]
+        def flush():
+            nonlocal run,count
+            if len(run)>=2:
+                output.append(dict(stroke,points=run))
+                count+=len(run)
+                if count>30000: raise ValueError("Standard TCP sampling budget exceeded")
+            run=[]
+        for a,b in zip(points,points[1:]):
+            cancel()
+            gap=np.linalg.norm(b["nozzle"]-a["nozzle"])
+            if gap<=spacing+1e-8:
+                run.append(b); continue
+            angle=math.acos(float(np.clip(a["normal"]@b["normal"],-1,1)))
+            bound=np.linalg.norm(b["surface"]-a["surface"])+standoff*angle
+            n=max(2,int(math.ceil(bound/(.85*spacing))))
+            if n>30000: raise ValueError("Standard TCP sampling budget exceeded")
+            added=[]; prev=a
+            for t in np.linspace(0,1,n+1)[1:-1]:
+                cancel()
+                desired=(1-t)*a["surface"]+t*b["surface"]
+                p,face,error=surface.closest_point(desired)
+                if not 0<=face<len(faces) or not allowed[face] or labels[face]!=stroke["patch_id"] or error>max(.25,spacing*.1):
+                    break
+                normal=(1-t)*a["normal"]+t*b["normal"]; normal/=np.linalg.norm(normal)
+                nozzle=p+standoff*normal
+                if (np.linalg.norm(nozzle-prev["nozzle"])>spacing+1e-8 or
+                        surface.collides(nozzle,-normal) or not surface.visible(nozzle,[p])[0]): break
+                rot=_axis(normal,Rotation.from_quat(prev["quat"]).as_matrix()[:,0])
+                prev=dict(surface=p,normal=normal,nozzle=nozzle,quat=Rotation.from_matrix(rot).as_quat(),face=face)
+                added.append(prev)
+            if len(added)==n-1 and np.linalg.norm(b["nozzle"]-prev["nozzle"])<=spacing+1e-8:
+                run.extend(added); run.append(b)
+            else:
+                rejected+=1; flush(); run=[b]
+        flush()
+    return output,rejected
+
+
+def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000):
+    """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
+    from core.standard_waypoints import _axis,progress_event
+    v=np.asarray(vertices,float); f=np.asarray(faces,int); labels=np.asarray(labels,int)
+    target=np.asarray(allowed,bool)&np.isin(labels,list(selected))
+    d=float(profile["standoff_mm"]); half=math.radians(float(profile["spray_cone_angle_deg"])/2)
+    tangent=math.tan(half); resolution=min(5.,spacing,2*d*tangent/8)
+    progress_event(progress,"coverage","Sampling selected paintable surfaces")
+    class CancelAdapter:
+        def is_set(self):
+            cancel()
+            return False
+    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000)
+    normals=cross/np.maximum(2*areas[:,None],1e-30)
+    tree=cKDTree(points); covered=np.zeros(len(points),bool)
+    max_axial=d/math.cos(half)*1.15; radius=max_axial/math.cos(half)
+    total=float(weights.sum())
+    def percent(): return 100.*float(weights[covered].sum())/total
+    def poses(stroke):
+        records=[dict(position_mm=p["nozzle"],direction=-p["normal"],spray_on=True,
+                      stroke_id=0,group_id=0) for p in stroke["points"]]
+        return route_samples(records,resolution)
+    def evaluate(stroke):
+        # Collision check all sampled poses, including between guide knots.
+        # Do not credit a partially blocked stroke or an untested transfer.
+        trial=covered.copy()
+        for p,axis in poses(stroke):
+            cancel()
+            if surface.collides(p,axis):
+                return None
+            hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
+                                 max_axial,radius,surface,cancel)
+            trial[hit]=True
+        return trial
+    blocked=[]; last=time.monotonic()
+    for i,stroke in enumerate(strokes,1):
+        trial=evaluate(stroke)
+        if trial is None: blocked.append(i-1)
+        else: covered[:]=trial
+        if time.monotonic()-last>=.5 or i==len(strokes):
+            progress_event(progress,"coverage",f"Coverage baseline: {percent():.2f}% · stroke {i}/{len(strokes)}",
+                           done=i,total=len(strokes))
+            last=time.monotonic()
+    before=percent()
+    start=time.monotonic(); attempts=0; repairs=[]; attempted=np.zeros(len(points),bool)
+    count=sum(len(s["points"]) for i,s in enumerate(strokes) if i not in blocked)
+    smooth={}
+    def normal_at(p,face,patch):
+        if patch not in smooth:
+            vn=np.zeros_like(v)
+            eligible=np.flatnonzero(target&(labels==patch))
+            for k in range(3): np.add.at(vn,f[eligible,k],cross[eligible])
+            vn/=np.maximum(np.linalg.norm(vn,axis=1)[:,None],1e-20)
+            smooth[patch]=vn
+        a=v[f[face]]
+        b=np.linalg.lstsq((a[1:]-a[0]).T,p-a[0],rcond=None)[0]
+        n=np.r_[1-b.sum(),b]@smooth[patch][f[face]]
+        return n/np.linalg.norm(n) if np.linalg.norm(n)>1e-9 else normals[face]
+
+    def projected_stroke(seed,face,tangent_axis,sign):
+        patch=int(labels[face]); n0=normal_at(seed,face,patch)
+        # Test a short local paint stroke from the uncovered target in each
+        # tangent direction. Project every knot to the *full* mesh first,
+        # then require the originally selected and approved CAD patch.
+        length=min(25.,max(5.,pitch*.75))
+        step=min(spacing,resolution,2.)
+        run=[]; previous=None
+        for offset in np.linspace(0.,length,max(2,int(math.ceil(length/step))+1)):
+            cancel()
+            query=seed+sign*offset*tangent_axis
+            if offset==0:
+                p,cell,error=seed,face,0.
+            elif hasattr(surface,"closest_point"):
+                p,cell,error=surface.closest_point(query)
+            else:
+                # Test doubles may not have a locator. Only use points proven
+                # inside the seed triangle, never guess another surface.
+                a=v[f[face]]
+                b=np.linalg.lstsq((a[1:]-a[0]).T,query-a[0],rcond=None)[0]
+                if min(b[0],b[1],1-b.sum())< -1e-10: break
+                p=a[0]+b@(a[1:]-a[0]); cell=face; error=np.linalg.norm(p-query)
+            if (not 0<=cell<len(f) or not target[cell] or labels[cell]!=patch
+                    or error>max(.25,step*.35)): break
+            normal=normal_at(p,cell,patch)
+            if normal@n0<math.cos(math.radians(20)): break
+            nozzle=p+d*normal
+            if run and (np.linalg.norm(nozzle-run[-1]["nozzle"])>spacing+1e-6
+                        or np.linalg.norm(p-run[-1]["surface"])<1e-6): break
+            if not surface.visible(nozzle,[p])[0] or surface.collides(nozzle,-normal): break
+            rot=_axis(normal,previous); previous=rot[:,0]
+            run.append(dict(surface=p.copy(),normal=normal,nozzle=nozzle,
+                            quat=Rotation.from_matrix(rot).as_quat(),face=cell))
+        if len(run)<2 or np.linalg.norm(run[-1]["nozzle"]-run[0]["nozzle"])<min(5.,pitch*.25):
+            return None
+        return dict(patch_id=patch,points=run,coverage_repair=True)
+
+    while not covered.all() and len(repairs)<max_repairs and attempts<max_attempts and time.monotonic()-start<repair_seconds:
+        cancel()
+        remaining=np.flatnonzero(~covered&~attempted)
+        if not len(remaining): break
+        # Highest quadrature weight first, deterministic tie-break; avoid
+        # repeatedly testing indistinguishable seeds on the same patch.
+        seed_id=int(remaining[np.argmax(weights[remaining])]); face=int(ids[seed_id]); seed=points[seed_id]
+        nearby=np.asarray(tree.query_ball_point(seed,max(resolution,pitch*.15)),int)
+        attempted[nearby[labels[ids[nearby]]==labels[face]]]=True
+        attempts+=1
+        n=normal_at(seed,face,int(labels[face]))
+        edges=np.roll(v[f[face]],-1,axis=0)-v[f[face]]
+        axis=edges[np.argmax(np.linalg.norm(edges,axis=1))]
+        axis=axis-n*(axis@n); axis/=max(np.linalg.norm(axis),1e-20)
+        best=None; best_gain=0.
+        for tangent_axis,sign in ((axis,1),(axis,-1),(np.cross(n,axis),1),(np.cross(n,axis),-1)):
+            cancel()
+            if time.monotonic()-start>=repair_seconds: break
+            stroke=projected_stroke(seed,face,tangent_axis,sign)
+            if stroke is None or count+len(stroke["points"])>max_points: continue
+            trial=evaluate(stroke)
+            if trial is None: continue
+            gain=float(weights[trial&~covered].sum())
+            if gain>best_gain+1e-9:
+                best=(stroke,trial); best_gain=gain
+        if best is not None:
+            stroke,trial=best
+            covered[:]=trial; repairs.append(stroke); count+=len(stroke["points"])
+        now=time.monotonic()
+        if now-last>=.5:
+            progress_event(progress,"coverage",f"Coverage repair: {percent():.2f}% · {len(repairs)} added strokes · {attempts} attempts")
+            last=now
+    hit_area=np.bincount(ids[covered],weights=weights[covered],minlength=len(f))
+    fractions=np.divide(hit_area,areas,out=np.zeros_like(areas),where=areas>0)
+    after=percent()
+    all_covered=bool(covered.all())
+    if all_covered: stop_reason="all selected surface samples covered"
+    elif len(repairs)>=max_repairs: stop_reason="repair-stroke budget reached"
+    elif attempts>=max_attempts: stop_reason="repair candidate budget reached"
+    elif time.monotonic()-start>=repair_seconds: stop_reason="repair time budget reached"
+    else: stop_reason="no more admissible repair candidates in sampled search"
+    patch_stats={}
+    for patch in sorted(set(map(int,selected))):
+        mask=labels[ids]==patch
+        area=float(weights[mask].sum())
+        if area>0:
+            patch_stats[patch]=dict(area_mm2=area,covered_mm2=float(weights[mask&covered].sum()))
+    progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes · {len(blocked)} blocked baseline strokes",done=1,total=1)
+    return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
+        target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
+        attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,resolution_mm=resolution,
+        face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
+        stop_reason=stop_reason,
+        )
