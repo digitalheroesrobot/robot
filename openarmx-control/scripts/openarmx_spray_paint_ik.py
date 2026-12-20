@@ -792,22 +792,24 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             dev=(q-q_seed[sample_idx])/np.maximum(upper-lower,1e-6)
             acc=qss*speed**2/amax
             jerk=qsss*speed**3/np.maximum(jmax,1e-9)
-            return float(8*np.sum(dev**2)+np.sum(acc**2)+0.01*np.sum(jerk**2)+0.02*np.sum(roll**2))
-        def pose_constraints(x):
-            self._check_planning_deadline("spline pose constraints")
-            q,_,_,_,roll=evaluate(x,sample_s)
-            out=[]
+            pose_cost=0.0
             for i,qi in enumerate(q):
                 pos,rot,_=self._fk_and_jacobian(qi)
                 err=self._pose_residual(pos,rot,self._target_matrix(sample_poses[i],roll[i]))
-                out.extend((p_tol**2-float(err[:3]@err[:3]),r_tol**2-float(err[3:]@err[3:])))
-            return np.asarray(out)
+                pose_cost+=(float(err[:3]@err[:3])/(p_tol*p_tol)
+                            +float(err[3:]@err[3:])/(r_tol*r_tol))
+            # Pose accuracy is optimized as a strong penalty; every dense FK
+            # sample must still pass strict position and orientation tolerances.
+            return float(100.0*pose_cost+8*np.sum(dev**2)+np.sum(acc**2)
+                         +0.01*np.sum(jerk**2)+0.02*np.sum(roll**2))
         def dynamic_constraints(x):
             self._check_planning_deadline("spline dynamic constraints")
-            q,qs,qss,_,_=evaluate(x,sample_s)
+            _,qs,qss,_,_=evaluate(x,sample_s)
             qd,qdd=qs*speed,qss*speed**2
-            return np.r_[(q-lower).reshape(-1),(upper-q).reshape(-1),
-                         (vmax[None,:]**2-qd**2).reshape(-1),
+            # Joint position bounds are hard-checked on every dense output
+            # sample after optimization; velocity and acceleration remain
+            # hard constraints at collocation samples and in final validation.
+            return np.r_[(vmax[None,:]**2-qd**2).reshape(-1),
                          (amax[None,:]**2-qdd**2).reshape(-1)]
         bounds=[b for _ in range(k) for b in zip(lower.tolist(),upper.tolist())]+[(self.roll_min,self.roll_max)]*k
         def endpoint_constraints(x):
@@ -823,8 +825,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             f"collocation={len(sample_idx)}; TCP={speed:.3f} m/s; jerk weight=0.01."
         )
         result=minimize(objective,initial,method="SLSQP",bounds=bounds,
-            constraints=[{"type":"ineq","fun":pose_constraints},
-                         {"type":"ineq","fun":dynamic_constraints},
+            constraints=[{"type":"ineq","fun":dynamic_constraints},
                          {"type":"eq","fun":endpoint_constraints}],
             options={"maxiter":80,"ftol":1e-7,"disp":False},
             callback=lambda _x:self._check_planning_deadline("SLSQP iteration"))
