@@ -13,11 +13,11 @@ from scipy.spatial.transform import Rotation
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
 from core.standard_waypoints import (generate, route_records, patch_neighbors, connected_patches,
     preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX,
-    visible_patch_ids, surface_list_state)
+    visible_patch_ids, surface_list_state, prune_geometric_rejections)
 from core.trajectory_csv_import import append_route_records
 from core.standard_drafts import control_indices,draft_route_records,expand_standard_drafts,has_standard_drafts
 from core.standard_coverage import optimize_coverage,refine_tcp_spacing
-from Standard_Workspace import screen
+from Standard_Workspace import screen,standard_geometry_diagnostics
 
 
 PROFILE=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
@@ -441,7 +441,8 @@ class StandardTests(unittest.TestCase):
                 "if not marker.exists(): sys.exit(2)\n"
                 "request=json.load(open(sys.argv[1]))\n"
                 "assert list(request['world_robots'])==['robot1'],request['world_robots']\n"
-                "json.dump({'robot1':[]},open(sys.argv[2],'w'))\n")
+                "groups=[['IK_CANDIDATE']*len(s['points']) for s in request['strokes']]\n"
+                "json.dump({'robot1':groups},open(sys.argv[2],'w'))\n")
             def callback(line):
                 if line=="live model response": marker.touch()
             def command(_self,args): return [sys.executable,*args[1:]]
@@ -449,8 +450,71 @@ class StandardTests(unittest.TestCase):
                 result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
                     np.eye(4),{"robot1":np.eye(4),"robot2":np.eye(4),"robot3":np.eye(4)},
                     tmp,threading.Event(),progress_callback=callback)
-            self.assertEqual(result["screen"],{"robot1":[]})
+            self.assertEqual(list(result["screen"]),["robot1"])
+            self.assertEqual(result["geometry_filter"]["rejected"],0)
             self.assertTrue(marker.exists())
+
+    def test_geometric_rejection_includes_tilt_and_legal_standoff(self):
+        # Positive tool Z points toward target; no hard-coded robot dimensions.
+        point=dict(nozzle=[550.,0.,0.],surface=[600.,0.,0.],
+                   quat=Rotation.from_euler("y",90.,degrees=True).as_quat())
+        reach=(np.zeros(3),.6,.0)
+        self.assertFalse(standard_geometry_diagnostics(point,np.eye(4),reach,45.)["outside"])
+        point["nozzle"]=[900.,0.,0.]; point["surface"]=[950.,0.,0.]
+        self.assertTrue(standard_geometry_diagnostics(point,np.eye(4),reach,45.)["outside"])
+        # A nominal pose may lie outside but a tilt can still rescue it.
+        point=dict(nozzle=[610.,0.,0.],surface=[610.,0.,50.],quat=[0.,0.,0.,1.])
+        self.assertTrue(standard_geometry_diagnostics(point,np.eye(4),reach,0.)["outside"])
+        self.assertFalse(standard_geometry_diagnostics(point,np.eye(4),reach,45.)["outside"])
+        base=np.eye(4); base[0,3]=-.3
+        self.assertFalse(standard_geometry_diagnostics(point,base,reach,0.)["outside"])
+
+    def test_geometry_rejects_even_when_ik_budget_expired(self):
+        class Model:
+            center=np.zeros(7)
+            def solve(self,*args): raise AssertionError("expired IK must not run")
+        points=[dict(nozzle=[10.,0.,0.],surface=[10.,0.,50.],quat=[0.,0.,0.,1.]),
+                dict(nozzle=[900.,0.,0.],surface=[900.,0.,50.],quat=[0.,0.,0.,1.])]
+        with patch("Standard_Workspace.hand_reach_bound",return_value=(np.zeros(3),.6,0.)):
+            out=screen(Model(),[dict(patch_id=3,points=points)],np.eye(4),{"robot1":np.eye(4)},
+                       budget_s=-1,geometry_filter=True)
+        self.assertEqual(out["robot1"],[["UNTESTED","GEOMETRY_REJECTED"]])
+
+    def test_pruning_splits_at_geometric_rejects_and_preserves_uncertainty(self):
+        stroke=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())["strokes"][0]
+        points=stroke["points"][:8]
+        self.assertGreaterEqual(len(points),8)
+        stroke=dict(stroke,points=points)
+        groups=[["IK_CANDIDATE","UNRESOLVED","GEOMETRY_REJECTED","UNTESTED",
+                 "UNRESOLVED","GEOMETRY_REJECTED","IK_CANDIDATE","GEOMETRY_REJECTED"]]
+        kept,states,info=prune_geometric_rejections([stroke],groups,5.)
+        self.assertEqual(states,[["IK_CANDIDATE","UNRESOLVED"],["UNTESTED","UNRESOLVED"]])
+        self.assertIs(kept[0]["points"][1],points[1])
+        self.assertIs(kept[1]["points"][0],points[3])
+        self.assertEqual(info["rejected"],3)
+        self.assertEqual(info["isolated"],1)
+        self.assertEqual(info["by_patch"],{stroke["patch_id"]:3})
+        self.assertEqual([s["control_indices"] for s in kept],[[0,1],[0,1]])
+
+    def test_worker_recalculates_coverage_after_geometry_filter(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            child=Path(tmp)/"Standard_Workspace.py"
+            child.write_text("import sys,json\n"
+                "r=json.load(open(sys.argv[1]))\n"
+                "g=[['GEOMETRY_REJECTED']*len(s['points']) for s in r['strokes']]\n"
+                "json.dump({'robot1':g},open(sys.argv[2],'w'))\n")
+            def command(_self,args): return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event())
+        self.assertGreater(result["geometry_filter"]["rejected"],0)
+        self.assertGreater(result["geometry_filter"]["coverage_before_percent"],0.)
+        self.assertEqual(result["coverage"]["after_percent"],0.)
+        self.assertEqual(result["strokes"],[])
+        self.assertEqual(result["screen"]["robot1"],[])
+        self.assertEqual(result["patch_summary"][1]["groups"],0)
 
     def test_standard_worker_requires_robot1(self):
         with self.assertRaisesRegex(ValueError,"Robot 1 pose"):

@@ -102,7 +102,20 @@ screening implementation are retained for future use. Results are independent
 axial IK samples using URDF position limits only: candidate, unresolved or
 untested. Failure is not proof of geometric impossibility. Robot 1 receives
 the full 90-second IK budget, rather than sharing it among three robots.
-Missing ROS/model data does not prevent geometry generation.
+Missing ROS/model data does not prevent geometry generation, but the result
+explicitly reports that Robot 1 geometric filtering was unavailable.
+
+Before IK, each sample is tested against the conservative live URDF reach
+envelope, including all configured surface-preserving tilt up to the fixed-X
+setting and possible standoff reduction down to 50 mm (an intentionally
+generous bound). Only samples proven outside this envelope are removed.
+Numerical IK failures or timeouts are retained as unresolved/untested for
+Analyse Trajectory 2. Gaps split painting strokes; isolated remaining samples
+are reported separately and withheld because they are not continuous strokes.
+The retained subset is re-evaluated for geometric coverage with no new
+unscreened repair strokes, and the progress log and report identify rejected
+samples and surface counts. A conservative envelope pass is not a guarantee
+of reachability or collision-free robot motion.
 The preview colors the sampled surface points and reports counts per patch;
 sample percentages are NOT area coverage. There is no automatic exclusive
 robot ownership allocation yet. The operator may append all ideal strokes or

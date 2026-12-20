@@ -345,9 +345,37 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
     return out
 
 
+def prune_geometric_rejections(strokes, groups, spacing):
+    """Split spray strokes at proven geometric failures, never bridge removed rows."""
+    from core.standard_drafts import control_indices
+    if len(strokes)!=len(groups) or any(len(s["points"])!=len(g) for s,g in zip(strokes,groups)):
+        raise ValueError("Inconsistent numerical-screen output; cannot safely filter waypoints.")
+    kept=[]; statuses=[]; rejected=isolated=0; by_patch={}
+    for stroke,group in zip(strokes,groups):
+        start=0
+        def flush(end):
+            nonlocal isolated
+            if end-start==1:
+                isolated+=1
+            elif end-start>=2:
+                points=stroke["points"][start:end]
+                kept.append(dict(stroke,points=points,control_indices=control_indices(points,spacing)))
+                statuses.append(group[start:end])
+        for i,state in enumerate(group):
+            if state=="GEOMETRY_REJECTED":
+                flush(i)
+                rejected+=1
+                patch=stroke["patch_id"]
+                by_patch[patch]=by_patch.get(patch,0)+1
+                start=i+1
+        flush(len(group))
+    return kept,statuses,dict(rejected=rejected,isolated=isolated,by_patch=by_patch)
+
+
+
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None):
+                        methods=None,geometry_tilt_deg=45.):
     """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
     # Keep all installations configured elsewhere; this workflow is Robot 1 only.
     if "robot1" not in world_robots:
@@ -403,7 +431,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     with tempfile.TemporaryDirectory(prefix="standard_waypoints_") as tmp:
         src,dst,log=[Path(tmp)/name for name in ("request.json","result.json","screen.log")]
         src.write_text(json.dumps(dict(strokes=result["strokes"],world_product=world_product,
-                                    world_robots=world_robots),default=encode))
+                                    world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg)),default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
         try:
@@ -440,5 +468,30 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             cancel()
             result["screen_error"]=str(exc)
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
+    groups=(result["screen"] or {}).get("robot1")
+    if groups is not None:
+        kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing)
+        result["geometry_filter"]=filter_info
+        if filter_info["rejected"]:
+            filter_info["coverage_before_percent"]=coverage["after_percent"]
+            progress_event(progress_callback,"coverage",
+                f"Removed {filter_info['rejected']} geometrically unreachable samples; "
+                f"{filter_info['isolated']} isolated samples withheld. Rechecking retained coverage.")
+            # Recalculate actual coverage, without introducing any unscreened repairs.
+            _,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,kept,
+                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0)
+            blocked=set(coverage["blocked_stroke_indices"])
+            if blocked:
+                result["rejected"]["post_filter_collision_strokes"]=len(blocked)
+            result["strokes"]=[s for i,s in enumerate(kept) if i not in blocked]
+            result["screen"]["robot1"]=[g for i,g in enumerate(statuses) if i not in blocked]
+            result["rejected"]["robot1_outside_geometric_envelope"]=filter_info["rejected"]
+            for patch,summary in result["patch_summary"].items():
+                matching=[s for s in result["strokes"] if s["patch_id"]==patch]
+                summary["groups"]=len(matching)
+                summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
+            coverage["repair_strokes"]=sum(bool(s.get("coverage_repair")) for s in result["strokes"])
+            coverage["stop_reason"]="coverage recomputed after geometric filtering; no unscreened repairs added"
+            result["coverage"]=coverage
     progress_event(progress_callback,"complete","Standard waypoint generation finished",done=1,total=1,remaining_s=0.)
     return result

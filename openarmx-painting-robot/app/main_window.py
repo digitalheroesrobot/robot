@@ -5649,7 +5649,8 @@ class MainWindow(QMainWindow):
             self._worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
-                progress_callback=lambda line:self._worker.progress.emit(line),methods=methods)
+                progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
+                geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings))
             self._worker.progress.connect(self._standard_progress_dialog.update_progress)
             self._worker.succeeded.connect(self._standard_waypoints_completed)
             self._worker.failed.connect(self._standard_waypoints_failed)
@@ -5703,7 +5704,8 @@ class MainWindow(QMainWindow):
                 raise ValueError("Product or robot changed during generation; run again.")
             strokes=result["strokes"]
             if not strokes:
-                raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"]))
+                raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
+                    +" · Geometric filter: "+str(result.get("geometry_filter",{})))
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
@@ -5717,6 +5719,17 @@ class MainWindow(QMainWindow):
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
                 "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
+            geometry=result.get("geometry_filter")
+            if geometry is None:
+                report.append("Robot 1 geometric filtering unavailable; ideal geometry is unverified.")
+            else:
+                report.append(f"Robot 1 geometric filtering: {geometry['rejected']} proven unreachable samples removed; "
+                              f"{geometry['isolated']} isolated samples withheld (no continuous stroke).")
+                if geometry["rejected"]:
+                    report.append(f"Coverage before Robot 1 filtering: {geometry['coverage_before_percent']:.2f}%; "
+                                  f"retained strokes: {coverage['after_percent']:.2f}%.")
+                    report.extend(f"  Surface {patch}: {count} geometric rejects"
+                                  for patch,count in sorted(geometry["by_patch"].items()))
             for patch,summary in sorted(result["patch_summary"].items()):
                 report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
                 stats=coverage["patches"].get(patch)
