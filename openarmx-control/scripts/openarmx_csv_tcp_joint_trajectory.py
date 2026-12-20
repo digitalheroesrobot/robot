@@ -2461,11 +2461,34 @@ class OpenArmXCSVCircle(Node):
 
         total_distance = sum(distances)
         achieved_tcp = total_distance / max(final_times[-1], 1e-12)
+        acceleration_scale_required = worst_a[0] ** 0.5
+        limiting_ratio = max(
+            worst_v[0], acceleration_scale_required, segment_v_ratio,
+            max_tcp / self.tcp_speed, 1.0
+        )
+        if acceleration_scale_required >= max(
+            worst_v[0], segment_v_ratio, max_tcp / self.tcp_speed
+        ):
+            limiting_text = (
+                f"joint_acceleration:{worst_a[1]}@point{worst_a[2]} "
+                f"{worst_a[3]:.6f}/{worst_a[4]:.6f}rad/s^2"
+            )
+        elif worst_v[0] >= max(segment_v_ratio, max_tcp / self.tcp_speed):
+            limiting_text = (
+                f"joint_velocity:{worst_v[1]}@point{worst_v[2]} "
+                f"{worst_v[3]:.6f}/{worst_v[4]:.6f}rad/s"
+            )
+        elif segment_v_ratio >= max_tcp / self.tcp_speed:
+            limiting_text = f"joint_segment_velocity_ratio:{segment_v_ratio:.6f}"
+        else:
+            limiting_text = f"tcp_segment_speed_ratio:{max_tcp / self.tcp_speed:.6f}"
         self.get_logger().info(
-            f"{label}: GLOBAL_RETIME configured_tcp={self.tcp_speed:.6f} m/s; "
+            f"{label}: GROUP_UNIFORM_RETIME configured_tcp={self.tcp_speed:.6f} m/s; "
             f"achieved_average_tcp={achieved_tcp:.6f} m/s; "
             f"max_segment_tcp={max_tcp:.6f} m/s; "
-            f"duration={final_times[-1]:.3f}s; global_time_scale={scale:.6f}; "
+            f"duration={final_times[-1]:.3f}s; uniform_time_scale={scale:.6f}; "
+            f"limiting_constraint={limiting_text}; "
+            f"speed_reduction={(1.0 - achieved_tcp / self.tcp_speed) * 100.0:.2f}%; "
             f"max_joint_velocity={worst_v[3]:.6f}/{worst_v[4]:.6f} rad/s "
             f"({worst_v[0]:.4f}, {worst_v[1]}, point={worst_v[2]}); "
             f"max_joint_acceleration={worst_a[3]:.6f}/{worst_a[4]:.6f} rad/s^2 "
