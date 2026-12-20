@@ -697,13 +697,16 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if len(source_q)<4:
             raise SprayPaintPlanningError(f"Group {group_id}: Cartesian seed is too short.")
 
-        lower=np.asarray([limits[n][0]+1e-5 for n in JOINT_NAMES])
-        upper=np.asarray([limits[n][1]-1e-5 for n in JOINT_NAMES])
-        if np.any(start_q<lower) or np.any(start_q>upper):
+        urdf_lower=np.asarray([limits[n][0] for n in JOINT_NAMES])
+        urdf_upper=np.asarray([limits[n][1] for n in JOINT_NAMES])
+        lower=urdf_lower+1e-5
+        upper=urdf_upper-1e-5
+        start_epsilon=1e-8
+        if np.any(start_q<urdf_lower-start_epsilon) or np.any(start_q>urdf_upper+start_epsilon):
             violations=[
-                f"{name}={start_q[j]:.6f} outside [{lower[j]:.6f}, {upper[j]:.6f}]"
+                f"{name}={start_q[j]:.6f} outside [{urdf_lower[j]:.6f}, {urdf_upper[j]:.6f}]"
                 for j,name in enumerate(JOINT_NAMES)
-                if start_q[j]<lower[j] or start_q[j]>upper[j]
+                if start_q[j]<urdf_lower[j]-start_epsilon or start_q[j]>urdf_upper[j]+start_epsilon
             ]
             raise SprayPaintPlanningError(
                 f"Group {group_id}: measured start state violates active joint limits: "
@@ -766,6 +769,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         sample_s=target_s[sample_idx]
         sample_poses=[dense[i] for i in sample_idx]
         q_ctrl=np.column_stack([np.interp(knots,target_s,q_seed[:,j]) for j in range(7)])
+        # Keep the first spline control exactly at the measured robot state.
+        q_ctrl[0]=start_q
         initial=np.r_[q_ctrl.reshape(-1),np.zeros(k)]
         slopes=np.gradient(q_seed,target_s,axis=0)
         if len(state.joint_state.velocity)==len(state.joint_state.name):
@@ -870,6 +875,14 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
         initial_scaled = (initial - variable_center) / variable_scale
         bounds = [(-1.0, 1.0)] * len(initial_scaled)
+        # The measured first control may lie inside the URDF limit but within
+        # the 1e-5 optimizer safety margin. Permit that exact endpoint while
+        # keeping every other spline control point inside the inset bounds.
+        for joint_index in range(7):
+            bounds[joint_index]=(
+                float((urdf_lower[joint_index]-joint_center[joint_index])/joint_half_range[joint_index]),
+                float((urdf_upper[joint_index]-joint_center[joint_index])/joint_half_range[joint_index]),
+            )
 
         self.get_logger().info(
             f"Group {group_id}: Cartesian seed={len(source_q)} points; "
@@ -947,7 +960,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 raise SprayPaintPlanningError(
                     f"Group {group_id}: FK tolerance failed at sample {i+1}/{len(dense)} "
                     f"({pe*1000:.3f} mm, {math.degrees(re):.3f} deg).")
-            if np.any(qi<lower-1e-8) or np.any(qi>upper+1e-8):
+            if np.any(qi<urdf_lower-1e-8) or np.any(qi>urdf_upper+1e-8):
                 raise SprayPaintPlanningError(f"Group {group_id}: joint position limit failed.")
             qd,qdd,qj=qs[i]*speed,qss[i]*speed**2,qsss[i]*speed**3
             for j,n in enumerate(JOINT_NAMES):
