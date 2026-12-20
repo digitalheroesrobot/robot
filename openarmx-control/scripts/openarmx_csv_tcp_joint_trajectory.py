@@ -1392,48 +1392,29 @@ class OpenArmXCSVCircle(Node):
         if not 0.0 < self.velocity_scale <= 1.0 or not 0.0 < self.acceleration_scale <= 1.0:
             raise RuntimeError("Velocity and acceleration scales must both be in (0, 1].")
         names = self.expected_joint_names
+        # Use a neutral seed time axis for PCHIP shape construction.
+        # The complete trajectory is retimed globally after all segments are joined.
         times = [0.0]
-        for qa, qb in zip(joint_path[:-1], joint_path[1:]):
-            dt = .05
-            for n in names:
-                vmax = self._joint_velocity_limits[n] * self.velocity_scale
-                dt = max(dt, 1.55*abs(qb[n]-qa[n])/vmax)
-            dt /= math.sqrt(self.acceleration_scale)
-            times.append(times[-1]+dt)
+        for _ in range(len(joint_path) - 1):
+            times.append(times[-1] + 0.05)
         rows = [[q[n] for n in names] for q in joint_path]
 
-        # Shape-preserving PCHIP tangents: each joint remains between the
-        # two adjacent IK waypoint values, so the spline cannot overshoot
-        # a joint-position boundary that both endpoint values satisfy.
-        tangents = [[0.0]*len(names) for _ in rows]
+        tangents = [[0.0] * len(names) for _ in rows]
         for j in range(len(names)):
             secants = [
-                (rows[i+1][j]-rows[i][j])/(times[i+1]-times[i])
-                for i in range(len(rows)-1)
+                (rows[i + 1][j] - rows[i][j]) / (times[i + 1] - times[i])
+                for i in range(len(rows) - 1)
             ]
-            for i in range(1, len(rows)-1):
-                d_prev, d_next = secants[i-1], secants[i]
-                if d_prev == 0.0 or d_next == 0.0 or d_prev*d_next <= 0.0:
+            for i in range(1, len(rows) - 1):
+                d_prev, d_next = secants[i - 1], secants[i]
+                if d_prev == 0.0 or d_next == 0.0 or d_prev * d_next <= 0.0:
                     tangents[i][j] = 0.0
                     continue
-                h_prev = times[i]-times[i-1]
-                h_next = times[i+1]-times[i]
-                w1 = 2.0*h_next+h_prev
-                w2 = h_next+2.0*h_prev
-                tangents[i][j] = (w1+w2)/(w1/d_prev+w2/d_next)
-
-        ratio = 1.0
-        for i in range(len(rows)-1):
-            dt = times[i+1]-times[i]
-            for k in range(21):
-                _, vel, _ = self._hermite_sample(rows[i],rows[i+1],tangents[i],tangents[i+1],dt,k/20)
-                for j,n in enumerate(names):
-                    ratio = max(ratio, abs(vel[j])/(self._joint_velocity_limits[n]*self.velocity_scale))
-        if ratio > 1.0:
-            stretch = ratio*1.02
-            times = [t*stretch for t in times]
-            # Uniform time stretching scales every PCHIP tangent inversely.
-            tangents = [[value/stretch for value in row] for row in tangents]
+                h_prev = times[i] - times[i - 1]
+                h_next = times[i + 1] - times[i]
+                w1 = 2.0 * h_next + h_prev
+                w2 = h_next + 2.0 * h_prev
+                tangents[i][j] = (w1 + w2) / (w1 / d_prev + w2 / d_next)
         return times, rows, tangents
 
     def _check_spline_collision(self, times, rows, tangents, full_state, label, global_start_wp=0):
@@ -1511,8 +1492,6 @@ class OpenArmXCSVCircle(Node):
                             f"nearest limit={bound:.6f} rad ({math.degrees(bound):.3f} deg); "
                             f"excess={excess:.6f} rad ({math.degrees(excess):.3f} deg)."
                         )
-                    if abs(vel[j]) > self._joint_velocity_limits[n]*self.velocity_scale*1.001:
-                        raise RuntimeError(f"Spline exceeds {n} velocity limit.")
         self._check_spline_collision(times,rows,tangents,full_state,label,global_start_wp)
         trajectory = RobotTrajectory()
         jt = trajectory.joint_trajectory
@@ -1577,7 +1556,6 @@ class OpenArmXCSVCircle(Node):
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
-                    trajectory = self._retime_trajectory_for_tcp_speed(trajectory, label)
                     self.get_logger().info(
                         f'{label}: accepted IK path candidate {path_index}/{len(joint_paths)}.'
                     )
@@ -2050,96 +2028,269 @@ class OpenArmXCSVCircle(Node):
             return None
         return response.pose_stamped[0].pose
 
+    def _combine_planned_trajectories(self, plan_queue, label):
+        """Join preflighted approach, group, and transition paths on one time axis."""
+        motion_items = [
+            item for item in plan_queue
+            if item.get('kind') in ('approach', 'group', 'transition')
+        ]
+        if not motion_items:
+            raise RuntimeError(f"{label}: no planned motion segments are available.")
+
+        state = self.get_stable_joint_state(timeout_sec=5.0)
+        if state is None or len(state.name) != len(state.position):
+            raise RuntimeError(f"{label}: fresh measured joint feedback is unavailable.")
+        measured = dict(zip(state.name, state.position))
+        missing = [name for name in self.expected_joint_names if name not in measured]
+        if missing:
+            raise RuntimeError(f"{label}: measured state is missing " + ", ".join(missing))
+
+        combined = RobotTrajectory()
+        combined.joint_trajectory.joint_names = list(self.expected_joint_names)
+        combined.joint_trajectory.header.frame_id = self.base_frame
+        first = JointTrajectoryPoint()
+        first.positions = [float(measured[name]) for name in self.expected_joint_names]
+        combined.joint_trajectory.points.append(first)
+        previous = list(first.positions)
+
+        for item in motion_items:
+            source = item['trajectory'].joint_trajectory
+            if list(source.joint_names) != self.expected_joint_names or not source.points:
+                raise RuntimeError(f"{label}: {item['label']} has invalid joint names or no points.")
+            start = [float(v) for v in source.points[0].positions]
+            if len(start) != len(previous) or not all(math.isfinite(v) for v in start):
+                raise RuntimeError(f"{label}: {item['label']} has an invalid start point.")
+            gap = max(abs(start[i] - previous[i]) for i in range(len(previous)))
+            if gap > 0.05:
+                raise RuntimeError(
+                    f"{label}: discontinuity before {item['label']}; "
+                    f"maximum joint gap={gap:.6f} rad."
+                )
+            for point_index, source_point in enumerate(source.points):
+                positions = [float(v) for v in source_point.positions]
+                if len(positions) != len(previous) or not all(math.isfinite(v) for v in positions):
+                    raise RuntimeError(
+                        f"{label}: invalid joint positions in {item['label']} "
+                        f"at point {point_index + 1}."
+                    )
+                if max(abs(positions[i] - previous[i]) for i in range(len(previous))) <= 1e-9:
+                    continue
+                point = JointTrajectoryPoint()
+                point.positions = positions
+                combined.joint_trajectory.points.append(point)
+                previous = positions
+
+        if len(combined.joint_trajectory.points) < 2:
+            raise RuntimeError(f"{label}: combined trajectory has fewer than two points.")
+        self.get_logger().info(
+            f"{label}: combined {len(motion_items)} preplanned motion segments "
+            f"into {len(combined.joint_trajectory.points)} joint points."
+        )
+        return combined
+
     def _retime_trajectory_for_tcp_speed(self, trajectory, label):
-        """Parameterize trajectory time from FK TCP translation arc length."""
+        """Apply one uniform time scale to the complete joint trajectory."""
         jt = trajectory.joint_trajectory
-        if len(jt.points) < 2 or list(jt.joint_names) != self.expected_joint_names:
-            raise RuntimeError(f"{label}: invalid trajectory for TCP-speed retiming.")
+        names = self.expected_joint_names
+        if len(jt.points) < 2 or list(jt.joint_names) != names:
+            raise RuntimeError(f"{label}: invalid combined trajectory structure.")
+        if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
+            raise RuntimeError(f"{label}: configured TCP speed must be positive.")
         self._load_joint_limits_for_spline()
-        full = self._current_full_joint_map()
-        qrows, poses = [], []
-        for i, point in enumerate(jt.points):
+
+        velocity_limits = {
+            name: float(self._joint_velocity_limits[name]) * self.velocity_scale
+            for name in names
+        }
+        acceleration_limits = {
+            name: float(self.joint_acceleration_limits[name]) * self.acceleration_scale
+            for name in names
+        }
+        jerk_limits = {name: float(self.joint_jerk_limits[name]) for name in names}
+        for limits, label_name in (
+            (velocity_limits, "velocity"),
+            (acceleration_limits, "acceleration"),
+            (jerk_limits, "jerk"),
+        ):
+            for name, value in limits.items():
+                if not math.isfinite(value) or value <= 0.0:
+                    raise RuntimeError(f"{label}: invalid {label_name} limit for {name}.")
+
+        joint_state = self._joint_state
+        if (
+            joint_state is None or self._joint_state_received_at is None
+            or time.monotonic() - self._joint_state_received_at > 0.5
+        ):
+            joint_state = self.get_stable_joint_state(timeout_sec=5.0)
+        if joint_state is None:
+            raise RuntimeError(f"{label}: fresh joint state unavailable for FK retiming.")
+        full = dict(zip(joint_state.name, joint_state.position))
+
+        rows = []
+        tcp_poses = []
+        for index, point in enumerate(jt.points):
             q = [float(v) for v in point.positions]
-            if len(q) != len(self.expected_joint_names) or not all(math.isfinite(v) for v in q):
-                raise RuntimeError(f"{label}: invalid joint positions at point {i+1}.")
+            if len(q) != len(names) or not all(math.isfinite(v) for v in q):
+                raise RuntimeError(f"{label}: invalid positions at combined point {index + 1}.")
             merged = dict(full)
-            merged.update(dict(zip(self.expected_joint_names, q)))
+            merged.update(dict(zip(names, q)))
+            robot_state = RobotState()
+            robot_state.joint_state.name = list(merged)
+            robot_state.joint_state.position = [float(merged[n]) for n in merged]
+            robot_state.is_diff = True
+            pose = self._get_tcp_fk(robot_state, f"{label} FK {index + 1}/{len(jt.points)}")
+            if pose is None:
+                raise RuntimeError(f"{label}: TCP FK failed at combined point {index + 1}.")
+            rows.append(q)
+            tcp_poses.append(pose)
+
+        distances = []
+        for a, b in zip(tcp_poses[:-1], tcp_poses[1:]):
+            dx = b.position.x - a.position.x
+            dy = b.position.y - a.position.y
+            dz = b.position.z - a.position.z
+            distances.append(math.sqrt(dx * dx + dy * dy + dz * dz))
+
+        # TCP speed defines the baseline time axis. No segment receives its own
+        # joint-limit slowdown; all later correction is trajectory-wide.
+        base_times = [0.0]
+        for distance in distances:
+            base_times.append(base_times[-1] + max(distance / self.tcp_speed, 1e-4))
+
+        def profiles(times):
+            velocities = [[0.0] * len(names) for _ in rows]
+            accelerations = [[0.0] * len(names) for _ in rows]
+            for i in range(1, len(rows) - 1):
+                span = times[i + 1] - times[i - 1]
+                velocities[i] = [
+                    (rows[i + 1][j] - rows[i - 1][j]) / span for j in range(len(names))
+                ]
+                dl = times[i] - times[i - 1]
+                dr = times[i + 1] - times[i]
+                for j in range(len(names)):
+                    vl = (rows[i][j] - rows[i - 1][j]) / dl
+                    vr = (rows[i + 1][j] - rows[i][j]) / dr
+                    accelerations[i][j] = 2.0 * (vr - vl) / (dl + dr)
+            return velocities, accelerations
+
+        def metrics(times):
+            velocities, accelerations = profiles(times)
+            worst_v = (0.0, "", -1, 0.0, 0.0)
+            worst_a = (0.0, "", -1, 0.0, 0.0)
+            for i in range(len(rows)):
+                for j, name in enumerate(names):
+                    v = abs(velocities[i][j])
+                    vr = v / velocity_limits[name]
+                    if vr > worst_v[0]:
+                        worst_v = (vr, name, i + 1, v, velocity_limits[name])
+                    if 0 < i < len(rows) - 1:
+                        a = abs(accelerations[i][j])
+                        ar = a / acceleration_limits[name]
+                        if ar > worst_a[0]:
+                            worst_a = (ar, name, i + 1, a, acceleration_limits[name])
+            max_segment_v_ratio = 0.0
+            for i, dt in enumerate(times[i + 1] - times[i] for i in range(len(times) - 1)):
+                for j, name in enumerate(names):
+                    ratio = abs(rows[i + 1][j] - rows[i][j]) / dt / velocity_limits[name]
+                    max_segment_v_ratio = max(max_segment_v_ratio, ratio)
+            max_tcp = max(
+                (distances[i] / (times[i + 1] - times[i]) for i in range(len(distances))),
+                default=0.0,
+            )
+            return velocities, accelerations, worst_v, worst_a, max_segment_v_ratio, max_tcp
+
+        initial_duration = base_times[-1]
+        scale = 1.0
+        final_times = list(base_times)
+        for iteration in range(64):
+            final_times = [t * scale for t in base_times]
+            velocities, accelerations, worst_v, worst_a, segment_v_ratio, max_tcp = metrics(final_times)
+            required = max(worst_v[0], worst_a[0] ** 0.5, segment_v_ratio, max_tcp / self.tcp_speed, 1.0)
+            if required <= 1.0 + 1e-8:
+                break
+            scale *= required * 1.002
+        else:
+            raise RuntimeError(f"{label}: global time scaling did not converge.")
+
+        final_times = [t * scale for t in base_times]
+        velocities, accelerations, worst_v, worst_a, segment_v_ratio, max_tcp = metrics(final_times)
+        if worst_v[0] > 1.00001 or worst_a[0] > 1.00001 or segment_v_ratio > 1.00001:
+            raise RuntimeError(
+                f"{label}: hard limit failure after global scaling "
+                f"(velocity={worst_v[0]:.5f}, acceleration={worst_a[0]:.5f}, "
+                f"segment_velocity={segment_v_ratio:.5f})."
+            )
+
+        jerks = [[0.0] * len(names) for _ in range(len(rows) - 1)]
+        for i in range(len(jerks)):
+            dt = final_times[i + 1] - final_times[i]
+            for j in range(len(names)):
+                jerks[i][j] = (accelerations[i + 1][j] - accelerations[i][j]) / dt
+        worst_jerks = []
+        for j, name in enumerate(names):
+            worst = max(
+                ((abs(jerks[i][j]), i + 1) for i in range(len(jerks))),
+                default=(0.0, -1),
+            )
+            if worst[0] > jerk_limits[name]:
+                worst_jerks.append((name, worst[0], jerk_limits[name], worst[1]))
+        for name, value, limit, segment in worst_jerks:
+            self.get_logger().warning(
+                f"{label}: JERK_LIMIT_EXCEEDED joint={name}; segment={segment}; "
+                f"measured={value:.6f} rad/s^3; limit={limit:.6f} rad/s^3. "
+                "Jerk is advisory and does not change the global time scale."
+            )
+
+        for i, point in enumerate(jt.points):
+            point.velocities = list(velocities[i])
+            point.accelerations = list(accelerations[i])
+            sec = int(final_times[i])
+            nsec = int(round((final_times[i] - sec) * 1e9))
+            if nsec >= 1_000_000_000:
+                sec += 1
+                nsec -= 1_000_000_000
+            point.time_from_start.sec = sec
+            point.time_from_start.nanosec = nsec
+
+        total_distance = sum(distances)
+        achieved_tcp = total_distance / max(final_times[-1], 1e-12)
+        self.get_logger().info(
+            f"{label}: GLOBAL_RETIME configured_tcp={self.tcp_speed:.6f} m/s; "
+            f"achieved_average_tcp={achieved_tcp:.6f} m/s; "
+            f"max_segment_tcp={max_tcp:.6f} m/s; "
+            f"duration={final_times[-1]:.3f}s; global_time_scale={scale:.6f}; "
+            f"max_joint_velocity={worst_v[3]:.6f}/{worst_v[4]:.6f} rad/s "
+            f"({worst_v[0]:.4f}, {worst_v[1]}, point={worst_v[2]}); "
+            f"max_joint_acceleration={worst_a[3]:.6f}/{worst_a[4]:.6f} rad/s^2 "
+            f"({worst_a[0]:.4f}, {worst_a[1]}, point={worst_a[2]})."
+        )
+        self._check_combined_trajectory_collision(trajectory, full, label)
+        if not self.validate_trajectory(trajectory, label):
+            raise RuntimeError(f"{label}: globally retimed trajectory failed validation.")
+        return trajectory
+
+    def _check_combined_trajectory_collision(self, trajectory, full_state, label):
+        if not self.collision_checking_enabled:
+            return
+        if not self.state_validity_client.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError(f"{label}: /check_state_validity unavailable.")
+        jt = trajectory.joint_trajectory
+        for index, point in enumerate(jt.points):
+            merged = dict(full_state)
+            merged.update(dict(zip(jt.joint_names, point.positions)))
             state = RobotState()
             state.joint_state.name = list(merged)
             state.joint_state.position = [float(merged[n]) for n in state.joint_state.name]
             state.is_diff = True
-            pose = self._get_tcp_fk(state, f"{label} FK {i+1}/{len(jt.points)}")
-            if pose is None:
-                raise RuntimeError(f"{label}: FK failed at sample {i+1}.")
-            qrows.append(q)
-            poses.append(pose)
-
-        ds_list = []
-        for i in range(1, len(poses)):
-            a, b = poses[i-1], poses[i]
-            pa, pb = a.position, b.position
-            ds = math.sqrt((pb.x-pa.x)**2+(pb.y-pa.y)**2+(pb.z-pa.z)**2)
-            ds_list.append(ds)
-
-        # For each segment, independently calculate the TCP-requested duration
-        # and the duration required by every joint's velocity limit. The slower
-        # (larger duration) requirement wins; TCP speed is allowed to fall below
-        # its setpoint when a joint limit requires it.
-        times = [0.0]
-        max_joint_ratio = 0.0
-        for i, ds in enumerate(ds_list):
-            dt_tcp = ds / self.tcp_speed
-            dt_joint = 0.0
-            for j, name in enumerate(self.expected_joint_names):
-                allowed = self._joint_velocity_limits[name] * self.velocity_scale
-                dt_joint = max(
-                    dt_joint,
-                    1.55 * abs(qrows[i+1][j] - qrows[i][j]) / allowed
+            request = GetStateValidity.Request()
+            request.group_name = self.group_name
+            request.robot_state = state
+            future = self.state_validity_client.call_async(request)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
+            if not future.done() or future.result() is None or not future.result().valid:
+                raise RuntimeError(
+                    f"{label}: combined-path collision validation failed at point {index + 1}."
                 )
-            # Retain the existing acceleration-scale timing margin.
-            dt_joint /= math.sqrt(self.acceleration_scale)
-            dt = max(dt_tcp, dt_joint, 1e-5)
-            for j, name in enumerate(self.expected_joint_names):
-                v = abs(qrows[i+1][j] - qrows[i][j]) / dt
-                allowed = self._joint_velocity_limits[name] * self.velocity_scale
-                max_joint_ratio = max(max_joint_ratio, v / allowed)
-            times.append(times[-1] + dt)
-
-        def stamp(point, t):
-            sec = int(t)
-            ns = int(round((t-sec)*1e9))
-            if ns >= 1_000_000_000:
-                sec, ns = sec+1, ns-1_000_000_000
-            point.time_from_start.sec = sec
-            point.time_from_start.nanosec = ns
-
-        for i, point in enumerate(jt.points):
-            point.positions = list(qrows[i])
-            left, right = ((0, 1) if i == 0 else
-                ((len(jt.points)-2, len(jt.points)-1) if i == len(jt.points)-1 else (i-1, i+1)))
-            span = times[right]-times[left]
-            point.velocities = [(qrows[right][j]-qrows[left][j])/span
-                                for j in range(len(self.expected_joint_names))]
-            if i in (0, len(jt.points)-1):
-                point.accelerations = [0.0]*len(self.expected_joint_names)
-            else:
-                dl, dr = times[i]-times[i-1], times[i+1]-times[i]
-                point.accelerations = [
-                    2.0*(((qrows[i+1][j]-qrows[i][j])/dr) -
-                         ((qrows[i][j]-qrows[i-1][j])/dl))/(dl+dr)
-                    for j in range(len(self.expected_joint_names))
-                ]
-            stamp(point, times[i])
-
-        if not self.validate_trajectory(trajectory, label):
-            raise RuntimeError(f"{label}: retimed trajectory validation failed.")
-        total_distance = sum(ds_list)
-        self.get_logger().info(
-            f"{label}: TCP/joint timing requested_tcp={self.tcp_speed:.6f} m/s; "
-            f"FK path={total_distance:.4f} m; duration={times[-1]:.3f} s; "
-            f"max joint velocity ratio={max_joint_ratio:.3f}."
-        )
-        return trajectory
 
     def plan_group_locally(self, group_id, waypoints, start_state, global_start_wp):
         """Plan one complete CSV group; never skip or locally replan waypoints."""
@@ -2293,6 +2444,7 @@ class OpenArmXCSVCircle(Node):
                 'planned_trajectory_count': sum(
                     1 for item in plan_queue if item['kind'] in ('approach', 'group', 'transition')
                 ),
+                'combined_execution_action_count': 1,
                 'motion_issued_during_preflight': False,
             }),
         )
@@ -2309,53 +2461,47 @@ class OpenArmXCSVCircle(Node):
             while not os.path.exists(self.trigger_file):
                 time.sleep(0.02)
 
-        self._start_execution_recording()
-        for item in plan_queue:
-            kind = item['kind']
-            if kind == 'group_start':
-                self._current_group_id = item['group_id']
-                self._execution_record_group_id = str(item['group_id'])
-                self._current_group_start_wp = item['global_start_wp']
-                self._emit_status(
-                    'GROUP_START',
-                    f'Group {item["group_id"]} started ({item["group_index"] + 1}/{item["group_count"]}).',
-                    extra=json.dumps({
-                        'group_id': str(item['group_id']),
-                        'group_index': item['group_index'] + 1,
-                        'group_total': item['group_count'],
-                        'waypoint_start': item['global_start_wp'],
-                        'waypoint_end': item['global_end_wp'],
-                        'total_waypoints': total_waypoints,
-                    }),
-                )
-                continue
-            if kind == 'group_end':
-                self._emit_status('GROUP_END', f'Group {item["group_id"]} completed')
-                continue
-
-            if not self.execute_trajectory(
-                item['trajectory'], item['label'],
-                timeline_waypoints=(
-                    item.get('waypoints', [item['target_pose']])
-                    if kind != 'approach' else None
-                ),
-                timeline_start_wp=item.get('timeline_start_wp'),
-            ):
-                self._emit_status('EXEC_FAIL', f'{item["label"]}: execution failed; remaining motion stopped.')
-                return False
-            is_final_group = (
-                kind == 'group' and
-                item['timeline_start_wp'] + len(item['waypoints']) == total_waypoints
+        try:
+            combined_trajectory = self._combine_planned_trajectories(
+                plan_queue, "Complete CSV painting job"
             )
-            if not self.verify_pose(
-                item['target_pose'], f'{item["label"]} endpoint',
-                measurement_event=(
-                    'PAINTING_START' if kind == 'approach'
-                    else 'PAINTING_END' if is_final_group else None
-                ),
-            ):
-                self._emit_status('EXEC_FAIL', f'{item["label"]}: TCP endpoint verification failed; remaining motion stopped.')
-                return False
+            combined_trajectory = self._retime_trajectory_for_tcp_speed(
+                combined_trajectory, "Complete CSV painting job"
+            )
+        except Exception as error:
+            self._emit_status('JOB_PREFLIGHT_FAILED', f'Combined trajectory validation failed: {error}')
+            self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+            self.get_logger().error(f'Combined trajectory validation failed: {error}')
+            return False
+
+        self._start_execution_recording()
+        self._current_group_id = str(group_items[0][0])
+        self._execution_record_group_id = "COMPLETE_JOB"
+        self._emit_status(
+            'WHOLE_TRAJECTORY_EXECUTION_START',
+            'Executing the complete preplanned and globally retimed trajectory in one action.',
+            extra=json.dumps({
+                'group_count': len(group_items),
+                'waypoint_count': total_waypoints,
+                'execution_action_count': 1,
+            }),
+        )
+        if not self.execute_trajectory(
+            combined_trajectory,
+            "Complete globally retimed CSV painting job",
+            timeline_waypoints=[pose for _, points in group_items for pose in points],
+            timeline_start_wp=0,
+        ):
+            self._emit_status('EXEC_FAIL', 'Whole-trajectory execution failed.')
+            return False
+        final_group_id, final_waypoints = group_items[-1]
+        if not self.verify_pose(
+            final_waypoints[-1],
+            f'Final endpoint of group {final_group_id}',
+            measurement_event='PAINTING_END',
+        ):
+            self._emit_status('EXEC_FAIL', 'Final TCP endpoint verification failed.')
+            return False
 
         self._emit_status('RECORD_STOP', 'Monitor recording stopped')
         try:
