@@ -1304,11 +1304,39 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
+    def _joint_continuity_penalty(self, previous, current, candidate, tcp_distance):
+        """Penalize joint steps that exceed TCP-speed-derived motion or break local trends."""
+        if previous is None:
+            return 0.0
+        cost = 0.0
+        dt = max(float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4)
+        for name in self.expected_joint_names:
+            velocity_limit = max(
+                float(self._joint_velocity_limits[name]) * self.velocity_scale, 1e-6
+            )
+            allowed_delta = max(velocity_limit * dt, 1e-4)
+            previous_delta = current[name] - previous[name]
+            next_delta = candidate[name] - current[name]
+            ratio = abs(next_delta) / allowed_delta
+            cost += 8.0 * max(0.0, ratio - 1.0) ** 2
+            trend_error = (next_delta - previous_delta) / allowed_delta
+            cost += 1.5 * trend_error * trend_error
+        return cost
+
+    @staticmethod
+    def _tcp_translation_distance(first, second):
+        dx = second.position.x - first.position.x
+        dy = second.position.y - first.position.y
+        dz = second.position.z - first.position.z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+
     def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
-        parents = [{"q": start_q, "cost": 0.0, "parent": -1}]
+        start_pose = self._get_tcp_fk(start_state or RobotState(), f"{label} continuity start FK")
+        previous_pose = start_pose
+        parents = [{"q": start_q, "prev_q": None, "cost": 0.0, "parent": -1}]
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
@@ -1350,24 +1378,34 @@ class OpenArmXCSVCircle(Node):
                     f"after {len(seeds)} seed attempts; diagnostics: {summary}"
                 )
 
-            # Keep each IK solution connected to several predecessor branches.
-            # A later spline/collision failure can then fall back to another
-            # complete joint-space path instead of committing to one parent.
+            # Score IK candidates using the preceding joint step and the
+            # TCP-speed-derived allowable joint displacement. This favors a
+            # continuous branch before the trajectory reaches spline retiming.
+            tcp_distance = (
+                self._tcp_translation_distance(previous_pose, pose)
+                if previous_pose is not None else 0.0
+            )
             candidates = []
             for solution in solutions:
                 for parent_index, parent in enumerate(parents):
                     transition = self._joint_transition_cost(parent["q"], solution)
+                    continuity = self._joint_continuity_penalty(
+                        parent.get("prev_q"), parent["q"], solution, tcp_distance
+                    )
                     candidates.append({
                         "q": solution,
-                        "cost": parent["cost"] + transition,
+                        "prev_q": parent["q"],
+                        "cost": parent["cost"] + transition + continuity,
                         "parent": parent_index,
                     })
             candidates.sort(key=lambda c: c["cost"])
             parents = candidates[:max_paths]
             layers.append(parents)
+            previous_pose = pose
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
-                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained."
+                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained; "
+                f"continuity-aware best cumulative cost={candidates[0]['cost']:.6f}."
             )
 
         paths, seen = [], set()
