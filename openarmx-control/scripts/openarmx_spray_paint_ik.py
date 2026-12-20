@@ -778,61 +778,155 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         p_tol,r_tol=0.002,math.radians(1.0)
         speed=float(self._requested_tcp_speed)
 
+        # Optimize dimensionless variables so joint radians and roll radians
+        # have comparable scales and SLSQP finite-difference steps are stable.
+        joint_center = 0.5 * (upper + lower)
+        joint_half_range = 0.5 * (upper - lower)
+        roll_center = 0.5 * (self.roll_min + self.roll_max)
+        roll_half_range = max(0.5 * (self.roll_max - self.roll_min), 1.0e-6)
+        variable_center = np.r_[
+            np.tile(joint_center, k), np.full(k, roll_center)
+        ]
+        variable_scale = np.r_[
+            np.tile(joint_half_range, k), np.full(k, roll_half_range)
+        ]
+
+        def decode_variables(x):
+            return variable_center + variable_scale * np.asarray(x, dtype=float)
+
         def splines(x):
-            qv=np.asarray(x[:7*k]).reshape((k,7))
-            rv=np.asarray(x[7*k:])
-            return (CubicSpline(knots,qv,axis=0,bc_type=((1,slopes[0]),(1,slopes[-1]))),
-                    CubicSpline(knots,rv,bc_type="natural"))
-        def evaluate(x,s):
-            qsp,rsp=splines(x)
-            return np.asarray(qsp(s)),np.asarray(qsp(s,1)),np.asarray(qsp(s,2)),np.asarray(qsp(s,3)),np.asarray(rsp(s))
-        def objective(x):
+            physical = decode_variables(x)
+            qv = physical[:7*k].reshape((k, 7))
+            rv = physical[7*k:]
+            return (
+                CubicSpline(
+                    knots, qv, axis=0,
+                    bc_type=((1, slopes[0]), (1, slopes[-1]))
+                ),
+                CubicSpline(knots, rv, bc_type="natural"),
+            )
+
+        def evaluate(x, s):
+            qsp, rsp = splines(x)
+            return (
+                np.asarray(qsp(s)), np.asarray(qsp(s, 1)),
+                np.asarray(qsp(s, 2)), np.asarray(qsp(s, 3)),
+                np.asarray(rsp(s)),
+            )
+
+        def objective_terms(x):
             self._check_planning_deadline("spline objective")
-            q,_,qss,qsss,roll=evaluate(x,sample_s)
-            dev=(q-q_seed[sample_idx])/np.maximum(upper-lower,1e-6)
-            acc=qss*speed**2/amax
-            jerk=qsss*speed**3/np.maximum(jmax,1e-9)
-            pose_cost=0.0
-            for i,qi in enumerate(q):
-                pos,rot,_=self._fk_and_jacobian(qi)
-                err=self._pose_residual(pos,rot,self._target_matrix(sample_poses[i],roll[i]))
-                pose_cost+=(float(err[:3]@err[:3])/(p_tol*p_tol)
-                            +float(err[3:]@err[3:])/(r_tol*r_tol))
-            # Pose accuracy is optimized as a strong penalty; every dense FK
-            # sample must still pass strict position and orientation tolerances.
-            return float(100.0*pose_cost+8*np.sum(dev**2)+np.sum(acc**2)
-                         +0.01*np.sum(jerk**2)+0.02*np.sum(roll**2))
+            q, _, qss, qsss, roll = evaluate(x, sample_s)
+            dev = (q - q_seed[sample_idx]) / np.maximum(upper - lower, 1.0e-6)
+            acc = qss * speed**2 / amax
+            jerk = qsss * speed**3 / np.maximum(jmax, 1.0e-9)
+            pose_errors = []
+            for i, qi in enumerate(q):
+                pos, rot, _ = self._fk_and_jacobian(qi)
+                err = self._pose_residual(
+                    pos, rot, self._target_matrix(sample_poses[i], roll[i])
+                )
+                pose_errors.append(
+                    float(err[:3] @ err[:3]) / (p_tol * p_tol)
+                    + float(err[3:] @ err[3:]) / (r_tol * r_tol)
+                )
+            # Mean costs keep objective magnitude independent of collocation count.
+            return {
+                "pose": 100.0 * float(np.mean(pose_errors)),
+                "seed": 8.0 * float(np.mean(dev**2)),
+                "acceleration": float(np.mean(acc**2)),
+                "jerk": 0.01 * float(np.mean(jerk**2)),
+                "roll": 0.02 * float(np.mean(roll**2)),
+            }
+
+        def objective(x):
+            terms = objective_terms(x)
+            return float(sum(terms.values()))
+
         def dynamic_constraints(x):
             self._check_planning_deadline("spline dynamic constraints")
-            _,qs,qss,_,_=evaluate(x,sample_s)
-            qd,qdd=qs*speed,qss*speed**2
-            # Joint position bounds are hard-checked on every dense output
-            # sample after optimization; velocity and acceleration remain
-            # hard constraints at collocation samples and in final validation.
-            return np.r_[(vmax[None,:]**2-qd**2).reshape(-1),
-                         (amax[None,:]**2-qdd**2).reshape(-1)]
-        bounds=[b for _ in range(k) for b in zip(lower.tolist(),upper.tolist())]+[(self.roll_min,self.roll_max)]*k
+            _, qs, qss, _, _ = evaluate(x, sample_s)
+            qd, qdd = qs * speed, qss * speed**2
+            # Dimensionless margins improve SLSQP conditioning. Nonnegative
+            # values mean the collocation sample satisfies the hard limit.
+            velocity_margin = 1.0 - (qd / vmax[None, :])**2
+            acceleration_margin = 1.0 - (qdd / amax[None, :])**2
+            return np.r_[
+                velocity_margin.reshape(-1),
+                acceleration_margin.reshape(-1),
+            ]
+
         def endpoint_constraints(x):
-            qv=np.asarray(x[:7*k]).reshape((k,7))
-            rv=np.asarray(x[7*k:])
-            # Keep the measured start configuration fixed. The final joint
-            # configuration remains free to move within limits while satisfying
-            # the final Cartesian pose constraint.
-            return np.r_[qv[0]-start_q,rv[0],rv[-1]]
+            physical = decode_variables(x)
+            qv = physical[:7*k].reshape((k, 7))
+            rv = physical[7*k:]
+            # Normalize equality residuals by each variable's physical scale.
+            return np.r_[
+                (qv[0] - start_q) / np.maximum(joint_half_range, 1.0e-9),
+                rv[0] / roll_half_range,
+                rv[-1] / roll_half_range,
+            ]
+
+        initial_scaled = (initial - variable_center) / variable_scale
+        bounds = [(-1.0, 1.0)] * len(initial_scaled)
 
         self.get_logger().info(
-            f"Group {group_id}: Cartesian seed={len(source_q)} points; spline controls={k}; "
-            f"collocation={len(sample_idx)}; TCP={speed:.3f} m/s; jerk weight=0.01."
+            f"Group {group_id}: Cartesian seed={len(source_q)} points; "
+            f"spline controls={k}; collocation={len(sample_idx)}; "
+            f"TCP={speed:.3f} m/s; normalized variables/constraints; jerk weight=0.01."
         )
-        result=minimize(objective,initial,method="SLSQP",bounds=bounds,
-            constraints=[{"type":"ineq","fun":dynamic_constraints},
-                         {"type":"eq","fun":endpoint_constraints}],
-            options={"maxiter":80,"ftol":1e-7,"disp":False},
-            callback=lambda _x:self._check_planning_deadline("SLSQP iteration"))
-        if not result.success:
-            raise SprayPaintPlanningError(f"Group {group_id}: constrained spline optimization failed: {result.message}.")
+        result = minimize(
+            objective,
+            initial_scaled,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=[
+                {"type": "ineq", "fun": dynamic_constraints},
+                {"type": "eq", "fun": endpoint_constraints},
+            ],
+            options={"maxiter": 80, "ftol": 1.0e-7, "disp": False},
+            callback=lambda _x: self._check_planning_deadline("SLSQP iteration"),
+        )
 
-        qsp,rsp=splines(result.x)
+        # Record solver state and each objective/constraint component even when
+        # SLSQP exits unsuccessfully. Failed candidates are never executed.
+        try:
+            final_terms = objective_terms(result.x)
+            margins = dynamic_constraints(result.x)
+            endpoint_error = endpoint_constraints(result.x)
+            half = len(sample_idx) * 7
+            min_velocity_margin = float(np.min(margins[:half]))
+            min_acceleration_margin = float(np.min(margins[half:]))
+            max_endpoint_error = float(np.max(np.abs(endpoint_error)))
+            max_bound_violation = float(np.max(np.maximum(np.abs(result.x) - 1.0, 0.0)))
+            self.get_logger().info(
+                f"Group {group_id}: SLSQP diagnostics success={result.success}; "
+                f"status={result.status}; iterations={getattr(result, 'nit', -1)}; "
+                f"evaluations={getattr(result, 'nfev', -1)}; "
+                f"objective={float(result.fun):.6g}; "
+                f"terms(pose/seed/accel/jerk/roll)="
+                f"{final_terms['pose']:.4g}/{final_terms['seed']:.4g}/"
+                f"{final_terms['acceleration']:.4g}/{final_terms['jerk']:.4g}/"
+                f"{final_terms['roll']:.4g}; "
+                f"min_velocity_margin={min_velocity_margin:.6g}; "
+                f"min_acceleration_margin={min_acceleration_margin:.6g}; "
+                f"max_endpoint_residual={max_endpoint_error:.6g}; "
+                f"max_bound_violation={max_bound_violation:.6g}."
+            )
+        except Exception as diagnostic_error:
+            self.get_logger().warning(
+                f"Group {group_id}: SLSQP diagnostic evaluation failed: "
+                f"{diagnostic_error}"
+            )
+
+        if not result.success:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: constrained spline optimization failed: "
+                f"{result.message} (status={result.status}, "
+                f"iterations={getattr(result, 'nit', -1)})."
+            )
+
+        qsp, rsp = splines(result.x)
         q,qs,qss,qsss,roll=(np.asarray(qsp(target_s)),np.asarray(qsp(target_s,1)),
                             np.asarray(qsp(target_s,2)),np.asarray(qsp(target_s,3)),
                             np.asarray(rsp(target_s)))
