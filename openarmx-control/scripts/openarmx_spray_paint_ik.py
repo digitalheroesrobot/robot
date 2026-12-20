@@ -18,7 +18,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from moveit_msgs.msg import RobotState, RobotTrajectory
-from moveit_msgs.srv import GetCartesianPath
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK
 from moveit_msgs.srv import GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -84,6 +84,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.state_validity_client = self.create_client(
             GetStateValidity, "/check_state_validity"
         )
+        self.ik_client = self.create_client(GetPositionIK, "/compute_ik")
         self.parameter_client = self.create_client(
             GetParameters, "/move_group/get_parameters"
         )
@@ -93,7 +94,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._state_validity_query_count = 0
 
         self.get_logger().info(
-            "Spray-paint planner initialized: Cartesian-seeded constrained joint spline; "
+            "Spray-paint planner initialized: sequential previous-solution-seeded MoveIt IK; "
             "hard pose, position, velocity and acceleration limits; low jerk weight; "
             f"roll bounds={math.degrees(self.roll_min):.1f}..{math.degrees(self.roll_max):.1f} deg; "
             f"TCP speed={self.tcp_speed:.4f} m/s."
@@ -246,7 +247,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             return None
         finally:
             self.collision_checking_enabled = collision_checking_enabled
-
     @staticmethod
     def _q_multiply(a, b):
         ax, ay, az, aw = a
@@ -466,8 +466,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return True
 
     def _densify_group(self, waypoints):
-        dense = []
-        for index, target in enumerate(waypoints):
+        dense = []        for index, target in enumerate(waypoints):
             if index == 0:
                 dense.append(self.copy_pose(target))
                 continue
@@ -664,486 +663,418 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
         return self._compute_group_joint_path_at_speed(group_id, waypoints, start_state)
 
-    def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
-        """Optimize a low-dimensional joint spline around a MoveIt Cartesian seed."""
-        from scipy.interpolate import CubicSpline
-        from scipy.optimize import minimize
+    def _solve_waypoint_ik(self, pose, seed_q, template, context):
+        """Solve one TCP waypoint using MoveIt's configured IK plugin and the previous joint solution."""
+        self._check_planning_deadline(f"{context}: IK service")
+        service_wait = min(5.0, self._planning_time_remaining())
+        if service_wait <= 0.0 or not self.ik_client.wait_for_service(timeout_sec=service_wait):
+            raise SprayPaintPlanningError(
+                "MoveIt /compute_ik is unavailable within the remaining spray planning budget."
+            )
 
-        self._check_planning_deadline(f"group {group_id}: Cartesian seed")
+        request = GetPositionIK.Request()
+        ik = request.ik_request
+        ik.group_name = self.group_name
+        ik.robot_state = self._make_robot_state(
+            {name: float(seed_q[index]) for index, name in enumerate(JOINT_NAMES)},
+            template,
+        )
+        ik.ik_link_name = self.tcp_link
+        ik.pose_stamped.header.frame_id = self.base_frame
+        ik.pose_stamped.header.stamp = self.get_clock().now().to_msg()
+        ik.pose_stamped.pose = self.copy_pose(pose)
+        ik.avoid_collisions = bool(self.collision_checking_enabled)
+        ik.timeout = Duration(sec=0, nanosec=30_000_000)
+
+        future = self.ik_client.call_async(request)
+        wait_limit = min(0.20, self._planning_time_remaining())
+        if wait_limit <= 0.0:
+            raise SprayPaintPlanningError(
+                f"{context}: planning deadline expired before the IK response."
+            )
+        rclpy.spin_until_future_complete(self, future, timeout_sec=wait_limit)
+        self._check_planning_deadline(f"{context}: IK response")
+        if not future.done() or future.result() is None:
+            future.cancel()
+            return None, "IK service response timeout"
+
+        response = future.result()
+        error_code = int(response.error_code.val)
+        if error_code != 1:
+            return None, f"MoveIt IK error={error_code}"
+
+        joint_state = response.solution.joint_state
+        solution_map = {
+            name: float(value)
+            for name, value in zip(joint_state.name, joint_state.position)
+            if math.isfinite(float(value))
+        }
+        if not all(name in solution_map for name in JOINT_NAMES):
+            return None, "IK response does not contain all seven arm joints"
+
+        q = np.asarray([solution_map[name] for name in JOINT_NAMES], dtype=float)
+        limits = self._load_spray_position_limits()
+        for index, name in enumerate(JOINT_NAMES):
+            lower, upper = limits[name]
+            if q[index] < lower - 1.0e-8 or q[index] > upper + 1.0e-8:
+                return None, f"{name}={q[index]:.6f} outside [{lower:.6f}, {upper:.6f}]"
+        return q, "success"
+
+    def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
+        """Build a continuous IK path by seeding every waypoint from its predecessor."""
+        from scipy.interpolate import CubicSpline
+
+        self._check_planning_deadline(f"group {group_id}: sequential IK start")
         self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
         dense = self._densify_group(waypoints)
         if len(dense) < 4:
-            raise SprayPaintPlanningError(f"Group {group_id}: too few Cartesian samples.")
-        # The CSV tool orientation can be unnecessarily restrictive for a
-        # redundant 7-DOF arm. Search smooth TCP-local-Z roll profiles before
-        # declaring the Cartesian seed unreachable. The first pose remains
-        # exactly aligned with the measured approach endpoint.
-        target_xyz_for_seed=np.asarray([
-            [p.position.x,p.position.y,p.position.z] for p in dense
-        ],dtype=float)
-        seed_path_s=np.r_[
-            0.0,
-            np.cumsum(np.linalg.norm(np.diff(target_xyz_for_seed,axis=0),axis=1))
-        ]
-        seed_path_length=float(seed_path_s[-1])
-        if seed_path_length<=1.0e-6:
             raise SprayPaintPlanningError(
-                f"Group {group_id}: Cartesian seed path has no translational length."
+                f"Group {group_id}: too few Cartesian samples for continuous IK."
             )
-        roll_candidates=np.linspace(self.roll_min,self.roll_max,7).tolist()
-        roll_candidates=sorted(
-            {round(float(value),9) for value in roll_candidates}
-            | {round(float(min(max(0.0,self.roll_min),self.roll_max)),9)},
-            key=abs,
-        )
-        seed_start_state=(
+
+        state = (
             copy.deepcopy(start_state)
             if start_state is not None
             else self.build_measured_start_state()
         )
-        if seed_start_state is None:
-            raise SprayPaintPlanningError(
-                f"Group {group_id}: no valid RobotState for Cartesian roll-seed search."
-            )
-        seed_start_pose=self._get_tcp_fk(
-            seed_start_state,f"Group {group_id} Cartesian seed start"
-        )
-        seed_trajectory=None
-        seed_failures=[]
-        for candidate_index,final_roll in enumerate(roll_candidates, start=1):
-            self._check_planning_deadline(
-                f"group {group_id}: Cartesian roll seed {candidate_index}/{len(roll_candidates)}"
-            )
-            ramp_length=max(0.03,0.20*seed_path_length)
-            candidate_waypoints=[]
-            for pose_index,pose in enumerate(dense):
-                progress=min(1.0,float(seed_path_s[pose_index])/ramp_length)
-                smooth_progress=progress*progress*(3.0-2.0*progress)
-                candidate_waypoints.append(
-                    self._pose_with_roll(pose,final_roll*smooth_progress)
-                )
-
-            planning_waypoints=candidate_waypoints
-            if seed_start_pose is not None:
-                while (
-                    planning_waypoints
-                    and self.tcp_poses_match(planning_waypoints[0],seed_start_pose)
-                ):
-                    planning_waypoints=planning_waypoints[1:]
-            if not planning_waypoints:
-                raise SprayPaintPlanningError(
-                    f"Group {group_id}: all Cartesian seed waypoints already match start pose."
-                )
-
-            request=GetCartesianPath.Request()
-            request.header.frame_id=self.base_frame
-            request.header.stamp=self.get_clock().now().to_msg()
-            request.start_state=copy.deepcopy(seed_start_state)
-            request.group_name=self.group_name
-            request.link_name=self.tcp_link
-            request.waypoints=planning_waypoints
-            request.max_step=self.max_step
-            request.jump_threshold=self.jump_threshold
-            request.avoid_collisions=self.collision_checking_enabled
-            request.max_velocity_scaling_factor=self.velocity_scale
-            request.max_acceleration_scaling_factor=self.acceleration_scale
-
-            service_wait=min(10.0,self._planning_time_remaining())
-            if service_wait<=0.0 or not self.cartesian_client.wait_for_service(
-                timeout_sec=service_wait
-            ):
-                raise SprayPaintPlanningError(
-                    "MoveIt /compute_cartesian_path unavailable during roll-seed search."
-                )
-            future=self.cartesian_client.call_async(request)
-            call_wait=min(60.0,self._planning_time_remaining())
-            if call_wait<=0.0:
-                raise SprayPaintPlanningError(
-                    f"Group {group_id}: planning deadline expired during Cartesian roll search."
-                )
-            rclpy.spin_until_future_complete(self,future,timeout_sec=call_wait)
-            self._check_planning_deadline(
-                f"group {group_id}: Cartesian roll seed response"
-            )
-            if not future.done() or future.result() is None:
-                seed_failures.append(
-                    f"roll={math.degrees(final_roll):+.1f}deg: no response/timeout"
-                )
-                continue
-
-            response=future.result()
-            if response.error_code.val!=1:
-                seed_failures.append(
-                    f"roll={math.degrees(final_roll):+.1f}deg: "
-                    f"MoveIt error={response.error_code.val}"
-                )
-                continue
-            fraction=float(response.fraction)
-            self.get_logger().info(
-                f"Group {group_id}: Cartesian roll seed "
-                f"{candidate_index}/{len(roll_candidates)} "
-                f"(final local-Z roll={math.degrees(final_roll):+.1f}deg): "
-                f"fraction={fraction:.4f}."
-            )
-            if fraction<self.minimum_fraction:
-                partial=response.solution.joint_trajectory
-                endpoint=(
-                    [float(v) for v in partial.points[-1].positions]
-                    if partial.points else []
-                )
-                seed_failures.append(
-                    f"roll={math.degrees(final_roll):+.1f}deg: "
-                    f"fraction={fraction:.4f}, partial_points={len(partial.points)}, "
-                    f"partial_endpoint={endpoint}"
-                )
-                continue
-            candidate_trajectory=response.solution
-            if not self.validate_trajectory(
-                candidate_trajectory,
-                f"Group {group_id} Cartesian optimization seed "
-                f"(roll {math.degrees(final_roll):+.1f}deg)",
-            ):
-                seed_failures.append(
-                    f"roll={math.degrees(final_roll):+.1f}deg: trajectory validation failed"
-                )
-                continue
-            seed_trajectory=candidate_trajectory
-            self.get_logger().info(
-                f"Group {group_id}: complete Cartesian seed found with "
-                f"local-Z roll profile ending at {math.degrees(final_roll):+.1f}deg."
-            )
-            break
-
-        if seed_trajectory is None:
-            raise SprayPaintPlanningError(
-                f"Group {group_id}: no complete Cartesian seed found after "
-                f"{len(roll_candidates)} smooth local-Z roll profiles. "
-                + " | ".join(seed_failures)
-            )
-        source = seed_trajectory.joint_trajectory
-        names = list(source.joint_names)
-        if not source.points or any(n not in names for n in JOINT_NAMES):
-            raise SprayPaintPlanningError(f"Group {group_id}: invalid seven-joint Cartesian seed.")
-        state = start_state if start_state is not None else self.build_measured_start_state()
         if state is None:
-            raise SprayPaintPlanningError(f"Group {group_id}: start RobotState unavailable.")
-        start_map = {n:float(v) for n,v in zip(state.joint_state.name,state.joint_state.position)}
-        if not all(n in start_map for n in JOINT_NAMES):
-            raise SprayPaintPlanningError(f"Group {group_id}: start state lacks arm joints.")
-        start_q = np.asarray([start_map[n] for n in JOINT_NAMES])
-        source_q = np.asarray([[float(p.positions[names.index(n)]) for n in JOINT_NAMES]
-                               for p in source.points])
-        if np.max(np.abs(source_q[0]-start_q))>1.0e-6:
-            source_q=np.vstack((start_q,source_q))
-        if len(source_q)<4:
-            raise SprayPaintPlanningError(f"Group {group_id}: Cartesian seed is too short.")
-
-        urdf_lower=np.asarray([limits[n][0] for n in JOINT_NAMES])
-        urdf_upper=np.asarray([limits[n][1] for n in JOINT_NAMES])
-        lower=urdf_lower+1e-5
-        upper=urdf_upper-1e-5
-        start_epsilon=1e-8
-        if np.any(start_q<urdf_lower-start_epsilon) or np.any(start_q>urdf_upper+start_epsilon):
-            violations=[
-                f"{name}={start_q[j]:.6f} outside [{urdf_lower[j]:.6f}, {urdf_upper[j]:.6f}]"
-                for j,name in enumerate(JOINT_NAMES)
-                if start_q[j]<urdf_lower[j]-start_epsilon or start_q[j]>urdf_upper[j]+start_epsilon
-            ]
             raise SprayPaintPlanningError(
-                f"Group {group_id}: measured start state violates active joint limits: "
-                + "; ".join(violations)
+                f"Group {group_id}: measured/approach endpoint RobotState is unavailable."
+            )
+        start_map = {
+            name: float(value)
+            for name, value in zip(state.joint_state.name, state.joint_state.position)
+        }
+        if not all(name in start_map for name in JOINT_NAMES):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: start RobotState lacks one or more arm joints."
+            )
+        start_q = np.asarray([start_map[name] for name in JOINT_NAMES], dtype=float)
+
+        urdf_lower = np.asarray([limits[name][0] for name in JOINT_NAMES], dtype=float)
+        urdf_upper = np.asarray([limits[name][1] for name in JOINT_NAMES], dtype=float)
+        joint_range = np.maximum(urdf_upper - urdf_lower, 1.0e-6)
+        if np.any(start_q < urdf_lower - 1.0e-8) or np.any(start_q > urdf_upper + 1.0e-8):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: start joint state is outside active URDF position limits."
             )
 
-        # MoveIt Cartesian IK may return a seed state outside the active URDF
-        # bounds. The seed is only an optimizer initial guess, not an executable
-        # trajectory, so project it into the bounded joint domain and let the
-        # FK pose constraints decide whether a valid final path exists.
-        raw_source_q=source_q.copy()
-        source_q=np.minimum(np.maximum(source_q,lower[None,:]),upper[None,:])
-        changed=np.abs(source_q-raw_source_q)>1.0e-9
-        if np.any(changed):
-            rows,cols=np.where(changed)
-            worst=max(
-                ((abs(float(raw_source_q[i,j]-source_q[i,j])),i,j)
-                 for i,j in zip(rows,cols)),
-                key=lambda item:item[0],
+        start_pose = self._get_tcp_fk(state, f"Group {group_id} sequential IK start")
+        if start_pose is None:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: FK failed for the sequential IK start state."
             )
-            details=[]
-            for j,name in enumerate(JOINT_NAMES):
-                bad=np.where(changed[:,j])[0]
-                if len(bad):
-                    i=int(bad[np.argmax(np.abs(raw_source_q[bad,j]-source_q[bad,j]))])
-                    details.append(
-                        f"{name}: raw={raw_source_q[i,j]:.6f}, "
-                        f"projected={source_q[i,j]:.6f}, "
-                        f"limits=[{lower[j]:.6f},{upper[j]:.6f}], seed_point={i}"
+        start_position_error = self._distance(start_pose, dense[0])
+        start_orientation_error = self.quaternion_difference(
+            start_pose.orientation, dense[0].orientation
+        )
+        if (
+            start_position_error > 0.010
+            or start_orientation_error > math.radians(5.0)
+        ):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: initial approach endpoint does not match the first "
+                f"painting pose ({start_position_error * 1000.0:.2f} mm, "
+                f"{math.degrees(start_orientation_error):.2f} deg)."
+            )
+
+        target_xyz = np.asarray(
+            [[pose.position.x, pose.position.y, pose.position.z] for pose in dense],
+            dtype=float,
+        )
+        target_s = np.r_[
+            0.0,
+            np.cumsum(np.linalg.norm(np.diff(target_xyz, axis=0), axis=1)),
+        ]
+        if (
+            target_s[-1] <= 1.0e-6
+            or np.any(np.diff(target_s) <= 1.0e-9)
+        ):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: Cartesian path must have strictly increasing "
+                "translational distance."
+            )
+
+        speed = float(self._requested_tcp_speed)
+        if abs(speed - 0.5) > 1.0e-6:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: painting TCP speed must remain exactly 0.5000 m/s."
+            )
+
+        previous_q = start_q.copy()
+        previous_roll = 0.0
+        q_path = [start_q.copy()]
+        roll_path = [previous_roll]
+        ik_failures = []
+        roll_step = math.radians(10.0)
+        roll_span = max(self.roll_max - self.roll_min, math.radians(1.0))
+        roll_offsets = (0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0)
+
+        self.get_logger().info(
+            f"Group {group_id}: sequential MoveIt IK; samples={len(dense)}; "
+            f"seed=previous waypoint solution; roll bounds="
+            f"{math.degrees(self.roll_min):.1f}..{math.degrees(self.roll_max):.1f} deg; "
+            f"IK timeout=30 ms; fixed TCP speed={speed:.3f} m/s."
+        )
+
+        for index in range(1, len(dense)):
+            self._check_planning_deadline(
+                f"group {group_id}: sequential IK waypoint {index + 1}/{len(dense)}"
+            )
+            pose = dense[index]
+            candidate_rolls = []
+            for offset in roll_offsets:
+                value = min(
+                    self.roll_max,
+                    max(self.roll_min, previous_roll + offset * roll_step),
+                )
+                if not any(abs(value - old) < 1.0e-8 for old in candidate_rolls):
+                    candidate_rolls.append(value)
+
+            solutions = []
+            point_failures = []
+            for candidate_roll in candidate_rolls:
+                candidate_pose = self._pose_with_roll(pose, candidate_roll)
+                candidate_q, diagnostic = self._solve_waypoint_ik(
+                    candidate_pose,
+                    previous_q,
+                    state,
+                    f"Group {group_id} waypoint {index + 1}/{len(dense)} "
+                    f"roll {math.degrees(candidate_roll):+.1f} deg",
+                )
+                if candidate_q is None:
+                    point_failures.append(
+                        f"{math.degrees(candidate_roll):+.1f}deg:{diagnostic}"
                     )
-            self.get_logger().warning(
-                f"Group {group_id}: projected {len(rows)} Cartesian-seed joint samples "
-                f"into URDF limits; worst correction={worst[0]:.6f} rad "
-                f"at {JOINT_NAMES[worst[2]]}, seed_point={worst[1]}. "
-                + "; ".join(details)
-            )
+                    continue
 
-        seed_xyz=np.asarray([self._fk_and_jacobian(q)[0] for q in source_q])
-        seed_s=np.r_[0.0,np.cumsum(np.linalg.norm(np.diff(seed_xyz,axis=0),axis=1))]
-        target_xyz=np.asarray([[p.position.x,p.position.y,p.position.z] for p in dense])
-        target_s=np.r_[0.0,np.cumsum(np.linalg.norm(np.diff(target_xyz,axis=0),axis=1))]
-        length=float(target_s[-1])
-        if length<=1e-6 or np.any(np.diff(target_s)<=1e-9) or seed_s[-1]<=1e-6:
-            raise SprayPaintPlanningError(f"Group {group_id}: translational path is not strictly increasing.")
-        seed_s*=length/float(seed_s[-1])
-        seed_s,unique=np.unique(seed_s,return_index=True)
-        if len(seed_s)<4:
-            raise SprayPaintPlanningError(f"Group {group_id}: degenerate Cartesian seed.")
-        q_seed=np.column_stack([np.interp(target_s,seed_s,source_q[unique,j]) for j in range(7)])
-        q_seed=np.minimum(np.maximum(q_seed,lower[None,:]),upper[None,:])
-        vmax=np.asarray([self._joint_velocity_limits[n]*self.velocity_scale for n in JOINT_NAMES])
-        amax=np.asarray([self.joint_acceleration_limits[n]*self.acceleration_scale for n in JOINT_NAMES])
-        jmax=np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
-        if np.any(vmax<=0) or np.any(amax<=0):
-            raise SprayPaintPlanningError(f"Group {group_id}: invalid velocity/acceleration limits.")
-
-        k=min(14,max(5,int(math.ceil((len(dense)-1)/25.0))+1))
-        knots=np.linspace(0.0,length,k)
-        sample_idx=np.unique(np.linspace(0,len(dense)-1,min(64,len(dense))).round().astype(int))
-        sample_s=target_s[sample_idx]
-        sample_poses=[dense[i] for i in sample_idx]
-        q_ctrl=np.column_stack([np.interp(knots,target_s,q_seed[:,j]) for j in range(7)])
-        # Keep the first spline control exactly at the measured robot state.
-        q_ctrl[0]=start_q
-        initial=np.r_[q_ctrl.reshape(-1),np.zeros(k)]
-        slopes=np.gradient(q_seed,target_s,axis=0)
-        if len(state.joint_state.velocity)==len(state.joint_state.name):
-            start_velocity_map={
-                n:float(v) for n,v in zip(state.joint_state.name,state.joint_state.velocity)
-                if math.isfinite(float(v))
-            }
-            if all(n in start_velocity_map for n in JOINT_NAMES):
-                slopes[0]=np.asarray([start_velocity_map[n] for n in JOINT_NAMES])/float(self._requested_tcp_speed)
-        p_tol,r_tol=0.010,math.radians(5.0)
-        speed=float(self._requested_tcp_speed)
-
-        # Optimize dimensionless variables so joint radians and roll radians
-        # have comparable scales and SLSQP finite-difference steps are stable.
-        joint_center = 0.5 * (upper + lower)
-        joint_half_range = 0.5 * (upper - lower)
-        roll_center = 0.5 * (self.roll_min + self.roll_max)
-        roll_half_range = max(0.5 * (self.roll_max - self.roll_min), 1.0e-6)
-        variable_center = np.r_[
-            np.tile(joint_center, k), np.full(k, roll_center)
-        ]
-        variable_scale = np.r_[
-            np.tile(joint_half_range, k), np.full(k, roll_half_range)
-        ]
-
-        def decode_variables(x):
-            return variable_center + variable_scale * np.asarray(x, dtype=float)
-
-        def splines(x):
-            physical = decode_variables(x)
-            qv = physical[:7*k].reshape((k, 7))
-            rv = physical[7*k:]
-            return (
-                CubicSpline(
-                    knots, qv, axis=0,
-                    bc_type=((1, slopes[0]), (1, slopes[-1]))
-                ),
-                CubicSpline(knots, rv, bc_type="natural"),
-            )
-
-        def evaluate(x, s):
-            qsp, rsp = splines(x)
-            return (
-                np.asarray(qsp(s)), np.asarray(qsp(s, 1)),
-                np.asarray(qsp(s, 2)), np.asarray(qsp(s, 3)),
-                np.asarray(rsp(s)),
-            )
-
-        def objective_terms(x):
-            self._check_planning_deadline("spline objective")
-            q, _, qss, qsss, roll = evaluate(x, sample_s)
-            dev = (q - q_seed[sample_idx]) / np.maximum(upper - lower, 1.0e-6)
-            acc = qss * speed**2 / amax
-            jerk = qsss * speed**3 / np.maximum(jmax, 1.0e-9)
-            pose_errors = []
-            for i, qi in enumerate(q):
-                pos, rot, _ = self._fk_and_jacobian(qi)
-                err = self._pose_residual(
-                    pos, rot, self._target_matrix(sample_poses[i], roll[i])
+                margin = np.minimum(
+                    (candidate_q - urdf_lower) / joint_range,
+                    (urdf_upper - candidate_q) / joint_range,
                 )
-                pose_errors.append(
-                    float(err[:3] @ err[:3]) / (p_tol * p_tol)
-                    + float(err[3:] @ err[3:]) / (r_tol * r_tol)
+                continuity = float(
+                    np.linalg.norm((candidate_q - previous_q) / joint_range)
                 )
-            # Preserve the established objective weights; only variable and
-            # constraint scaling are changed for numerical conditioning.
-            return {
-                "pose": 100.0 * float(np.sum(pose_errors)),
-                "seed": 8.0 * float(np.sum(dev**2)),
-                "acceleration": float(np.sum(acc**2)),
-                "jerk": 0.01 * float(np.sum(jerk**2)),
-                "roll": 0.02 * float(np.sum(roll**2)),
-            }
+                roll_change = abs(candidate_roll - previous_roll) / roll_span
+                limit_penalty = float(
+                    np.sum(np.maximum(0.12 - margin, 0.0) ** 2)
+                )
+                score = continuity ** 2 + 0.10 * roll_change ** 2 + 0.50 * limit_penalty
+                solutions.append((score, candidate_q, candidate_roll, float(np.min(margin))))
 
-        def objective(x):
-            terms = objective_terms(x)
-            return float(sum(terms.values()))
+                # A well-centered, continuous solution is already preferable;
+                # avoid spending the time budget probing unnecessary roll variants.
+                if float(np.min(margin)) >= 0.12 and continuity <= 0.12:
+                    break
+                if len(solutions) >= 3:
+                    break
 
-        def dynamic_constraints(x):
-            self._check_planning_deadline("spline dynamic constraints")
-            _, qs, qss, _, _ = evaluate(x, sample_s)
-            qd, qdd = qs * speed, qss * speed**2
-            # Dimensionless margins improve SLSQP conditioning. Nonnegative
-            # values mean the collocation sample satisfies the hard limit.
-            velocity_margin = 1.0 - (qd / vmax[None, :])**2
-            acceleration_margin = 1.0 - (qdd / amax[None, :])**2
-            return np.r_[
-                velocity_margin.reshape(-1),
-                acceleration_margin.reshape(-1),
-            ]
-
-        def endpoint_constraints(x):
-            physical = decode_variables(x)
-            qv = physical[:7*k].reshape((k, 7))
-            rv = physical[7*k:]
-            # Normalize equality residuals by each variable's physical scale.
-            return np.r_[
-                (qv[0] - start_q) / np.maximum(joint_half_range, 1.0e-9),
-                rv[0] / roll_half_range,
-                rv[-1] / roll_half_range,
-            ]
-
-        initial_scaled = (initial - variable_center) / variable_scale
-        bounds = [(-1.0, 1.0)] * len(initial_scaled)
-        # The measured first control may lie inside the URDF limit but within
-        # the 1e-5 optimizer safety margin. Permit that exact endpoint while
-        # keeping every other spline control point inside the inset bounds.
-        for joint_index in range(7):
-            bounds[joint_index]=(
-                float((urdf_lower[joint_index]-joint_center[joint_index])/joint_half_range[joint_index]),
-                float((urdf_upper[joint_index]-joint_center[joint_index])/joint_half_range[joint_index]),
-            )
-
-        self.get_logger().info(
-            f"Group {group_id}: Cartesian seed={len(source_q)} points; "
-            f"spline controls={k}; collocation={len(sample_idx)}; "
-            f"TCP={speed:.3f} m/s; normalized variables/constraints; jerk weight=0.01."
-        )
-        result = minimize(
-            objective,
-            initial_scaled,
-            method="SLSQP",
-            bounds=bounds,
-            constraints=[
-                {"type": "ineq", "fun": dynamic_constraints},
-                {"type": "eq", "fun": endpoint_constraints},
-            ],
-            options={"maxiter": 80, "ftol": 1.0e-7, "disp": False},
-            callback=lambda _x: self._check_planning_deadline("SLSQP iteration"),
-        )
-
-        # Record solver state and each objective/constraint component even when
-        # SLSQP exits unsuccessfully. Failed candidates are never executed.
-        try:
-            final_terms = objective_terms(result.x)
-            margins = dynamic_constraints(result.x)
-            endpoint_error = endpoint_constraints(result.x)
-            half = len(sample_idx) * 7
-            min_velocity_margin = float(np.min(margins[:half]))
-            min_acceleration_margin = float(np.min(margins[half:]))
-            max_endpoint_error = float(np.max(np.abs(endpoint_error)))
-            max_bound_violation = float(np.max(np.maximum(np.abs(result.x) - 1.0, 0.0)))
-            self.get_logger().info(
-                f"Group {group_id}: SLSQP diagnostics success={result.success}; "
-                f"status={result.status}; iterations={getattr(result, 'nit', -1)}; "
-                f"evaluations={getattr(result, 'nfev', -1)}; "
-                f"objective={float(result.fun):.6g}; "
-                f"terms(pose/seed/accel/jerk/roll)="
-                f"{final_terms['pose']:.4g}/{final_terms['seed']:.4g}/"
-                f"{final_terms['acceleration']:.4g}/{final_terms['jerk']:.4g}/"
-                f"{final_terms['roll']:.4g}; "
-                f"min_velocity_margin={min_velocity_margin:.6g}; "
-                f"min_acceleration_margin={min_acceleration_margin:.6g}; "
-                f"max_endpoint_residual={max_endpoint_error:.6g}; "
-                f"max_bound_violation={max_bound_violation:.6g}."
-            )
-        except Exception as diagnostic_error:
-            self.get_logger().warning(
-                f"Group {group_id}: SLSQP diagnostic evaluation failed: "
-                f"{diagnostic_error}"
-            )
-
-        if not result.success:
-            raise SprayPaintPlanningError(
-                f"Group {group_id}: constrained spline optimization failed: "
-                f"{result.message} (status={result.status}, "
-                f"iterations={getattr(result, 'nit', -1)})."
-            )
-
-        qsp, rsp = splines(result.x)
-        q,qs,qss,qsss,roll=(np.asarray(qsp(target_s)),np.asarray(qsp(target_s,1)),
-                            np.asarray(qsp(target_s,2)),np.asarray(qsp(target_s,3)),
-                            np.asarray(rsp(target_s)))
-        if not all(np.all(np.isfinite(a)) for a in (q,qs,qss,qsss,roll)):
-            raise SprayPaintPlanningError(f"Group {group_id}: optimized spline is non-finite.")
-
-        max_pe=max_re=0.0
-        worst_v=(0.0,"",0.0); worst_a=(0.0,"",0.0); worst_j=(0.0,"",0.0)
-        q_maps=[]
-        for i,qi in enumerate(q):
-            self._check_planning_deadline("full-resolution spline verification")
-            pos,rot,_=self._fk_and_jacobian(qi)
-            err=self._pose_residual(pos,rot,self._target_matrix(dense[i],roll[i]))
-            pe,re=float(np.linalg.norm(err[:3])),float(np.linalg.norm(err[3:]))
-            max_pe,max_re=max(max_pe,pe),max(max_re,re)
-            if pe>p_tol+1e-7 or re>r_tol+1e-7:
+            if not solutions:
+                summary = " | ".join(point_failures[:7])
                 raise SprayPaintPlanningError(
-                    f"Group {group_id}: FK tolerance failed at sample {i+1}/{len(dense)} "
-                    f"({pe*1000:.3f} mm, {math.degrees(re):.3f} deg).")
-            if np.any(qi<urdf_lower-1e-8) or np.any(qi>urdf_upper+1e-8):
-                raise SprayPaintPlanningError(f"Group {group_id}: joint position limit failed.")
-            qd,qdd,qj=qs[i]*speed,qss[i]*speed**2,qsss[i]*speed**3
-            for j,n in enumerate(JOINT_NAMES):
-                vr,ar,jr=abs(qd[j])/vmax[j],abs(qdd[j])/amax[j],abs(qj[j])/max(jmax[j],1e-9)
-                if vr>worst_v[0]: worst_v=(vr,n,float(qd[j]))
-                if ar>worst_a[0]: worst_a=(ar,n,float(qdd[j]))
-                if jr>worst_j[0]: worst_j=(jr,n,float(qj[j]))
-            q_maps.append({n:float(qi[j]) for j,n in enumerate(JOINT_NAMES)})
-        if worst_v[0]>1+1e-6:
-            raise SprayPaintPlanningError(f"Group {group_id}: joint velocity exceeded: {worst_v[1]} ratio={worst_v[0]:.3f}.")
-        if worst_a[0]>1+1e-6:
-            raise SprayPaintPlanningError(f"Group {group_id}: joint acceleration exceeded: {worst_a[1]} ratio={worst_a[0]:.3f}.")
-        if worst_j[0]>1+1e-6:
-            self.get_logger().warning(f"Group {group_id}: jerk limit exceeded (warning only): {worst_j[1]} ratio={worst_j[0]:.3f}.")
+                    f"Group {group_id}: no continuous IK solution at waypoint "
+                    f"{index + 1}/{len(dense)}; previous-seed search exhausted "
+                    f"{len(candidate_rolls)} roll candidates. {summary}"
+                )
 
-        for i,qm in enumerate(q_maps):
-            if not self._state_is_valid(qm,state,context=f"optimized state {i+1}/{len(q_maps)}"):
-                raise SprayPaintPlanningError(f"Group {group_id}: collision at optimized sample {i+1}.")
-            if i and not self._collision_free_edge(q_maps[i-1],qm,state,edge_index=i,edge_count=len(q_maps)-1):
-                raise SprayPaintPlanningError(f"Group {group_id}: collision on optimized edge {i}/{len(q_maps)-1}.")
+            solutions.sort(key=lambda item: item[0])
+            _, selected_q, selected_roll, selected_margin = solutions[0]
+            joint_step = float(np.max(np.abs(selected_q - previous_q)))
+            if joint_step > 0.35:
+                self.get_logger().warning(
+                    f"Group {group_id}: large continuous-IK joint step at waypoint "
+                    f"{index + 1}/{len(dense)}: {joint_step:.3f} rad."
+                )
+            previous_q = selected_q.copy()
+            previous_roll = float(selected_roll)
+            q_path.append(previous_q.copy())
+            roll_path.append(previous_roll)
 
-        times=np.r_[0.0,np.cumsum(np.diff(target_s)/speed)]
-        trajectory=RobotTrajectory()
-        jt=trajectory.joint_trajectory
-        jt.joint_names=list(JOINT_NAMES)
-        jt.header.stamp=self.get_clock().now().to_msg()
-        for i in range(len(dense)):
-            point=JointTrajectoryPoint()
-            point.positions=[float(v) for v in q[i]]
-            point.velocities=[float(v) for v in qs[i]*speed]
-            point.accelerations=[float(v) for v in qss[i]*speed**2]
-            t=float(times[i]); whole=int(math.floor(t))
-            point.time_from_start=Duration(sec=whole,nanosec=int(round((t-whole)*1e9)))
-            jt.points.append(point)
-        self._selected_roll_path=roll
-        self._selected_segment_durations=np.diff(times)
-        self._group_planned_speeds[str(group_id)]=speed
+            if index % 25 == 0 or index == len(dense) - 1:
+                self.get_logger().info(
+                    f"Group {group_id}: sequential IK progress "
+                    f"{index + 1}/{len(dense)}; "
+                    f"minimum joint-limit margin={selected_margin:.3f}; "
+                    f"roll={math.degrees(previous_roll):+.1f} deg."
+                )
+
+        q_path = np.asarray(q_path, dtype=float)
+        roll_path = np.asarray(roll_path, dtype=float)
+        if q_path.shape != (len(dense), 7) or not np.all(np.isfinite(q_path)):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: sequential IK returned an invalid joint path."
+            )
+
+        start_velocity_map = {
+            name: float(value)
+            for name, value in zip(state.joint_state.name, state.joint_state.velocity)
+            if math.isfinite(float(value))
+        } if len(state.joint_state.velocity) == len(state.joint_state.name) else {}
+        if all(name in start_velocity_map for name in JOINT_NAMES):
+            start_slope = np.asarray(
+                [start_velocity_map[name] for name in JOINT_NAMES], dtype=float
+            ) / speed
+        else:
+            start_slope = (q_path[1] - q_path[0]) / (target_s[1] - target_s[0])
+        end_slope = (q_path[-1] - q_path[-2]) / (target_s[-1] - target_s[-2])
+
+        joint_spline = CubicSpline(
+            target_s,
+            q_path,
+            axis=0,
+            bc_type=((1, start_slope), (1, end_slope)),
+        )
+        q = np.asarray(joint_spline(target_s), dtype=float)
+        qs = np.asarray(joint_spline(target_s, 1), dtype=float)
+        qss = np.asarray(joint_spline(target_s, 2), dtype=float)
+        qsss = np.asarray(joint_spline(target_s, 3), dtype=float)
+        if not all(np.all(np.isfinite(values)) for values in (q, qs, qss, qsss)):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: sequential IK spline contains non-finite values."
+            )
+
+        vmax = np.asarray(
+            [self._joint_velocity_limits[name] * self.velocity_scale for name in JOINT_NAMES],
+            dtype=float,
+        )
+        amax = np.asarray(
+            [self.joint_acceleration_limits[name] * self.acceleration_scale for name in JOINT_NAMES],
+            dtype=float,
+        )
+        jmax = np.asarray(
+            [self.joint_jerk_limits[name] for name in JOINT_NAMES], dtype=float
+        )
+        if np.any(vmax <= 0.0) or np.any(amax <= 0.0):
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: invalid joint velocity or acceleration limits."
+            )
+
+        midpoint_s = 0.5 * (target_s[:-1] + target_s[1:])
+        verification_s = np.sort(np.concatenate((target_s, midpoint_s)))
+        verify_q = np.asarray(joint_spline(verification_s), dtype=float)
+        verify_qs = np.asarray(joint_spline(verification_s, 1), dtype=float)
+        verify_qss = np.asarray(joint_spline(verification_s, 2), dtype=float)
+        verify_qsss = np.asarray(joint_spline(verification_s, 3), dtype=float)
+        qd = verify_qs * speed
+        qdd = verify_qss * speed ** 2
+        qj = verify_qsss * speed ** 3
+
+        worst_v = (0.0, "", 0.0)
+        worst_a = (0.0, "", 0.0)
+        worst_j = (0.0, "", 0.0)
+        for sample_index, sample_q in enumerate(verify_q):
+            self._check_planning_deadline(
+                f"group {group_id}: sequential IK dynamics verification"
+            )
+            if np.any(sample_q < urdf_lower - 1.0e-8) or np.any(
+                sample_q > urdf_upper + 1.0e-8
+            ):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: spline joint position limit failed at "
+                    f"verification sample {sample_index + 1}/{len(verify_q)}."
+                )
+            for joint_index, name in enumerate(JOINT_NAMES):
+                velocity_ratio = abs(qd[sample_index, joint_index]) / vmax[joint_index]
+                acceleration_ratio = abs(qdd[sample_index, joint_index]) / amax[joint_index]
+                jerk_ratio = abs(qj[sample_index, joint_index]) / max(jmax[joint_index], 1.0e-9)
+                if velocity_ratio > worst_v[0]:
+                    worst_v = (float(velocity_ratio), name, float(qd[sample_index, joint_index]))
+                if acceleration_ratio > worst_a[0]:
+                    worst_a = (float(acceleration_ratio), name, float(qdd[sample_index, joint_index]))
+                if jerk_ratio > worst_j[0]:
+                    worst_j = (float(jerk_ratio), name, float(qj[sample_index, joint_index]))
+
+        if worst_v[0] > 1.0 + 1.0e-6:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: fixed-speed sequential IK exceeds joint velocity "
+                f"limit: {worst_v[1]} ratio={worst_v[0]:.3f}; TCP speed will not be reduced."
+            )
+        if worst_a[0] > 1.0 + 1.0e-6:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: fixed-speed sequential IK exceeds joint acceleration "
+                f"limit: {worst_a[1]} ratio={worst_a[0]:.3f}; TCP speed will not be reduced."
+            )
+        if worst_j[0] > 1.0 + 1.0e-6:
+            self.get_logger().warning(
+                f"Group {group_id}: jerk limit exceeded (advisory): "
+                f"{worst_j[1]} ratio={worst_j[0]:.3f}."
+            )
+
+        max_position_error = 0.0
+        max_orientation_error = 0.0
+        q_maps = []
+        for index, qi in enumerate(q):
+            self._check_planning_deadline(
+                f"group {group_id}: sequential IK FK verification"
+            )
+            actual_position, actual_rotation, _ = self._fk_and_jacobian(qi)
+            target = self._target_matrix(dense[index], roll_path[index])
+            error = self._pose_residual(actual_position, actual_rotation, target)
+            position_error = float(np.linalg.norm(error[:3]))
+            orientation_error = float(np.linalg.norm(error[3:]))
+            max_position_error = max(max_position_error, position_error)
+            max_orientation_error = max(max_orientation_error, orientation_error)
+            if position_error > 0.010 + 1.0e-7 or orientation_error > math.radians(5.0) + 1.0e-7:
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: FK pose tolerance failed at waypoint "
+                    f"{index + 1}/{len(q)} ({position_error * 1000.0:.3f} mm, "
+                    f"{math.degrees(orientation_error):.3f} deg)."
+                )
+            q_maps.append({
+                name: float(qi[joint_index])
+                for joint_index, name in enumerate(JOINT_NAMES)
+            })
+
+        for index, q_map in enumerate(q_maps):
+            if not self._state_is_valid(
+                q_map, state, context=f"sequential IK state {index + 1}/{len(q_maps)}"
+            ):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: collision at sequential IK waypoint {index + 1}."
+                )
+            if index and not self._collision_free_edge(
+                q_maps[index - 1],
+                q_map,
+                state,
+                edge_index=index,
+                edge_count=len(q_maps) - 1,
+            ):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: collision between sequential IK waypoints "
+                    f"{index} and {index + 1}."
+                )
+
+        times = np.r_[0.0, np.cumsum(np.diff(target_s) / speed)]
+        trajectory = RobotTrajectory()
+        joint_trajectory = trajectory.joint_trajectory
+        joint_trajectory.joint_names = list(JOINT_NAMES)
+        joint_trajectory.header.stamp = self.get_clock().now().to_msg()
+        for index in range(len(dense)):
+            point = JointTrajectoryPoint()
+            point.positions = [float(value) for value in q[index]]
+            point.velocities = [float(value) for value in qs[index] * speed]
+            point.accelerations = [float(value) for value in qss[index] * speed ** 2]
+            timestamp = float(times[index])
+            whole_seconds = int(math.floor(timestamp))
+            point.time_from_start = Duration(
+                sec=whole_seconds,
+                nanosec=int(round((timestamp - whole_seconds) * 1.0e9)),
+            )
+            joint_trajectory.points.append(point)
+
+        self._selected_roll_path = roll_path
+        self._selected_segment_durations = np.diff(times)
+        self._group_planned_speeds[str(group_id)] = speed
         self.get_logger().info(
-            f"Group {group_id}: optimized; FK={max_pe*1000:.3f} mm/{math.degrees(max_re):.3f} deg; "
-            f"ratios v/a/j={worst_v[0]:.3f}/{worst_a[0]:.3f}/{worst_j[0]:.3f}; duration={times[-1]:.3f}s.")
-        return trajectory,dense
+            f"Group {group_id}: sequential IK path complete; "
+            f"samples={len(dense)}; FK max={max_position_error * 1000.0:.3f} mm/"
+            f"{math.degrees(max_orientation_error):.3f} deg; "
+            f"joint velocity/acceleration ratios={worst_v[0]:.3f}/{worst_a[0]:.3f}; "
+            f"jerk ratio={worst_j[0]:.3f} (advisory); "
+            f"fixed TCP speed={speed:.3f} m/s; duration={times[-1]:.3f}s."
+        )
+        return trajectory, dense
 
     @staticmethod
     def _profile(trajectory):
@@ -1188,12 +1119,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if wr_v>1+1e-6 or wr_a>1+1e-6:
             raise SprayPaintPlanningError(f"Group {group_id}: velocity/acceleration hard check failed ({wr_v:.3f}/{wr_a:.3f}).")
         if wr_j>1+1e-6: self.get_logger().warning(f"Group {group_id}: jerk ratio={wr_j:.3f}; warning only.")
-
     def plan_group_locally(self,group_id,waypoints,start_state,global_start_wp):
         """Preflight one complete group using Cartesian-seeded spline optimization."""
         self._check_planning_deadline(f"group {group_id} planning start")
-        label=f"Cartesian-seeded optimized group {group_id}"
-        self._emit_status("SPRAY_IK_GROUP_START",f"{label}: MoveIt Cartesian seed + constrained joint spline.")
+        label=f"Sequential TRAC-IK group {group_id}"
+        self._emit_status("SPRAY_IK_GROUP_START",f"{label}: sequential MoveIt IK seeded from the previous waypoint.")
         try:
             trajectory,dense=self._compute_group_joint_path(group_id,waypoints,start_state)
             endpoint=self.trajectory_end_state(trajectory,label)
@@ -1202,7 +1132,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self._emit_status("SPRAY_IK_GROUP_COMPLETED",
                 f"{label}: pose, joint dynamics and collision preflight passed.",
                 extra=(f'{{"dense_waypoints":{len(dense)},'
-                       f'"solver":"CARTESIAN_SEEDED_SLSQP_SPLINE",'
+                       f'"solver":"SEQUENTIAL_PREVIOUS_SEED_MOVEIT_IK",'
                        f'"tcp_speed_m_s":{self.tcp_speed:.6f}}}'))
             return [{"trajectory":trajectory,"label":label,"waypoints":waypoints,
                      "timeline_start_wp":global_start_wp,
@@ -1371,7 +1301,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
 def main(args=None):
     parser = argparse.ArgumentParser(
-        description="OpenArmX Cartesian-seeded constrained spray spline planner."
+        description="OpenArmX sequential previous-solution-seeded spray IK planner."
     )
     parser.add_argument("--csv", dest="csv_file", default=None)
     parser.add_argument("--executed-csv", default=None)
