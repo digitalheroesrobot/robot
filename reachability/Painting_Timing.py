@@ -105,13 +105,14 @@ def _controller_spline(path, times, progress, speed, accel, length):
     return pos,vel,acc,BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
 
 
-def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode):
+def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode, *, short_stroke=False):
     """Bounded high-speed timing search without reordering or moving joint knots."""
     length=float(s[-1]); cruise_time=length/speed
-    if cruise_time<=.025:
+    if cruise_time<=(.003 if short_stroke else .025):
         raise PlanRejected("Insufficient distance for high-speed ramps")
     fractions=(.035,.06,.10,.16,.24,.35,.50,.70,.90,1.15,1.40,1.65)
-    ramps=np.unique(np.maximum(.025,np.asarray(fractions)*cruise_time))
+    floor=max(.001,min(.025,.035*cruise_time)) if short_stroke else .025
+    ramps=np.unique(np.maximum(floor,np.asarray(fractions)*cruise_time))
     pairs=sorted([(a,b) for a in ramps for b in ramps if a+b<=1.8*cruise_time],
                  key=lambda ab:(sum(ab),abs(ab[0]-ab[1])))
     # At high speed, use independent ramps to spend available time where the
@@ -139,8 +140,13 @@ def _high_speed_paint_retime(path,s,model,velocity,acceleration,speed,jerk,mode)
             knots=_paint_knot_times(s,speed,first,last,smooth)
             # Required breakpoints are kept; add uniform samples only when
             # well separated to avoid ill-conditioned tiny spline intervals.
-            mandatory=np.unique(np.round(np.r_[knots,first,duration-last]*1e9).astype(np.int64))
-            uniform=np.round(np.linspace(0.,duration,max(2,int(math.ceil(duration/.01)))+1)*1e9).astype(np.int64)
+            extra=[(first+duration-last)*.5] if short_stroke else []
+            mandatory=np.unique(np.round(np.r_[knots,first,duration-last,extra]*1e9).astype(np.int64))
+            period=.002 if short_stroke else .01
+            count=max(2,int(math.ceil(duration/period)))+1
+            if count>30001:
+                raise PlanRejected("Trajectory exceeds simulation sample budget")
+            uniform=np.round(np.linspace(0.,duration,count)*1e9).astype(np.int64)
             insert=np.searchsorted(mandatory,uniform)
             gap=np.minimum(np.abs(uniform-mandatory[np.clip(insert-1,0,len(mandatory)-1)]),
                            np.abs(uniform-mandatory[np.clip(insert,0,len(mandatory)-1)]))
@@ -383,8 +389,38 @@ def _adaptive_warp(base, model, velocity, acceleration, jerk, target, minimum):
     raise PlanRejected("No bounded local speed increase certified")
 
 
+def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_check=None):
+    """Retiming only: no extra paint points or unverified lead-in/out."""
+    q=clean_positions(points)
+    v,a=np.asarray(velocity),np.asarray(acceleration)
+    if (len(q)<2 or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper)
+            or not np.isfinite(speed) or speed<=0):
+        raise PlanRejected("Invalid short-stroke geometry or live limits")
+    lengths=np.linalg.norm(np.diff([model.fk(x)[0] for x in q],axis=0),axis=1)
+    if not np.isfinite(lengths).all() or np.any(lengths<1e-8):
+        raise PlanRejected("Degenerate short stroke")
+    s=np.r_[0.,np.cumsum(lengths)]
+    path=CubicSpline(s,q,axis=0,bc_type="natural")
+    candidates=[]
+    if not _position_violations(BPoly.from_power_basis(path).c,model.lower,model.upper):
+        candidates.append((path,"NATURAL_CUBIC"))
+    candidates.append((_bounded_joint_path(s,q),"BOUNDED_C2"))
+    errors=[]
+    for path,mode in candidates:
+        try:
+            candidate=_high_speed_paint_retime(path,s,model,v,a,speed,jerk,
+                                                "SHORT_STROKE_"+mode,short_stroke=True)
+            if geometry_check is not None:
+                geometry_check(candidate)
+            return candidate
+        except PlanRejected as exc:
+            errors.append(str(exc))
+    raise PlanRejected("Short-stroke ramps not certified: "+"; ".join(errors))
+
+
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None,
-                 minimum_speed=None, geometry_check=None):
+                 minimum_speed=None, geometry_check=None, short_stroke=False):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -393,16 +429,29 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
     if minimum_speed is not None and (paint_speed != STANDARD_PAINT_SPEED_M_S or
             minimum_speed != MIN_ADAPTIVE_PAINT_SPEED_M_S):
         raise PlanRejected("Unsupported adaptive painting speed range")
+    # Existing strict-only companions and other requested speeds retain
+    # their original timing policy.
+    short_stroke=bool(short_stroke and minimum_speed is not None)
     try:
         return retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
     except PlanRejected as strict:
-        if minimum_speed is None:
-            raise
         first_error = str(strict)
+        if short_stroke:
+            try:
+                return _short_stroke_retime(points,model,velocity,acceleration,paint_speed,jerk,geometry_check)
+            except PlanRejected as exc:
+                first_error+=f"; {exc}"
+        if minimum_speed is None:
+            raise PlanRejected(first_error) from strict
     # A valid baseline guarantees rest-to-rest ramps and a nonempty minimum-speed
     # cruise. We never accept a lower cruise or bypass geometric position bounds.
     try:
-        base = retime(points,model,velocity,acceleration,paint_speed=minimum_speed,jerk=jerk)
+        try:
+            base = retime(points,model,velocity,acceleration,paint_speed=minimum_speed,jerk=jerk)
+        except PlanRejected:
+            if not short_stroke:
+                raise
+            base = _short_stroke_retime(points,model,velocity,acceleration,minimum_speed,jerk,geometry_check)
         if base is None:
             raise PlanRejected("Empty adaptive painting segment")
         if geometry_check is not None:

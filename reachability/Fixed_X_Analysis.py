@@ -151,14 +151,16 @@ def run_fixed_x(node, strokes, stopped_error):
     plan_sections = []
     plan_capture_error = None
     dynamics = []
-    def record(targets, result, method):
+    def record(targets, result, method, *, prevalidated=False):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
         next_id += 1
         # Dynamics failure never turns a geometrically solvable row into a
         # rejected waypoint. It only withholds the validated joint companion.
         if result and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
-            result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
+            dynamic_error=None
+            if not prevalidated:
+                result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
             dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
                 source_rows=[t.row_index for t in targets],status="GEOMETRY_ONLY" if dynamic_error else "PREFLIGHT_PASSED",
                 method=method,reason=dynamic_error,timing=getattr(node,"_fixed_x_timing_profile",None)))
@@ -223,7 +225,47 @@ def run_fixed_x(node, strokes, stopped_error):
             started=time.perf_counter()
             parts=node.fixed_x_recovery_runs(current,targets)
             node.get_logger().info(f"[FIXED X TIMING] continuation partition: {time.perf_counter()-started:.3f}s")
-            for section,proposal in parts:
+            i=0
+            neighbor=getattr(node,"fixed_x_neighbor_stroke",None)
+            while i<len(parts):
+                section,proposal=parts[i]
+                # Before publishing a failed gap or splitting a known good
+                # neighbor, try the contiguous combined stroke. No crossing a
+                # different source group or a proven geometric rejection.
+                if neighbor is not None:
+                    end=i+1
+                    gap_size=0 if proposal else len(section)
+                    while end<len(parts) and not parts[end][1] and gap_size+len(parts[end][0])<=3:
+                        gap_size+=len(parts[end][0])
+                        end+=1
+                    if 0<gap_size<=3 and end<len(parts) and parts[end][1]:
+                        end+=1
+                    if end>i+1:
+                        combined=[t for rows,_ in parts[i:end] for t in rows]
+                        hints=[(p[0][1],False) if k==i and proposal else (p[-1][1],True)
+                               for k,(_,p) in enumerate(parts[i:end],i) if p]
+                        if hints and len(combined)<=80:
+                            node.get_logger().info(f"[FIXED X RESCUE] Neighbor-seeded gap recovery rows "
+                                                   f"{combined[0].row_index}-{combined[-1].row_index}")
+                            try:
+                                recovered=neighbor(current,combined,hints)
+                            except TimeoutError:
+                                node.get_logger().info("[FIXED X RESCUE] Neighbor search timed out; retaining original partition")
+                                recovered=None
+                            if recovered:
+                                prevalidated=False
+                                if getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
+                                    recovered, _, error=node.fixed_x_dynamics(current,combined,recovered,recovered[3])
+                                    if error:
+                                        node.get_logger().info(f"[FIXED X RESCUE] Combined gap failed dynamics; retaining original partition: {error}")
+                                        recovered=None
+                                    else:
+                                        prevalidated=True
+                                if recovered:
+                                    record(combined,recovered,recovered[3],prevalidated=prevalidated)
+                                    i=end
+                                    continue
+                i+=1
                 node.check_stop()
                 started=time.perf_counter()
                 accepted=node.validate_fixed_x_recovery_run(current,proposal) if proposal else None

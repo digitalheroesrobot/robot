@@ -1394,7 +1394,8 @@ class Runtime:
         def geometry_check(candidate):
             validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)))
         plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk,
-                          minimum_speed=getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check)
+                          minimum_speed=getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
+                          short_stroke=len(poses)<=3)
         if plan is not None:
             check(plan)
         return plan

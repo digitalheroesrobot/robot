@@ -14,7 +14,7 @@ from Waypoint_Alternatives import (MAX_TILT_DEG, MAX_FIXED_X_TILT_DEG, pose_geom
 
 def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
                        roll_limit, jump_limit, stop, deadline, log,
-                       beam_width=4, seed_count=12, tilt_deg=MAX_TILT_DEG):
+                       beam_width=4, seed_count=12, tilt_deg=MAX_TILT_DEG, reverse_first=False):
     """Yield complete connected hypotheses in priority order, not just one.
 
     Carry multiple independent joint branches, prune bad sampled edges early,
@@ -98,8 +98,9 @@ def fixed_x_candidates(model, targets, relative_s, seed, velocity, constraints,
     yielded=set()
     def fingerprint(path):
         return tuple(tuple(np.round(item[1],5)) for item in path)
-    for reverse in (False,True):
-        deadline=end_deadline if reverse else min(end_deadline,time.monotonic()+max(0.,end_deadline-time.monotonic())*.60)
+    directions=(True,False) if reverse_first else (False,True)
+    for attempt,reverse in enumerate(directions):
+        deadline=end_deadline if attempt else min(end_deadline,time.monotonic()+max(0.,end_deadline-time.monotonic())*.60)
         indices=list(range(len(targets)))
         if reverse:
             indices.reverse()

@@ -551,6 +551,32 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
             tilt_deg=self.args.fixed_x_max_tilt_deg)
 
+    def fixed_x_neighbor_stroke(self, start, targets, hints):
+        """Recover a contiguous gap using known neighboring joint branches."""
+        from Fixed_X_Rescue import fixed_x_candidates
+        from Conveyor_Search import relative_times
+        if len(targets)<2 or any(t.row_index not in self.alternative_constraints for t in targets):
+            return None
+        # Rank using the permitted minimum cruise; actual retimed speed and
+        # acceleration are certified in fixed_x_dynamics, never here.
+        speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else .15
+        limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        times=relative_times(targets,speed,.005)
+        deadline=time.monotonic()+12.
+        for seed,reverse_first in hints[:2]:
+            if time.monotonic()>=deadline:
+                break
+            for selected,_ in fixed_x_candidates(self.axial_model,targets,times,seed,limits,
+                    self.alternative_constraints,self.args.orientation_limit_deg,
+                    self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,
+                    min(deadline,time.monotonic()+6.),self.get_logger().info,
+                    beam_width=3,seed_count=4,tilt_deg=self.args.fixed_x_max_tilt_deg,
+                    reverse_first=reverse_first):
+                result=self.validate_fixed_x_recovery_run(start,selected)
+                if result is not None:
+                    return (*result[:3],"NEIGHBOR_SEEDED_COMPLETE",result[4])
+        return None
+
     def validate_fixed_x_recovery_run(self, start, selected):
         poses = [v[0] for v in selected]
         path = [(v[1],0.,v[3],0.) for v in selected]

@@ -136,7 +136,8 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                 validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),
                                         sample_validator=sample_validator)
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
-                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check)
+                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check,
+                              short_stroke=len(section["poses"])<=3)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             check(plan)
@@ -165,6 +166,30 @@ def hole_sample_validator(reference,allowance):
     return check
 
 
+def surface_sample_validator(node,targets,constraints,model,distance,hole_check=None):
+    """Apply the same original surface/roll constraints to retimed samples."""
+    def check_surface(i,alpha,joints,p,r):
+        node.check_stop()
+        ta,tb=targets[i:i+2]
+        ca,cb=constraints.get(ta.row_index),constraints.get(tb.row_index)
+        if ca is None or cb is None:
+            if ca is not None or cb is not None:
+                raise PlanRejected("Mixed surface/pose-only edge cannot certify changed geometry")
+            if hole_check is not None:
+                hole_check(i,alpha,joints,p,r)
+            return
+        ha,ra=pose_geometry(ta,ca); hb,rb=pose_geometry(tb,cb)
+        hit=(1-alpha)*ha+alpha*hb
+        orientation=Slerp([0.,1.],Rotation.from_matrix([ra,rb]))(alpha).as_matrix()
+        d=(1-alpha)*distance[i]+alpha*distance[i+1]
+        c=SurfaceConstraint((0.,0.,d),(1-alpha)*ca.minimum_m+alpha*cb.minimum_m,
+                            (1-alpha)*ca.maximum_m+alpha*cb.maximum_m,"INTERPOLATED")
+        if (valid_replacement(model,joints,d,hit,orientation,c,node.args.fixed_x_max_tilt_deg) is None
+                or abs(axial_roll_deg(orientation,r))>node.args.orientation_limit_deg+1e-6):
+            raise PlanRejected(f"Retimed spray geometry violates source surface on edge {i+1}")
+    return check_surface
+
+
 def certify_or_optimize(node,start,targets,result,method=None):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
@@ -191,24 +216,69 @@ def certify_or_optimize(node,start,targets,result,method=None):
         hole=bool(targets) and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
                                   and t.row_index not in constraints for t in targets)
         allowance=hole_corner_allowance(reference) if hole else None
+        # Whole-stroke branch selection before expensive nonlinear smoothing.
+        # This does not change the selected TCP or spray axis.
+        alternate_seed=None
+        if hasattr(model,"solve") and hasattr(node,"sampled_axial_stroke") and speed==.15:
+            from Fixed_X_Continuity import continuous_paths
+            selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
+                      for t,p in zip(targets,reference)]
+            distance=np.array([np.linalg.norm(p[:3]-pose_geometry(t,constraints[t.row_index])[0])
+                               if t.row_index in constraints else 0.
+                               for t,p in zip(targets,reference)])
+            for path in continuous_paths(model,reference,seeds,v,a,adaptive_minimum(speed),
+                    node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
+                try:
+                    # Roll is limited relative to the ORIGINAL pose, not an
+                    # already corrected reference (which would compound tilt/roll).
+                    if any(abs(axial_roll_deg(Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix(),
+                                             model.fk(item[0])[1]))>node.args.orientation_limit_deg+1e-6
+                           for t,item in zip(targets,path)):
+                        continue
+                    if alternate_seed is None:
+                        alternate_seed=np.asarray([item[0] for item in path])
+                    hole_check=hole_sample_validator(reference,np.zeros(len(reference))) if hole else None
+                    check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
+                    candidate=node.sampled_axial_stroke(start,selected,path,source_knots=True)
+                    if candidate is None:
+                        continue
+                    candidate=(*candidate[:3],"CONTINUITY_DYNAMICS_COMPLETE",selected)
+                    certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
+                    node.get_logger().info("[FIXED X DYNAMICS] Whole-stroke continuity candidate certified")
+                    return candidate,candidate[3],None
+                except (PlanRejected,TimeoutError) as exc:
+                    node.get_logger().info(f"[FIXED X DYNAMICS] Continuity candidate rejected: {exc}")
+            node.get_logger().info("[FIXED X DYNAMICS] Continuity search exhausted; using existing optimizer")
         chosen={}
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
                     sample_validator=hole_sample_validator(reference,radius) if hole else None)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
-                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check)
+                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check,
+                              short_stroke=len(poses)<=3)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
                 sample_validator=hole_sample_validator(reference,radius) if hole else None)
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
-        q,poses,distance=optimize_configurations(model,targets,reference,seeds,
-            constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
-            node.check_stop,corner_allowance=allowance,candidate_validator=numerical_preflight,
-            branch_start=np.asarray(left_positions(start)),
-            log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+        def optimize(seed):
+            return optimize_configurations(model,targets,reference,seed,
+                constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                node.check_stop,corner_allowance=allowance,candidate_validator=numerical_preflight,
+                branch_start=np.asarray(left_positions(start)),
+                log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+        try:
+            q,poses,distance=optimize(seeds)
+        except PlanRejected as first:
+            if alternate_seed is None or len(targets)<4 or np.max(np.abs(alternate_seed-seeds))<1e-5:
+                raise
+            node.get_logger().info("[FIXED X DYNAMICS] Retrying constrained optimizer with continuity-selected joint branch")
+            try:
+                q,poses,distance=optimize(alternate_seed)
+            except PlanRejected as second:
+                raise PlanRejected(f"{first}; continuity-seeded optimization: {second}") from second
         hole_check=hole_sample_validator(reference,chosen["radius"]) if hole else None
         if hole and np.any(chosen["radius"]>0.):
             deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
@@ -230,25 +300,7 @@ def certify_or_optimize(node,start,targets,result,method=None):
         candidate=(*candidate[:3],"SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE",selected)
         # Validate original surface at exact retimed spline samples; don't only
         # verify the changed TCP poses. Non-surface targets retain original TCP.
-        def check_surface(i,alpha,joints,p,r):
-            node.check_stop()
-            ta,tb=targets[i:i+2]
-            ca,cb=constraints.get(ta.row_index),constraints.get(tb.row_index)
-            if ca is None or cb is None:
-                if ca is not None or cb is not None:
-                    raise PlanRejected("Mixed surface/pose-only edge cannot certify changed geometry")
-                if hole_check is not None:
-                    hole_check(i,alpha,joints,p,r)
-                return
-            ha,ra=pose_geometry(ta,ca); hb,rb=pose_geometry(tb,cb)
-            hit=(1-alpha)*ha+alpha*hb
-            orientation=Slerp([0.,1.],Rotation.from_matrix([ra,rb]))(alpha).as_matrix()
-            d=(1-alpha)*distance[i]+alpha*distance[i+1]
-            c=SurfaceConstraint((0.,0.,d),(1-alpha)*ca.minimum_m+alpha*cb.minimum_m,
-                                (1-alpha)*ca.maximum_m+alpha*cb.maximum_m,"INTERPOLATED")
-            if (valid_replacement(model,joints,d,hit,orientation,c,node.args.fixed_x_max_tilt_deg) is None
-                    or abs(axial_roll_deg(orientation,r))>node.args.orientation_limit_deg+1e-6):
-                raise PlanRejected(f"Retimed spray geometry violates source surface on edge {i+1}")
+        check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
         certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
         return candidate,candidate[3],None
     except (ValueError,TimeoutError,RuntimeError) as exc:
