@@ -1741,33 +1741,64 @@ class OpenArmXCSVCircle(Node):
                             poses[left:right+1], repair_state,
                             f'{label} local repair {left+1}-{right}', max_paths=6
                         )
-                        best_repaired = None
-                        best_anchor_cost = float('inf')
                         right_anchor = source_path[right+1]
-                        for local_path in local_paths:
-                            endpoint_cost = self._joint_transition_cost(local_path[-1], right_anchor)
-                            if endpoint_cost < best_anchor_cost:
-                                best_anchor_cost = endpoint_cost
-                                best_repaired = local_path
-                        if best_repaired is not None:
+                        feasible_repairs = []
+                        repair_failures = []
+                        for local_index, local_path in enumerate(local_paths, start=1):
+                            if len(local_path) != right - left + 2:
+                                repair_failures.append(
+                                    f'candidate {local_index}: unexpected path length {len(local_path)}'
+                                )
+                                continue
                             spliced = (
                                 source_path[:left+1]
-                                + best_repaired[1:-1]
+                                + local_path[1:-1]
                                 + source_path[right+1:]
                             )
-                            if len(spliced) == len(source_path):
+                            if len(spliced) != len(source_path):
+                                repair_failures.append(
+                                    f'candidate {local_index}: splice length mismatch'
+                                )
+                                continue
+                            endpoint_cost = self._joint_transition_cost(
+                                local_path[-1], right_anchor
+                            )
+                            try:
                                 repaired_trajectory = self._build_joint_spline_trajectory(
-                                    spliced, full_state, f'{label} repaired',
+                                    spliced, full_state,
+                                    f'{label} repaired candidate {local_index}',
                                     global_start_wp=global_start_wp + removed
                                 )
                                 repaired_trajectory = self._retime_trajectory_for_tcp_speed(
-                                    repaired_trajectory, f'{label} local IK repair'
+                                    repaired_trajectory,
+                                    f'{label} local IK repair candidate {local_index}'
+                                )
+                                feasible_repairs.append(
+                                    (endpoint_cost, local_index, repaired_trajectory)
                                 )
                                 self.get_logger().info(
-                                    f'{label}: local IK re-search accepted; '
-                                    f'window={left+1}..{right+1}, right_anchor_cost={best_anchor_cost:.6f}.'
+                                    f'{label}: local IK repair candidate {local_index}/'
+                                    f'{len(local_paths)} passed spline, TCP-speed, and joint-limit validation; '
+                                    f'right_anchor_cost={endpoint_cost:.6f}.'
                                 )
-                                return repaired_trajectory
+                            except Exception as candidate_error:
+                                repair_failures.append(
+                                    f'candidate {local_index}: {candidate_error}'
+                                )
+                        if feasible_repairs:
+                            feasible_repairs.sort(key=lambda item: item[0])
+                            best_anchor_cost, best_index, repaired_trajectory = feasible_repairs[0]
+                            self.get_logger().info(
+                                f'{label}: local IK re-search accepted candidate {best_index}/'
+                                f'{len(local_paths)}; window={left+1}..{right+1}, '
+                                f'right_anchor_cost={best_anchor_cost:.6f}.'
+                            )
+                            return repaired_trajectory
+                        if repair_failures:
+                            self.get_logger().warning(
+                                f'{label}: all {len(local_paths)} local IK repair candidates '
+                                f'failed validation: ' + ' | '.join(repair_failures[:6])
+                            )
                     except Exception as repair_error:
                         self.get_logger().warning(
                             f'{label}: broad local IK re-search did not satisfy all '
