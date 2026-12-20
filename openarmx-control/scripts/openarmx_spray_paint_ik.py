@@ -664,9 +664,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
         return self._compute_group_joint_path_at_speed(group_id, waypoints, start_state)
 
-    def _verify_trac_ik_solver(self):
-        """Require the active MoveIt group configuration to select TRAC-IK."""
-        expected = "trac_ik_kinematics_plugin/TRAC_IKKinematicsPlugin"
+    def _verify_kdl_solver(self):
+        """Require the active MoveIt group configuration to select KDL."""
+        expected = "kdl_kinematics_plugin/KDLKinematicsPlugin"
         if self._verified_ik_solver == expected:
             return
         self._check_planning_deadline("verifying active MoveIt IK solver")
@@ -676,7 +676,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         ):
             raise SprayPaintPlanningError(
                 "MoveIt /move_group/get_parameters is unavailable; cannot verify "
-                "that TRAC-IK is the active left_arm solver."
+                "that KDL is the active left_arm solver."
             )
         request = GetParameters.Request()
         request.names = [
@@ -698,7 +698,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         active = values[0].string_value if len(values) == 1 else ""
         if active != expected:
             raise SprayPaintPlanningError(
-                "TRAC-IK is not confirmed as the active left_arm solver. "
+                "KDL is not confirmed as the active left_arm solver. "
                 f"MoveIt reports {active!r}; expected {expected!r}. "
                 "Refusing to run sequential IK with an unverified solver."
             )
@@ -768,7 +768,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         from scipy.interpolate import CubicSpline
 
         self._check_planning_deadline(f"group {group_id}: sequential IK start")
-        self._verify_trac_ik_solver()
+        self._verify_kdl_solver()
         self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
         dense = self._densify_group(waypoints)
@@ -1165,7 +1165,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def plan_group_locally(self,group_id,waypoints,start_state,global_start_wp):
         """Preflight one complete group using sequential previous-seeded IK."""
         self._check_planning_deadline(f"group {group_id} planning start")
-        label=f"Sequential TRAC-IK group {group_id}"
+        label=f"Sequential KDL group {group_id}"
         self._emit_status("SPRAY_IK_GROUP_START",f"{label}: sequential MoveIt IK seeded from the previous waypoint.")
         try:
             trajectory,dense=self._compute_group_joint_path(group_id,waypoints,start_state)
