@@ -552,8 +552,12 @@ class CartesianAnalysis(SequentialPathBuilder):
             tilt_deg=self.args.fixed_x_max_tilt_deg)
 
     def fixed_x_neighbor_stroke(self, start, targets, hints):
+        """Compatibility: first fully geometry-validated neighbor candidate."""
+        return next(self.fixed_x_neighbor_candidates(start,targets,hints),None)
+
+    def fixed_x_neighbor_candidates(self, start, targets, hints):
         """Recover a contiguous gap using known neighboring joint branches."""
-        from Fixed_X_Rescue import fixed_x_candidates
+        from Fixed_X_Rescue import fixed_x_candidates, anchored_gap_candidates
         from Conveyor_Search import relative_times
         if len(targets)<2 or any(t.row_index not in self.alternative_constraints for t in targets):
             return None
@@ -562,19 +566,31 @@ class CartesianAnalysis(SequentialPathBuilder):
         speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else .15
         limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         times=relative_times(targets,speed,.005)
-        deadline=time.monotonic()+12.
-        for seed,reverse_first in hints[:2]:
-            if time.monotonic()>=deadline:
-                break
-            for selected,_ in fixed_x_candidates(self.axial_model,targets,times,seed,limits,
+        from itertools import islice
+        anchors=hints[0][2] if hints and len(hints[0])>2 else {}
+        # Gather bounded numerical hypotheses before costly live preflight.
+        # Time spent checking a rejected hypothesis must not accidentally
+        # consume the entire next-branch numerical search budget.
+        proposals=list(islice(anchored_gap_candidates(self.axial_model,targets,times,anchors,limits,
+                self.alternative_constraints,self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,time.monotonic()+6.,
+                tilt_deg=self.args.fixed_x_max_tilt_deg),3))
+        for selected in proposals:
+            result=self.validate_fixed_x_recovery_run(start,selected)
+            if result is not None:
+                yield (*result[:3],"ANCHORED_GAP_COMPLETE",result[4])
+        for hint in hints[:2]:
+            seed,reverse_first=hint[:2]
+            proposals=list(islice(fixed_x_candidates(self.axial_model,targets,times,seed,limits,
                     self.alternative_constraints,self.args.orientation_limit_deg,
                     self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,
-                    min(deadline,time.monotonic()+6.),self.get_logger().info,
+                    time.monotonic()+6.,self.get_logger().info,
                     beam_width=3,seed_count=4,tilt_deg=self.args.fixed_x_max_tilt_deg,
-                    reverse_first=reverse_first):
+                    reverse_first=reverse_first),2))
+            for selected,_ in proposals:
                 result=self.validate_fixed_x_recovery_run(start,selected)
                 if result is not None:
-                    return (*result[:3],"NEIGHBOR_SEEDED_COMPLETE",result[4])
+                    yield (*result[:3],"NEIGHBOR_SEEDED_COMPLETE",result[4])
         return None
 
     def validate_fixed_x_recovery_run(self, start, selected):

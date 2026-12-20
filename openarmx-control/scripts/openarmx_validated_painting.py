@@ -1357,7 +1357,9 @@ class Runtime:
                     self.velocity,log=lambda msg:print(msg,flush=True))
 
     def prepare(self,points,poses,*,fast_intergroup=False):
+        checked_lead=None
         def check(plan):
+            nonlocal checked_lead
             samples=list(validation_samples(plan))
             if poses is not None:
                 validate_paint_geometry(plan,self.model,poses,samples)
@@ -1374,6 +1376,8 @@ class Runtime:
                      f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
                      f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s"
                      if poses is not None else ""),flush=True)
+            if "paint_window" in plan:
+                checked_lead=plan
         if poses is None:
             if fast_intergroup and len(clean_positions(points))==2:
                 try:
@@ -1395,8 +1399,8 @@ class Runtime:
             validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)))
         plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk,
                           minimum_speed=getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
-                          short_stroke=len(poses)<=3)
-        if plan is not None:
+                          short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check)
+        if plan is not None and checked_lead is not plan:
             check(plan)
         return plan
 
@@ -1765,7 +1769,16 @@ class Runtime:
                 if first:
                     self.emit("PAINTING_START","Starting validated simulation painting")
                     first=False
-                self.emit("GROUP_START",f"Group {gid}",{"group_id":gid})
+                detail={"group_id":gid}
+                if "paint_window" in plan:
+                    # Simulation only: describe the planned spray window, never
+                    # issue physical spray commands or pretend a wall clock is
+                    # controller feedback. The action remains one continuous C2 path.
+                    detail["paint_window_s"]=list(plan["paint_window"])
+                    detail["spray_commands"]=False
+                    print(f"[SIMULATION SPRAY WINDOW] Group {gid}: {plan['paint_window']}; "
+                          "lead-in/out are spray-off motion; no spray commands.",flush=True)
+                self.emit("GROUP_START",f"Group {gid}",detail)
             self.execute(plan)
             if kind=="paint":
                 self.emit("GROUP_END",f"Group {gid} completed",{"group_id":gid})

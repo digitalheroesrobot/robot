@@ -227,6 +227,7 @@ def run_fixed_x(node, strokes, stopped_error):
             node.get_logger().info(f"[FIXED X TIMING] continuation partition: {time.perf_counter()-started:.3f}s")
             i=0
             neighbor=getattr(node,"fixed_x_neighbor_stroke",None)
+            neighbor_iter=getattr(node,"fixed_x_neighbor_candidates",None)
             while i<len(parts):
                 section,proposal=parts[i]
                 # Before publishing a failed gap or splitting a known good
@@ -242,29 +243,35 @@ def run_fixed_x(node, strokes, stopped_error):
                         end+=1
                     if end>i+1:
                         combined=[t for rows,_ in parts[i:end] for t in rows]
-                        hints=[(p[0][1],False) if k==i and proposal else (p[-1][1],True)
+                        anchors={t.row_index:z for rows,p in parts[i:end] if p
+                                 for t,z in zip(rows,p)}
+                        hints=[(p[0][1],False,anchors) if k==i and proposal else (p[-1][1],True,anchors)
                                for k,(_,p) in enumerate(parts[i:end],i) if p]
                         if hints and len(combined)<=80:
                             node.get_logger().info(f"[FIXED X RESCUE] Neighbor-seeded gap recovery rows "
                                                    f"{combined[0].row_index}-{combined[-1].row_index}")
+                            recovered=None
                             try:
-                                recovered=neighbor(current,combined,hints)
+                                candidates=(neighbor_iter(current,combined,hints) if neighbor_iter is not None
+                                            else [neighbor(current,combined,hints)])
+                                for trial in candidates:
+                                    if not trial:
+                                        continue
+                                    prevalidated=False
+                                    if getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
+                                        trial, _, error=node.fixed_x_dynamics(current,combined,trial,trial[3])
+                                        if error:
+                                            node.get_logger().info(f"[FIXED X RESCUE] Combined gap failed dynamics; trying another branch: {error}")
+                                            continue
+                                        prevalidated=True
+                                    recovered=trial
+                                    break
                             except TimeoutError:
                                 node.get_logger().info("[FIXED X RESCUE] Neighbor search timed out; retaining original partition")
-                                recovered=None
                             if recovered:
-                                prevalidated=False
-                                if getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
-                                    recovered, _, error=node.fixed_x_dynamics(current,combined,recovered,recovered[3])
-                                    if error:
-                                        node.get_logger().info(f"[FIXED X RESCUE] Combined gap failed dynamics; retaining original partition: {error}")
-                                        recovered=None
-                                    else:
-                                        prevalidated=True
-                                if recovered:
-                                    record(combined,recovered,recovered[3],prevalidated=prevalidated)
-                                    i=end
-                                    continue
+                                record(combined,recovered,recovered[3],prevalidated=prevalidated)
+                                i=end
+                                continue
                 i+=1
                 node.check_stop()
                 started=time.perf_counter()

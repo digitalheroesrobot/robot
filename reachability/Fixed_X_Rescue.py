@@ -256,3 +256,118 @@ def partition_surface_runs(model, targets, relative_s, seed, velocity, constrain
     log("[FIXED X RESCUE] Continuation partition: " + ", ".join(
         f"{s[0].row_index}-{s[-1].row_index} {'NUMERICAL' if p else 'RETRY'}" for s,p in sections))
     return sections
+
+
+def anchored_gap_candidates(model,targets,relative_s,anchors,velocity,constraints,
+                             roll_limit,jump_limit,stop,deadline,tilt_deg=MAX_TILT_DEG):
+    """Recover gaps from both neighboring branches and independent exact IK.
+
+    Known rows are tried unchanged first. A missing row is searched from
+    nearby saved configurations AND diverse seeds, then connected under the
+    original joint-jump and surface-corridor checks. Nothing is deleted.
+    """
+    if not anchors or any(t.row_index not in constraints for t in targets):
+        return
+    velocity=np.asarray(velocity,float)
+    def check():
+        stop()
+        if time.monotonic()>=deadline:
+            raise TimeoutError("anchored gap search budget")
+    def row_options(i,previous):
+        t=targets[i]; c=constraints[t.row_index]
+        hit,rot=pose_geometry(t,c)
+        D=float(np.linalg.norm(c.tool_offset_m))
+        stored=anchors.get(t.row_index)
+        if stored is not None:
+            yield stored
+        seeds=[]
+        if previous is not None:
+            seeds.append(previous)
+        left=[k for k in anchors if k<t.row_index]
+        right=[k for k in anchors if k>t.row_index]
+        for k in ([max(left)] if left else [])+([min(right)] if right else []):
+            seeds.append(anchors[k][1])
+        if stored is not None:
+            seeds.append(stored[1])
+        if not seeds:
+            return
+        if stored is None:
+            seeds.extend(model.seeds(seeds[0],6))
+        unique=[]
+        for seed in seeds:
+            check()
+            if any(np.max(np.abs(seed-x))<1e-5 for x in unique):
+                continue
+            unique.append(seed)
+            sol=model.solve(hit-D*rot[:,2],rot,seed)
+            if sol is not None:
+                checked=valid_replacement(model,sol[0],D,hit,rot,c,tilt_deg)
+                if checked is not None:
+                    p,r,error,tilt=checked
+                    quat=Rotation.from_matrix(r).as_quat()
+                    yield (replace(t,x=float(p[0]),y=float(p[1]),z=float(p[2]),
+                                   qx=float(quat[0]),qy=float(quat[1]),qz=float(quat[2]),qw=float(quat[3])),
+                           sol[0],D,error,tilt)
+            check()
+            child_deadline=min(deadline,time.monotonic()+.6)
+            try:
+                item=solve_replacement(model,t,c,seed,tilt_deg=tilt_deg,stop=check,deadline=child_deadline)
+            except TimeoutError:
+                check()
+                continue
+            if item is not None:
+                yield item
+    seen=set()
+    try:
+        # Start from the side containing the longest known prefix/suffix.
+        order=(True,False) if targets[-1].row_index in anchors else (False,True)
+        for reverse in order:
+            indices=list(range(len(targets)))
+            if reverse:
+                indices.reverse()
+            beam=[(0.,[])]
+            for k,i in enumerate(indices):
+                check()
+                expanded=[]
+                for cost,path in beam:
+                    prev=path[-1][1] if path else None
+                    accepted=0
+                    for item in row_options(i,prev):
+                        check()
+                        t=targets[i]; c=constraints[t.row_index]; hit,rot=pose_geometry(t,c)
+                        if (valid_replacement(model,item[1],item[2],hit,rot,c,tilt_deg) is None
+                                or abs(axial_roll_deg(rot,model.fk(item[1])[1]))>roll_limit+1e-6):
+                            continue
+                        edge_cost=0.
+                        if prev is not None:
+                            j=indices[k-1]
+                            dt=abs(float(relative_s[i]-relative_s[j]))
+                            delta=np.minimum(velocity*dt,jump_limit)
+                            if np.any(np.abs(item[1]-prev)>delta+1e-9):
+                                continue
+                            if not validate_alternative_path(model,[targets[j],targets[i]],constraints,
+                                                             [path[-1],item],stop=check,tilt_deg=tilt_deg):
+                                continue
+                            edge_cost=float(np.sum(((item[1]-prev)/np.maximum(delta,1e-9))**2))
+                        if any(np.max(np.abs(item[1]-z[-1][1]))<1e-4 for _,z in expanded):
+                            continue
+                        expanded.append((cost+edge_cost+.01*(item[4]/max(tilt_deg,1.))**2,path+[item]))
+                        accepted+=1
+                        # Known branch anchors are preferred for speed. Missing
+                        # rows retain up to three independent alternatives.
+                        if accepted>=(3 if targets[i].row_index not in anchors else 1):
+                            break
+                beam=sorted(expanded,key=lambda z:z[0])[:3]
+                if not beam:
+                    break
+            for _,path in beam:
+                if len(path)!=len(targets):
+                    continue
+                if reverse:
+                    path=path[::-1]
+                key=tuple(np.round(np.asarray([z[1] for z in path]).ravel(),5))
+                if key not in seen and validate_alternative_path(model,targets,constraints,path,stop=check,tilt_deg=tilt_deg):
+                    seen.add(key)
+                    yield path
+    except TimeoutError:
+        return

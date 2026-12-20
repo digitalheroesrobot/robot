@@ -313,6 +313,8 @@ def paint_timing_summary(plan):
                 duration_s=float(plan["duration"]))
     if "cruise_reference_knots" in plan:
         summary["cruise_reference_knots"]=plan["cruise_reference_knots"]
+    if "paint_window" in plan:
+        summary["paint_window_s"]=list(plan["paint_window"])
     return summary
 
 
@@ -420,7 +422,7 @@ def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_
 
 
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None,
-                 minimum_speed=None, geometry_check=None, short_stroke=False):
+                 minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -457,6 +459,22 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
         if geometry_check is not None:
             geometry_check(base)
     except PlanRejected as exc:
+        if short_stroke and spray_off_leads and geometry_check is not None:
+            from Painting_Leads import lead_candidates
+            lead_error="No dynamically feasible bounded lead"
+            try:
+                for candidate in lead_candidates(points,model,velocity,acceleration,jerk):
+                    try:
+                        geometry_check(candidate)
+                        if lead_check is not None:
+                            lead_check(candidate)
+                        return candidate
+                    except PlanRejected as rejected:
+                        lead_error=str(rejected)
+                        continue
+            except PlanRejected as rejected:
+                lead_error=str(rejected)
+            raise PlanRejected(f"{first_error}; 100 mm/s minimum not certified: {exc}; spray-off leads not certified: {lead_error}") from exc
         raise PlanRejected(f"{first_error}; 100 mm/s minimum not certified: {exc}") from exc
     try:
         local = _adaptive_warp(base,model,np.asarray(velocity),np.asarray(acceleration),
@@ -859,6 +877,15 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     poses=np.asarray(poses,dtype=float)
     if poses.ndim!=2 or poses.shape[1]!=7 or len(poses)<2 or not np.isfinite(poses).all():
         raise PlanRejected("Invalid source poses")
+    if "paint_window" in plan:
+        # Collision certification still consumes ALL original samples; only
+        # spray geometry/speed is windowed. Both boundary knots must exist.
+        a,b=plan["paint_window"]
+        if not 0.<a<b<plan["duration"]:
+            raise PlanRejected("Invalid spray-off lead paint window")
+        samples=[(t,q) for t,q in samples if a-1e-10<=t<=b+1e-10]
+        if len(samples)<2 or abs(samples[0][0]-a)>1e-9 or abs(samples[-1][0]-b)>1e-9:
+            raise PlanRejected("Missing exact paint-window boundaries")
     xyz=poses[:,:3]
     orientations=Rotation.from_quat(poses[:,3:])
     fk=[model.fk(q) for _,q in samples]
@@ -901,7 +928,8 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     target=plan["cruise_speed"]
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):
-        in_cruise=plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"])
+        in_cruise=("paint_window" in plan or
+                   plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"]))
         if plan.get("speed_profile")=="ADAPTIVE_LOCAL_C2":
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
             if actual>target*(1.+speed_tol):

@@ -97,7 +97,7 @@ def get_limits(node):
     return model,velocity,acceleration,jerk
 
 
-def certify(node,start,section,limits,speed,sample_validator=None):
+def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_validator=None):
     from Reachability_Search import set_left_positions, left_positions
     model,v,a,j=limits
     # The controller requires exact connectivity, including inter-group transfers.
@@ -111,11 +111,14 @@ def certify(node,start,section,limits,speed,sample_validator=None):
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
+        checked_lead=None
         def check(plan):
+            nonlocal checked_lead
             samples=list(validation_samples(plan))
             if paint:
                 validate_paint_geometry(plan,model,section["poses"],samples,
-                                        sample_validator=sample_validator)
+                                        sample_validator=(lead_sample_validator if "paint_window" in plan
+                                            and lead_sample_validator is not None else sample_validator))
             for t,q in samples:
                 node.check_stop()
                 good,detail=node.state_valid(set_left_positions(start,q.tolist()))
@@ -131,16 +134,22 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                                       f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
                                       f"cruise {paint_timing_summary(plan)['min_cruise_mm_s']:.1f}–{paint_timing_summary(plan)['max_cruise_mm_s']:.1f} mm/s, "
                                       f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s" if paint else ""))
+            if "paint_window" in plan:
+                checked_lead=plan
         if paint:
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),
-                                        sample_validator=sample_validator)
+                                        sample_validator=(lead_sample_validator if "paint_window" in candidate
+                                            and lead_sample_validator is not None else sample_validator))
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
                               minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(section["poses"])<=3)
+                              short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
-            check(plan)
+            # Lead candidates are already checked before selection. Other
+            # profiles retain the original single full collision check.
+            if checked_lead is not plan:
+                check(plan)
             timing=paint_timing_summary(plan)
         else:
             checked_transfer(segment["positions"],model,v,a,jerk=j,check=check,
@@ -202,7 +211,22 @@ def certify_or_optimize(node,start,targets,result,method=None):
     except (ValueError,TypeError,RuntimeError,TimeoutError,AttributeError) as exc:
         return result,method,str(exc)
     try:
-        certify(node,start,section,limits,speed)
+        constraints=getattr(node,"alternative_constraints",{})
+        surface_check=None
+        if targets and all(t.row_index in constraints for t in targets):
+            model=limits[0]
+            selected=np.asarray(section["poses"],float)
+            axes=Rotation.from_quat(selected[:,3:]).as_matrix()[:,:,2]
+            distance=np.array([np.clip((pose_geometry(t,constraints[t.row_index])[0]-p[:3])@axis,
+                                      constraints[t.row_index].minimum_m,constraints[t.row_index].maximum_m)
+                               for t,p,axis in zip(targets,selected,axes)])
+            surface_check=surface_sample_validator(node,targets,constraints,model,distance)
+        if method in ("ANCHORED_GAP_COMPLETE","NEIGHBOR_SEEDED_COMPLETE") and surface_check is not None:
+            certify(node,start,section,limits,speed,surface_check)
+        elif surface_check is not None:
+            certify(node,start,section,limits,speed,lead_sample_validator=surface_check)
+        else:
+            certify(node,start,section,limits,speed)
         return result,method,None
     except (PlanRejected,TimeoutError) as exc:
         original_error=str(exc)
@@ -249,6 +273,41 @@ def certify_or_optimize(node,start,targets,result,method=None):
                 except (PlanRejected,TimeoutError) as exc:
                     node.get_logger().info(f"[FIXED X DYNAMICS] Continuity candidate rejected: {exc}")
             node.get_logger().info("[FIXED X DYNAMICS] Continuity search exhausted; using existing optimizer")
+        # A coupled surface fit can change the selected nozzle tilt and roll,
+        # while retaining each original surface hit and approved standoff.
+        if speed==.15 and all(t.row_index in constraints for t in targets):
+            from Integrated_Surface import integrated_surface_candidates
+            for initial in [seeds]+([alternate_seed] if alternate_seed is not None else []):
+                for q,poses,distance in integrated_surface_candidates(model,targets,reference,initial,
+                        constraints,v,a,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                        node.check_stop,budget=10.,
+                        log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}")):
+                    try:
+                        selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
+                                  for t,p in zip(targets,poses)]
+                        if not validate_alternative_path(model,targets,constraints,
+                                [(p,x,d,0.,0.) for p,x,d in zip(selected,q,distance)],node.check_stop,
+                                tilt_deg=node.args.fixed_x_max_tilt_deg):
+                            raise PlanRejected("Integrated surface path violates original edge corridor")
+                        check_surface=surface_sample_validator(node,targets,constraints,model,distance)
+                        # Reject bad numerical timing before making ROS calls.
+                        def geometry_check(plan):
+                            validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                                                    sample_validator=check_surface)
+                        plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,minimum_speed=adaptive_minimum(speed),
+                                          geometry_check=geometry_check,short_stroke=len(poses)<=3,spray_off_leads=True)
+                        if plan is None:
+                            raise PlanRejected("Empty integrated surface timing")
+                        geometry_check(plan)
+                        candidate=node.sampled_axial_stroke(start,selected,[(x,0.,0.,0.) for x in q],
+                                                            source_knots=True)
+                        if candidate is None:
+                            raise PlanRejected("Integrated surface approach or live geometry rejected")
+                        candidate=(*candidate[:3],"INTEGRATED_SURFACE_DYNAMICS_COMPLETE",selected)
+                        certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
+                        return candidate,candidate[3],None
+                    except (PlanRejected,TimeoutError) as exc:
+                        node.get_logger().info(f"[FIXED X DYNAMICS] Integrated surface rejected: {exc}")
         chosen={}
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
@@ -256,7 +315,7 @@ def certify_or_optimize(node,start,targets,result,method=None):
                     sample_validator=hole_sample_validator(reference,radius) if hole else None)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
                               minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(poses)<=3)
+                              short_stroke=len(poses)<=3,spray_off_leads=True)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
