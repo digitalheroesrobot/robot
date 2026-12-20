@@ -167,6 +167,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     """
     v=np.asarray(vertices,float); f=np.asarray(faces,int)
     labels=np.asarray(labels,int); allowed=np.asarray(allowed,bool)
+    from core.standard_clearance import internal_neighbor_standoff
+    bore_neighbor_gap=internal_neighbor_standoff(profile)
     d=float(profile["standoff_mm"]); angle=float(profile["spray_cone_angle_deg"])
     overlap=float(profile["overlap_percent"]); spacing=float(spacing_mm)
     if (v.ndim!=2 or v.shape[1]!=3 or not np.isfinite(v).all() or
@@ -369,7 +371,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                               "requested_method":requested,"method":method,"nominal_passes":steps}
     progress_event(progress,"geometry",f"Geometry complete: {sum(len(s['points']) for s in strokes)} waypoints in {len(strokes)} strokes",done=1,total=1,remaining_s=0.)
     return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch,footprint_mm=footprint,
-                control_spacing_mm=max(20.,6*spacing,footprint),standoff_mm=d)
+                control_spacing_mm=max(20.,6*spacing,footprint),standoff_mm=d,
+                internal_neighbor_standoff_mm=bore_neighbor_gap)
 
 
 def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):

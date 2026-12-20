@@ -5752,6 +5752,7 @@ class MainWindow(QMainWindow):
             strokes=result["strokes"]
             if not strokes:
                 internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no retained internal pass after validation'}; "
+                    f"neighboring-surface gap: {summary['internal'].get('neighbor_standoff_mm', 'unavailable')} mm; "
                     f"rejections: {summary['internal'].get('rejections', {})}"
                     for patch,summary in result["patch_summary"].items() if summary.get("internal")]
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
@@ -5767,7 +5768,8 @@ class MainWindow(QMainWindow):
                 + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
                 f"Nominal spray footprint: {result['footprint_mm']:.2f} mm; control spacing up to {result['control_spacing_mm']:.2f} mm (curves may need closer controls).",
                 f"Continuous circular hole-crossing guide samples: {sum(p['face']<0 for s in strokes for p in s['points'])} (spray stays on; no surface area credited to the void).",
-                f"Neighboring CAD faces: minimum nozzle gap {result['standoff_mm']:.2f} mm, including unselected surfaces. Gun-body collision checked at sampled poses.",
+                f"Neighboring CAD faces: minimum nozzle gap {result['standoff_mm']:.2f} mm (ordinary surfaces); "
+                f"{result['internal_neighbor_standoff_mm']:.2f} mm (internal bore only). Target spray distance {result['standoff_mm']:.2f} mm; gun-body collision checked at sampled poses.",
                 f"Added {coverage['repair_strokes']} repair strokes; uncovered area {coverage['uncovered_area_mm2']:.2f} mm²; pass spacing {result['pitch_mm']:.2f} mm",
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",

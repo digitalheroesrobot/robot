@@ -1,12 +1,29 @@
 """Neighboring CAD-face clearance for standard spray paths (millimetres)."""
+import math
 import numpy as np
+
+
+def internal_neighbor_standoff(profile):
+    """Resolve the independent bore process gap; legacy profiles stay strict.
+
+    Zero means inherit target distance. The approved explicit floor is 40 mm;
+    this is not the gun collision envelope or the target spray distance.
+    """
+    target = float(profile["standoff_mm"])
+    try:
+        value = float(profile.get("internal_neighbor_standoff_mm", 0.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid internal neighboring-surface distance") from exc
+    if not math.isfinite(value) or (value != 0.0 and not 40.0 <= value <= 1000.0):
+        raise ValueError("Internal neighboring-surface distance must be 0 (inherit) or 40–1000 mm")
+    return target if value == 0.0 else value
 
 
 class AdjacentStandoff:
     """Check actual triangle distances, even for unselected/excluded patches.
 
     The target patch's nominal distance is defined by its surface point and
-    smooth normal. Every *other* patch must be at least that far from the tip.
+    smooth normal. Every *other* patch must respect the caller's required process gap.
     AABB screening is only a broad phase; a nearby box is not a rejection.
     Per-patch locators are built lazily and reused throughout one generation.
     """

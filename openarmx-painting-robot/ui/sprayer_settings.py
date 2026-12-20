@@ -43,6 +43,7 @@ DEFAULT_SPRAYER_PROFILE = {
     "overspray_tail_sigma_fraction": 0.35,
     "tcp_to_nozzle_tip_mm": 0.0,
     "standoff_mm": 180.0,
+    "internal_neighbor_standoff_mm": 0.0,
     "spray_cone_angle_deg": 45.0,
     "overlap_percent": 50.0,
     "atomizing_air_pressure_bar": 1.7,
@@ -134,6 +135,8 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                 not item.get("gun_body_dimensions_are_estimate", False)
             ):
                 merged["gun_body_dimensions_are_estimate"] = True
+            from core.standard_clearance import internal_neighbor_standoff
+            internal_neighbor_standoff(merged)
             valid.append(merged)
 
         if not any(
@@ -487,6 +490,7 @@ class SprayerSettingsDialog(QDialog):
         self.fields = {}
         field_specs = [
             ("standoff_mm", "Working distance (mm)", 20.0, 1000.0, 1),
+            ("internal_neighbor_standoff_mm", "Internal bore neighbor gap (mm)", 0.0, 1000.0, 1),
             ("spray_cone_angle_deg", "Full spray angle (deg)", 1.0, 150.0, 1),
             ("overlap_percent", "Track overlap (%)", 0.0, 90.0, 1),
             ("nozzle_orifice_mm", "Nozzle orifice (mm)", 0.1, 10.0, 2),
@@ -506,6 +510,7 @@ class SprayerSettingsDialog(QDialog):
 
         trajectory_keys = {
             "standoff_mm",
+            "internal_neighbor_standoff_mm",
             "spray_cone_angle_deg",
             "overlap_percent",
         }
@@ -516,7 +521,10 @@ class SprayerSettingsDialog(QDialog):
             spin.setDecimals(decimals)
             spin.setKeyboardTracking(False)
             spin.setSingleStep(0.1 if decimals > 1 else 1.0)
-            if key == "nozzle_length_mm":
+            if key == "internal_neighbor_standoff_mm":
+                spin.setSpecialValueText("Same as working distance")
+                spin.setToolTip("Internal bore only: minimum distance from the nozzle to neighboring CAD surfaces. Enter 0 to inherit the working distance, or at least 40 mm. Does not change target distance or gun collision clearance.")
+            elif key == "nozzle_length_mm":
                 spin.setToolTip(
                     "This is a mechanical dimension. The default is illustrative; "
                     "replace it with the actual sprayer drawing."
@@ -703,9 +711,11 @@ class SprayerSettingsDialog(QDialog):
             self._load_profile(profile)
 
     def _load_profile(self, profile):
-        self._loading = True
         data = deepcopy(DEFAULT_SPRAYER_PROFILE)
         data.update(deepcopy(profile))
+        from core.standard_clearance import internal_neighbor_standoff
+        internal_neighbor_standoff(data)
+        self._loading = True
         self.current_profile = deepcopy(data)
         self.name_edit.setText(str(data.get("name", "default sprayer")))
         self.manufacturer_edit.setText(str(data.get("manufacturer", "")))
@@ -775,6 +785,8 @@ class SprayerSettingsDialog(QDialog):
     def _save_current_to_config(self, profile):
         if not profile["name"]:
             raise ValueError("Enter a profile name.")
+        from core.standard_clearance import internal_neighbor_standoff
+        internal_neighbor_standoff(profile)
         replacement_index = next(
             (
                 index for index, item in enumerate(self.profiles)
@@ -819,6 +831,8 @@ class SprayerSettingsDialog(QDialog):
         try:
             if not profile["name"]:
                 raise ValueError("Enter a profile name.")
+            from core.standard_clearance import internal_neighbor_standoff
+            internal_neighbor_standoff(profile)
             if any(
                 item.get("name", "").strip().lower() == profile["name"].lower()
                 for item in self.profiles

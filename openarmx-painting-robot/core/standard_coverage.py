@@ -75,6 +75,8 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         from core.standard_clearance import AdjacentStandoff
         clearance=AdjacentStandoff(v,f,labels)
     target=np.asarray(allowed,bool)&np.isin(labels,list(selected))
+    from core.standard_clearance import internal_neighbor_standoff
+    bore_neighbor_gap=internal_neighbor_standoff(profile)
     d=float(profile["standoff_mm"]); half=math.radians(float(profile["spray_cone_angle_deg"])/2)
     tangent=math.tan(half); resolution=min(5.,spacing,2*d*tangent/8)
     progress_event(progress,"coverage","Sampling selected paintable surfaces")
@@ -106,7 +108,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             cancel()
             if surface.collides(p,axis):
                 return None,"gun"
-            if clearance.too_close(p,stroke["patch_id"],d):
+            if clearance.too_close(p,stroke["patch_id"],bore_neighbor_gap if internal else d):
                 return None,"standoff"
             if planar_circle and hasattr(surface,"clear_to_plane") and not surface.clear_to_plane(p,p+d*axis,patch_masks[patch]):
                 return None,"occluded"

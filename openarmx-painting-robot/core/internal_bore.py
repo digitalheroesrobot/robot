@@ -55,13 +55,16 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
     from core.standard_waypoints import progress_event
     origin,axis,basis=bore["origin"],bore["axis"],bore["basis"]
     radius,lo,hi=bore["radius"],bore["lo"],bore["hi"]
+    from core.standard_clearance import internal_neighbor_standoff
     d=float(profile["standoff_mm"])
+    neighbor_gap=internal_neighbor_standoff(profile)
     gun_length=float(profile.get("gun_body_length_mm",220.))+float(profile.get("nozzle_length_mm",25.))
     gun_radius=float(profile.get("gun_body_diameter_mm",45.))/2
     margin=max(2.,float(profile.get("gun_collision_clearance_mm",2.)))
     info=dict(diameter_mm=2*radius,depth_mm=hi-lo,open_ends=[],accepted_groups=0,
               max_design_tilt_deg=0.,sampled_depth_range_mm=None,reason="",
-              interrupted=bool(bore.get("interrupted")),partial_groups=0)
+              interrupted=bool(bore.get("interrupted")),partial_groups=0,
+              neighbor_standoff_mm=neighbor_gap)
     rejected=Counter(); out=[]
     if not bore["complete"]:
         info["reason"]="Incomplete cylindrical end rims; insertion opening not verified"
@@ -153,7 +156,7 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
     def pose_ok(p,n,hit):
         if not gun_ok(p,-n):
             rejected["internal_gun_collision"]+=1; return False
-        if clearance.too_close(p,patch,d):
+        if clearance.too_close(p,patch,neighbor_gap):
             rejected["internal_adjacent_standoff"]+=1; return False
         if not surface.visible(p,[hit])[0]:
             rejected["internal_occlusion"]+=1; return False
