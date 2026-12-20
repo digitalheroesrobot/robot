@@ -2201,7 +2201,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.get_logger().info(
             f"Group {group_id}: selected globally best complete IK candidate "
             f"from {len(path_candidates)}/{candidate_count}; "
-            f"joint-center bias={selected_bias:.3g}, score={selected_score:.6g}, "
+            f"joint-center bias/seed={selected_bias}, score={selected_score:.6g}, "
             f"costs(center/velocity/acceleration/jerk)="
             f"{selected_costs[0]:.5g}/{selected_costs[1]:.5g}/"
             f"{selected_costs[2]:.5g}/{selected_costs[3]:.5g}. "
