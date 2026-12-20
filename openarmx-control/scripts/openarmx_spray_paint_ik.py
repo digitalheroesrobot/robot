@@ -2143,6 +2143,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 seed_score, seed_q, seed_roll, seed_durations,
                 seed_bias, seed_costs,
             ) = seed_item
+            if str(seed_bias).startswith("GLOBAL_"):
+                refined_candidates.append(seed_item)
+                continue
             try:
                 optimized_q, optimized_roll = self._optimize_complete_ik_horizon(
                     dense, seed_q, seed_roll, seed_durations,
