@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
-                             validate_paint_geometry, checked_transfer)
+                             validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Waypoint_Alternatives import (pose_geometry, valid_replacement, SurfaceConstraint,
@@ -107,6 +107,7 @@ def certify(node,start,section,limits,speed,sample_validator=None):
         if np.max(np.abs(current-points[0]))>1e-8:
             raise PlanRejected("Disconnected selected joint path")
         current=points[-1]
+    timing = None
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
@@ -128,16 +129,22 @@ def certify(node,start,section,limits,speed,sample_validator=None):
                                    f"{plan['duration']:.3f}s, {len(samples)} collision samples"
                                    + (f", {plan.get('path_mode','NATURAL_CUBIC')}, "
                                       f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
-                                      f"cruise {speed*1000:.1f} mm/s, "
+                                      f"cruise {paint_timing_summary(plan)['min_cruise_mm_s']:.1f}–{paint_timing_summary(plan)['max_cruise_mm_s']:.1f} mm/s, "
                                       f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s" if paint else ""))
         if paint:
-            plan=retime(segment["positions"],model,v,a,paint_speed=speed,jerk=j)
+            def geometry_check(candidate):
+                validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),
+                                        sample_validator=sample_validator)
+            plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
+                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             check(plan)
+            timing=paint_timing_summary(plan)
         else:
             checked_transfer(segment["positions"],model,v,a,jerk=j,check=check,
                              log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+    node._fixed_x_timing_profile=timing
 
 
 def hole_sample_validator(reference,allowance):
@@ -159,6 +166,7 @@ def hole_sample_validator(reference,allowance):
 
 
 def certify_or_optimize(node,start,targets,result,method=None):
+    node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
     speed=node.args.fixed_x_paint_speed_mm_s/1000.
     try:
@@ -185,7 +193,11 @@ def certify_or_optimize(node,start,targets,result,method=None):
         allowance=hole_corner_allowance(reference) if hole else None
         chosen={}
         def numerical_preflight(q,poses,distance,radius):
-            plan=retime(q,model,v,a,paint_speed=speed,jerk=j)
+            def geometry_check(candidate):
+                validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
+                    sample_validator=hole_sample_validator(reference,radius) if hole else None)
+            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                              minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),

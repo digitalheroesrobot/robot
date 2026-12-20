@@ -48,4 +48,7 @@ def write_candidate(node, sections, path):
             "robot": "robot1", "frame": node.args.frame, "joint_names": LEFT_JOINTS,
             "model_signature": model_signature(node.axial_model),
             "world_x_m": node.world_x_context.current_x, "sections": sections}
+    # Old companions remain strict; only newly analysed 150 mm/s jobs opt in.
+    if getattr(node.args,"fixed_x_paint_speed_mm_s",None)==150.:
+        data["adaptive_min_paint_speed_mm_s"]=100.
     Path(path).write_text(json.dumps(data, allow_nan=False), encoding="utf-8")

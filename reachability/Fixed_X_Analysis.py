@@ -161,7 +161,7 @@ def run_fixed_x(node, strokes, stopped_error):
             result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
             dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
                 source_rows=[t.row_index for t in targets],status="GEOMETRY_ONLY" if dynamic_error else "PREFLIGHT_PASSED",
-                method=method,reason=dynamic_error))
+                method=method,reason=dynamic_error,timing=getattr(node,"_fixed_x_timing_profile",None)))
             if dynamic_error:
                 plan_capture_error = dynamic_error
                 node.get_logger().info(f"[FIXED X DYNAMICS] Geometry retained; joint export blocked: {dynamic_error}")
@@ -175,7 +175,11 @@ def run_fixed_x(node, strokes, stopped_error):
             if getattr(getattr(node, "args", None), "report_csv", None):
                 try:
                     from Painting_Plan import capture_section
-                    plan_sections.append(capture_section(node, targets, result, next_id, method))
+                    captured=capture_section(node, targets, result, next_id, method)
+                    timing=getattr(node,"_fixed_x_timing_profile",None)
+                    if timing is not None:
+                        captured["timing"]=timing
+                    plan_sections.append(captured)
                 except (ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
                     plan_capture_error = str(exc)
             current = result[0]

@@ -25,7 +25,7 @@ from Painting_Plan import model_signature
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
                              validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve,
-                             validate_bounds)
+                             validate_bounds, retime_paint, paint_timing_summary)
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -392,6 +392,10 @@ def load_job(csv_path):
     speed=float(data["painting_speed_mm_s"])
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
+    if "adaptive_min_paint_speed_mm_s" in data:
+        minimum=data["adaptive_min_paint_speed_mm_s"]
+        if isinstance(minimum,bool) or not isinstance(minimum,(int,float)) or minimum!=100. or speed!=150.:
+            raise PlanRejected("Unsupported adaptive painting speed range")
     return data
 
 
@@ -1366,7 +1370,7 @@ class Runtime:
                     self.checked.add(key)
             print(f"[PREFLIGHT] {'PAINT' if poses is not None else 'TRANSFER'}: "
                   f"{plan['duration']:.3f}s, {len(samples)} collision samples"
-                  + (f", cruise {plan['cruise_speed']*1000:.1f} mm/s, "
+                  + (f", cruise {paint_timing_summary(plan)['min_cruise_mm_s']:.1f}–{paint_timing_summary(plan)['max_cruise_mm_s']:.1f} mm/s, "
                      f"{plan.get('speed_profile','SYMMETRIC_COSINE')}, "
                      f"ramps {plan['ramp']:.3f}/{plan.get('ramp_end',plan['ramp']):.3f}s"
                      if poses is not None else ""),flush=True)
@@ -1387,7 +1391,10 @@ class Runtime:
                     log=lambda msg:print(f"[APPROACH] {msg}",flush=True))
             except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc
-        plan=retime(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk)
+        def geometry_check(candidate):
+            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)))
+        plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk,
+                          minimum_speed=getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check)
         if plan is not None:
             check(plan)
         return plan
@@ -1686,6 +1693,10 @@ class Runtime:
         self.base_state=scene.robot_state
         self.initial_scene_signature=self.scene_signature(scene)
         self.speed=float(job["painting_speed_mm_s"])/1000.
+        # Adaptive painting is simulation-only. Physical modes retain their
+        # existing strict speed policy and all existing commissioning gates.
+        self.adaptive_min_speed=(float(job["adaptive_min_paint_speed_mm_s"])/1000.
+                                 if not real_preflight and "adaptive_min_paint_speed_mm_s" in job else None)
         self.checked=set()
         start=self.joint_state(scene)
         if getattr(self.args,"ready_position_only",False):

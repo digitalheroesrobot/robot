@@ -1,8 +1,8 @@
 """Path-preserving candidate retiming and sampled controller-path validation.
 
 All joints use radians and TCP geometry uses metres. No ROS dependencies.
-A candidate that cannot meet the requested cruise speed is rejected; no
-automatic painting speed reduction or relaxed collision tolerances.
+Strict retime preserves requested cruise speed. The explicit adaptive policy
+may use a bounded 100–150 mm/s cruise profile, never relaxed joint limits.
 """
 import math
 import numpy as np
@@ -287,6 +287,140 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
             except PlanRejected as exc:
                 last_error+=f"; stable asymmetric {mode} rejected: {exc}"
     raise PlanRejected(last_error+"; requested painting speed preserved" if paint_speed is not None else last_error)
+
+
+MIN_ADAPTIVE_PAINT_SPEED_M_S = .10
+
+
+def adaptive_minimum(speed):
+    """Apply the approved policy only to jobs requesting the standard 150 mm/s."""
+    return MIN_ADAPTIVE_PAINT_SPEED_M_S if speed == STANDARD_PAINT_SPEED_M_S else None
+
+
+def paint_timing_summary(plan):
+    """JSON-safe timing diagnostics, not an execution certificate."""
+    target = float(plan.get("target_speed", plan["cruise_speed"]))
+    summary=dict(profile=plan.get("speed_profile", "SYMMETRIC_COSINE"),
+                target_mm_s=target*1000.,
+                min_cruise_mm_s=float(plan.get("min_cruise_speed", plan["cruise_speed"]))*1000.,
+                max_cruise_mm_s=float(plan.get("max_cruise_speed", plan["cruise_speed"]))*1000.,
+                duration_s=float(plan["duration"]))
+    if "cruise_reference_knots" in plan:
+        summary["cruise_reference_knots"]=plan["cruise_reference_knots"]
+    return summary
+
+
+def _adaptive_warp(base, model, velocity, acceleration, jerk, target, minimum):
+    """Compress easy parts of a certified minimum-speed spline.
+
+    Clock rate dt/du is a C2 bounded quintic in original time u. Its integral
+    defines the new timestamps. Chain-rule velocity/acceleration specify the
+    *actual* controller interpolant, which is certified independently.
+    """
+    u = np.asarray(base["times"])
+    duration = float(u[-1])
+    baseline = base["spline"]
+    cruise_first, cruise_last = base["ramp"], duration-base.get("ramp_end",base["ramp"])
+    if cruise_last <= cruise_first:
+        raise PlanRejected("No adaptive cruise region")
+    # Conservative local rate estimates from full derivative control polygons.
+    # Include both neighboring windows so rate changes have room to blend.
+    need = np.maximum(np.max(np.abs(baseline.derivative(1).c)/velocity,axis=(0,2)),
+                      np.sqrt(np.max(np.abs(baseline.derivative(2).c)/acceleration,axis=(0,2))))
+    if jerk is not None:
+        need = np.maximum(need,np.cbrt(np.max(np.abs(baseline.derivative(3).c)/jerk,axis=(0,2))))
+    # Coarse, bounded number of C2 clock-rate segments, independent of input density.
+    grid = np.unique(np.r_[np.linspace(0.,duration,max(2,min(401,int(math.ceil(duration/.25))+1))),
+                           cruise_first,cruise_last])
+    insert=np.searchsorted(u,grid)
+    left=u[np.clip(insert-1,0,len(u)-1)]
+    right=u[np.clip(insert,0,len(u)-1)]
+    near=np.where(np.abs(grid-left)<np.abs(grid-right),left,right)
+    grid=np.unique(np.where(np.abs(grid-near)<.0002,near,grid))
+    radius = max(.25, duration/400.)
+    rate_floor = minimum/target
+    caps = np.array([max(rate_floor,min(1.,1.04*float(np.max(need[
+        (u[:-1]<x+radius)&(u[1:]>x-radius)])))) for x in grid])
+    # Try progressively less time compression. Never stretch below minimum speed.
+    for alpha in (1.,.8,.6,.4,.2):
+        rate_nodes = 1.-alpha*(1.-caps)
+        rate = BPoly.from_derivatives(grid, np.column_stack((rate_nodes,np.zeros_like(grid),np.zeros_like(grid))))
+        clock = rate.antiderivative()
+        source_times = np.union1d(u,grid)
+        times = np.round((clock(source_times)-clock(0.))*1e9)/1e9
+        if np.any(np.diff(times)<=0.) or len(times)>30001:
+            continue
+        r = rate(source_times)
+        rp = rate(source_times,1)
+        pos = baseline(source_times)
+        vel = baseline(source_times,1)/r[:,None]
+        acc = baseline(source_times,2)/r[:,None]**2-baseline(source_times,1)*rp[:,None]/r[:,None]**3
+        spline = BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
+        try:
+            validate_bounds(spline,model.lower,model.upper,velocity,acceleration,jerk,
+                            subdivide_derivatives=True)
+        except PlanRejected:
+            continue
+        if times[-1]>=duration-1e-6:
+            continue
+        ramp = float(clock(cruise_first)-clock(0.))
+        ramp_end = float(clock(duration)-clock(cruise_last))
+        in_cruise = (source_times>=cruise_first)&(source_times<=cruise_last)
+        reference = np.clip(minimum/r,minimum,target)
+        cruise_grid=np.unique(np.r_[cruise_first,grid[(grid>cruise_first)&(grid<cruise_last)],cruise_last])
+        reference_knots=[[float(t),float(speed)*1000.] for t,speed in zip(
+            clock(cruise_grid)-clock(0.),np.clip(minimum/rate(cruise_grid),minimum,target))]
+        # Reference is a smooth rate law, sampled only for reporting and FK
+        # speed checks. All joint bounds apply to the exact new interpolant.
+        return dict(times=times,positions=pos,velocities=vel,accelerations=acc,
+                    spline=spline,duration=float(times[-1]),ramp=ramp,ramp_end=ramp_end,
+                    paint=True,cruise_speed=target,target_speed=target,
+                    min_cruise_speed=float(np.min(reference[in_cruise])),
+                    max_cruise_speed=float(np.max(reference[in_cruise])),
+                    minimum_allowed_speed=minimum,adaptive_reference_times=times,
+                    adaptive_reference_speeds=reference,cruise_reference_knots=reference_knots,
+                    path_mode=base["path_mode"],speed_profile="ADAPTIVE_LOCAL_C2")
+    raise PlanRejected("No bounded local speed increase certified")
+
+
+def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None,
+                 minimum_speed=None, geometry_check=None):
+    """Strict legacy path first, then opt-in adaptive timing on identical knots.
+
+    geometry_check must check the same reference pose corridor for each candidate.
+    Collision validation remains at the caller, on the selected exact spline.
+    """
+    if minimum_speed is not None and (paint_speed != STANDARD_PAINT_SPEED_M_S or
+            minimum_speed != MIN_ADAPTIVE_PAINT_SPEED_M_S):
+        raise PlanRejected("Unsupported adaptive painting speed range")
+    try:
+        return retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
+    except PlanRejected as strict:
+        if minimum_speed is None:
+            raise
+        first_error = str(strict)
+    # A valid baseline guarantees rest-to-rest ramps and a nonempty minimum-speed
+    # cruise. We never accept a lower cruise or bypass geometric position bounds.
+    try:
+        base = retime(points,model,velocity,acceleration,paint_speed=minimum_speed,jerk=jerk)
+        if base is None:
+            raise PlanRejected("Empty adaptive painting segment")
+        if geometry_check is not None:
+            geometry_check(base)
+    except PlanRejected as exc:
+        raise PlanRejected(f"{first_error}; 100 mm/s minimum not certified: {exc}") from exc
+    try:
+        local = _adaptive_warp(base,model,np.asarray(velocity),np.asarray(acceleration),
+                               jerk,paint_speed,minimum_speed)
+        if geometry_check is not None:
+            geometry_check(local)
+        return local
+    except PlanRejected:
+        # A continuously painted uniform minimum-speed path is the conservative
+        # fallback, not an unchecked partial result or an even slower stroke.
+        base.update(target_speed=paint_speed,min_cruise_speed=minimum_speed,
+                    max_cruise_speed=minimum_speed,speed_profile="ADAPTIVE_UNIFORM_MINIMUM")
+        return base
 
 
 class TransferPathRejected(PlanRejected):
@@ -719,6 +853,16 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):
         in_cruise=plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"])
+        if plan.get("speed_profile")=="ADAPTIVE_LOCAL_C2":
+            actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
+            if actual>target*(1.+speed_tol):
+                raise PlanRejected(f"Adaptive TCP speed {actual*1000:.2f} mm/s exceeds target tolerance")
+            if in_cruise:
+                cruise+=1
+                expected=float(np.interp(t,plan["adaptive_reference_times"],plan["adaptive_reference_speeds"]))
+                if abs(actual-expected)>speed_tol*expected:
+                    raise PlanRejected(f"Adaptive TCP speed {actual*1000:.2f} mm/s outside local target {expected*1000:.2f} mm/s tolerance")
+            continue
         if target>STANDARD_PAINT_SPEED_M_S or in_cruise:
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
             if target>STANDARD_PAINT_SPEED_M_S and actual>target*(1.+speed_tol):

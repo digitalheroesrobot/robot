@@ -43,6 +43,10 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         raise ValueError("Invalid product pose transform")
     if not np.isfinite(speed) or speed <= 0:
         raise ValueError("Invalid painting speed")
+    if "adaptive_min_paint_speed_mm_s" in candidate:
+        minimum=candidate["adaptive_min_paint_speed_mm_s"]
+        if isinstance(minimum,bool) or not isinstance(minimum,(int,float)) or minimum!=100. or speed!=150.:
+            raise ValueError("Adaptive painting range changed; reanalyse at the requested speed")
     payload = dict(candidate, sections=sections, painting_speed_mm_s=float(speed),
                    csv_sha256=hashlib.sha256(Path(csv_path).read_bytes()).hexdigest(),
                    robot_product_transform=matrix.tolist(),

@@ -5334,6 +5334,10 @@ class MainWindow(QMainWindow):
                 span=f" · source rows {rows[0]}–{rows[-1]} ({len(rows)} waypoints)" if rows else ""
                 lines.append(f"  Section {section['section']} (source group {section.get('source_group','?')}){span}: {section['status']}"
                              + (f" — {section['reason']}" if section["reason"] else ""))
+                timing=section.get("timing")
+                if timing:
+                    lines.append(f"    Cruise: {timing['min_cruise_mm_s']:.1f}–{timing['max_cruise_mm_s']:.1f} mm/s "
+                                 f"(target {timing['target_mm_s']:.1f}); {timing['duration_s']:.3f}s; {timing['profile']}")
             lines.append("")
         if not joint_ready:
             lines.append("No complete validated joint companion; geometry-only CSV remains available.")
