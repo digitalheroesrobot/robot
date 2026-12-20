@@ -1443,7 +1443,7 @@ class OpenArmXCSVCircle(Node):
                         required_joint_dt = max(
                             required_joint_dt, joint_delta / allowed_speed
                         )
-                    if float(tcp_distance) <= 1e-9:
+                    if float(tcp_distance) <= 1e-6:
                         segment_dt = max(required_joint_dt, 1e-4)
                     for name in self.expected_joint_names:
                         measured_speed = abs(
@@ -1489,8 +1489,8 @@ class OpenArmXCSVCircle(Node):
                 self.get_logger().error(
                     f"{label}: no TCP-speed-feasible IK transition at waypoint "
                     f"{wi+1}/{len(waypoints)}; rejected_transitions="
-                    f"{rejected_velocity_transitions}; tcp_distance={tcp_distance:.6f} m; "
-                    f"segment_dt={segment_dt:.6f} s{detail}"
+                    f"{rejected_velocity_transitions}; tcp_distance={tcp_distance:.12g} m; "
+                    f"segment_dt={segment_dt:.9g} s{detail}"
                 )
                 raise RuntimeError(
                     f"No IK branch can reach waypoint {wi+1}/{len(waypoints)} "
@@ -2662,7 +2662,7 @@ class OpenArmXCSVCircle(Node):
                 ),
                 default=0.0,
             )
-            if float(distance) <= 1e-9:
+            if float(distance) <= 1e-6:
                 segment_dt = max(joint_dt, 1e-4)
             else:
                 # Never lengthen a segment that translates: doing so would
