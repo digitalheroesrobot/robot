@@ -697,6 +697,50 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if len(source_q)<4:
             raise SprayPaintPlanningError(f"Group {group_id}: Cartesian seed is too short.")
 
+        lower=np.asarray([limits[n][0]+1e-5 for n in JOINT_NAMES])
+        upper=np.asarray([limits[n][1]-1e-5 for n in JOINT_NAMES])
+        if np.any(start_q<lower) or np.any(start_q>upper):
+            violations=[
+                f"{name}={start_q[j]:.6f} outside [{lower[j]:.6f}, {upper[j]:.6f}]"
+                for j,name in enumerate(JOINT_NAMES)
+                if start_q[j]<lower[j] or start_q[j]>upper[j]
+            ]
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: measured start state violates active joint limits: "
+                + "; ".join(violations)
+            )
+
+        # MoveIt Cartesian IK may return a seed state outside the active URDF
+        # bounds. The seed is only an optimizer initial guess, not an executable
+        # trajectory, so project it into the bounded joint domain and let the
+        # FK pose constraints decide whether a valid final path exists.
+        raw_source_q=source_q.copy()
+        source_q=np.minimum(np.maximum(source_q,lower[None,:]),upper[None,:])
+        changed=np.abs(source_q-raw_source_q)>1.0e-9
+        if np.any(changed):
+            rows,cols=np.where(changed)
+            worst=max(
+                (abs(float(raw_source_q[i,j]-source_q[i,j]),i,j)
+                 for i,j in zip(rows,cols)),
+                key=lambda item:item[0],
+            )
+            details=[]
+            for j,name in enumerate(JOINT_NAMES):
+                bad=np.where(changed[:,j])[0]
+                if len(bad):
+                    i=int(bad[np.argmax(np.abs(raw_source_q[bad,j]-source_q[bad,j]))])
+                    details.append(
+                        f"{name}: raw={raw_source_q[i,j]:.6f}, "
+                        f"projected={source_q[i,j]:.6f}, "
+                        f"limits=[{lower[j]:.6f},{upper[j]:.6f}], seed_point={i}"
+                    )
+            self.get_logger().warning(
+                f"Group {group_id}: projected {len(rows)} Cartesian-seed joint samples "
+                f"into URDF limits; worst correction={worst[0]:.6f} rad "
+                f"at {JOINT_NAMES[worst[2]]}, seed_point={worst[1]}. "
+                + "; ".join(details)
+            )
+
         seed_xyz=np.asarray([self._fk_and_jacobian(q)[0] for q in source_q])
         seed_s=np.r_[0.0,np.cumsum(np.linalg.norm(np.diff(seed_xyz,axis=0),axis=1))]
         target_xyz=np.asarray([[p.position.x,p.position.y,p.position.z] for p in dense])
@@ -709,10 +753,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if len(seed_s)<4:
             raise SprayPaintPlanningError(f"Group {group_id}: degenerate Cartesian seed.")
         q_seed=np.column_stack([np.interp(target_s,seed_s,source_q[unique,j]) for j in range(7)])
-        lower=np.asarray([limits[n][0]+1e-5 for n in JOINT_NAMES])
-        upper=np.asarray([limits[n][1]-1e-5 for n in JOINT_NAMES])
-        if np.any(q_seed<lower) or np.any(q_seed>upper):
-            raise SprayPaintPlanningError(f"Group {group_id}: Cartesian seed violates joint position limits.")
+        q_seed=np.minimum(np.maximum(q_seed,lower[None,:]),upper[None,:])
         vmax=np.asarray([self._joint_velocity_limits[n]*self.velocity_scale for n in JOINT_NAMES])
         amax=np.asarray([self.joint_acceleration_limits[n]*self.acceleration_scale for n in JOINT_NAMES])
         jmax=np.asarray([self.joint_jerk_limits[n] for n in JOINT_NAMES])
@@ -772,7 +813,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         def endpoint_constraints(x):
             qv=np.asarray(x[:7*k]).reshape((k,7))
             rv=np.asarray(x[7*k:])
-            return np.r_[qv[0]-q_seed[0],qv[-1]-q_seed[-1],rv[0],rv[-1]]
+            # Keep the measured start configuration fixed. The final joint
+            # configuration remains free to move within limits while satisfying
+            # the final Cartesian pose constraint.
+            return np.r_[qv[0]-start_q,rv[0],rv[-1]]
 
         self.get_logger().info(
             f"Group {group_id}: Cartesian seed={len(source_q)} points; spline controls={k}; "
