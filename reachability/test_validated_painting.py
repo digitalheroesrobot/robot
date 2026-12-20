@@ -309,6 +309,58 @@ class RealPreflightTests(unittest.TestCase):
                 control.validate_stationary_feedback(msg,np.zeros(7))
             setattr(msg,field,original)
 
+    def test_feedback_diagnostics_distinguish_motion_and_joint_position_mismatch(self):
+        msg=SimpleNamespace(name=control.JOINTS,position=[0.]*7,velocity=[0.]*7)
+        msg.velocity[2]=-.02
+        with self.assertRaisesRegex(PlanRejected,"joint3=-0.02000000 rad/s") as motion:
+            control.validate_stationary_feedback(msg,np.zeros(7))
+        self.assertNotIn("measured position differs",str(motion.exception))
+        msg.position[4]=.002
+        with self.assertRaises(PlanRejected) as both:
+            control.validate_stationary_feedback(msg,np.zeros(7))
+        self.assertIn("joint3=-0.02000000 rad/s",str(both.exception))
+        self.assertIn("joint5 measured=+0.00200000",str(both.exception))
+        msg.velocity[2]=0.
+        with self.assertRaises(PlanRejected) as position:
+            control.validate_stationary_feedback(msg,np.zeros(7))
+        self.assertNotIn("measured velocity above",str(position.exception))
+        msg.position[4]=.0005
+        self.assertEqual(control.validate_stationary_feedback(msg,np.zeros(7)),(.0005,0.))
+
+    def feedback_window(self):
+        return [(i/40.,np.full(7,.0003836*(i%2)),
+                 np.full(7,.19*(-1)**i)) for i in range(161)]
+
+    def test_readonly_bounded_position_noisy_velocity_remains_unresolved(self):
+        result=control.analyze_readonly_feedback_window(self.feedback_window(),np.zeros(7))
+        self.assertTrue(result["velocity_unresolved"])
+        self.assertAlmostEqual(result["max_span"],.0003836)
+        self.assertAlmostEqual(result["max_velocity"],.19)
+        self.assertAlmostEqual(result["max_mean_velocity"],0.)
+        quiet=[(t,p,np.zeros(7)) for t,p,v in self.feedback_window()]
+        self.assertFalse(control.analyze_readonly_feedback_window(quiet,np.zeros(7))["velocity_unresolved"])
+
+    def test_readonly_window_rejects_sustained_velocity_or_position_change(self):
+        samples=self.feedback_window()
+        sustained=[(t,p,np.full(7,.02)) for t,p,v in samples]
+        with self.assertRaisesRegex(PlanRejected,"sustained reported velocity"):
+            control.analyze_readonly_feedback_window(sustained,np.zeros(7))
+        drifting=[(t,p+np.full(7,t*.001),v) for t,p,v in samples]
+        with self.assertRaisesRegex(PlanRejected,"positions changed"):
+            control.analyze_readonly_feedback_window(drifting,np.zeros(7))
+        # Both endpoints are individually within START_TOL; excursion is not.
+        excursion=[(t,np.full(7,.0009*(-1)**i),v)
+                   for i,(t,p,v) in enumerate(samples)]
+        with self.assertRaisesRegex(PlanRejected,"positions changed"):
+            control.analyze_readonly_feedback_window(excursion,np.zeros(7))
+
+    def test_readonly_window_rejects_missing_duplicate_and_nonfinite_feedback(self):
+        samples=self.feedback_window()
+        for bad in (samples[:80],samples[:80]+samples[90:],samples[:80]+[samples[79]]+samples[80:],
+                    samples[:80]+[(samples[80][0],np.full(7,np.nan),np.zeros(7))]+samples[81:]):
+            with self.assertRaises(PlanRejected):
+                control.analyze_readonly_feedback_window(bad,np.zeros(7))
+
     def test_real_controller_requires_closed_loop_wall_time_and_unique_nodes(self):
         from unittest.mock import patch
         from types import ModuleType

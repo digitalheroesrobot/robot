@@ -31,7 +31,11 @@ FRAME="openarmx_body_link0"
 TIP="openarmx_left_hand_tcp"
 GROUP="left_arm"
 MESH_ID="pump_collision"
-START_TOL=0.001  # rad; conservative simulation start-state gate
+START_TOL=0.001  # rad; conservative start-state gate
+STATIONARY_VELOCITY_TOL=0.01  # rad/s; strict instantaneous feedback gate
+READONLY_FEEDBACK_WINDOW=4.0  # seconds; commissioning analysis only
+READONLY_FEEDBACK_MIN_SAMPLES=100
+READONLY_FEEDBACK_MAX_GAP=0.1  # seconds
 APPROACH_PLANNER="OpenArmXValidatedApproach"
 APPROACH_CONFIG={
     "type":"geometric::RRTConnect",
@@ -409,7 +413,7 @@ def verify_real_preflight_hardware(components, expected_plugin):
     return tuple(sorted(set(owners.values())))
 
 
-def validate_stationary_feedback(msg,expected):
+def feedback_arrays(msg):
     names=list(msg.name)
     if (len(names)!=len(set(names)) or len(msg.position)!=len(names)
             or len(msg.velocity)!=len(names) or not set(JOINTS)<=set(names)):
@@ -418,8 +422,73 @@ def validate_stationary_feedback(msg,expected):
     v=np.asarray([msg.velocity[names.index(j)] for j in JOINTS],dtype=float)
     if not np.isfinite(p).all() or not np.isfinite(v).all():
         raise PlanRejected("Real preflight: nonfinite measured position/velocity feedback")
-    if not same(p,expected) or np.max(np.abs(v))>0.01:
-        raise PlanRejected("Real preflight: robot moving or measured state differs from planning scene")
+    return p,v
+
+
+def validate_stationary_feedback(msg,expected):
+    p,v=feedback_arrays(msg)
+    expected=np.asarray(expected,dtype=float)
+    if expected.shape!=(len(JOINTS),) or not np.isfinite(expected).all():
+        raise PlanRejected("Real preflight: invalid expected planning-scene joint state")
+    delta=p-expected
+    moving=np.flatnonzero(np.abs(v)>STATIONARY_VELOCITY_TOL)
+    mismatched=np.flatnonzero(np.abs(delta)>START_TOL)
+    reasons=[]
+    if len(moving):
+        reasons.append("measured velocity above stationary threshold "
+                       f"{STATIONARY_VELOCITY_TOL:.6f} rad/s: " +
+                       "; ".join(f"{JOINTS[i]}={v[i]:+.8f} rad/s" for i in moving))
+    if len(mismatched):
+        reasons.append("measured position differs from expected joint state "
+                       f"(tolerance {START_TOL:.6f} rad): " +
+                       "; ".join(f"{JOINTS[i]} measured={p[i]:+.8f}, "
+                                 f"expected={expected[i]:+.8f}, delta={delta[i]:+.8f} rad"
+                                 for i in mismatched))
+    if reasons:
+        raise PlanRejected("Real preflight: "+" | ".join(reasons))
+    return float(np.max(np.abs(delta))),float(np.max(np.abs(v)))
+
+
+def analyze_readonly_feedback_window(samples,expected):
+    """Permit only no-motion planning against a bounded measured position window.
+
+    An inconsistent instantaneous velocity channel is never declared resolved.
+    The strict instantaneous gate is unchanged; window results are not motion
+    authorization or a replacement for safety-rated stationary monitoring.
+    """
+    if len(samples)<READONLY_FEEDBACK_MIN_SAMPLES:
+        raise PlanRejected("Real preflight: insufficient feedback window samples")
+    t=np.asarray([x[0] for x in samples],dtype=float)
+    if (not np.isfinite(t).all() or t[-1]-t[0]<READONLY_FEEDBACK_WINDOW
+            or np.any(np.diff(t)<=0) or np.any(np.diff(t)>READONLY_FEEDBACK_MAX_GAP)):
+        raise PlanRejected("Real preflight: incomplete or discontinuous joint feedback window")
+    p=np.asarray([x[1] for x in samples],dtype=float)
+    v=np.asarray([x[2] for x in samples],dtype=float)
+    expected=np.asarray(expected,dtype=float)
+    if (p.shape!=(len(t),len(JOINTS)) or v.shape!=p.shape
+            or expected.shape!=(len(JOINTS),)
+            or not np.isfinite(p).all() or not np.isfinite(v).all()
+            or not np.isfinite(expected).all()):
+        raise PlanRejected("Real preflight: malformed or nonfinite feedback window")
+    error=np.max(np.abs(p-expected),axis=0)
+    span=np.ptp(p,axis=0)
+    mean_velocity=np.sum((v[1:]+v[:-1])*.5*np.diff(t)[:,None],axis=0)/(t[-1]-t[0])
+    if np.any(error>START_TOL) or np.any(span>START_TOL):
+        raise PlanRejected("Real preflight: positions changed or differ from expected state: "+
+                           "; ".join(f"{JOINTS[i]} delta={error[i]:.8f}, span={span[i]:.8f} rad"
+                                     for i in range(len(JOINTS))
+                                     if error[i]>START_TOL or span[i]>START_TOL))
+    if np.any(np.abs(mean_velocity)>STATIONARY_VELOCITY_TOL):
+        raise PlanRejected("Real preflight: sustained reported velocity: "+
+                           "; ".join(f"{JOINTS[i]} mean={mean_velocity[i]:+.8f} rad/s"
+                                     for i in range(len(JOINTS))
+                                     if abs(mean_velocity[i])>STATIONARY_VELOCITY_TOL))
+    peak=np.max(np.abs(v),axis=0)
+    return dict(max_delta=float(np.max(error)),max_span=float(np.max(span)),
+                max_mean_velocity=float(np.max(np.abs(mean_velocity))),
+                max_velocity=float(np.max(peak)),
+                velocity_unresolved=bool(np.any(peak>STATIONARY_VELOCITY_TOL)),
+                sample_count=len(t),duration=float(t[-1]-t[0]))
 
 
 def same(a,b):
@@ -771,20 +840,44 @@ class Runtime:
         self.measured_state=(time.monotonic(),msg)
 
     def verify_measured_stationary(self,expected):
-        # Independent fresh feedback, not simply a planning-scene start state.
+        # Only called in the no-motion real preflight. Capture independent
+        # timestamped feedback over a full window, not a single noisy sample.
+        if not self.real_preflight:
+            raise PlanRejected("Read-only feedback analysis requires hardware preflight mode")
+        samples=[]
+        deadline=time.monotonic()+READONLY_FEEDBACK_WINDOW+3.
         self.measured_state=None
-        deadline=time.monotonic()+3.
-        while self.measured_state is None and time.monotonic()<deadline:
+        while time.monotonic()<deadline:
             self.check_cancel()
             self.ros.spin_once(self.node,timeout_sec=.05)
-        if self.measured_state is None:
-            raise PlanRejected("Real preflight: no fresh /joint_states feedback")
-        received,msg=self.measured_state
-        stamp=msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
-        now=self.node.get_clock().now().nanoseconds*1e-9
-        if time.monotonic()-received>1. or not 0<stamp or not -.1<=now-stamp<=1.:
-            raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
-        validate_stationary_feedback(msg,expected)
+            if self.measured_state is None:
+                continue
+            received,msg=self.measured_state
+            self.measured_state=None
+            stamp=msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
+            now=self.node.get_clock().now().nanoseconds*1e-9
+            if time.monotonic()-received>1. or not 0<stamp or not -.1<=now-stamp<=1.:
+                raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
+            p,v=feedback_arrays(msg)
+            if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
+                raise PlanRejected("Real preflight: discontinuous joint-state timestamps")
+            samples.append((stamp,p,v))
+            if stamp-samples[0][0]>=READONLY_FEEDBACK_WINDOW:
+                break
+        result=analyze_readonly_feedback_window(samples,expected)
+        print(f"[REAL FEEDBACK WINDOW] {result['sample_count']} samples, "
+              f"{result['duration']:.3f}s; max position delta={result['max_delta']:.8f} rad; "
+              f"max position span={result['max_span']:.8f} rad; "
+              f"max absolute mean reported velocity={result['max_mean_velocity']:.8f} rad/s; "
+              f"max instantaneous reported velocity={result['max_velocity']:.8f} rad/s.",flush=True)
+        if result["velocity_unresolved"]:
+            self.feedback_velocity_unresolved=True
+            print("[REAL FEEDBACK WARNING] Position window bounded, but instantaneous velocity "
+                  "exceeds the unchanged stationary threshold. Read-only planning only; "
+                  "physical execution remains blocked.",flush=True)
+        else:
+            print("[REAL FEEDBACK] Position window and reported velocity within software thresholds; "
+                  "no motion authorization.",flush=True)
 
     def verify_trajectory_controller(self):
         from controller_manager_msgs.srv import ListControllers
@@ -1147,7 +1240,11 @@ class Runtime:
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
         if real_preflight:
-            print("[REAL PREFLIGHT PASSED] No motion or spray commands issued. Not a hardware execution authorization.",flush=True)
+            if getattr(self,"feedback_velocity_unresolved",False):
+                print("[REAL PLAN PREFLIGHT PASSED — VELOCITY FEEDBACK UNRESOLVED] "
+                      "No motion or spray commands issued; physical execution remains blocked.",flush=True)
+            else:
+                print("[REAL PREFLIGHT PASSED] No motion or spray commands issued. Not a hardware execution authorization.",flush=True)
             return
         if not self.args.execute_simulation:
             return

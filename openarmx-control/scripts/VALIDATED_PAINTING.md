@@ -85,6 +85,20 @@ clearances, hardware tracking, braking, safety interlocks or vendor-approved
 limits; those require on-site commissioning. No simulation-only acceleration
 override may be used as a hardware limit.
 
+### Inconsistent stationary motor velocity feedback
+
+Read-only commissioning collects a continuous four-second measured feedback
+window, verifies every sample against the same 0.001 rad start-state
+tolerance, rejects excessive position span or sustained mean reported
+velocity over 0.01 rad/s, and reports peak velocity. If the raw instantaneous
+velocity fails the unchanged 0.01 rad/s threshold despite bounded positions,
+the program can assess the plan **without motion** and reports
+`REAL PLAN PREFLIGHT PASSED — VELOCITY FEEDBACK UNRESOLVED` only if the
+remaining plan checks succeed. This is not a clearance to move, a replacement
+for physical stationary monitoring, or an altered hardware limit. Physical
+execution remains disabled. Resolve the velocity sensor/driver discrepancy
+and perform qualified on-site commissioning before enabling real motion.
+
 ## Analyse Trajectory 2 acceleration-aware preflight
 
 The dedicated hardware-free `robot1_reachability.launch.py` supplies the
