@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""OpenArmX spray-paint planner using Cartesian-seeded constrained joint splines.
+"""OpenArmX spray-paint planner using sequential previous-solution-seeded IK.
 
-MoveIt supplies a Cartesian IK seed. A low-dimensional spline optimizer then
-enforces TCP pose and joint position, velocity, and acceleration constraints.
-Jerk is a low-weight objective and an advisory final diagnostic.
+MoveIt's configured IK plugin solves each TCP waypoint from the preceding
+joint solution. A joint spline preserves the fixed TCP time law and is checked
+against pose, joint position, velocity, acceleration, and collision limits.
+Jerk is advisory.
 """
 
 import argparse
@@ -18,7 +19,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from moveit_msgs.msg import RobotState, RobotTrajectory
-from moveit_msgs.srv import GetCartesianPath, GetPositionIK
+from moveit_msgs.srv import GetPositionIK
 from moveit_msgs.srv import GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -36,7 +37,7 @@ JOINT_NAMES = [
     "openarmx_left_joint7",
 ]
 
-# Allowed TCP-local-Z roll freedom used by the redundant joint spline.
+# Allowed TCP-local-Z roll freedom used to keep sequential IK away from joint limits.
 DEFAULT_ROLL_MIN_DEG = -30.0
 DEFAULT_ROLL_MAX_DEG = 30.0
 
@@ -46,7 +47,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with Cartesian-seeded constrained joint-spline optimization."""
+    """CSV painting executor with sequential previous-solution-seeded IK."""
 
     def __init__(
         self,
@@ -92,10 +93,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self._spray_urdf_xml = None
         self._spray_kinematic_chain = None
         self._state_validity_query_count = 0
+        self._verified_ik_solver = None
 
         self.get_logger().info(
             "Spray-paint planner initialized: sequential previous-solution-seeded MoveIt IK; "
-            "hard pose, position, velocity and acceleration limits; low jerk weight; "
+            "hard pose, position, velocity and acceleration limits; jerk advisory; "
             f"roll bounds={math.degrees(self.roll_min):.1f}..{math.degrees(self.roll_max):.1f} deg; "
             f"TCP speed={self.tcp_speed:.4f} m/s."
         )
@@ -246,8 +248,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
             return None
         finally:
-            self.collision_checking_enabled = collision_checking_enabled
-    @staticmethod
+            self.collision_checking_enabled = collision_checking_enabled    @staticmethod
     def _q_multiply(a, b):
         ax, ay, az, aw = a
         bx, by, bz, bw = b
@@ -466,8 +467,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         return True
 
     def _densify_group(self, waypoints):
-        dense = []        for index, target in enumerate(waypoints):
-            if index == 0:
+        dense = []        for index, target in enumerate(waypoints):            if index == 0:
                 dense.append(self.copy_pose(target))
                 continue
             previous = waypoints[index - 1]
@@ -663,6 +663,49 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _compute_group_joint_path(self, group_id, waypoints, start_state):
         return self._compute_group_joint_path_at_speed(group_id, waypoints, start_state)
 
+    def _verify_trac_ik_solver(self):
+        """Require the active MoveIt group configuration to select TRAC-IK."""
+        expected = "trac_ik_kinematics_plugin/TRAC_IKKinematicsPlugin"
+        if self._verified_ik_solver == expected:
+            return
+        self._check_planning_deadline("verifying active MoveIt IK solver")
+        wait_limit = min(5.0, self._planning_time_remaining())
+        if wait_limit <= 0.0 or not self.parameter_client.wait_for_service(
+            timeout_sec=wait_limit
+        ):
+            raise SprayPaintPlanningError(
+                "MoveIt /move_group/get_parameters is unavailable; cannot verify "
+                "that TRAC-IK is the active left_arm solver."
+            )
+        request = GetParameters.Request()
+        request.names = [
+            "robot_description_kinematics.left_arm.kinematics_solver"
+        ]
+        future = self.parameter_client.call_async(request)
+        wait_limit = min(5.0, self._planning_time_remaining())
+        if wait_limit <= 0.0:
+            raise SprayPaintPlanningError(
+                "Planning deadline expired while verifying the active IK solver."
+            )
+        rclpy.spin_until_future_complete(self, future, timeout_sec=wait_limit)
+        self._check_planning_deadline("reading active MoveIt IK solver")
+        if not future.done() or future.result() is None:
+            raise SprayPaintPlanningError(
+                "Could not read robot_description_kinematics.left_arm.kinematics_solver."
+            )
+        values = future.result().values
+        active = values[0].string_value if len(values) == 1 else ""
+        if active != expected:
+            raise SprayPaintPlanningError(
+                "TRAC-IK is not confirmed as the active left_arm solver. "
+                f"MoveIt reports {active!r}; expected {expected!r}. "
+                "Refusing to run sequential IK with an unverified solver."
+            )
+        self._verified_ik_solver = active
+        self.get_logger().info(
+            f"Verified active MoveIt IK solver for {self.group_name}: {active}."
+        )
+
     def _solve_waypoint_ik(self, pose, seed_q, template, context):
         """Solve one TCP waypoint using MoveIt's configured IK plugin and the previous joint solution."""
         self._check_planning_deadline(f"{context}: IK service")
@@ -716,8 +759,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         limits = self._load_spray_position_limits()
         for index, name in enumerate(JOINT_NAMES):
             lower, upper = limits[name]
-            if q[index] < lower - 1.0e-8 or q[index] > upper + 1.0e-8:
-                return None, f"{name}={q[index]:.6f} outside [{lower:.6f}, {upper:.6f}]"
+            if q[index] < lower - 1.0e-8 or q[index] > upper + 1.0e-8:                return None, f"{name}={q[index]:.6f} outside [{lower:.6f}, {upper:.6f}]"
         return q, "success"
 
     def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
@@ -725,6 +767,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         from scipy.interpolate import CubicSpline
 
         self._check_planning_deadline(f"group {group_id}: sequential IK start")
+        self._verify_trac_ik_solver()
         self._load_joint_velocity_limits()
         limits = self._load_spray_position_limits()
         dense = self._densify_group(waypoints)
@@ -976,8 +1019,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
             for joint_index, name in enumerate(JOINT_NAMES):
                 velocity_ratio = abs(qd[sample_index, joint_index]) / vmax[joint_index]
-                acceleration_ratio = abs(qdd[sample_index, joint_index]) / amax[joint_index]
-                jerk_ratio = abs(qj[sample_index, joint_index]) / max(jmax[joint_index], 1.0e-9)
+                acceleration_ratio = abs(qdd[sample_index, joint_index]) / amax[joint_index]                jerk_ratio = abs(qj[sample_index, joint_index]) / max(jmax[joint_index], 1.0e-9)
                 if velocity_ratio > worst_v[0]:
                     worst_v = (float(velocity_ratio), name, float(qd[sample_index, joint_index]))
                 if acceleration_ratio > worst_a[0]:
@@ -1120,7 +1162,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             raise SprayPaintPlanningError(f"Group {group_id}: velocity/acceleration hard check failed ({wr_v:.3f}/{wr_a:.3f}).")
         if wr_j>1+1e-6: self.get_logger().warning(f"Group {group_id}: jerk ratio={wr_j:.3f}; warning only.")
     def plan_group_locally(self,group_id,waypoints,start_state,global_start_wp):
-        """Preflight one complete group using Cartesian-seeded spline optimization."""
+        """Preflight one complete group using sequential previous-seeded IK."""
         self._check_planning_deadline(f"group {group_id} planning start")
         label=f"Sequential TRAC-IK group {group_id}"
         self._emit_status("SPRAY_IK_GROUP_START",f"{label}: sequential MoveIt IK seeded from the previous waypoint.")
@@ -1187,8 +1229,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         start.time_from_start = Duration(sec=0, nanosec=0)
         combined.joint_trajectory.points.append(start)
 
-        previous = list(start.positions)
-        elapsed = 0.0
+        previous = list(start.positions)        elapsed = 0.0
         for item in motion_items:
             source = item["trajectory"].joint_trajectory
             if list(source.joint_names) != list(JOINT_NAMES) or not source.points:
