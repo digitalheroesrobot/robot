@@ -1305,7 +1305,7 @@ class OpenArmXCSVCircle(Node):
         return cost
 
     def _joint_continuity_penalty(self, history, current, candidate, tcp_distance):
-        """Use an adaptive multi-waypoint window to score continuous IK branches."""
+        """Score IK candidates over a jump-sized, multi-waypoint repair horizon."""
         if len(history) < 2:
             return 0.0, 1
         cost = 0.0
@@ -1318,20 +1318,38 @@ class OpenArmXCSVCircle(Node):
             allowed_delta = max(velocity_limit * dt, 1e-4)
             next_delta = candidate[name] - current[name]
             ratio = abs(next_delta) / allowed_delta
-            # Larger discontinuities expand the comparison window up to eight
-            # preceding waypoint intervals instead of adjusting one point only.
-            window = min(8, max(2, int(math.ceil(2.0 + max(0.0, ratio - 1.0) * 0.5))))
+
+            # Expand the repair horizon in proportion to the detected jump.
+            # Compare the candidate with up to 32 preceding intervals so a
+            # discontinuity is not treated as an isolated one-point problem.
+            window = min(
+                32,
+                max(4, int(math.ceil(4.0 + max(0.0, ratio - 1.0) * 2.0)))
+            )
             max_window = max(max_window, window)
-            cost += 8.0 * max(0.0, ratio - 1.0) ** 2
             prior = history[-(window + 1):]
             prior_deltas = [
                 prior[index][name] - prior[index - 1][name]
                 for index in range(1, len(prior))
             ]
             if prior_deltas:
-                reference_delta = sum(prior_deltas) / len(prior_deltas)
+                weights = list(range(1, len(prior_deltas) + 1))
+                reference_delta = sum(
+                    delta * weight for delta, weight in zip(prior_deltas, weights)
+                ) / float(sum(weights))
                 trend_error = (next_delta - reference_delta) / allowed_delta
-                cost += 1.5 * trend_error * trend_error
+                cost += 12.0 * trend_error * trend_error
+                if len(prior_deltas) >= 2:
+                    recent_acceleration = prior_deltas[-1] - prior_deltas[-2]
+                    candidate_acceleration = next_delta - prior_deltas[-1]
+                    acceleration_error = (
+                        candidate_acceleration - recent_acceleration
+                    ) / allowed_delta
+                    cost += 6.0 * acceleration_error * acceleration_error
+
+            # Penalize local joint-speed demand above the requested TCP-speed
+            # budget; the final retiming check remains the hard safety gate.
+            cost += 40.0 * max(0.0, ratio - 1.0) ** 2
         return cost, max_window
 
     @staticmethod
@@ -1405,7 +1423,7 @@ class OpenArmXCSVCircle(Node):
                     )
                     candidates.append({
                         "q": solution,
-                        "history": (parent["history"] + [solution])[-9:],
+                        "history": (parent["history"] + [solution])[-33:],
                         "repair_window": repair_window,
                         "cost": parent["cost"] + transition + continuity,
                         "parent": parent_index,
