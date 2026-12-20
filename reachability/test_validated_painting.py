@@ -1431,5 +1431,280 @@ class LiveParameterSnapshotTests(unittest.TestCase):
                 control.Runtime.recheck(runtime,np.zeros(7))
 
 
+
+
+class RealDryRunTests(unittest.TestCase):
+    def setUp(self):
+        self.model=LinearModel()
+        self.velocity=np.full(7,2.)
+        self.acceleration=np.full(7,2.)
+        self.jerk=np.full(7,10.)
+        self.original=retime(path([0.,.05,.1]),self.model,self.velocity,self.acceleration,
+                             paint_speed=.15,jerk=self.jerk)
+        self.plan=control.dry_run_plan(self.original,self.model,self.velocity,self.acceleration,self.jerk)
+
+    def test_uniform_dilation_preserves_spline_and_source_speed(self):
+        factor=self.plan["dry_run_factor"]
+        self.assertGreaterEqual(factor,10)
+        self.assertAlmostEqual(self.original["cruise_speed"],.15)
+        self.assertAlmostEqual(self.plan["cruise_speed"],.15/factor)
+        np.testing.assert_array_equal(self.plan["positions"],self.original["positions"])
+        for t in np.linspace(0,self.original["duration"],101):
+            np.testing.assert_allclose(self.plan["spline"](factor*t),self.original["spline"](t),atol=1e-12)
+        validate_bounds(self.plan["spline"],self.model.lower,self.model.upper,
+                        np.minimum(self.velocity,control.DRY_RUN_MAX_JOINT_VELOCITY),
+                        np.minimum(self.acceleration,control.DRY_RUN_MAX_JOINT_ACCELERATION),self.jerk)
+        validate_paint_geometry(self.plan,self.model,poses([0.,.05,.1]),list(validation_samples(self.plan)))
+
+    def test_position_margin_does_not_widen_original_limits(self):
+        self.model.lower=self.model.lower.copy()
+        self.model.lower[0]=0.
+        with self.assertRaisesRegex(PlanRejected,"Position limit"):
+            control.dry_run_plan(self.original,self.model,self.velocity,self.acceleration,self.jerk)
+        self.assertEqual(self.model.lower[0],0.)
+
+    def test_one_group_and_150_or_lower_only(self):
+        for count,speed in [(0,150),(2,150),(1,250),(1,float("nan"))]:
+            with self.subTest(count=count,speed=speed):
+                with self.assertRaises(PlanRejected):
+                    control.require_one_dry_run_group({"sections":[{}]*count,"painting_speed_mm_s":speed})
+        self.assertEqual(control.require_one_dry_run_group({"sections":[{"group_id":1}],"painting_speed_mm_s":150}),
+                         {"group_id":1})
+
+    def tracking(self):
+        t=self.plan["duration"]/2
+        ns=round(t*1e9)
+        q=self.plan["spline"](ns/1e9)
+        stamp=SimpleNamespace(sec=ns//10**9,nanosec=ns%10**9)
+        return SimpleNamespace(joint_names=list(control.JOINTS),
+            desired=SimpleNamespace(positions=q.copy(),time_from_start=stamp),
+            actual=SimpleNamespace(positions=q.copy(),velocities=np.zeros(7)))
+
+    def test_tracking_rejects_missing_nonfinite_or_wrong_desired_and_actual(self):
+        self.assertEqual(len(control.check_dry_run_tracking(self.tracking(),self.plan,self.model,self.velocity)[0]),7)
+        for modify in [
+            lambda f:f.joint_names.pop(),
+            lambda f:f.actual.positions.__setitem__(3,float("nan")),
+            lambda f:f.actual.positions.__setitem__(3,.005),
+            lambda f:f.desired.positions.__setitem__(3,.005),
+            lambda f:setattr(f.actual,"velocities",np.full(7,1.)),
+            lambda f:setattr(f.desired.time_from_start,"sec",-1)]:
+            f=self.tracking()
+            modify(f)
+            with self.assertRaises(PlanRejected):
+                control.check_dry_run_tracking(f,self.plan,self.model,self.velocity)
+
+    def runtime(self):
+        from unittest.mock import Mock
+        q=np.zeros(7)
+        r=SimpleNamespace(real_preflight=True,real_dry_run=True,dry_run_authorized=False,
+            model=self.model,args=SimpleNamespace(ready_position_only=False),
+            feedback_velocity_unresolved=False,verify_real_preflight=Mock(),verify_simulation=Mock(),
+            load_model=Mock(),verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
+            scene_signature=Mock(),joint_state=Mock(return_value=q),verify_measured_stationary=Mock(),
+            validity=Mock(),approach=Mock(),prepare=Mock(),optimized_intergroup=Mock(),recheck=Mock(),
+            emit=Mock(),execute=Mock(),prepare_real_dry_run=Mock(),authorize_real_dry_run=Mock(),
+            execute_real_segment=Mock())
+        r.require_real_dry_run_clearance=lambda:control.Runtime.require_real_dry_run_clearance(r)
+        return r
+
+    def job(self):
+        return {"painting_speed_mm_s":150,"sections":[{"group_id":1,
+                "segments":[{"positions":self.original["positions"]}]}]}
+
+    def test_no_motion_when_velocity_unresolved_or_start_outside(self):
+        from unittest.mock import patch
+        r=self.runtime()
+        r.feedback_velocity_unresolved=True
+        with patch.object(control,"make_queue") as queue:
+            with self.assertRaisesRegex(PlanRejected,"velocity feedback"):
+                control.Runtime.run(r,self.job())
+            queue.assert_not_called()
+        r.execute_real_segment.assert_not_called()
+        r.authorize_real_dry_run.assert_not_called()
+        r=self.runtime()
+        r.model.lower=r.model.lower.copy()
+        r.model.lower[3]=0.
+        q=np.zeros(7);q[3]=-.0001918058988
+        r.joint_state.return_value=q
+        with patch.object(control,"make_queue") as queue:
+            with self.assertRaisesRegex(PlanRejected,"outside joint position"):
+                control.Runtime.run(r,self.job())
+            queue.assert_not_called()
+        r.execute_real_segment.assert_not_called()
+
+    def test_confirmation_and_final_recheck_before_dispatch(self):
+        from unittest.mock import patch
+        r=self.runtime()
+        queue=[("transfer",1,self.plan),("paint",1,self.plan)]
+        r.prepare_real_dry_run.return_value=queue
+        r.authorize_real_dry_run.side_effect=PlanRejected("Declined")
+        with patch.object(control,"make_queue",return_value=queue):
+            with self.assertRaisesRegex(PlanRejected,"Declined"):
+                control.Runtime.run(r,self.job())
+        r.execute_real_segment.assert_not_called()
+        r=self.runtime()
+        r.prepare_real_dry_run.return_value=queue
+        r.recheck.side_effect=[None,None,PlanRejected("Changed")]
+        with patch.object(control,"make_queue",return_value=queue):
+            with self.assertRaisesRegex(PlanRejected,"Changed"):
+                control.Runtime.run(r,self.job())
+        r.execute_real_segment.assert_not_called()
+
+    def test_only_real_dry_run_dispatch_and_no_fallback_after_failure(self):
+        from unittest.mock import patch
+        r=self.runtime()
+        queue=[("transfer",1,self.plan),("paint",1,self.plan)]
+        r.prepare_real_dry_run.return_value=queue
+        def fail(plan):
+            self.assertTrue(r.dry_run_authorized)
+            raise PlanRejected("Tracking failed")
+        r.execute_real_segment.side_effect=fail
+        with patch.object(control,"make_queue",return_value=queue):
+            with self.assertRaisesRegex(PlanRejected,"Tracking failed"):
+                control.Runtime.run(r,self.job())
+        r.execute_real_segment.assert_called_once()
+        self.assertFalse(r.dry_run_authorized)
+        r.execute.assert_not_called()
+        r.verify_simulation.assert_not_called()
+
+    def test_real_segment_requires_operator_authorization_before_ros_import(self):
+        r=self.runtime()
+        with self.assertRaisesRegex(PlanRejected,"operator authorization"):
+            control.Runtime.execute_real_segment(r,self.plan)
+
+    def test_noninteractive_or_declined_confirmation_fails(self):
+        from unittest.mock import patch
+        r=self.runtime()
+        with patch.object(control.sys.stdin,"isatty",return_value=False):
+            with self.assertRaisesRegex(PlanRejected,"interactive"):
+                control.Runtime.authorize_real_dry_run(r)
+        with patch.object(control.sys.stdin,"isatty",return_value=True),patch("builtins.input",return_value="yes"):
+            with self.assertRaisesRegex(PlanRejected,"not authorized"):
+                control.Runtime.authorize_real_dry_run(r)
+
+
+    def test_scheduled_feedback_timestamp_supports_humble_zero_time_field(self):
+        f=self.tracking()
+        t=f.desired.time_from_start.sec+f.desired.time_from_start.nanosec/1e9
+        start=100.
+        ns=round((start+t)*1e9)
+        f.header=SimpleNamespace(stamp=SimpleNamespace(sec=ns//10**9,nanosec=ns%10**9))
+        f.desired.time_from_start=SimpleNamespace(sec=0,nanosec=0)
+        _,elapsed=control.check_dry_run_tracking(f,self.plan,self.model,self.velocity,
+                        scheduled_start=start,now=start+t+.01)
+        self.assertAlmostEqual(elapsed,t)
+        with self.assertRaisesRegex(PlanRejected,"timestamp"):
+            control.check_dry_run_tracking(f,self.plan,self.model,self.velocity,
+                            scheduled_start=start,now=start+t+1.)
+
+    def test_dry_run_rechecks_collision_and_does_not_reuse_a_failed_segment(self):
+        from unittest.mock import Mock
+        runtime=SimpleNamespace(model=self.model,velocity=self.velocity,acceleration=self.acceleration,
+                                jerk=self.jerk,checked=set(),check_cancel=Mock(),
+                                validity=Mock(side_effect=PlanRejected("collision")))
+        with self.assertRaisesRegex(PlanRejected,"collision"):
+            control.Runtime.prepare_real_dry_run(runtime,[("paint",1,self.original)],
+                                                 {"poses":poses([0.,.05,.1])})
+        runtime.validity.assert_called_once()
+        self.assertEqual(runtime.checked,set())
+
+    def test_single_group_success_is_only_reported_after_both_segments(self):
+        from unittest.mock import patch
+        r=self.runtime()
+        queue=[("transfer",1,self.plan),("paint",1,self.plan)]
+        r.prepare_real_dry_run.return_value=queue
+        with patch.object(control,"make_queue",return_value=queue):
+            control.Runtime.run(r,self.job())
+        self.assertEqual(r.execute_real_segment.call_count,2)
+        r.execute.assert_not_called()
+        self.assertFalse(r.dry_run_authorized)
+
+    def test_close_requests_cancel_for_pending_accepted_real_goal(self):
+        from unittest.mock import Mock
+        accepted=SimpleNamespace(accepted=True,cancel_goal_async=Mock(),
+                                 get_result_async=Mock())
+        reply=Mock()
+        reply.done.return_value=True
+        reply.result.return_value=SimpleNamespace(goals_canceling=[1])
+        accepted.cancel_goal_async.return_value=reply
+        accepted.get_result_async.return_value=reply
+        pending=Mock()
+        pending.done.return_value=True
+        pending.result.return_value=accepted
+        r=SimpleNamespace(real_dry_run=True,active=None,pending_real_goal=pending,
+                          ros=SimpleNamespace(spin_until_future_complete=Mock()),
+                          node=SimpleNamespace(destroy_node=Mock()))
+        control.Runtime.close(r)
+        accepted.cancel_goal_async.assert_called_once()
+        r.node.destroy_node.assert_called_once()
+
+
+    def test_dry_run_never_widens_controller_tolerances(self):
+        PT=SimpleNamespace(PARAMETER_DOUBLE=3,PARAMETER_INTEGER=2)
+        values=[SimpleNamespace(type=3,double_value=v) for v in
+                [.0005]+[.1]*6+[.0002]+[0.]*6+[.005,.2]]
+        path_tol,goal_tol,stop_tol,goal_time=control.dry_run_controller_tolerances(values,PT)
+        self.assertEqual(path_tol,[.0005]+[.001]*6)
+        self.assertEqual(goal_tol,[.0002]+[.001]*6)
+        self.assertEqual(stop_tol,.005)
+        self.assertEqual(goal_time,.2)
+        values[0].double_value=-1.
+        with self.assertRaises(PlanRejected):
+            control.dry_run_controller_tolerances(values,PT)
+
+    def test_real_controller_goal_preserves_derivatives_and_rejection_stops_sequence(self):
+        from unittest.mock import Mock,patch
+        from types import ModuleType
+        def stamp():
+            return SimpleNamespace(sec=0,nanosec=0)
+        def goal():
+            return SimpleNamespace(trajectory=SimpleNamespace(joint_names=[],points=[],
+                    header=SimpleNamespace(stamp=stamp())),goal_time_tolerance=stamp())
+        def point(**kw):
+            return SimpleNamespace(time_from_start=stamp(),**kw)
+        modules={}
+        for name,symbols in {
+            "control_msgs.action":{"FollowJointTrajectory":SimpleNamespace(Goal=goal)},
+            "control_msgs.msg":{"JointTolerance":SimpleNamespace},
+            "trajectory_msgs.msg":{"JointTrajectoryPoint":point},
+            "action_msgs.msg":{"GoalStatus":SimpleNamespace()},
+            "rclpy.action":{"ActionClient":Mock()},
+            "moveit_msgs.srv":{"GetPlanningScene":Mock(),"GetStateValidity":Mock()},
+            "moveit_msgs.msg":{"PlanningSceneComponents":Mock()},
+            "rcl_interfaces.srv":{"GetParameters":Mock()},
+            "rcl_interfaces.msg":{"ParameterType":Mock()}}.items():
+            modules[name]=ModuleType(name)
+            for symbol,value in symbols.items():
+                setattr(modules[name],symbol,value)
+        runtime=self.runtime()
+        runtime.dry_run_authorized=True
+        runtime.dry_run_tolerances=([.0005]*7,[.0004]*7,.005,.5)
+        runtime.node=SimpleNamespace(get_clock=lambda:SimpleNamespace(
+            now=lambda:SimpleNamespace(nanoseconds=100_000_000_000)))
+        runtime.executor=Mock()
+        runtime.executor.wait_for_server.return_value=True
+        runtime.check_cancel=Mock()
+        future=Mock()
+        future.done.return_value=True
+        future.result.return_value=SimpleNamespace(accepted=False)
+        runtime.executor.send_goal_async.return_value=future
+        with patch.dict(sys.modules,modules):
+            with self.assertRaisesRegex(PlanRejected,"rejected goal"):
+                control.Runtime.execute_real_segment(runtime,self.plan)
+        sent=runtime.executor.send_goal_async.call_args.args[0]
+        self.assertEqual(sent.trajectory.joint_names,control.JOINTS)
+        self.assertEqual(sent.trajectory.header.stamp.sec,100)
+        self.assertEqual(sent.trajectory.header.stamp.nanosec,500_000_000)
+        self.assertEqual(len(sent.trajectory.points),len(self.plan["times"]))
+        np.testing.assert_array_equal(sent.trajectory.points[1].positions,self.plan["positions"][1])
+        np.testing.assert_array_equal(sent.trajectory.points[1].velocities,self.plan["velocities"][1])
+        np.testing.assert_array_equal(sent.trajectory.points[1].accelerations,self.plan["accelerations"][1])
+        self.assertEqual(sent.path_tolerance[0].position,.0005)
+        self.assertEqual(sent.goal_tolerance[0].velocity,.005)
+        self.assertIsNone(runtime.active)
+        self.assertIsNone(runtime.pending_real_goal)
+
+
 if __name__=="__main__":
     unittest.main()

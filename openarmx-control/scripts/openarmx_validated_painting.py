@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Robot 1 fixed-X controller: simulation execution or read-only hardware preflight.
+"""Robot 1 fixed-X controller: simulation, read-only preflight, or supervised one-group dry run.
 
 The original CSV controller is unchanged. Never silently use a different IK
 branch, skip a group, or fall back to the original controller on rejection.
@@ -24,7 +24,8 @@ from Axial_IK import AxialIK
 from Painting_Plan import model_signature
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
-                             validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve)
+                             validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve,
+                             validate_bounds)
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -38,6 +39,13 @@ READONLY_FEEDBACK_WINDOW=4.0  # seconds; commissioning analysis only
 READONLY_FEEDBACK_CHECKPOINTS=(READONLY_FEEDBACK_WINDOW,6.0,8.0)
 READONLY_FEEDBACK_MIN_SAMPLES=100
 READONLY_FEEDBACK_MAX_GAP=0.1  # seconds
+# Commissioning screens, NOT safety-rated speed or separation limits.
+DRY_RUN_MAX_SPEED_FACTOR=0.1
+DRY_RUN_MAX_JOINT_VELOCITY=0.25  # rad/s
+DRY_RUN_MAX_JOINT_ACCELERATION=0.5  # rad/s²
+DRY_RUN_TRACK_TOL=START_TOL
+DRY_RUN_FEEDBACK_TIMEOUT=0.25
+DRY_RUN_CONFIRMATION="CONFIRM ONE GROUP DRY RUN"
 APPROACH_PLANNER="OpenArmXValidatedApproach"
 APPROACH_CONFIG={
     "type":"geometric::RRTConnect",
@@ -239,6 +247,111 @@ def assert_scene_unchanged(expected,actual,context):
                    if expected.get(key)!=actual.get(key))
     if changed:
         raise PlanRejected(f"Planning scene changed {context}: "+", ".join(changed))
+
+def require_one_dry_run_group(job):
+    if len(job["sections"])!=1:
+        raise PlanRejected("Real dry run requires exactly one exported, validated painting group")
+    if not 0<float(job["painting_speed_mm_s"])<=150.:
+        raise PlanRejected("Real dry run requires an exported painting speed no greater than 150 mm/s")
+    return job["sections"][0]
+
+
+def dry_run_plan(plan, model, velocity, acceleration, jerk):
+    """Uniform integer time dilation preserves every controller spline coefficient.
+
+    Rebuild from the exact nanosecond timestamps and derivatives sent to the
+    controller; repeat the position and dynamic bound certification. A dry run
+    never edits the exported CSV, poses or requested production painting speed.
+    """
+    from scipy.interpolate import BPoly
+    velocity=np.minimum(np.asarray(velocity),DRY_RUN_MAX_JOINT_VELOCITY)
+    acceleration=np.minimum(np.asarray(acceleration),DRY_RUN_MAX_JOINT_ACCELERATION)
+    # Use an integer dilation so rounding the original nanosecond knots
+    # cannot cut corners or alter their relative timing.
+    factor=max(math.ceil(1./DRY_RUN_MAX_SPEED_FACTOR),
+               math.ceil(float(np.max(np.abs(plan["spline"].derivative(1).c)/velocity))),
+               math.ceil(math.sqrt(float(np.max(np.abs(plan["spline"].derivative(2).c)/acceleration)))))
+    ns=np.rint(np.asarray(plan["times"])*1e9).astype(np.int64)
+    if (ns[0]!=0 or np.any(np.diff(ns)<=0) or factor>10000
+            or not np.allclose(np.asarray(plan["times"]),ns/1e9,atol=1e-11,rtol=0)):
+        raise PlanRejected("Real dry run: invalid or excessive certified time dilation")
+    scaled=dict(plan)
+    scaled["times"]=ns*factor/1e9
+    scaled["velocities"]=np.asarray(plan["velocities"])/factor
+    scaled["accelerations"]=np.asarray(plan["accelerations"])/factor**2
+    scaled["duration"]=float(scaled["times"][-1])
+    for key in ("ramp","ramp_end"):
+        if key in scaled:
+            scaled[key]*=factor
+    if "cruise_speed" in scaled:
+        scaled["cruise_speed"]/=factor
+    scaled["spline"]=BPoly.from_derivatives(scaled["times"],np.stack((
+        scaled["positions"],scaled["velocities"],scaled["accelerations"]),axis=1))
+    # Leave a tracking-error allowance inside the existing position limits.
+    # This is a stricter software screen, not a physical clearance guarantee.
+    validate_bounds(scaled["spline"],np.asarray(model.lower)+2*DRY_RUN_TRACK_TOL,
+                    np.asarray(model.upper)-2*DRY_RUN_TRACK_TOL,velocity,acceleration,jerk,
+                    subdivide_derivatives=True)
+    scaled["dry_run_factor"]=factor
+    return scaled
+
+
+def dry_run_controller_tolerances(values, PT):
+    """Use stricter of the live JTC constraints and commissioning caps."""
+    if len(values)!=2*len(JOINTS)+2:
+        raise PlanRejected("Real dry run: incomplete controller tolerances")
+    numbers=[]
+    for v in values:
+        if v.type==PT.PARAMETER_DOUBLE:
+            n=float(v.double_value)
+        elif v.type==PT.PARAMETER_INTEGER:
+            n=float(v.integer_value)
+        else:
+            raise PlanRejected("Real dry run: missing controller tolerance")
+        if not math.isfinite(n) or n<0.:
+            raise PlanRejected("Real dry run: invalid controller tolerance")
+        numbers.append(n)
+    def tighter(v,cap):
+        return min(v,cap) if v>0. else cap
+    return ([tighter(v,DRY_RUN_TRACK_TOL) for v in numbers[:7]],
+            [tighter(v,DRY_RUN_TRACK_TOL) for v in numbers[7:14]],
+            tighter(numbers[14],STATIONARY_VELOCITY_TOL),tighter(numbers[15],1.))
+
+
+def check_dry_run_tracking(feedback, plan, model, velocity, *, scheduled_start=None, now=None):
+    names=list(feedback.joint_names)
+    if len(names)!=len(JOINTS) or set(names)!=set(JOINTS):
+        raise PlanRejected("Real dry run: missing or ambiguous controller feedback joints")
+    idx=[names.index(j) for j in JOINTS]
+    def values(point,field):
+        q=np.asarray(getattr(point,field),dtype=float)
+        if q.shape!=(len(JOINTS),) or not np.isfinite(q).all():
+            raise PlanRejected("Real dry run: incomplete or invalid controller tracking feedback")
+        return q[idx]
+    actual=values(feedback.actual,"positions")
+    desired=values(feedback.desired,"positions")
+    measured_v=values(feedback.actual,"velocities")
+    if scheduled_start is None:
+        t=feedback.desired.time_from_start.sec+feedback.desired.time_from_start.nanosec*1e-9
+    else:
+        # Older Humble JTC releases leave desired.time_from_start at zero.
+        # Use a scheduled goal timestamp and the stamped feedback header.
+        stamp=feedback.header.stamp.sec+feedback.header.stamp.nanosec*1e-9
+        if now is None or not 0<stamp or not -.1<=now-stamp<=DRY_RUN_FEEDBACK_TIMEOUT:
+            raise PlanRejected("Real dry run: controller feedback timestamp missing or stale")
+        t=max(0.,stamp-scheduled_start)
+    if not 0<=t<=plan["duration"]+1.:
+        raise PlanRejected("Real dry run: invalid controller trajectory timestamp")
+    expected=plan["spline"](min(t,plan["duration"]))
+    assert_real_position_bounds(model,actual,"Controller tracking feedback")
+    if (np.max(np.abs(actual-desired))>DRY_RUN_TRACK_TOL
+            or np.max(np.abs(desired-expected))>DRY_RUN_TRACK_TOL
+            or np.max(np.abs(actual-expected))>DRY_RUN_TRACK_TOL):
+        raise PlanRejected("Real dry run: measured/controller desired path exceeds tracking tolerance")
+    if np.any(np.abs(measured_v)>np.minimum(velocity,DRY_RUN_MAX_JOINT_VELOCITY)):
+        raise PlanRejected("Real dry run: measured joint velocity exceeds commissioning ceiling")
+    return actual,t
+
 
 def load_job(csv_path):
     csv_path=Path(csv_path)
@@ -837,7 +950,12 @@ class Runtime:
         self.ros=rclpy
         self.node=rclpy.create_node("openarmx_validated_painting")
         self.args=args
-        self.real_preflight=bool(getattr(args,"preflight_real",False))
+        self.real_dry_run=bool(getattr(args,"execute_real_dry_run",False))
+        # Both hardware modes share every read-only validation and avoid ROS
+        # monitor publishers (including any painting/spray events).
+        self.real_preflight=bool(getattr(args,"preflight_real",False) or self.real_dry_run)
+        self.dry_run_authorized=False
+        self.pending_real_goal=None
         self.cancel=False
         self.active=None
         self.clients={}
@@ -912,8 +1030,15 @@ class Runtime:
         from controller_manager_msgs.srv import ListHardwareComponents
         components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
         owners=verify_real_preflight_hardware(components,self.args.expected_hardware_plugin)
+        if getattr(self,"real_dry_run",False):
+            required={j+"/position" for j in JOINTS}
+            claimed=[i.name for c in components for i in c.command_interfaces
+                     if i.name in required and getattr(i,"is_available",False)
+                     and getattr(i,"is_claimed",False)]
+            if len(claimed)!=7 or set(claimed)!=required:
+                raise PlanRejected("Real dry run requires all seven available, claimed position interfaces")
         self.verify_trajectory_controller()
-        print(f"[REAL PREFLIGHT] Identified {self.args.expected_hardware_plugin}: {', '.join(owners)}; no motion permission.",flush=True)
+        print(f"[REAL PREFLIGHT] Identified {self.args.expected_hardware_plugin}: {', '.join(owners)}; identity check only.",flush=True)
 
     def _measured_state_callback(self,msg):
         self.measured_state=(time.monotonic(),msg)
@@ -941,7 +1066,8 @@ class Runtime:
                 raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
             p,v=feedback_arrays(msg)
             assert_real_position_bounds(self.model,p,"Measured joint feedback")
-            if getattr(self.args,"ready_position_only",False):
+            if getattr(self.args,"ready_position_only",False) or (getattr(self,"real_dry_run",False)
+                    and not getattr(self,"dry_run_authorized",False)):
                 assert_ready_position_margin(self.model,p)
             if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
                 raise PlanRejected("Real preflight: discontinuous joint-state timestamps")
@@ -984,6 +1110,15 @@ class Runtime:
         if not any(c.name=="left_joint_trajectory_controller" and c.state=="active"
                    and c.type=="joint_trajectory_controller/JointTrajectoryController" for c in controllers):
             raise PlanRejected("Expected active Robot 1 joint trajectory controller")
+        if getattr(self,"real_dry_run",False):
+            required={j+"/position" for j in JOINTS}
+            matches=[c for c in controllers if c.name=="left_joint_trajectory_controller"]
+            if len(matches)!=1 or set(getattr(matches[0],"claimed_interfaces",[]))!=required:
+                raise PlanRejected("Real dry run requires exclusive Robot 1 position controller claims")
+            for c in controllers:
+                if c.name!="left_joint_trajectory_controller" and c.state=="active":
+                    if any(str(i).split("/")[0] in JOINTS for i in getattr(c,"claimed_interfaces",[])):
+                        raise PlanRejected("Competing Robot 1 command controller")
         req=GetParameters.Request()
         req.names=["interpolation_method"]
         vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
@@ -997,6 +1132,12 @@ class Runtime:
             vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
             if len(vals)!=2 or any(v.type!=PT.PARAMETER_BOOL or v.bool_value for v in vals):
                 raise PlanRejected("Real preflight requires closed-loop controller feedback and wall time")
+            if getattr(self,"real_dry_run",False):
+                req.names=[f"constraints.{j}.trajectory" for j in JOINTS]+[
+                    f"constraints.{j}.goal" for j in JOINTS]+[
+                    "constraints.stopped_velocity_tolerance","constraints.goal_time"]
+                values=self.call("/left_joint_trajectory_controller/get_parameters",req).values
+                self.dry_run_tolerances=dry_run_controller_tolerances(values,PT)
             req.names=["use_sim_time"]
             vals=self.call("/move_group/get_parameters",req).values
             if len(vals)!=1 or vals[0].type!=PT.PARAMETER_BOOL or vals[0].bool_value:
@@ -1263,7 +1404,8 @@ class Runtime:
         scene_q=self.joint_state(scene)
         if getattr(self,"real_preflight",False):
             assert_real_position_bounds(self.model,scene_q,"Rechecked planning-scene state")
-            if getattr(self.args,"ready_position_only",False):
+            if getattr(self.args,"ready_position_only",False) or (getattr(self,"real_dry_run",False)
+                    and not getattr(self,"dry_run_authorized",False)):
                 assert_ready_position_margin(self.model,scene_q)
         if not same(scene_q,expected):
             raise PlanRejected("Measured joint state differs from preflight start")
@@ -1319,8 +1461,221 @@ class Runtime:
             raise PlanRejected("MoveIt execution failed")
         self.recheck(plan["positions"][-1])
 
+    def prepare_real_dry_run(self,queue,section):
+        prepared=[]
+        for kind,gid,original in queue:
+            plan=dry_run_plan(original,self.model,self.velocity,self.acceleration,self.jerk)
+            # Re-validate the slowed spline in the same spatial/time sampling
+            # policy, without any collision-cache assumptions.
+            samples=list(validation_samples(plan))
+            if kind=="paint":
+                validate_paint_geometry(plan,self.model,section["poses"],samples)
+            for t,q in samples:
+                self.check_cancel()
+                key=np.asarray(q,dtype=np.float64).tobytes()
+                if key not in self.checked:
+                    self.validity(q,f"Dry-run {kind} sample at {t:.4f}s")
+                    self.checked.add(key)
+            print(f"[DRY RUN PREFLIGHT] {kind}: {plan['duration']:.3f}s; "
+                  f"{plan['dry_run_factor']}x time dilation; {len(samples)} collision samples",flush=True)
+            prepared.append((kind,gid,plan))
+        return prepared
+
+    def require_real_dry_run_clearance(self):
+        if (not getattr(self,"real_dry_run",False) or not self.real_preflight
+                or getattr(self,"feedback_velocity_unresolved",False)):
+            raise PlanRejected("Real dry run blocked: stationary velocity feedback must be resolved; no motion permission")
+
+    def authorize_real_dry_run(self):
+        self.require_real_dry_run_clearance()
+        if not sys.stdin.isatty():
+            raise PlanRejected("Real dry run requires the operator's interactive terminal")
+        print("Qualified operator only: verify physical product pose, exclusion zone, "
+              "safety interlocks, independent stop, approved hardware limits, "
+              "and physically isolated spray/conveyor. No software confirmation "
+              "substitutes for these safeguards.",flush=True)
+        if input(f"Type {DRY_RUN_CONFIRMATION} to continue: ").strip()!=DRY_RUN_CONFIRMATION:
+            raise PlanRejected("Real dry run not authorized by operator")
+        self.check_cancel()
+
+    def execute_real_segment(self,plan):
+        """Explicit controller action with error tolerances, no spray events."""
+        self.require_real_dry_run_clearance()
+        if not self.dry_run_authorized:
+            raise PlanRejected("Real dry run has no current operator authorization")
+        from control_msgs.action import FollowJointTrajectory
+        from control_msgs.msg import JointTolerance
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        from action_msgs.msg import GoalStatus
+        from rclpy.action import ActionClient
+        from moveit_msgs.srv import GetPlanningScene,GetStateValidity
+        from moveit_msgs.msg import PlanningSceneComponents as C
+        from rcl_interfaces.srv import GetParameters
+        from rcl_interfaces.msg import ParameterType as PT
+        if self.executor is None:
+            self.executor=ActionClient(self.node,FollowJointTrajectory,
+                "/left_joint_trajectory_controller/follow_joint_trajectory")
+        if not self.executor.wait_for_server(timeout_sec=5.):
+            raise PlanRejected("Real dry run: trajectory action unavailable")
+        self.recheck(plan["positions"][0])
+        self.require_real_dry_run_clearance()
+        goal=FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names=JOINTS
+        for t,p,v,a in zip(plan["times"],plan["positions"],plan["velocities"],plan["accelerations"]):
+            point=JointTrajectoryPoint(positions=p.tolist(),velocities=v.tolist(),accelerations=a.tolist())
+            point.time_from_start.sec,point.time_from_start.nanosec=divmod(round(t*1e9),10**9)
+            goal.trajectory.points.append(point)
+        path_tol,goal_tol,stop_tol,goal_time=self.dry_run_tolerances
+        goal.path_tolerance=[JointTolerance(name=j,position=p) for j,p in zip(JOINTS,path_tol)]
+        goal.goal_tolerance=[JointTolerance(name=j,position=p,velocity=stop_tol) for j,p in zip(JOINTS,goal_tol)]
+        goal.goal_time_tolerance.sec,goal.goal_time_tolerance.nanosec=divmod(
+            round(goal_time*1e9),10**9)
+        # An explicit absolute start makes tracking independent of optional
+        # controller time_from_start feedback, including ROS Humble.
+        tracking=None
+        feedback_error=None
+        last_t=-1.
+        def on_feedback(message):
+            nonlocal tracking,feedback_error,last_t
+            try:
+                q,t=check_dry_run_tracking(message.feedback,plan,self.model,self.velocity,
+                    scheduled_start=scheduled_start,now=self.node.get_clock().now().nanoseconds/1e9)
+                if t<last_t:
+                    raise PlanRejected("Real dry run: controller trajectory clock moved backward")
+                last_t=t
+                tracking=(time.monotonic(),q)
+            except (ValueError,RuntimeError,TypeError,IndexError) as exc:
+                feedback_error=exc
+        self.check_cancel()
+        self.validity(plan["positions"][0],"Real dry-run start state")
+        # If the final validation took too long, reschedule before sending
+        # the first command, never send a timestamp already in the past.
+        start_ns=self.node.get_clock().now().nanoseconds+500_000_000
+        goal.trajectory.header.stamp.sec,goal.trajectory.header.stamp.nanosec=divmod(start_ns,10**9)
+        scheduled_start=start_ns/1e9
+        self.pending_real_goal=self.executor.send_goal_async(goal,feedback_callback=on_feedback)
+        deadline=time.monotonic()+2.
+        while not self.pending_real_goal.done():
+            # Preserve the pending goal handle for cancellation in close().
+            if (time.monotonic()>deadline or self.cancel or feedback_error is not None
+                    or self.node.get_clock().now().nanoseconds/1e9>=scheduled_start):
+                raise PlanRejected("Real dry run: goal acknowledgement failed before scheduled start; use independent stop if motion is uncertain")
+            self.ros.spin_once(self.node,timeout_sec=.02)
+        self.active=self.pending_real_goal.result()
+        self.pending_real_goal=None
+        if self.active is None or not self.active.accepted:
+            self.active=None
+            raise PlanRejected("Real dry run: controller rejected goal")
+        if self.node.get_clock().now().nanoseconds/1e9>=scheduled_start:
+            raise PlanRejected("Real dry run: acknowledgement arrived after scheduled start; cancelling")
+        result=self.active.get_result_async()
+        started=time.monotonic()
+        deadline=started+plan["duration"]+3.
+        next_check=started
+        checks=[]
+        last_feedback_stamp=None
+        while not result.done():
+            self.check_cancel()
+            self.ros.spin_once(self.node,timeout_sec=.02)
+            now=time.monotonic()
+            if feedback_error is not None:
+                raise PlanRejected(str(feedback_error))
+            if now>deadline:
+                raise PlanRejected("Real dry run: execution timed out")
+            if (tracking is None and self.node.get_clock().now().nanoseconds/1e9>scheduled_start+DRY_RUN_FEEDBACK_TIMEOUT
+                    or tracking is not None and now-tracking[0]>DRY_RUN_FEEDBACK_TIMEOUT):
+                raise PlanRejected("Real dry run: controller tracking feedback missing or stale")
+            if self.measured_state is None:
+                if now-started>DRY_RUN_FEEDBACK_TIMEOUT:
+                    raise PlanRejected("Real dry run: missing independent joint states")
+            else:
+                received,msg=self.measured_state
+                stamp=msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
+                ros_now=self.node.get_clock().now().nanoseconds*1e-9
+                if (now-received>DRY_RUN_FEEDBACK_TIMEOUT or not 0<stamp
+                        or not -.1<=ros_now-stamp<=DRY_RUN_FEEDBACK_TIMEOUT
+                        or last_feedback_stamp is not None and stamp<last_feedback_stamp):
+                    raise PlanRejected("Real dry run: stale or invalid independent joint states")
+                last_feedback_stamp=stamp
+                q,v=feedback_arrays(msg)
+                assert_real_position_bounds(self.model,q,"Measured dry-run feedback")
+                if np.any(np.abs(v)>np.minimum(self.velocity,DRY_RUN_MAX_JOINT_VELOCITY)):
+                    raise PlanRejected("Real dry run: independent measured velocity exceeds commissioning ceiling")
+                if tracking is not None:
+                    # Allow only the displacement explainable by asynchronous
+                    # sample reception at the already reduced velocity cap.
+                    tolerance=DRY_RUN_TRACK_TOL+np.minimum(self.velocity,DRY_RUN_MAX_JOINT_VELOCITY)*abs(received-tracking[0])
+                    if np.any(np.abs(q-tracking[1])>tolerance):
+                        raise PlanRejected("Real dry run: independent joint states disagree with controller feedback")
+            if now>=next_check and not checks and self.measured_state is not None:
+                names=self.node.get_node_names_and_namespaces()
+                if any(names.count((n,"/"))!=1 for n in
+                       ("move_group","controller_manager","left_joint_trajectory_controller")):
+                    raise PlanRejected("Real dry run: controller graph changed")
+                req=GetPlanningScene.Request()
+                req.components.components=(C.ROBOT_STATE|C.ROBOT_STATE_ATTACHED_OBJECTS|
+                    C.WORLD_OBJECT_GEOMETRY|C.ALLOWED_COLLISION_MATRIX|C.TRANSFORMS|C.OCTOMAP|
+                    C.LINK_PADDING_AND_SCALING)
+                valid=GetStateValidity.Request()
+                valid.group_name=GROUP
+                valid.robot_state=self.state_with(q)
+                parameters=GetParameters.Request()
+                parameters.names=["robot_description",*self.parameter_names]
+                checks=[(self.clients["/get_planning_scene"].call_async(req),"scene",now),
+                        (self.clients["/check_state_validity"].call_async(valid),"state",now),
+                        (self.clients["/move_group/get_parameters"].call_async(parameters),"limits",now)]
+                next_check=now+.25
+            for future,kind,when in checks[:]:
+                if future.done():
+                    reply=future.result()
+                    if reply is None:
+                        raise PlanRejected("Real dry run: live collision check returned no result")
+                    if kind=="scene":
+                        assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(reply.scene),
+                                               "during real dry run")
+                    elif kind=="limits":
+                        urdf,limits=robot_parameter_snapshot(self.parameter_names,reply.values,PT)
+                        assert_robot_parameters_unchanged(self.robot_description,self.limit_parameters,urdf,limits)
+                    elif not reply.valid:
+                        raise PlanRejected("Real dry run: measured robot state is collision-invalid")
+                    checks.remove((future,kind,when))
+                elif now-when>.5:
+                    raise PlanRejected("Real dry run: live collision recheck timed out")
+        self.check_cancel()
+        if feedback_error is not None:
+            raise PlanRejected(str(feedback_error))
+        response=result.result()
+        self.active=None
+        if (response is None or response.status!=GoalStatus.STATUS_SUCCEEDED
+                or response.result.error_code!=FollowJointTrajectory.Result.SUCCESSFUL
+                or tracking is None or last_t<plan["duration"]-DRY_RUN_FEEDBACK_TIMEOUT
+                or time.monotonic()-tracking[0]>DRY_RUN_FEEDBACK_TIMEOUT):
+            raise PlanRejected("Real dry run: controller failed or did not provide complete fresh tracking feedback")
+        for future,kind,when in checks:
+            while not future.done() and time.monotonic()-when<=.5:
+                self.check_cancel()
+                self.ros.spin_once(self.node,timeout_sec=.02)
+            if not future.done():
+                raise PlanRejected("Real dry run: outstanding collision check at motion completion")
+            reply=future.result()
+            if reply is None:
+                raise PlanRejected("Real dry run: missing final live collision response")
+            if kind=="scene":
+                assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(reply.scene),
+                                       "at real dry-run completion")
+            elif kind=="limits":
+                urdf,limits=robot_parameter_snapshot(self.parameter_names,reply.values,PT)
+                assert_robot_parameters_unchanged(self.robot_description,self.limit_parameters,urdf,limits)
+            elif not reply.valid:
+                raise PlanRejected("Real dry run: measured state collision-invalid at completion")
+        self.recheck(plan["positions"][-1])
+        self.require_real_dry_run_clearance()
+
     def run(self,job):
         real_preflight=getattr(self,"real_preflight",False)
+        real_dry_run=getattr(self,"real_dry_run",False)
+        if real_dry_run:
+            section=require_one_dry_run_group(job)
         if real_preflight:
             self.verify_real_preflight()
         else:
@@ -1353,13 +1708,34 @@ class Runtime:
         if real_preflight:
             assert_real_position_bounds(self.model,start,"Initial planning-scene state")
             assert_real_position_bounds(self.model,first_target,"First painting joint state")
+            if real_dry_run:
+                assert_ready_position_margin(self.model,start)
             self.verify_measured_stationary(start)
+            if real_dry_run:
+                self.require_real_dry_run_clearance()
         self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
         queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
+        if real_dry_run:
+            self.require_real_dry_run_clearance()
+            queue=self.prepare_real_dry_run(queue,section)
+            self.recheck(start)
+            self.authorize_real_dry_run()
+            self.recheck(start)
+            self.require_real_dry_run_clearance()
+            self.dry_run_authorized=True
+            try:
+                for kind,gid,plan in queue:
+                    print(f"[REAL DRY RUN] {kind} group {gid}; spray disabled externally; "
+                          f"duration={plan['duration']:.3f}s",flush=True)
+                    self.execute_real_segment(plan)
+            finally:
+                self.dry_run_authorized=False
+            print("[REAL DRY RUN COMPLETED] One group; no spray commands issued.",flush=True)
+            return
         if real_preflight:
             if getattr(self,"feedback_velocity_unresolved",False):
                 print("[REAL PLAN PREFLIGHT PASSED — VELOCITY FEEDBACK UNRESOLVED] "
@@ -1385,9 +1761,29 @@ class Runtime:
         self.emit("PROGRAM_END","CSV TCP PATH COMPLETED")
 
     def close(self):
-        if self.active is not None:
+        pending=getattr(self,"pending_real_goal",None)
+        if pending is not None:
+            print("[REAL STOP REQUESTED] Awaiting goal acknowledgement for cancellation; "
+                  "use the independent stop if motion is uncertain.",flush=True)
+            self.ros.spin_until_future_complete(self.node,pending,timeout_sec=5.)
+            if pending.done():
+                self.active=pending.result()
+            else:
+                print("[REAL STOP UNCONFIRMED] Pending action acknowledgement; use independent stop.",flush=True)
+        if self.active is not None and self.active.accepted:
+            if getattr(self,"real_dry_run",False):
+                print("[REAL STOP REQUESTED] Cancelling controller goal; "
+                      "use the independent stop if motion is uncertain.",flush=True)
             future=self.active.cancel_goal_async()
             self.ros.spin_until_future_complete(self.node,future,timeout_sec=5.)
+            if getattr(self,"real_dry_run",False):
+                if not future.done() or future.result() is None or not future.result().goals_canceling:
+                    print("[REAL STOP UNCONFIRMED] Cancel not acknowledged; use independent stop.",flush=True)
+                else:
+                    result=self.active.get_result_async()
+                    self.ros.spin_until_future_complete(self.node,result,timeout_sec=5.)
+                    if not result.done():
+                        print("[REAL STOP UNCONFIRMED] No terminal result; use independent stop.",flush=True)
         self.node.destroy_node()
 
 
@@ -1400,6 +1796,8 @@ def main():
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")
     modes.add_argument("--preflight-real",action="store_true",help="Read-only hardware preflight; no execution or spray commands")
+    modes.add_argument("--execute-real-dry-run",action="store_true",
+                        help="Explicit interactive one-group real commissioning dry run; no spray commands")
     parser.add_argument("--ready-position-only",action="store_true",
                         help="Check the current operator-established pose; no approach planning or motion")
     parser.add_argument("--expected-hardware-plugin",help="Exact Robot 1 hardware plugin reported by ros2 control list_hardware_components")
@@ -1408,8 +1806,10 @@ def main():
     args=parser.parse_args()
     if args.ready_position_only and not args.preflight_real:
         parser.error("--ready-position-only requires --preflight-real")
-    if args.preflight_real!=bool(args.expected_hardware_plugin):
-        parser.error("--preflight-real and --expected-hardware-plugin are required together")
+    if (args.preflight_real or args.execute_real_dry_run)!=bool(args.expected_hardware_plugin):
+        parser.error("Real modes require --expected-hardware-plugin; simulation must not specify one")
+    if args.execute_real_dry_run and args.expected_hardware_plugin!="openarmx_hardware/OpenArmX_v10HW":
+        parser.error("Real dry run supports only the reviewed OpenArmX V10 hardware plugin")
     if not 0<args.velocity_scale<=1 or not 0<args.acceleration_scale<=1:
         parser.error("Motion scales must be in (0, 1]")
     import rclpy
@@ -1417,6 +1817,8 @@ def main():
     runtime=None
     try:
         job=load_job(args.csv)
+        if args.execute_real_dry_run:
+            require_one_dry_run_group(job)
         if not math.isfinite(args.stationary_world_x) or abs(args.stationary_world_x-float(job["world_x_m"]))>1e-6:
             raise PlanRejected("Stationary product X must match exported plan")
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)

@@ -1,6 +1,7 @@
-# Robot 1 fixed-X validated painting (experimental simulation branch)
+# Robot 1 fixed-X validated painting (experimental commissioning branch)
 
-This workflow intentionally does not use Servo, JointJog or hardware motion.
+This workflow intentionally does not use Servo or JointJog. Real hardware motion is
+restricted to a separate experimental one-group dry-run CLI, never the normal UI.
 The existing TCP controller and nine-column CSV remain unchanged.
 
 ## Use
@@ -98,9 +99,9 @@ velocity fails the unchanged 0.01 rad/s threshold despite bounded positions,
 the program can assess the plan **without motion** and reports
 `REAL PLAN PREFLIGHT PASSED — VELOCITY FEEDBACK UNRESOLVED` only if the
 remaining plan checks succeed. This is not a clearance to move, a replacement
-for physical stationary monitoring, or an altered hardware limit. Physical
-execution remains disabled. Resolve the velocity sensor/driver discrepancy
-and perform qualified on-site commissioning before enabling real motion.
+for physical stationary monitoring, or an altered hardware limit. The experimental hardware dry run remains blocked whenever this warning is
+present. Resolve the velocity sensor/driver discrepancy and perform qualified
+on-site commissioning before enabling real motion.
 
 ### Initial state outside configured joint position limits
 
@@ -130,6 +131,61 @@ channel is explicitly reported as unresolved. No goal is sent, no pose is
 commanded or saved as an execution authorization, and no automatic ready
 motion is added to zero calibration or the existing home workflow. Full
 trajectory preflight is separate and remains required.
+
+## Experimental real Robot 1 one-group dry run
+
+The new CLI mode `--execute-real-dry-run` is distinct from
+`--preflight-real` and `--execute-simulation`. The normal Control Station
+run button remains simulation-only for validated companion plans. Never
+run this commissioning mode on a production job or use it to recover an
+out-of-bounds robot. Requires a qualified on-site operator, documented
+risk assessment, safeguards and independent stop, physically isolated
+sprayer and stationary conveyor, verified actual product pose and
+manufacturer-approved hardware dynamic limits. Software checks do not
+establish a safety-rated standstill, stop or physical clearance.
+
+Use one complete exported group (exact CSV and companion), up to the
+existing 150 mm/s nominal paint speed. First complete the unchanged real
+read-only preflight, with no position or velocity warning. For the
+experimental mode the CLI otherwise takes the same CSV/STL/X/actual
+approved motion scales and exact hardware plug-in as the read-only
+command: replace only `--preflight-real` with `--execute-real-dry-run`.
+It additionally requires an interactive terminal. It will **not** execute
+until all preflight checks pass, the qualified operator explicitly
+confirms the isolated test conditions, and fresh checks pass again.
+
+The original plan is first validated at its recorded speed; every
+trajectory is then uniformly slowed by at least 10x in time, with
+additional joint velocity/acceleration ceilings of 0.25 rad/s and
+0.5 rad/s² (or lower live limits). These are commissioning software
+screens, not safety ratings or assumed hardware capabilities. The
+position knots and CSV are unchanged; velocities, accelerations and
+timestamps are scaled consistently, and exact controller-spline bounds,
+TCP corridor and sampled collisions are checked again. Joint margin is
+stricter than ordinary preflight for the dry run. No spray event or
+monitor publisher is created, but the sprayer must be physically
+isolated by the operator.
+
+Only the verified Robot 1 joint trajectory controller receives the
+validated approach and one stroke through a dedicated action, with
+explicit position tracking/goal tolerances. Fresh controller feedback
+and independent joint states are monitored and sampled live collision
+and scene/model checks are repeated. The scheduled goal and stamped
+feedback permit monitoring on Humble versions that leave the desired
+trajectory time field unset. Missing feedback, a changed scene/model,
+invalid position, limit violation, tracking errors, rejected goals or
+cancellation abort the sequence; there is no retry, legacy fallback or
+automatic return home. An unconfirmed cancel requires the independent
+stop; software cancel is not a safety function. A successful dry run
+does not certify production-speed painting, physical spray or moving
+conveyor execution.
+
+Development verification is offline only; ROS/Humble action feedback,
+controller configuration, cancellation behavior and hardware tracking
+must be tested in a safeguarded commissioning environment before physical
+use. The reported Joint 4 negative reading and unresolved velocity
+feedback still block motion. No encoder values, limits or calibration
+are changed.
 
 ## Analyse Trajectory 2 acceleration-aware preflight
 
