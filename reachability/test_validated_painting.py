@@ -1499,7 +1499,7 @@ class RealDryRunTests(unittest.TestCase):
         q=np.zeros(7)
         r=SimpleNamespace(real_preflight=True,real_dry_run=True,dry_run_authorized=False,
             model=self.model,args=SimpleNamespace(ready_position_only=False),
-            feedback_velocity_unresolved=False,verify_real_preflight=Mock(),verify_simulation=Mock(),
+            feedback_velocity_unresolved=False,stationary_feedback_verified=True,verify_real_preflight=Mock(),verify_simulation=Mock(),
             load_model=Mock(),verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
             scene_signature=Mock(),joint_state=Mock(return_value=q),verify_measured_stationary=Mock(),
             validity=Mock(),approach=Mock(),prepare=Mock(),optimized_intergroup=Mock(),recheck=Mock(),
@@ -1780,6 +1780,56 @@ class RealDryRunTests(unittest.TestCase):
             queue.assert_not_called()
         r.authorize_real_motion.assert_not_called()
         r.execute_real_segment.assert_not_called()
+
+    def test_physical_action_result_diagnoses_status_and_error_string(self):
+        result=SimpleNamespace(status=6,result=SimpleNamespace(error_code=-4,error_string="path tolerance violated"))
+        with self.assertRaisesRegex(PlanRejected,"status=6; error_code=-4; error_string='path tolerance violated'"):
+            control.real_action_result_details(result,succeeded_status=4,successful_code=0)
+        for response in (None,SimpleNamespace(status=4,result=None)):
+            with self.assertRaisesRegex(PlanRejected,"missing controller action result"):
+                control.real_action_result_details(response,succeeded_status=4,successful_code=0)
+        result.status=4
+        result.result.error_code=0
+        result.result.error_string=""
+        self.assertIn("error_code=0",control.real_action_result_details(result,succeeded_status=4,successful_code=0))
+
+    def test_terminal_result_does_not_prove_tracking_coverage(self):
+        self.assertIn("no validated",control.physical_tracking_completion_issue(None,-1.,10.,100.))
+        self.assertIn("incomplete",control.physical_tracking_completion_issue((99.9,None),9.,10.,100.))
+        self.assertIn("stale",control.physical_tracking_completion_issue((99.7,None),10.,10.,100.))
+        self.assertIsNone(control.physical_tracking_completion_issue((99.9,None),9.9,10.,100.))
+
+    def test_terminal_callback_order_allows_only_fresh_covered_feedback(self):
+        current=[100.]
+        feedback=[(99.9,None),9.6]
+        def clock():
+            return current[0]
+        def spin_once(timeout):
+            current[0]+=timeout
+            feedback[:]=[(current[0],None),9.99]
+        control.finish_physical_tracking(lambda:tuple(feedback),lambda:None,duration=10.,
+                    spin_once=spin_once,check_cancel=lambda:None,clock=clock)
+        self.assertGreater(feedback[1],9.75)
+
+    def test_terminal_callback_wait_cannot_turn_stale_or_partial_into_success(self):
+        for tracking,last_t,error in [((99.6,None),10.,None),
+                                      ((99.9,None),8.,None),
+                                      (None,-1.,None),
+                                      ((99.9,None),10.,PlanRejected("tracking error"))]:
+            current=[100.]
+            def spin_once(timeout):
+                current[0]+=timeout
+            with self.assertRaises(PlanRejected):
+                control.finish_physical_tracking(lambda:(tracking,last_t),lambda:error,duration=10.,
+                            spin_once=spin_once,check_cancel=lambda:None,clock=lambda:current[0])
+
+    def test_physical_clearance_requires_completed_stationary_feedback(self):
+        r=self.runtime()
+        r.stationary_feedback_verified=False
+        with self.assertRaisesRegex(PlanRejected,"verified stationary position and velocity feedback"):
+            r.require_real_dry_run_clearance()
+        r.stationary_feedback_verified=True
+        r.require_real_dry_run_clearance()
 
 
 if __name__=="__main__":

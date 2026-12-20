@@ -351,13 +351,72 @@ def check_dry_run_tracking(feedback, plan, model, velocity, *, scheduled_start=N
         raise PlanRejected("Real dry run: invalid controller trajectory timestamp")
     expected=plan["spline"](min(t,plan["duration"]))
     assert_real_position_bounds(model,actual,"Controller tracking feedback")
-    if (np.max(np.abs(actual-desired))>DRY_RUN_TRACK_TOL
-            or np.max(np.abs(desired-expected))>DRY_RUN_TRACK_TOL
-            or np.max(np.abs(actual-expected))>DRY_RUN_TRACK_TOL):
-        raise PlanRejected("Real dry run: measured/controller desired path exceeds tracking tolerance")
+    for source,errors in (("actual-desired",np.abs(actual-desired)),
+                          ("desired-certified",np.abs(desired-expected)),
+                          ("actual-certified",np.abs(actual-expected))):
+        i=int(np.argmax(errors))
+        if errors[i]>DRY_RUN_TRACK_TOL:
+            raise PlanRejected("Real dry run: measured/controller desired path exceeds tracking tolerance "
+                               f"({source}); {JOINTS[i]}; error={errors[i]:.9f} rad; "
+                               f"limit={DRY_RUN_TRACK_TOL:.9f} rad; trajectory_t={t:.6f}s")
     if np.any(np.abs(measured_v)>np.minimum(velocity,DRY_RUN_MAX_JOINT_VELOCITY)):
         raise PlanRejected("Real dry run: measured joint velocity exceeds commissioning ceiling")
     return actual,t
+
+
+def real_action_result_details(response, *, succeeded_status, successful_code):
+    """Report the actual ROS action outcome, independently of feedback coverage."""
+    status=getattr(response,"status",None)
+    payload=getattr(response,"result",None)
+    code=getattr(payload,"error_code",None)
+    error=str(getattr(payload,"error_string",""))
+    detail=f"status={status!r}; error_code={code!r}; error_string={error!r}"
+    if response is None or payload is None:
+        raise PlanRejected(f"Physical motion: missing controller action result; {detail}")
+    if status!=succeeded_status or code!=successful_code:
+        raise PlanRejected(f"Physical motion: unsuccessful controller action; {detail}")
+    return detail
+
+
+def physical_tracking_completion_issue(tracking,last_t,duration,now):
+    """Never treat a successful action status alone as proof of tracked motion."""
+    if tracking is None:
+        return "no validated controller tracking feedback"
+    age=now-tracking[0]
+    if not math.isfinite(age) or not 0.<=age<=DRY_RUN_FEEDBACK_TIMEOUT:
+        return f"stale controller tracking feedback: age={age:.6f}s (limit {DRY_RUN_FEEDBACK_TIMEOUT:.3f}s)"
+    if not math.isfinite(last_t) or last_t<duration-DRY_RUN_FEEDBACK_TIMEOUT:
+        return (f"incomplete controller tracking feedback: last_t={last_t:.6f}s; "
+                f"planned_duration={duration:.6f}s; "
+                f"required_at_least={duration-DRY_RUN_FEEDBACK_TIMEOUT:.6f}s")
+    return None
+
+
+def finish_physical_tracking(get_tracking, get_feedback_error, *, duration,
+                             spin_once, check_cancel, clock=time.monotonic):
+    """Allow an already successful terminal result to race its queued feedback.
+
+    No further goal is sent. Retain the same timestamp, coverage and freshness
+    requirements; do not wait for stale feedback or forgive a feedback error.
+    """
+    deadline=clock()+DRY_RUN_FEEDBACK_TIMEOUT
+    while True:
+        check_cancel()
+        error=get_feedback_error()
+        if error is not None:
+            raise PlanRejected(str(error))
+        tracking,last_t=get_tracking()
+        now=clock()
+        issue=physical_tracking_completion_issue(tracking,last_t,duration,now)
+        if issue is None and now<=deadline:
+            return
+        if issue is None:
+            raise PlanRejected("Physical motion: terminal feedback arrived after the bounded completion wait")
+        if tracking is not None and not 0.<=now-tracking[0]<=DRY_RUN_FEEDBACK_TIMEOUT:
+            raise PlanRejected(f"Physical motion: {issue}")
+        if now>=deadline:
+            raise PlanRejected(f"Physical motion: {issue}")
+        spin_once(min(.02,deadline-now))
 
 
 def load_job(csv_path):
@@ -968,6 +1027,7 @@ class Runtime:
         # monitor publishers (including any painting/spray events).
         self.real_preflight=bool(getattr(args,"preflight_real",False) or self.physical_execution)
         self.dry_run_authorized=False
+        self.stationary_feedback_verified=False
         self.pending_real_goal=None
         self.cancel=False
         self.active=None
@@ -1040,6 +1100,8 @@ class Runtime:
         self.verify_trajectory_controller()
 
     def verify_real_preflight(self):
+        # A fresh hardware check cannot stand in for measured feedback.
+        self.stationary_feedback_verified=False
         from controller_manager_msgs.srv import ListHardwareComponents
         components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
         owners=verify_real_preflight_hardware(components,self.args.expected_hardware_plugin)
@@ -1057,6 +1119,7 @@ class Runtime:
         self.measured_state=(time.monotonic(),msg)
 
     def verify_measured_stationary(self,expected):
+        self.stationary_feedback_verified=False
         # Only called in the no-motion real preflight. Capture independent
         # timestamped feedback over a full window, not a single noisy sample.
         if not self.real_preflight:
@@ -1106,6 +1169,7 @@ class Runtime:
                   "exceeds the unchanged stationary threshold. Read-only planning only; "
                   "physical execution remains blocked.",flush=True)
         else:
+            self.stationary_feedback_verified=True
             print("[REAL FEEDBACK] Position window and reported velocity within software thresholds; "
                   "no motion authorization.",flush=True)
 
@@ -1511,8 +1575,9 @@ class Runtime:
 
     def require_real_dry_run_clearance(self):
         if (not getattr(self,"physical_execution",getattr(self,"real_dry_run",False)) or not self.real_preflight
-                or getattr(self,"feedback_velocity_unresolved",False)):
-            raise PlanRejected("Real dry run blocked: stationary velocity feedback must be resolved; no motion permission")
+                or getattr(self,"feedback_velocity_unresolved",False)
+                or not getattr(self,"stationary_feedback_verified",False)):
+            raise PlanRejected("Physical motion blocked: a verified stationary position and velocity feedback window is required; no motion permission")
 
     def authorize_real_dry_run(self):
         self.require_real_dry_run_clearance()
@@ -1689,12 +1754,26 @@ class Runtime:
         if feedback_error is not None:
             raise PlanRejected(str(feedback_error))
         response=result.result()
-        self.active=None
-        if (response is None or response.status!=GoalStatus.STATUS_SUCCEEDED
-                or response.result.error_code!=FollowJointTrajectory.Result.SUCCESSFUL
-                or tracking is None or last_t<plan["duration"]-DRY_RUN_FEEDBACK_TIMEOUT
-                or time.monotonic()-tracking[0]>DRY_RUN_FEEDBACK_TIMEOUT):
-            raise PlanRejected("Real dry run: controller failed or did not provide complete fresh tracking feedback")
+        # Keep the goal handle for close() if the terminal outcome is unknown.
+        status=getattr(response,"status",None)
+        if status in (GoalStatus.STATUS_SUCCEEDED,GoalStatus.STATUS_CANCELED,
+                      GoalStatus.STATUS_ABORTED):
+            self.active=None
+        result_detail=real_action_result_details(response,
+                    succeeded_status=GoalStatus.STATUS_SUCCEEDED,
+                    successful_code=FollowJointTrajectory.Result.SUCCESSFUL)
+        print(f"[REAL ACTION RESULT] {result_detail}; "
+              f"last_t={last_t:.6f}s; planned_duration={plan['duration']:.6f}s; "
+              f"feedback_age_s={None if tracking is None else round(time.monotonic()-tracking[0],6)}",
+              flush=True)
+        # ROS action results and feedback are separate callbacks. A successful
+        # result may be delivered before the already queued final feedback.
+        finish_physical_tracking(lambda:(tracking,last_t),lambda:feedback_error,
+                    duration=plan["duration"],
+                    spin_once=lambda timeout:self.ros.spin_once(self.node,timeout_sec=timeout),
+                    check_cancel=self.check_cancel,clock=time.monotonic)
+        print(f"[REAL ACTION TRACKING VERIFIED] last_t={last_t:.6f}s; "
+              f"planned_duration={plan['duration']:.6f}s",flush=True)
         for future,kind,when in checks:
             while not future.done() and time.monotonic()-when<=.5:
                 self.check_cancel()
