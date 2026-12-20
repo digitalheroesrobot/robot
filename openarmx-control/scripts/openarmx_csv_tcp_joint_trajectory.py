@@ -1359,7 +1359,7 @@ class OpenArmXCSVCircle(Node):
         dz = second.position.z - first.position.z
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=6):
+    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1429,12 +1429,34 @@ class OpenArmXCSVCircle(Node):
                         "parent": parent_index,
                     })
             candidates.sort(key=lambda c: c["cost"])
-            parents = candidates[:max_paths]
+
+            # Keep the IK search beam diverse by its current joint solution.
+            # Without endpoint diversity, several low-cost histories ending at
+            # the same IK solution can occupy the whole beam and discard other
+            # valid branches before their future continuity becomes observable.
+            parents = []
+            endpoint_counts = {}
+            endpoint_signatures = set()
+            for candidate in candidates:
+                signature = tuple(
+                    round(candidate["q"][name], 3)
+                    for name in self.expected_joint_names
+                )
+                endpoint_signatures.add(signature)
+                if endpoint_counts.get(signature, 0) >= 2:
+                    continue
+                endpoint_counts[signature] = endpoint_counts.get(signature, 0) + 1
+                parents.append(candidate)
+                if len(parents) >= max_paths:
+                    break
+
             layers.append(parents)
             previous_pose = pose
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
-                f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained; "
+                f"{len(solutions)} distinct IK solutions, "
+                f"{len(endpoint_signatures)} endpoint branches available, "
+                f"{len(parents)} diverse path histories retained; "
                 f"adaptive_continuity_window={candidates[0]['repair_window']} preceding intervals (max 96); "
                 f"continuity-aware best cumulative cost={candidates[0]['cost']:.6f}."
             )
@@ -1739,7 +1761,7 @@ class OpenArmXCSVCircle(Node):
                     try:
                         local_paths, local_full_state = self._solve_continuous_ik_paths(
                             poses[left:right+1], repair_state,
-                            f'{label} local repair {left+1}-{right}', max_paths=6
+                            f'{label} local repair {left+1}-{right}', max_paths=12
                         )
                         right_anchor = source_path[right+1]
                         feasible_repairs = []
