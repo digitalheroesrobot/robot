@@ -106,6 +106,25 @@ class OpenArmXCSVCircle(Node):
                 f"received {self.velocity_scale}."
             )
         self.acceleration_scale = float(acceleration_scale)
+        # Explicit per-joint hard acceleration limits and advisory jerk limits.
+        self.joint_acceleration_limits = {
+            'openarmx_left_joint1': 50.0,
+            'openarmx_left_joint2': 50.0,
+            'openarmx_left_joint3': 20.0,
+            'openarmx_left_joint4': 20.0,
+            'openarmx_left_joint5': 60.0,
+            'openarmx_left_joint6': 60.0,
+            'openarmx_left_joint7': 60.0,
+        }
+        self.joint_jerk_limits = {
+            'openarmx_left_joint1': 100.0,
+            'openarmx_left_joint2': 100.0,
+            'openarmx_left_joint3': 40.0,
+            'openarmx_left_joint4': 40.0,
+            'openarmx_left_joint5': 120.0,
+            'openarmx_left_joint6': 120.0,
+            'openarmx_left_joint7': 120.0,
+        }
         # Change only this value to set the requested TCP translational speed (m/s).
         tcp_speed = 0.5
         self.tcp_speed = float(tcp_speed)
