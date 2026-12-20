@@ -125,6 +125,13 @@ visibility cannot be obtained, all approved patches are shown without assuming
 which are visible. This is camera visibility only, not spray accessibility, IK
 or collision validation.
 
+The checklist fills the left pane vertically. Drag the divider to adjust its
+width or maximize the dialog. Surface ID, method and camera visibility occupy
+one compact row; hover for the original triangle count. The method selectors,
+connected-patch option and camera controls are under the 3D viewer, so they
+do not reduce the surface list height. The compact styling is local to the
+selection dialog and does not change the rest of the application.
+
 A cancellable progress window shows real surface/pass counters, completed
 strokes and rejected samples, then the live ROS parameter-service messages
 and each robot's tested/candidate/unresolved/untested counts. The elapsed

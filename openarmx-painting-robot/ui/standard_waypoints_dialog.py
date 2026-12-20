@@ -9,10 +9,11 @@ from vtkmodules.vtkCommonDataModel import vtkDataObject
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
-    QListWidget,QListWidgetItem,QDialogButtonBox,QCheckBox,QProgressBar,QPlainTextEdit,QComboBox)
+    QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
 from core.standard_spray_patterns import METHOD_LABELS
+from ui.standard_selection_layout import build_surface_selection_layout
 
 
 def _apply_camera(plot, camera):
@@ -150,7 +151,6 @@ class StandardWaypointDialog(QDialog):
     def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
-        self.resize(1050,650)
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
@@ -159,25 +159,17 @@ class StandardWaypointDialog(QDialog):
         self._visibility_key=None
         self._checking_visibility=False
         self._closing=False
-        root=QVBoxLayout(self)
-        instructions=QLabel("Orbit to find approved surfaces in the checklist; click the model to toggle a CAD patch. "
-                            "Click a checklist row to highlight it on the product. Teal = selected; amber = highlighted.")
-        instructions.setWordWrap(True); root.addWidget(instructions)
-        row=QHBoxLayout(); root.addLayout(row,1)
-        sidebar=QVBoxLayout(); row.addLayout(sidebar,1)
         self.plot=QtInteractor(self)
-        row.addWidget(self.plot,3)
+        layout=build_surface_selection_layout(self,self.plot,METHOD_LABELS)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
         self.mesh.cell_data["selection"]=np.zeros(len(faces),dtype=np.uint8)
         self.actor=self.plot.add_mesh(self.mesh,scalars="selection",
                                     cmap=["#656c73","#2ebba0","#b9c2cb","#ffbf55","#83f2da"],
                                     clim=[0,4],show_scalar_bar=False,preference="cell")
-        self.view_summary=QLabel("Detecting surfaces in view…"); self.view_summary.setWordWrap(True)
-        sidebar.addWidget(self.view_summary)
-        self.show_all=QCheckBox("Show surfaces outside current view")
-        sidebar.addWidget(self.show_all)
-        self.list=QListWidget(); sidebar.addWidget(self.list)
+        self.view_summary=layout.view_summary
+        self.show_all=layout.show_all
+        self.list=layout.surface_list
         for patch in sorted(set(self.labels[self.allowed].tolist())):
             item=_SurfaceItem(patch,np.count_nonzero(self.allowed & (self.labels==patch)))
             item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
@@ -185,42 +177,29 @@ class StandardWaypointDialog(QDialog):
         self.list.itemChanged.connect(self.refresh)
         self.list.currentItemChanged.connect(self.refresh)
         self.show_all.toggled.connect(self.refresh)
-        sidebar.addWidget(QLabel("Default spray method"))
-        self.default_method=QComboBox()
-        for method,title in METHOD_LABELS.items():
-            self.default_method.addItem(title,method)
+        self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Automatic: circular when recognized, otherwise contour.")
-        sidebar.addWidget(self.default_method)
-        sidebar.addWidget(QLabel("Highlighted surface method"))
-        self.patch_method=QComboBox()
-        self.patch_method.addItem("Use default",None)
-        for method,title in METHOD_LABELS.items():
-            self.patch_method.addItem(title,method)
-        sidebar.addWidget(self.patch_method)
+        self.patch_method=layout.patch_method
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
         self.default_method.currentIndexChanged.connect(self.refresh)
         self.patch_method.currentIndexChanged.connect(self.change_patch_method)
-        self.connected=QCheckBox("Include connected approved patches")
-        sidebar.addWidget(self.connected)
-        visible_button=QPushButton("Select surfaces in view"); sidebar.addWidget(visible_button)
-        self.visible_button=visible_button; visible_button.setEnabled(False)
-        visible_button.clicked.connect(self.select_visible)
-        for label,state in (("Select all approved (including hidden)",True),("Clear selection",False)):
-            button=QPushButton(label); sidebar.addWidget(button)
-            button.clicked.connect(lambda checked=False,s=state:self.set_all(s))
-        self.summary=QLabel(); sidebar.addWidget(self.summary)
-        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Generate and screen")
+        self.connected=layout.connected
+        self.visible_button=layout.visible_button; self.visible_button.setEnabled(False)
+        self.visible_button.clicked.connect(self.select_visible)
+        layout.select_all.clicked.connect(lambda checked=False:self.set_all(True))
+        layout.clear.clicked.connect(lambda checked=False:self.set_all(False))
+        self.summary=layout.summary
+        buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
-        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); root.addWidget(buttons)
+        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         self.press=None
         iren=self.plot.iren.interactor
         self.press_id=iren.AddObserver("LeftButtonPressEvent",self.on_press,1.0)
         self.release_id=iren.AddObserver("LeftButtonReleaseEvent",self.on_release,1.0)
         self.picker=vtkCellPicker(); self.picker.SetTolerance(.0005); self.picker.InitializePickList(); self.picker.AddPickList(self.actor); self.picker.PickFromListOn()
         self.refresh()
-        sidebar.addWidget(QLabel(f"World X = {world_product[0,3]:.3f} m · {robot.upper()}"))
-        _view_controls(sidebar,self.plot,vertices,camera,robot_bases,lambda:robot)
+        layout.world_label.setText(f"World X = {world_product[0,3]:.3f} m · {robot.upper()}")
+        _view_controls(layout.view_row,self.plot,vertices,camera,robot_bases,lambda:robot)
         # Debounce camera motions, including programmatic camera buttons and
         # wheel zoom. Never perform OpenGL selection inside an interaction callback.
         self.visibility_timer=QTimer(self); self.visibility_timer.setSingleShot(True)
@@ -283,9 +262,10 @@ class StandardWaypointDialog(QDialog):
         try:
             for rank,(patch,state,shown) in enumerate(states):
                 item=self.items[patch]; item.rank=rank
-                suffix={"visible":"  · IN VIEW","hidden":"  · OUT OF VIEW","unknown":""}[state]
+                suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
-                item.setText(item.description+suffix+"\n"+METHOD_LABELS[method])
+                item.setText(f"Surface {patch} · {METHOD_LABELS[method]}"+suffix)
+                item.setToolTip(item.description+" · "+METHOD_LABELS[method]+suffix)
                 item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
             self.list.sortItems()
             for patch,_,shown in states:
