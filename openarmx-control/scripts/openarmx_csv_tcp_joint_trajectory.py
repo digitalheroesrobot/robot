@@ -2500,7 +2500,7 @@ class OpenArmXCSVCircle(Node):
         if scale > 1.00001:
             limiting_ratio, limiting_joint, limiting_point, measured, limit = max(
                 (worst_v[0], worst_v[1], worst_v[2], worst_v[3], worst_v[4]),
-                (worst_a[0] ** 0.5, worst_a[1], worst_a[2], math.sqrt(worst_a[3]), math.sqrt(worst_a[4])),
+                (worst_a[0] ** 0.5, worst_a[1], worst_a[2], worst_a[3], worst_a[4]),
                 (worst_segment_v[0], worst_segment_v[1], worst_segment_v[2], worst_segment_v[5], worst_segment_v[6]),
                 key=lambda item: item[0],
             )
