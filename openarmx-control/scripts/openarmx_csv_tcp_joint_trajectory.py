@@ -1661,8 +1661,17 @@ class OpenArmXCSVCircle(Node):
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
+                    # Evaluate the configured TCP speed for every complete IK
+                    # branch. A geometrically valid spline is not accepted
+                    # unless its own joint profile can sustain the requested
+                    # TCP speed without global slowdown.
+                    trajectory = self._retime_trajectory_for_tcp_speed(
+                        trajectory,
+                        f'{label} IK candidate {path_index}/{len(joint_paths)}'
+                    )
                     self.get_logger().info(
-                        f'{label}: accepted IK path candidate {path_index}/{len(joint_paths)}.'
+                        f'{label}: accepted speed-feasible IK path candidate '
+                        f'{path_index}/{len(joint_paths)} at {self.tcp_speed:.3f} m/s.'
                     )
                     self.get_logger().info(
                         f'{label}: solved {len(poses)} original TCP targets; '
@@ -1673,7 +1682,7 @@ class OpenArmXCSVCircle(Node):
                     last_error = path_error
                     self.get_logger().warning(
                         f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
-                        f'rejected by spline validation: {path_error}'
+                        f'rejected by spline/speed validation: {path_error}'
                     )
             raise RuntimeError(
                 f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
