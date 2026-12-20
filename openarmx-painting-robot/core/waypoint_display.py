@@ -1,0 +1,7 @@
+"""Display-only waypoint status palette; never changes trajectory records."""
+UNANALYZED_COLOR = "#FFF3A3"
+PASSED_COLOR = "#00E676"
+CORRECTED_COLOR = "#3984FF"
+FAILED_COLOR = "#FF4545"
+ROUTE_LINE_COLOR = "#A6B5C3"
+ENDPOINT_COLOR = "#E4E8EC"

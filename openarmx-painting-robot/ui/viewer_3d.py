@@ -2465,26 +2465,29 @@ class ProductViewer(QWidget):
         )
         starts = np.r_[0, np.flatnonzero(np.diff(segment_ids) != 0) + 1]
         ends = np.r_[starts[1:], len(records)]
-        route_colors = ["#246BFD", "#F04438"]
-        sample_progress = np.zeros(len(records), dtype=np.float64)
-
-        statuses = np.asarray([item.get("_reachability_status", "") for item in records])
-        corrected_mask = statuses == "CORRECTED_REACHABLE"
-        corrected_color = "#00E5FF"
+        from core.waypoint_display import (UNANALYZED_COLOR,PASSED_COLOR,CORRECTED_COLOR,
+            FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR)
+        statuses=np.asarray([item.get("_reachability_status","") for item in records])
+        corrected_mask=statuses=="CORRECTED_REACHABLE"
+        passed_mask=statuses=="ORIGINAL_REACHABLE"
+        failed_mask=np.isin(statuses,("UNREACHABLE","UNRESOLVED"))
+        pending_mask=~(corrected_mask|passed_mask|failed_mask)
+        categories=((pending_mask,UNANALYZED_COLOR),(passed_mask,PASSED_COLOR),
+                    (failed_mask,FAILED_COLOR),(corrected_mask,CORRECTED_COLOR))
 
         # Batch all independent stroke lines and glyphs. A dense generated
         # route can contain thousands of poses and hundreds of groups; creating
         # or rendering a separate actor for every group overwhelms older GPUs.
         route_positions = np.asarray([r["nozzle_point_world"] for r in records], dtype=np.float64)
         directions = np.asarray([r["spray_direction_world"] for r in records], dtype=np.float64)
-        line_chunks, line_cells, line_scalars = [], [], []
+        line_chunks, line_cells = [], []
         endpoint_positions, endpoint_directions, endpoint_radii = [], [], []
         offset = 0
         marker_spacing = max(float(self._interactive_spray_sampling_spacing), 1e-6)
         start_radius = max(marker_spacing * 0.90, 1.2)
         end_radius = max(marker_spacing * 0.55, 0.8)
 
-        def add_spray_arrows(points, directions, color):
+        def add_spray_arrows(points, directions, color, limit):
             direction_lengths = np.linalg.norm(directions, axis=1)
             valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
             if not np.any(valid):
@@ -2492,8 +2495,8 @@ class ProductViewer(QWidget):
             points,directions,lengths=points[valid],directions[valid],direction_lengths[valid]
             # Display-only cap: never resample, drop or modify a painting
             # waypoint. All TCP markers remain independently pickable.
-            if len(points)>1000:
-                take=np.linspace(0,len(points)-1,1000,dtype=np.int64)
+            if len(points)>limit:
+                take=np.linspace(0,len(points)-1,limit,dtype=np.int64)
                 points,directions,lengths=points[take],directions[take],lengths[take]
             arrow_data = pv.PolyData(points)
             arrow_data["spray_direction"] = directions / lengths[:,None]
@@ -2511,20 +2514,13 @@ class ProductViewer(QWidget):
             points = route_positions[start_index:end_index]
             if len(points) < 2:
                 continue
-            cumulative = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]
-            route_progress = cumulative/cumulative[-1] if cumulative[-1]>1e-12 else np.linspace(0.,1.,len(points))
-            sample_progress[start_index:end_index] = route_progress
             guide=records[int(start_index)].get("_standard_guide")
             if guide:
                 transform=self._actor_matrix_array()
                 line_points=np.asarray([item["nozzle_point_product"] for item in guide])@transform[:3,:3].T+transform[:3,3]
-                lengths=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(line_points,axis=0),axis=1))]
-                line_progress=lengths/max(float(lengths[-1]),1e-12)
             else:
                 line_points=points
-                line_progress=route_progress
             line_chunks.append(line_points)
-            line_scalars.append(line_progress)
             line_cells.append(np.r_[len(line_points),np.arange(offset,offset+len(line_points),dtype=np.int64)])
             offset+=len(line_points)
             endpoint_positions.extend((points[0],points[-1]))
@@ -2534,18 +2530,23 @@ class ProductViewer(QWidget):
         if line_chunks:
             path=pv.PolyData(np.concatenate(line_chunks))
             path.lines=np.concatenate(line_cells)
-            path["route_progress"]=np.concatenate(line_scalars)
-            actor=self.plotter.add_mesh(path,scalars="route_progress",cmap=route_colors,clim=(0.,1.),
-                show_scalar_bar=False,line_width=4.,lighting=False,pickable=False,render=False,reset_camera=False)
+            actor=self.plotter.add_mesh(path,color=ROUTE_LINE_COLOR,opacity=.65,
+                line_width=3.,lighting=False,pickable=False,render=False,reset_camera=False)
             self._interactive_spray_route_actors.append(actor)
 
-        normal=(~corrected_mask)
-        # Preserve the historical rule that only corrected singleton strokes
-        # receive an axis marker.
+        # Spray arrows and TCP markers use exactly the same status color.
+        # Share a single display-only arrow budget across all categories.
+        eligible=np.ones(len(records),dtype=bool)
         for start_index,end_index in zip(starts,ends):
-            if end_index-start_index<2:
-                normal[start_index:end_index]=False
-        add_spray_arrows(route_positions[normal],directions[normal],"#F5F5F5")
+            if end_index-start_index<2 and not corrected_mask[start_index]:
+                eligible[start_index:end_index]=False
+        count=int(np.count_nonzero(eligible))
+        for mask,color in categories:
+            arrow_mask=mask&eligible
+            size=int(np.count_nonzero(arrow_mask))
+            if size:
+                limit=size if count<=1000 else 1+int(996*size/count)
+                add_spray_arrows(route_positions[arrow_mask],directions[arrow_mask],color,limit)
 
         if endpoint_positions:
             ep=np.asarray(endpoint_positions); ed=np.asarray(endpoint_directions); radii=np.asarray(endpoint_radii)
@@ -2555,10 +2556,10 @@ class ProductViewer(QWidget):
                 groups=np.linspace(0,len(ep)//2-1,400,dtype=np.int64)
                 take=np.column_stack((2*groups,2*groups+1)).ravel()
                 ep,ed,radii=ep[take],ed[take],radii[take]
-            for points,color,radius in ((ep[::2],"#246BFD",start_radius),(ep[1::2],"#F04438",end_radius)):
+            for points,color,radius in ((ep[::2],ENDPOINT_COLOR,start_radius),(ep[1::2],ENDPOINT_COLOR,end_radius)):
                 sphere_data=pv.PolyData(points)
                 sphere_mesh=sphere_data.glyph(orient=False,scale=False,geom=pv.Sphere(radius=radius,theta_resolution=8,phi_resolution=8))
-                actor=self.plotter.add_mesh(sphere_mesh,color=color,opacity=.32,lighting=False,pickable=False,
+                actor=self.plotter.add_mesh(sphere_mesh,color=color,opacity=.18,lighting=False,pickable=False,
                                             render=False,reset_camera=False)
                 self._interactive_spray_route_actors.append(actor)
             length=np.linalg.norm(ed,axis=1)
@@ -2575,132 +2576,34 @@ class ProductViewer(QWidget):
                                             render=False,reset_camera=False)
                 self._interactive_spray_route_actors.append(actor)
 
-        # Original user control points are larger; automatically interpolated
-        # samples are smaller. Both actors remain independently pickable.
-        control_mask = np.asarray([
-            bool(item.get("_is_control_point", True)) for item in records
-        ], dtype=bool)
-        point_actors = []
-        original_mask = statuses == "ORIGINAL_REACHABLE"
-        ordinary_mask = ~(corrected_mask | original_mask)
-        for mask, point_size in ((control_mask & ordinary_mask, 15.0),
-                                 (~control_mask & ordinary_mask, 6.0)):
-            if not np.any(mask):
-                continue
-            point_data = pv.PolyData(route_positions[mask])
-            point_data.verts = np.column_stack((
-                np.ones(int(np.count_nonzero(mask)), dtype=np.int64),
-                np.arange(int(np.count_nonzero(mask)), dtype=np.int64),
-            )).ravel()
-            point_data["route_progress"] = sample_progress[mask]
-            point_actor = self.plotter.add_mesh(
-                point_data,
-                scalars="route_progress",
-                cmap=route_colors,
-                clim=(0.0, 1.0),
-                show_scalar_bar=False,
-                point_size=point_size,
-                render_points_as_spheres=True,
-                opacity=1.0,
-                lighting=False,
-                pickable=True, render=False, reset_camera=False,
-            )
-            point_actors.append(point_actor)
-            self._interactive_spray_route_actors.append(point_actor)
-        # The status point itself is pickable; don't stack another point at
-        # the same TCP. A slightly smaller marker for interpolated samples
-        # preserves the original control-point visual hierarchy.
-        for status_mask, color in ((original_mask, "#00E676"),
-                                   (corrected_mask, corrected_color)):
-            for mask, point_size in ((status_mask & control_mask, 15.0),
-                                     (status_mask & ~control_mask, 9.0)):
+        # A TCP has exactly one pickable status marker. No differently
+        # colored overlay, original-pose ghost, or competing route gradient.
+        control_mask=np.asarray([bool(item.get("_is_control_point",True)) for item in records])
+        point_actors=[]
+        for status_mask,color in categories:
+            for mask,point_size in ((status_mask&control_mask,15.),
+                                    (status_mask&~control_mask,6. if color==UNANALYZED_COLOR else 9.)):
                 if not np.any(mask):
                     continue
-                data = pv.PolyData(route_positions[mask])
-                data.verts = np.column_stack((
-                    np.ones(int(np.count_nonzero(mask)), dtype=np.int64),
-                    np.arange(int(np.count_nonzero(mask)), dtype=np.int64),
-                )).ravel()
-                actor = self.plotter.add_mesh(
-                    data, color=color, point_size=point_size,
-                    render_points_as_spheres=True, lighting=False, pickable=True, render=False, reset_camera=False,
-                )
+                data=pv.PolyData(route_positions[mask])
+                n=int(np.count_nonzero(mask))
+                data.verts=np.column_stack((np.ones(n,dtype=np.int64),np.arange(n,dtype=np.int64))).ravel()
+                actor=self.plotter.add_mesh(data,color=color,point_size=point_size,opacity=1.,
+                    render_points_as_spheres=True,lighting=False,pickable=True,render=False,reset_camera=False)
                 point_actors.append(actor)
                 self._interactive_spray_route_actors.append(actor)
-        self._interactive_spray_points_actor = point_actors[0] if point_actors else None
+        self._interactive_spray_points_actor=point_actors[0] if point_actors else None
 
-        if np.any(corrected_mask):
-            # Draw the actual corrected spray direction, including roll-only
-            # corrections and single-waypoint strokes. Original poses remain
-            # in the records for diagnostics, but are not drawn over the result.
-            corrected_directions = np.asarray([
-                item["spray_direction_world"] for item, corrected in zip(records, corrected_mask)
-                if corrected
-            ], dtype=np.float64)
-            add_spray_arrows(route_positions[corrected_mask], corrected_directions, corrected_color)
-
-        # Failed reachability samples remain at their original poses and are
-        # overlaid as black spheres without rebuilding the product mesh.
-        failed_points = np.asarray([
-            item["nozzle_point_world"]
-            for item in records
-            if item.get("_reachability_status") == "UNREACHABLE"
-        ], dtype=np.float64).reshape(-1, 3)
-        if len(failed_points):
-            failed_data = pv.PolyData(failed_points)
-            failed_data.verts = np.column_stack((
-                np.ones(len(failed_points), dtype=np.int64),
-                np.arange(len(failed_points), dtype=np.int64),
-            )).ravel()
-            # A light outer marker keeps the required black failure point
-            # visible against the dark viewport background.
-            failed_outline_actor = self.plotter.add_mesh(
-                failed_data,
-                color="#F2F2F2",
-                point_size=19.0,
-                render_points_as_spheres=True,
-                lighting=False,
-                pickable=False, render=False, reset_camera=False,
-            )
-            self._interactive_spray_route_actors.append(failed_outline_actor)
-            failed_actor = self.plotter.add_mesh(
-                failed_data,
-                color="#000000",
-                point_size=12.0,
-                render_points_as_spheres=True,
-                lighting=False,
-                pickable=False, render=False, reset_camera=False,
-            )
-            self._interactive_spray_route_actors.append(failed_actor)
-
-        # Unsolved fixed-X samples are still editable and are not proven
-        # unreachable. Purple distinguishes them from ordinary black failures.
-        unresolved_points = np.asarray([
-            item["nozzle_point_world"] for item in records
-            if item.get("_reachability_status") == "UNRESOLVED"
-        ],dtype=np.float64).reshape(-1,3)
-        if len(unresolved_points):
-            actor=self.plotter.add_mesh(pv.PolyData(unresolved_points),color="#DA70FF",
-                                        point_size=19.,render_points_as_spheres=True,
-                                        lighting=False,pickable=False,render=False,reset_camera=False)
-            self._interactive_spray_route_actors.append(actor)
-        # One analysis legend, present even when no waypoints needed correction.
-        # Show only applicable categories; unprocessed points keep route colors.
-        labels = (
-            ("ORIGINAL_REACHABLE", "GREEN · Unchanged"),
-            ("CORRECTED_REACHABLE", "CYAN · Updated by analysis"),
-            ("UNREACHABLE", "BLACK · Failed"),
-            ("UNRESOLVED", "PURPLE · Unsolved (retained)"),
-            ("NOT_ANALYZED", "ROUTE COLOR · Not analysed"),
-        )
-        legend_lines = [
-            f"{label}: {int(np.count_nonzero(statuses == status))}"
-            for status, label in labels if np.any(statuses == status)
-        ]
+        labels=((pending_mask,"LIGHT YELLOW · Not analyzed"),
+                (passed_mask,"GREEN · Passed (unchanged)"),
+                (corrected_mask,"BLUE · Passed (modified)"),
+                (statuses=="UNREACHABLE","RED · Failed"),
+                (statuses=="UNRESOLVED","RED · Unsolved (retained)"))
+        legend_lines=[f"{label}: {int(np.count_nonzero(mask))}" for mask,label in labels if np.any(mask)]
         if legend_lines:
             legend = self.plotter.add_text(
                 "TRAJECTORY ANALYSIS\n" + "\n".join(legend_lines),
-                position="upper_left", font_size=9, color="#FFFFFF",
+                position="upper_right", font_size=9, color="#FFFFFF",
                 name="reachability_status_legend", render=False,
             )
             self._interactive_spray_route_actors.append(legend)
@@ -10714,6 +10617,7 @@ class ProductViewer(QWidget):
 
     def _interactive_refresh_stroke_preview(self):
         """Show clicked control points and their smoothed connecting preview."""
+        from core.waypoint_display import UNANALYZED_COLOR,ROUTE_LINE_COLOR
         self._interactive_remove_stroke_preview()
         raw = getattr(self, "_interactive_spray_stroke_input_poses", [])
         if not getattr(self, "_interactive_route_generation_only", False):
@@ -10736,7 +10640,6 @@ class ProductViewer(QWidget):
         curve_segments = []
         curve_segment_raw_poses = []
         control_points = []
-        interpolated_preview_progress = []
         for raw_segment in raw_segments:
             control = [
                 np.asarray(item["surface_point_world"], dtype=np.float64)
@@ -10778,7 +10681,7 @@ class ProductViewer(QWidget):
             # unit, zoom level, or product dimensions.
             self._interactive_spray_stroke_control_actor = self.plotter.add_points(
                 control_array,
-                color="#F04438",
+                color=UNANALYZED_COLOR,
                 point_size=8.0,
                 render_points_as_spheres=True,
                 opacity=1.0,
@@ -10814,7 +10717,6 @@ class ProductViewer(QWidget):
         if not curve_segments:
             return
 
-        route_colors = ["#246BFD", "#F04438"]
         line_actors = []
         interpolated_preview_points = []
         sample_spacing = max(
@@ -10828,11 +10730,6 @@ class ProductViewer(QWidget):
                 np.cumsum(segment_lengths),
             ))
             total_distance = float(cumulative_distance[-1])
-            progress = (
-                cumulative_distance / total_distance
-                if total_distance > 1e-12
-                else np.linspace(0.0, 1.0, len(segment))
-            )
             if total_distance > 1e-12:
                 sample_distances = np.arange(
                     0.0, total_distance, sample_spacing, dtype=np.float64
@@ -10855,7 +10752,6 @@ class ProductViewer(QWidget):
                         for axis in range(3)
                     ])
                 )
-                interpolated_preview_progress.extend(sample_progress.tolist())
 
                 # Interpolate nozzle positions and spray directions at every
                 # generated route sample so every preview point has a matching
@@ -10906,13 +10802,9 @@ class ProductViewer(QWidget):
             path.lines = np.asarray(
                 [len(segment), *range(len(segment))], dtype=np.int64
             )
-            path["route_progress"] = progress
             actor = self.plotter.add_mesh(
                 path,
-                scalars="route_progress",
-                cmap=route_colors,
-                clim=(0.0, 1.0),
-                show_scalar_bar=False,
+                color=ROUTE_LINE_COLOR,
                 line_width=4.5,
                 lighting=False,
                 pickable=False,
@@ -10940,7 +10832,7 @@ class ProductViewer(QWidget):
             )
             arrow_actor = self.plotter.add_mesh(
                 arrow_mesh,
-                color="#F5F5F5",
+                color=UNANALYZED_COLOR,
                 lighting=False,
                 pickable=False,
             )
@@ -10952,15 +10844,9 @@ class ProductViewer(QWidget):
             preview_sample_data = pv.PolyData(
                 np.asarray(interpolated_preview_points, dtype=np.float64)
             )
-            preview_sample_data["route_progress"] = np.asarray(
-                interpolated_preview_progress, dtype=np.float64
-            )
             sample_actor = self.plotter.add_mesh(
                 preview_sample_data,
-                scalars="route_progress",
-                cmap=route_colors,
-                clim=(0.0, 1.0),
-                show_scalar_bar=False,
+                color=UNANALYZED_COLOR,
                 point_size=4.0,
                 render_points_as_spheres=True,
                 opacity=0.95,

@@ -394,7 +394,7 @@ class StandardWaypointReport(QDialog):
         self.world_product=world_product
         self.choice=None
         root=QVBoxLayout(self)
-        note=QLabel("Only control waypoints shown. Green: IK candidate; orange: unresolved; gray: untested. "
+        note=QLabel("Light yellow: control waypoints not yet trajectory-analyzed. Numerical IK counts are in Results. "
                     "Surface: green = covered, amber = not fully covered. Finish Spray materializes guide samples.")
         note.setWordWrap(True); root.addWidget(note)
         row=QHBoxLayout(); root.addLayout(row,1)
@@ -437,27 +437,20 @@ class StandardWaypointReport(QDialog):
     def refresh(self,name):
         for actor in self.actors: self.plot.remove_actor(actor,render=False)
         self.actors=[]
-        groups=(self.result["screen"] or {}).get(name)
-        colors={"IK_CANDIDATE":"#2ebba0","UNRESOLVED":"#f59e0b","UNTESTED":"#b0b7c0"}
-        samples={k:[] for k in colors}
-        for i,s in enumerate(self.result["strokes"]):
-            states=groups[i] if groups is not None else ["UNTESTED"]*len(s["points"])
+        from core.waypoint_display import UNANALYZED_COLOR
+        samples=[]
+        for s in self.result["strokes"]:
             indexes=s.get("control_indices",list(range(len(s["points"]))))
-            for j,index in enumerate(indexes):
-                end=indexes[j+1] if j+1<len(indexes) else index
-                span=states[index:end+1]
-                state="UNRESOLVED" if "UNRESOLVED" in span else ("UNTESTED" if "UNTESTED" in span else "IK_CANDIDATE")
-                samples[state].append(s["points"][index]["surface"])
+            samples.extend(s["points"][index]["surface"] for index in indexes)
             guide=preview_world_points([p["surface"] for p in s["points"]],self.world_product)
             if len(guide)>1:
                 line=pv.PolyData(guide)
                 line.lines=np.asarray([len(guide),*range(len(guide))],dtype=np.int64)
                 self.actors.append(self.plot.add_mesh(line,color="#ffffff" if not s.get("coverage_repair") else "#fbbf24",
-                    opacity=.45,line_width=2,reset_camera=False,pickable=False))
-        for state,points in samples.items():
-            if points:
-                self.actors.append(self.plot.add_points(preview_world_points(points,self.world_product),color=colors[state],
-                    point_size=7,render_points_as_spheres=True,reset_camera=False))
+                    opacity=.45,line_width=2,reset_camera=False,pickable=False,render=False))
+        if samples:
+            self.actors.append(self.plot.add_points(preview_world_points(samples,self.world_product),
+                color=UNANALYZED_COLOR,point_size=7,render_points_as_spheres=True,reset_camera=False,render=False))
         self.plot.render()
 
     def choose(self,choice):

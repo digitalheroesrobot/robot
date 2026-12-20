@@ -116,7 +116,7 @@ The retained subset is re-evaluated for geometric coverage with no new
 unscreened repair strokes, and the progress log and report identify rejected
 samples and surface counts. A conservative envelope pass is not a guarantee
 of reachability or collision-free robot motion.
-The preview colors the sampled surface points and reports counts per patch;
+The preview uses light-yellow control markers and reports numerical counts per patch in Results;
 sample percentages are NOT area coverage. There is no automatic exclusive
 robot ownership allocation yet. The operator may append all ideal strokes or
 only strokes with all points numerically feasible for the currently selected
@@ -169,7 +169,7 @@ timeout remains in place. The final report also retains the progress log.
 Finalization materializes the original dense checked guide, without changing
 its points or spacing. Route lines are batched as independent polyline cells
 and all TCP marker locations remain pickable. Spray-axis and transfer-arrow
-glyphs are low-poly and capped at 1,000 per visual category for dense routes;
+glyphs are low-poly and each has a shared display-only budget of 1,000 for dense routes;
 decorative endpoint glyphs are capped at 400 groups;
 this is display-only and does not affect CSV, analysis, coverage or motion.
 The renderer adds the actors without intermediate renders and refreshes the
@@ -177,3 +177,17 @@ final route once. Automatic CAD transfer previews run in a single private
 background worker; stale results are discarded on edits and the existing
 clearance checks and planning time budget are unchanged. Previews remain
 visual only and are never exported as painting waypoints.
+
+
+## Waypoint colors
+
+Light yellow means not yet trajectory-analyzed (including interrupted,
+unprocessed points); green means passed unchanged; blue means passed with a
+pose correction; red means analysis failed or remained numerically unresolved.
+The legend reports failed and retained unresolved counts separately. Proven
+geometric failures are still filtered using the existing rules. Spray axes
+match their TCP color, and neutral lines and endpoint decorations identify
+the path without implying a reachability status. Numerical generation
+previews are light yellow, with candidate counts in the Results tab rather
+than implying a successful trajectory analysis. Coverage colors on the
+product surface and white spray-off transfer previews remain independent.
