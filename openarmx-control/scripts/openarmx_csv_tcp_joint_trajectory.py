@@ -2,6 +2,7 @@
 # Phase 1: TCP arc-length time parameterization and simulation validation through MoveIt ExecuteTrajectory.
 # Direct controller JointTrajectory streaming remains a later phase.
 
+import re
 import argparse
 import copy
 import csv
@@ -1358,7 +1359,7 @@ class OpenArmXCSVCircle(Node):
         dz = second.position.z - first.position.z
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
+    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=6):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1422,7 +1423,7 @@ class OpenArmXCSVCircle(Node):
                     )
                     candidates.append({
                         "q": solution,
-                        "history": (parent["history"] + [solution])[-65:],
+                        "history": (parent["history"] + [solution])[-97:],
                         "repair_window": repair_window,
                         "cost": parent["cost"] + transition + continuity,
                         "parent": parent_index,
@@ -1434,7 +1435,7 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
                 f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained; "
-                f"adaptive_continuity_window={candidates[0]['repair_window']} preceding intervals (max 64); "
+                f"adaptive_continuity_window={candidates[0]['repair_window']} preceding intervals (max 96); "
                 f"continuity-aware best cumulative cost={candidates[0]['cost']:.6f}."
             )
 
@@ -1654,16 +1655,13 @@ class OpenArmXCSVCircle(Node):
                 poses, start_state, label
             )
             last_error = None
+            repaired_paths = []
             for path_index, joint_path in enumerate(joint_paths, start=1):
                 try:
                     trajectory = self._build_joint_spline_trajectory(
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
-                    # Evaluate the configured TCP speed for every complete IK
-                    # branch. A geometrically valid spline is not accepted
-                    # unless its own joint profile can sustain the requested
-                    # TCP speed without global slowdown.
                     trajectory = self._retime_trajectory_for_tcp_speed(
                         trajectory,
                         f'{label} IK candidate {path_index}/{len(joint_paths)}'
@@ -1683,9 +1681,80 @@ class OpenArmXCSVCircle(Node):
                         f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
                         f'rejected by spline/speed validation: {path_error}'
                     )
+                    repaired_paths.append((joint_path, str(path_error)))
+
+            # Re-search a broad neighborhood around the reported violating
+            # trajectory sample. Keep the original TCP poses and fixed outer
+            # joint anchors; only the interior IK branch is replaced.
+            if repaired_paths:
+                source_path, failure_text = repaired_paths[0]
+                point_match = re.search(r'point\\s*(\\d+)', failure_text, re.IGNORECASE)
+                sample_index = int(point_match.group(1)) - 1 if point_match else len(source_path) // 2
+                sample_count = max(2, len(source_path))
+                center = max(0, min(len(poses) - 1, int(round(
+                    sample_index * (len(poses) - 1) / max(1, sample_count - 1)
+                ))))
+                ratio_match = re.search(r'ratio=([0-9.]+)x', failure_text)
+                violation_ratio = float(ratio_match.group(1)) if ratio_match else 2.0
+                half_window = min(
+                    96, max(24, int(math.ceil(24.0 + max(0.0, violation_ratio - 1.0) * 8.0)))
+                )
+                left = max(0, center - half_window)
+                right = min(len(poses), center + half_window + 1)
+                if right - left >= 3:
+                    self.get_logger().warning(
+                        f'{label}: launching local IK re-search; center_waypoint={center+1}, '
+                        f'window={left+1}..{right}, width={right-left}, '
+                        f'violation_ratio={violation_ratio:.3f}x, fixed_outer_anchors=True.'
+                    )
+                    anchor_index = max(0, left)
+                    anchor_q = source_path[anchor_index]
+                    repair_state = copy.deepcopy(start_state) if start_state is not None else RobotState()
+                    merged_state = dict(full_state)
+                    merged_state.update(anchor_q)
+                    repair_state.joint_state.name = list(merged_state)
+                    repair_state.joint_state.position = [float(merged_state[n]) for n in merged_state]
+                    repair_state.is_diff = True
+                    try:
+                        local_paths, local_full_state = self._solve_continuous_ik_paths(
+                            poses[left:right], repair_state,
+                            f'{label} local repair {left+1}-{right}', max_paths=6
+                        )
+                        best_repaired = None
+                        best_anchor_cost = float('inf')
+                        right_anchor = source_path[min(right, len(source_path)-1)]
+                        for local_path in local_paths:
+                            endpoint_cost = self._joint_transition_cost(local_path[-1], right_anchor)
+                            if endpoint_cost < best_anchor_cost:
+                                best_anchor_cost = endpoint_cost
+                                best_repaired = local_path
+                        if best_repaired is not None:
+                            spliced = (
+                                source_path[:left+1]
+                                + best_repaired[1:-1]
+                                + source_path[right:]
+                            )
+                            if len(spliced) == len(source_path):
+                                repaired_trajectory = self._build_joint_spline_trajectory(
+                                    spliced, full_state, f'{label} repaired',
+                                    global_start_wp=global_start_wp + removed
+                                )
+                                repaired_trajectory = self._retime_trajectory_for_tcp_speed(
+                                    repaired_trajectory, f'{label} local IK repair'
+                                )
+                                self.get_logger().info(
+                                    f'{label}: local IK re-search accepted; '
+                                    f'window={left+1}..{right}, right_anchor_cost={best_anchor_cost:.6f}.'
+                                )
+                                return repaired_trajectory
+                    except Exception as repair_error:
+                        self.get_logger().warning(
+                            f'{label}: broad local IK re-search did not satisfy all '
+                            f'joint limits: {repair_error}'
+                        )
             raise RuntimeError(
-                f"All {len(joint_paths)} IK path candidate(s) failed joint-spline "
-                f"validation. Last failure: {last_error}"
+                f"All {len(joint_paths)} IK path candidate(s) and broad local IK re-search "
+                f"failed joint-spline validation. Last failure: {last_error}"
             )
         except Exception as error:
             self._emit_status('PLAN_FAIL', f'{label}: {error}')
