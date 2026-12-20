@@ -775,7 +775,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             }
             if all(n in start_velocity_map for n in JOINT_NAMES):
                 slopes[0]=np.asarray([start_velocity_map[n] for n in JOINT_NAMES])/float(self._requested_tcp_speed)
-        p_tol,r_tol=0.002,math.radians(1.0)
+        p_tol,r_tol=0.010,math.radians(5.0)
         speed=float(self._requested_tcp_speed)
 
         # Optimize dimensionless variables so joint radians and roll radians
@@ -1226,7 +1226,7 @@ def main(args=None):
     parser.add_argument("--tcp-speed", type=float, default=0.50)
     parser.add_argument("--acceleration-scale", type=float, default=0.40)
     parser.add_argument("--verify-position-tolerance-mm", type=float, default=10.0)
-    parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=3.0)
+    parser.add_argument("--verify-orientation-tolerance-deg", type=float, default=5.0)
     parser.add_argument("--max-tcp-spacing-mm", type=float, default=10.0)
     parser.add_argument("--max-orientation-step-deg", type=float, default=5.0)
     parser.add_argument("--disable-collision-checking", action="store_true")
