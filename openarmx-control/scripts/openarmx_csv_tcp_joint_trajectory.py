@@ -2497,6 +2497,48 @@ class OpenArmXCSVCircle(Node):
         base_segment_dt = base_times[segment_index] - base_times[segment_index - 1]
         base_segment_speed = segment_dq / max(base_segment_dt, 1e-12)
         acceleration_scale_required = math.sqrt(max(worst_a[0], 0.0))
+
+        # Inspect the joint-space change around the limiting segment before
+        # deciding whether it is a local kinematic sensitivity or an IK branch jump.
+        bottleneck_row = segment_index - 1
+        q_start = rows[bottleneck_row]
+        q_end = rows[bottleneck_row + 1]
+        joint_delta_vector = ", ".join(
+            f"{name}={q_end[j] - q_start[j]:+.9f}"
+            for j, name in enumerate(names)
+        )
+        tcp_start = tcp_poses[bottleneck_row].position
+        tcp_end = tcp_poses[bottleneck_row + 1].position
+        tcp_delta = (
+            tcp_end.x - tcp_start.x,
+            tcp_end.y - tcp_start.y,
+            tcp_end.z - tcp_start.z,
+        )
+        self.get_logger().warning(
+            f"{label}: IK_CONTINUITY_ENDPOINTS "
+            f"trajectory_points={segment_index},{segment_index + 1}; "
+            f"q_start=[{', '.join(f'{v:+.9f}' for v in q_start)}]; "
+            f"q_end=[{', '.join(f'{v:+.9f}' for v in q_end)}]; "
+            f"joint_delta_vector=[{joint_delta_vector}]; "
+            f"tcp_delta_xyz=[{tcp_delta[0]:+.9f},{tcp_delta[1]:+.9f},{tcp_delta[2]:+.9f}]m; "
+            f"tcp_distance={distances[bottleneck_row]:.9f}m"
+        )
+        neighborhood_start = max(0, bottleneck_row - 3)
+        neighborhood_end = min(len(rows) - 1, bottleneck_row + 4)
+        neighborhood = []
+        for row_index in range(neighborhood_start, neighborhood_end):
+            joint5_index = names.index(segment_joint)
+            dq = rows[row_index + 1][joint5_index] - rows[row_index][joint5_index]
+            neighborhood.append(
+                f"{row_index + 1}->{row_index + 2}:"
+                f"dq={dq:+.7f}rad,"
+                f"tcp={distances[row_index]:.7f}m"
+            )
+        self.get_logger().warning(
+            f"{label}: IK_CONTINUITY_NEIGHBORHOOD "
+            f"joint={segment_joint}; segments=[{'; '.join(neighborhood)}]. "
+            "Points are resampled joint-trajectory points, not original CSV waypoint indices."
+        )
         self.get_logger().warning(
             f"{label}: RETIME_BOTTLENECK_DETAIL "
             f"cause=JOINT_SEGMENT_VELOCITY; joint={segment_joint}; "
