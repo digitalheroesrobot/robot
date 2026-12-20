@@ -2,10 +2,12 @@
 
 Open Route Generation after confirming the product's World pose and completing
 Surface Identification. Click **Generate Standard Waypoints**. The private
-3D selector toggles the whole approved CAD patch on a left click and reveals,
-selects and scrolls to its exact surface name in the checklist. The highlighted
-surface ID also appears above its spray-method selector. Drag to orbit without
-changing the selection; clicking the same surface again unchecks it.
+3D selector highlights an approved CAD patch on the first left click and reveals,
+selects and scrolls to its exact surface name in the checklist without changing
+its checkbox. Click the same highlighted surface again to check it for painting;
+subsequent clicks toggle the checkbox. A different surface is highlighted first.
+The highlighted surface ID appears above its spray-method selector. Drag to orbit
+without changing the selection.
 Checkboxes, Select all approved, Clear selection and Include connected approved
 patches provide alternative ways to select. Connected mode follows shared edges
 between approved faces, so it may select many adjacent patches. Excluded faces

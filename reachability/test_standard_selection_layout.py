@@ -96,6 +96,9 @@ class StandardSelectionLayoutTests(unittest.TestCase):
             press(30,20,Qt.RightButton); release(30,20,Qt.RightButton)
             release(30,20)
             self.assertEqual(len(hits),1)
+            send(QEvent.MouseButtonDblClick,30,20,Qt.LeftButton,Qt.LeftButton)
+            release(30,20)
+            self.assertEqual(len(hits),2,"rapid second click must also be recognized")
             self.assertEqual(framebuffer_position((31,20),(200,100),(400,200)),(62,159))
             self.assertEqual(framebuffer_position((0,0),(200,100),(400,200)),(0,199))
             self.assertEqual(framebuffer_position((199.9,99.9),(200,100),(400,200)),(399,0))
@@ -103,7 +106,7 @@ class StandardSelectionLayoutTests(unittest.TestCase):
             press(30,20)
             send(QEvent.MouseButtonRelease,30,20,Qt.LeftButton,Qt.NoButton)
             observer.close(); app.processEvents()
-            self.assertEqual(len(hits),1,"closing cancels deferred picking")
+            self.assertEqual(len(hits),2,"closing cancels deferred picking")
         finally:
             observer.close(); widget.close()
 
@@ -138,6 +141,47 @@ class StandardSelectionLayoutTests(unittest.TestCase):
             self.assertEqual(target.checkState(),Qt.Checked)
             self.assertEqual(view.selectedItems(),[target])
             self.assertTrue(view.viewport().rect().intersects(view.visualItemRect(target)))
+        finally:
+            view.close()
+
+
+    def test_viewer_first_click_highlights_second_checks(self):
+        os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication,QListWidget,QListWidgetItem
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from ui.standard_selection_layout import apply_surface_click
+        app=QApplication.instance() or QApplication([])
+        view=QListWidget()
+        items=[QListWidgetItem(f"Surface {i}") for i in range(3)]
+        for item in items:
+            item.setCheckState(Qt.Unchecked); view.addItem(item)
+        a,b,c=items
+        try:
+            # The list may already have a current item before the first pick.
+            view.setCurrentItem(a)
+            last=apply_surface_click(view,a,[a,b],None)
+            self.assertIs(view.currentItem(),a)
+            self.assertTrue(a.isSelected())
+            self.assertEqual([i.checkState() for i in items],[Qt.Unchecked]*3)
+            last=apply_surface_click(view,a,[a,b],last)
+            self.assertEqual([i.checkState() for i in items],[Qt.Checked,Qt.Checked,Qt.Unchecked])
+            last=apply_surface_click(view,a,[a,b],last)
+            self.assertEqual([i.checkState() for i in items],[Qt.Unchecked]*3)
+            last=apply_surface_click(view,c,[c],last)
+            self.assertIs(view.currentItem(),c)
+            self.assertEqual(c.checkState(),Qt.Unchecked)
+            last=apply_surface_click(view,c,[c],last)
+            self.assertEqual(c.checkState(),Qt.Checked)
+            last=apply_surface_click(view,a,[a],last)
+            self.assertEqual(a.checkState(),Qt.Unchecked)
+            last=apply_surface_click(view,c,[c],last)
+            self.assertEqual(c.checkState(),Qt.Checked,"highlighting never clears an existing check")
+            view.setCurrentItem(b)
+            last=apply_surface_click(view,c,[c],last)
+            self.assertEqual(c.checkState(),Qt.Checked,"a different current row resets the two-click action")
         finally:
             view.close()
 

@@ -38,7 +38,7 @@ class SurfaceClickObserver(QObject):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+        if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and event.button() == Qt.LeftButton:
             self.press = self._position(event)
             self.dragged = False
         elif kind == QEvent.MouseMove and self.press is not None:

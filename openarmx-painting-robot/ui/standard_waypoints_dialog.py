@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButto
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
 from core.standard_spray_patterns import METHOD_LABELS
-from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row
+from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row,apply_surface_click
 from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
 
 
@@ -159,6 +159,7 @@ class StandardWaypointDialog(QDialog):
         self.visible_patches=None
         self._visibility_key=None
         self._picked_visibility=None
+        self._last_viewer_item=None
         self._checking_visibility=False
         self._closing=False
         self.plot=QtInteractor(self)
@@ -177,7 +178,7 @@ class StandardWaypointDialog(QDialog):
             item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Unchecked); self.list.addItem(item); self.items[patch]=item
         self.list.itemChanged.connect(self.refresh)
-        self.list.currentItemChanged.connect(self.refresh)
+        self.list.currentItemChanged.connect(self.on_list_highlight)
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Automatic: circular when recognized, otherwise contour.")
@@ -342,30 +343,32 @@ class StandardWaypointDialog(QDialog):
         self.summary.setText(f"{len(selected)} surfaces selected")
         self.ok.setEnabled(bool(selected))
 
+    def on_list_highlight(self,*_):
+        self._last_viewer_item=None
+        self.refresh()
+
     def on_surface_click(self,position):
         if self._closing or not self.isVisible():
             return
         render_size=self.plot.iren.interactor.GetRenderWindow().GetSize()
         pixel=framebuffer_position(position,(self.plot.width(),self.plot.height()),render_size)
-        if pixel is None or not self.picker.Pick(pixel[0],pixel[1],0,self.plot.renderer):
+        if (pixel is None or not self.picker.Pick(pixel[0],pixel[1],0,self.plot.renderer)
+                or self.picker.GetActor()!=self.actor):
+            self._last_viewer_item=None
             return
-        if self.picker.GetActor()!=self.actor: return
         face=int(self.picker.GetCellId())
-        if not 0<=face<len(self.allowed) or not self.allowed[face]: return
+        if not 0<=face<len(self.allowed) or not self.allowed[face]:
+            self._last_viewer_item=None
+            return
         patch=int(self.labels[face]); item=self.items[patch]
-        state=Qt.Unchecked if item.checkState()==Qt.Checked else Qt.Checked
         group=connected_patches(patch,self.neighbors) if self.connected.isChecked() else {patch}
         # A successful cell pick is direct visibility evidence, even while
         # the camera's debounced visibility pass is still catching up.
         self._picked_visibility=(self.camera_visibility_key(),patch)
         if self.visible_patches is not None:
             self.visible_patches.add(patch)
-        blocked=self.list.blockSignals(True)
-        try:
-            for p in group: self.items[p].setCheckState(state)
-            focus_surface_row(self.list,item)
-        finally:
-            self.list.blockSignals(blocked)
+        self._last_viewer_item=apply_surface_click(self.list,item,
+            (self.items[p] for p in group),self._last_viewer_item)
         self.refresh()
         focus_surface_row(self.list,item)  # refresh can reorder the rows
 

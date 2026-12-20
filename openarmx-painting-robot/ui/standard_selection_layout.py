@@ -21,6 +21,21 @@ def focus_surface_row(surface_list, item):
         surface_list.blockSignals(blocked)
 
 
+def apply_surface_click(surface_list, item, group_items, previous_item):
+    """First viewer click identifies a surface; repeated clicks toggle its check."""
+    repeated=(previous_item is item and surface_list.currentItem() is item)
+    blocked=surface_list.blockSignals(True)
+    try:
+        if repeated:
+            state=Qt.Unchecked if item.checkState()==Qt.Checked else Qt.Checked
+            for member in group_items:
+                member.setCheckState(state)
+        focus_surface_row(surface_list,item)
+    finally:
+        surface_list.blockSignals(blocked)
+    return item
+
+
 def build_surface_selection_layout(dialog, plot, methods):
     """Keep the checklist tall regardless of the number of settings controls."""
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -41,7 +56,7 @@ def build_surface_selection_layout(dialog, plot, methods):
     dialog.resize(width,height)
     root=QVBoxLayout(dialog)
     root.setContentsMargins(10,10,10,10); root.setSpacing(6)
-    note=QLabel("Click a surface to toggle selection and jump to its name. Drag to orbit; click a list row to highlight.")
+    note=QLabel("Click a surface to highlight its name. Click it again to check or uncheck it. Drag to orbit.")
     note.setWordWrap(True)
     root.addWidget(note)
     splitter=QSplitter(Qt.Horizontal); splitter.setChildrenCollapsible(False); splitter.setHandleWidth(8)
