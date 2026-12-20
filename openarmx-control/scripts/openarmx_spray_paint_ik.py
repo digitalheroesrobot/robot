@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""OpenArmX spray-paint planner using multi-start whole-path nullspace IK.
+"""OpenArmX spray-paint planner using Cartesian-seeded constrained joint splines.
 
-The planner retains every dense TCP sample, searches multiple complete joint
-paths with different joint-limit-centering objectives, and applies hard dynamic
-and MoveIt state-validity checks before accepting any trajectory.
+MoveIt supplies a Cartesian IK seed. A low-dimensional spline optimizer then
+enforces TCP pose and joint position, velocity, and acceleration constraints.
+Jerk is a low-weight objective and an advisory final diagnostic.
 """
 
 import argparse
