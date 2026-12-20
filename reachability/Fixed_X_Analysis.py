@@ -228,6 +228,7 @@ def run_fixed_x(node, strokes, stopped_error):
             i=0
             neighbor=getattr(node,"fixed_x_neighbor_stroke",None)
             neighbor_iter=getattr(node,"fixed_x_neighbor_candidates",None)
+            endpoint_iter=getattr(node,"fixed_x_endpoint_candidates",None)
             while i<len(parts):
                 section,proposal=parts[i]
                 # Before publishing a failed gap or splitting a known good
@@ -252,9 +253,21 @@ def run_fixed_x(node, strokes, stopped_error):
                                                    f"{combined[0].row_index}-{combined[-1].row_index}")
                             recovered=None
                             try:
-                                candidates=(neighbor_iter(current,combined,hints) if neighbor_iter is not None
-                                            else [neighbor(current,combined,hints)])
-                                for trial in candidates:
+                                def candidates():
+                                    # Leading endpoint recovery has its own budget and
+                                    # keeps the successful suffix intact. Do not try it
+                                    # on interior gaps or across source group boundaries.
+                                    if (endpoint_iter is not None and i==0 and not proposal
+                                            and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.):
+                                        try:
+                                            yield from endpoint_iter(current,combined,anchors)
+                                        except TimeoutError:
+                                            node.get_logger().info("[FIXED X ENDPOINT] Search timed out; using existing gap recovery")
+                                    if neighbor_iter is not None:
+                                        yield from neighbor_iter(current,combined,hints)
+                                    else:
+                                        yield neighbor(current,combined,hints)
+                                for trial in candidates():
                                     if not trial:
                                         continue
                                     prevalidated=False

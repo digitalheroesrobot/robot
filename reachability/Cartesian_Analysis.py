@@ -551,6 +551,47 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
             tilt_deg=self.args.fixed_x_max_tilt_deg)
 
+    def fixed_x_endpoint_candidates(self, start, targets, anchors):
+        """Reverse local recovery, keeping the successful suffix fixed."""
+        from itertools import islice
+        from Fixed_X_Endpoint import endpoint_candidates, optimized_endpoint_candidates
+        if getattr(self.args,"fixed_x_paint_speed_mm_s",None)!=150.:
+            return
+        limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        # Finish the numerical search before live service calls consume its budget.
+        proposals=list(islice(endpoint_candidates(self.axial_model,targets,anchors,limits,
+            self.alternative_constraints,self.args.orientation_limit_deg,
+            self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,self.get_logger().info,
+            tilt_deg=self.args.fixed_x_max_tilt_deg),6))
+        def validate(proposals):
+            for selected in proposals:
+                self.check_stop()
+                poses=[v[0] for v in selected]
+                path=[(v[1],0.,v[3],0.) for v in selected]
+                # Dense samples are still collision-checked; source knots avoid
+                # unnecessarily noisy retiming of a dense interpolated preview.
+                result=self.sampled_axial_stroke(start,poses,path,source_knots=True)
+                if result is not None:
+                    yield (*result[:3],"ENDPOINT_REVERSE_COMPLETE",poses)
+                else:
+                    self.get_logger().info("[FIXED X ENDPOINT] Forward approach or live path rejected")
+        yield from validate(proposals)
+        # If all greedy candidates fail, do a coupled local fit with two fixed
+        # boundary knots. Use the same live limits as the final certificate.
+        from Fixed_X_Dynamics import get_limits
+        try:
+            if not hasattr(self,"_fixed_x_live_limits"):
+                self._fixed_x_live_limits=get_limits(self)
+        except (ValueError,TypeError,RuntimeError,TimeoutError,AttributeError) as exc:
+            self.get_logger().info(f"[FIXED X ENDPOINT] Live limits unavailable: {exc}")
+            return
+        model,v,a,_=self._fixed_x_live_limits
+        proposals=list(islice(optimized_endpoint_candidates(model,targets,anchors,v,a,
+            self.alternative_constraints,self.args.orientation_limit_deg,
+            self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,self.get_logger().info,
+            tilt_deg=self.args.fixed_x_max_tilt_deg),4))
+        yield from validate(proposals)
+
     def fixed_x_neighbor_stroke(self, start, targets, hints):
         """Compatibility: first fully geometry-validated neighbor candidate."""
         return next(self.fixed_x_neighbor_candidates(start,targets,hints),None)

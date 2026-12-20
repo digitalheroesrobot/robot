@@ -26,7 +26,7 @@ def corner_weights(xyz):
 
 
 def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,acceleration,
-                                  tilt_deg,roll_limit,stop=lambda:None,*,budget=15.,log=lambda _:None):
+                                  tilt_deg,roll_limit,stop=lambda:None,*,budget=15.,log=lambda _:None, frozen_suffix=0):
     """Optimize q, with FK defining nozzle position, tilt and roll simultaneously.
 
     Standoff selected by the previously validated geometry is retained. Exact
@@ -40,6 +40,9 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             or not 0<=tilt_deg<=MAX_FIXED_X_TILT_DEG or not 0<=roll_limit<=180.
             or any(t.row_index not in constraints for t in targets)):
         return
+    if not isinstance(frozen_suffix,int) or not 0<=frozen_suffix<n:
+        return
+    free=n-frozen_suffix
     v=np.asarray(velocity,float); a=np.asarray(acceleration,float)
     if any(x.shape!=(7,) or np.any(x<=0) or not np.isfinite(x).all() for x in (v,a)):
         return
@@ -53,6 +56,12 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             return
         distance[i]=np.clip(distance[i],c.minimum_m,c.maximum_m)
     lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
+    if frozen_suffix:
+        tail=seed[free:].ravel()
+        if np.any(tail<lo[free*7:]) or np.any(tail>hi[free*7:]):
+            return
+        lo[free*7:]=tail
+        hi[free*7:]=tail
     x=np.clip(seed.ravel(),lo,hi)
     axis0=original[:,:,2]; cos_limit=np.cos(np.radians(tilt_deg))
     cos_roll=np.cos(np.radians(roll_limit))
@@ -92,24 +101,24 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             return out
         def aim(flat):
             z=evaluate(flat)
-            return ((z['p']+distance[:,None]*z['r'][:,:,2]-hits)*1000.).ravel()
+            return ((z['p']+distance[:,None]*z['r'][:,:,2]-hits)*1000.)[:free].ravel()
         def aim_jac(flat):
             z=evaluate(flat)
-            return block((z['jp']+distance[:,None,None]*z['ja'])*1000.)
+            return block((z['jp']+distance[:,None,None]*z['ja'])*1000.)[:free*3]
         def cone(flat):
             z=evaluate(flat)
-            return np.sum(axis0*z['r'][:,:,2],axis=1)-cos_limit
+            return (np.sum(axis0*z['r'][:,:,2],axis=1)-cos_limit)[:free]
         def cone_jac(flat):
             z=evaluate(flat)
-            return block(np.einsum('ni,nij->nj',axis0,z['ja'])[:,None,:])
+            return block(np.einsum('ni,nij->nj',axis0,z['ja'])[:,None,:])[:free]
         def roll_constraint(flat):
             z=evaluate(flat)
             return np.array([np.cos(np.radians(axial_roll_deg(o,r)))-cos_roll
-                             for o,r in zip(original,z['r'])])
+                             for o,r in zip(original[:free],z['r'][:free])])
         def roll_jac(flat):
-            z=evaluate(flat); rows=np.empty((n,1,7))
+            z=evaluate(flat); rows=np.zeros((n,1,7))
             b=roll_constraint(flat)
-            for i,q in enumerate(z['q']):
+            for i,q in enumerate(z['q'][:free]):
                 for j in range(7):
                     stop()
                     if time.monotonic()>trial_deadline:
@@ -118,7 +127,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
                     zz[j]+=h
                     value=np.cos(np.radians(axial_roll_deg(original[i],model.fk(zz)[1])))-cos_roll
                     rows[i,0,j]=(value-b[i])/h
-            return block(rows)
+            return block(rows)[:free]
         def objective(flat):
             z=evaluate(flat); q=z['q']; p=z['p']
             vv=D@q/v; aa=A@q/a

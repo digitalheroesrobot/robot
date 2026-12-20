@@ -221,7 +221,11 @@ def certify_or_optimize(node,start,targets,result,method=None):
                                       constraints[t.row_index].minimum_m,constraints[t.row_index].maximum_m)
                                for t,p,axis in zip(targets,selected,axes)])
             surface_check=surface_sample_validator(node,targets,constraints,model,distance)
-        if method in ("ANCHORED_GAP_COMPLETE","NEIGHBOR_SEEDED_COMPLETE") and surface_check is not None:
+        if method=="ENDPOINT_REVERSE_COMPLETE":
+            if surface_check is None:
+                raise PlanRejected("Missing original surface constraints for endpoint recovery")
+            certify(node,start,section,limits,speed,surface_check)
+        elif method in ("ANCHORED_GAP_COMPLETE","NEIGHBOR_SEEDED_COMPLETE") and surface_check is not None:
             certify(node,start,section,limits,speed,surface_check)
         elif surface_check is not None:
             certify(node,start,section,limits,speed,lead_sample_validator=surface_check)
@@ -230,6 +234,12 @@ def certify_or_optimize(node,start,targets,result,method=None):
         return result,method,None
     except (PlanRejected,TimeoutError) as exc:
         original_error=str(exc)
+        if method=="ENDPOINT_REVERSE_COMPLETE":
+            # Reject this candidate rather than globally altering its preserved
+            # suffix. The caller can try another local window, then keep the
+            # original partition if no complete candidate passes.
+            node.get_logger().info(f"[FIXED X ENDPOINT] Forward dynamic/scene preflight rejected: {exc}")
+            return result,method,original_error
         node.get_logger().info(f"[FIXED X DYNAMICS] Fast path at {speed*1000:.1f} mm/s: {exc}; optimizing")
     try:
         model,v,a,j=limits
