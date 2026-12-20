@@ -2,11 +2,16 @@
 import sys
 from pathlib import Path
 import unittest
+import json
+import tempfile
+import threading
+import time
 from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
-from core.standard_waypoints import generate, route_records, patch_neighbors, connected_patches
+from core.standard_waypoints import (generate, route_records, patch_neighbors, connected_patches,
+    preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX)
 from core.trajectory_csv_import import append_route_records
 from Standard_Workspace import screen
 
@@ -97,6 +102,85 @@ class StandardTests(unittest.TestCase):
         self.assertTrue(all(s=="IK_CANDIDATE" for g in output["robot1"] for s in g))
         self.assertTrue(all(s=="UNRESOLVED" for g in output["robot2"] for s in g))
         self.assertTrue(any(x<0 for x in observed))
+
+    def test_world_preview_preserves_pose_and_camera_in_mm(self):
+        world=np.eye(4)
+        world[:3,:3]=Rotation.from_euler("xyz",[126.2,17.,107.],degrees=True).as_matrix()
+        world[:3,3]=[.59,.005,1.2]
+        actor=world.copy()
+        actor[:3,3]=[.1,.2,.3]  # scene translation differs from configured World
+        local=np.array([[0.,0.,0.],[100.,20.,30.]])
+        expected=local@world[:3,:3].T+world[:3,3]*1000.
+        np.testing.assert_allclose(preview_world_points(local,world),expected)
+        camera=dict(position=[.3,.7,.8],focal=[.1,.2,.3],up=[0,0,1],
+                    parallel=True,parallel_scale=.4,angle=30.)
+        mapped=preview_world_camera(camera,actor,1000.,world)
+        np.testing.assert_allclose(mapped["position"],np.asarray(camera["position"])*1000+1000*(world[:3,3]-actor[:3,3]))
+        np.testing.assert_allclose(mapped["focal"],world[:3,3]*1000)
+        np.testing.assert_allclose(mapped["up"],[0,0,1],atol=1e-12)
+        self.assertEqual(mapped["parallel_scale"],400.)
+        self.assertTrue(mapped["parallel"])
+        # The same source in millimetres produces the same preview.
+        actor[:3,3]*=1000
+        camera["position"]=np.asarray(camera["position"])*1000
+        camera["focal"]=np.asarray(camera["focal"])*1000
+        camera["parallel_scale"]=400.
+        mapped_mm=preview_world_camera(camera,actor,1.,world)
+        np.testing.assert_allclose(mapped_mm["position"],mapped["position"])
+
+    def test_geometry_progress_does_not_change_route(self):
+        messages=[]
+        result=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear(),progress=messages.append)
+        expected=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())
+        events=[json.loads(m[len(PROGRESS_PREFIX):]) for m in messages]
+        self.assertEqual(events[0]["stage"],"geometry")
+        self.assertIsNone(events[0]["done"])
+        self.assertTrue(any(e["total"]==3 for e in events))
+        self.assertEqual(events[-1]["done"],events[-1]["total"])
+        for actual,original in zip(result["strokes"],expected["strokes"]):
+            np.testing.assert_array_equal([p["nozzle"] for p in actual["points"]],
+                                          [p["nozzle"] for p in original["points"]])
+
+    def test_ik_progress_counts_including_untested(self):
+        strokes=generate(V,F,[1,1],[1,1],[1],PROFILE,30.,surface=Clear())["strokes"]
+        class Model:
+            center=np.zeros(7)
+            def solve(self,*args): return None
+        messages=[]
+        with patch("Standard_Workspace.fast_axial_solve",return_value=(np.zeros(7),0.,0.,0.)):
+            output=screen(Model(),strokes,np.eye(4),{"robot1":np.eye(4),"robot2":np.eye(4)},progress=messages.append)
+        events=[json.loads(m[len(PROGRESS_PREFIX):]) for m in messages]
+        self.assertTrue(any("ROBOT1 (1/2)" in x["message"] for x in events))
+        self.assertEqual(events[-1]["done"],events[-1]["total"])
+        self.assertTrue(all(s=="IK_CANDIDATE" for g in output["robot2"] for s in g))
+        messages.clear()
+        output=screen(Model(),strokes,np.eye(4),{"robot1":np.eye(4)},budget_s=0.,progress=messages.append)
+        self.assertTrue(all(s=="UNTESTED" for g in output["robot1"] for s in g))
+        final=json.loads(messages[-1][len(PROGRESS_PREFIX):])
+        self.assertIn("0/"+str(final["total"])+" tested",final["message"])
+
+    def test_child_log_is_forwarded_while_process_runs(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            child=Path(tmp)/"Standard_Workspace.py"
+            marker=Path(tmp)/"observed"
+            # Wait for the parent's live progress callback before writing output.
+            child.write_text("import sys,time,json,pathlib\n"
+                "print('live model response',flush=True)\n"
+                "marker=pathlib.Path("+repr(str(marker))+")\n"
+                "deadline=time.monotonic()+3\n"
+                "while not marker.exists() and time.monotonic()<deadline: time.sleep(.05)\n"
+                "if not marker.exists(): sys.exit(2)\n"
+                "json.dump({},open(sys.argv[2],'w'))\n")
+            def callback(line):
+                if line=="live model response": marker.touch()
+            def command(_self,args): return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),progress_callback=callback)
+            self.assertEqual(result["screen"],{})
+            self.assertTrue(marker.exists())
 
     def test_budget_cancel_and_vtk_visibility(self):
         with self.assertRaisesRegex(ValueError,"budget"):

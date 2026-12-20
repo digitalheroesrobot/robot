@@ -1,8 +1,43 @@
 """Product-local standard spray routes. Geometry in mm; no execution authority."""
 import math
+import json
+import time
 from collections import defaultdict
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+
+PROGRESS_PREFIX = "STANDARD_PROGRESS_JSON="
+
+
+def progress_event(callback, stage, message, *, done=None, total=None, remaining_s=None):
+    """Structured progress for the GUI, with optional measured stage totals."""
+    payload=dict(stage=stage,message=message,done=done,total=total,remaining_s=remaining_s)
+    callback(PROGRESS_PREFIX+json.dumps(payload,allow_nan=False))
+
+
+def preview_world_points(points_mm, world_product):
+    """Convert product-local mm to configured World mm, for display only."""
+    points=np.asarray(points_mm,float)
+    matrix=np.asarray(world_product,float)
+    return points@matrix[:3,:3].T+1000.*matrix[:3,3]
+
+
+def preview_world_camera(camera, actor_transform, mm_per_unit, world_product):
+    """Match the main viewport camera after mapping its scene into World mm."""
+    actor=np.asarray(actor_transform,float).copy()
+    actor[:3,3]*=mm_per_unit
+    world=np.asarray(world_product,float).copy()
+    world[:3,3]*=1000.
+    mapping=world@np.linalg.inv(actor)
+    position,focal,up=camera["position"],camera["focal"],camera["up"]
+    def point(p):
+        return mapping[:3,:3]@(np.asarray(p)*mm_per_unit)+mapping[:3,3]
+    direction=mapping[:3,:3]@np.asarray(up)
+    direction/=np.linalg.norm(direction)
+    return dict(position=point(position),focal=point(focal),up=direction,
+                parallel=bool(camera["parallel"]),parallel_scale=float(camera["parallel_scale"])*mm_per_unit,
+                angle=float(camera["angle"]))
 
 
 def patch_neighbors(faces, labels, allowed):
@@ -81,7 +116,7 @@ def _chains(segments, tol):
 
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
-             *, cancel=lambda:None, max_points=30000, surface=None):
+             *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None):
     """Slice each approved patch into surface contours, no cross-gap spray links.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -103,6 +138,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     pitch=2*d*math.tan(math.radians(angle/2))*(1-overlap/100)
     if pitch<.01:
         raise ValueError("Spray pass spacing too small")
+    progress_event(progress,"geometry","Preparing mesh visibility and gun-clearance checks")
+    cancel()
     if surface is None:
         from core.fast_paint_coverage import VTKSurface
         surface=VTKSurface(v,f,profile,1.)
@@ -110,10 +147,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     norms=np.linalg.norm(cross,axis=1)
     tol=max(np.linalg.norm(np.ptp(v,axis=0))*1e-9,1e-7)
     strokes=[]; count=0; rejected=defaultdict(int); patch_summary={}
-    for patch in sorted(set(map(int,selected))):
+    patches=sorted(set(map(int,selected)))
+    for patch_index,patch in enumerate(patches,1):
         cancel()
         ids=np.flatnonzero(allowed & (labels==patch) & (norms>tol**2))
         if not len(ids):
+            progress_event(progress,"geometry",f"Surface {patch_index}/{len(patches)} (ID {patch}): no eligible triangles")
             continue
         points=v[np.unique(f[ids])]
         _,eigen=np.linalg.eigh(np.cov(points.T))
@@ -134,6 +173,17 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         lengths=np.linalg.norm(vn,axis=1)
         vn/=np.maximum(lengths[:,None],1e-20)
         start_count=len(strokes)
+        patch_started=time.monotonic()
+        last_update=patch_started
+        def report_pass(line, sample=None, sample_total=None):
+            elapsed=time.monotonic()-patch_started
+            remaining=elapsed*(steps-line)/line if line>0 else None
+            detail=f"Surface {patch_index}/{len(patches)} (ID {patch}) · pass {min(line+1,steps)}/{steps}"
+            if sample is not None:
+                detail+=f" · sample {sample}/{sample_total}"
+            detail+=f" · {len(strokes)} completed strokes · {sum(rejected.values())} rejected samples"
+            progress_event(progress,"geometry",detail,done=line,total=steps,remaining_s=remaining)
+        report_pass(0)
         for line in range(steps):
             cancel()
             level=lo+(line+.5)*(hi-lo)/steps
@@ -171,8 +221,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     elif current:
                         rejected["isolated"]+=len(current)
                     current=[]; prior=None
-                for distance in np.linspace(0.,path[-1],n):
+                for sample_index,distance in enumerate(np.linspace(0.,path[-1],n),1):
                     cancel()
+                    now=time.monotonic()
+                    if now-last_update>=.5:
+                        report_pass(line,sample_index,n)
+                        last_update=now
                     k=min(len(chain)-1,int(np.searchsorted(path,distance,side="right")-1))
                     a,b,face=chain[k]
                     point=a+(b-a)*((distance-path[k])/lengths[k])
@@ -193,7 +247,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     current.append(dict(surface=point,normal=normal,nozzle=nozzle,
                                         quat=Rotation.from_matrix(rotation).as_quat(),face=face))
                 flush()
+            now=time.monotonic()
+            if now-last_update>=.5 or line+1==steps:
+                report_pass(line+1)
+                last_update=now
         patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count}
+    progress_event(progress,"geometry",f"Geometry complete: {sum(len(s['points']) for s in strokes)} waypoints in {len(strokes)} strokes",done=1,total=1,remaining_s=0.)
     return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch)
 
 
@@ -222,7 +281,7 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
 
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
-                        world_product, world_robots, reachability_dir, cancel_event):
+                        world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None):
     """Run geometry off the GUI thread and numerical screening in sourced ROS."""
     import json
     from pathlib import Path
@@ -232,10 +291,11 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     def cancel():
         if cancel_event.is_set():
             raise RuntimeError("Standard waypoint generation cancelled")
-    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel)
+    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,progress=progress_callback)
     result["screen"]=None
     if not result["strokes"]:
         return result
+    progress_event(progress_callback,"screen","Preparing numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     root=Path(reachability_dir)
     def encode(value):
@@ -246,16 +306,29 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         src.write_text(json.dumps(dict(strokes=result["strokes"],world_product=world_product,
                                     world_robots=world_robots),default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
-            ["/usr/bin/python3",str(root/"Standard_Workspace.py"),str(src),str(dst)])
+            ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
         try:
-            with log.open("w") as stream:
+            with log.open("w") as stream, log.open("r",errors="replace") as reader:
                 process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
                 try:
                     deadline=time.monotonic()+150
+                    progress_event(progress_callback,"model","Reading Robot 1 model (150 s numerical-screen process timeout)")
+                    pending=""
+                    def drain(final=False):
+                        nonlocal pending
+                        pending+=reader.read()
+                        lines=pending.split("\n")
+                        pending=lines.pop()
+                        for line in lines:
+                            if line: progress_callback(line.rstrip())
+                        if final and pending:
+                            progress_callback(pending.rstrip()); pending=""
                     while process.poll() is None:
                         cancel()
+                        drain()
                         if time.monotonic()>deadline: raise TimeoutError("Numerical screen timed out")
                         time.sleep(.1)
+                    drain(final=True)
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
                     result["screen"]=json.loads(dst.read_text())
@@ -267,4 +340,6 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         except (OSError,TimeoutError,RuntimeError) as exc:
             cancel()
             result["screen_error"]=str(exc)
+            progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
+    progress_event(progress_callback,"complete","Standard waypoint generation finished",done=1,total=1,remaining_s=0.)
     return result

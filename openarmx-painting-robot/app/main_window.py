@@ -5595,8 +5595,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Standard waypoints", "Finish any pending manual groups first.")
             return
         try:
-            from ui.standard_waypoints_dialog import StandardWaypointDialog
-            from core.standard_waypoints import generate_and_screen
+            from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
+            from core.standard_waypoints import generate_and_screen, preview_world_camera
             from ui.world_robot_settings import _pose_matrix
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
             allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
@@ -5604,29 +5604,40 @@ class MainWindow(QMainWindow):
             faces=np.asarray(self.current_mesh.faces,int).copy()
             if not np.any(allowed):
                 raise ValueError("No approved paintable surfaces. Complete Surface Identification first.")
-            dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self)
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product World pose in World Robot Settings first.")
+            actor=self.viewer.get_product_transform().copy()
+            product=self._product_world_transform_m(actor)
+            robots={name:_pose_matrix(pose) for name,pose in self.world_robot_settings["robots"].items()}
+            main_camera=self.viewer.plotter.camera
+            camera=preview_world_camera(dict(position=main_camera.GetPosition(),
+                focal=main_camera.GetFocalPoint(),up=main_camera.GetViewUp(),
+                parallel=main_camera.GetParallelProjection(),parallel_scale=main_camera.GetParallelScale(),
+                angle=main_camera.GetViewAngle()),actor,factor,product)
+            dialog=StandardWaypointDialog(vertices*factor,faces,labels,allowed,self,
+                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot)
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
-            factor=float(MM_PER_UNIT[self.coordinate_unit])
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            if not self.world_robot_settings.get("product_world_configured"):
-                raise ValueError("Confirm the product World pose in World Robot Settings first.")
-            product=self._product_world_transform_m()
-            robots={name:_pose_matrix(pose) for name,pose in self.world_robot_settings["robots"].items()}
             self._standard_snapshot=(self.current_mesh,self.selected_robot,factor,
-                self.viewer.get_product_transform().copy(),product,
-                float(self.robot_settings["painting_speed_mm_s"]))
+                actor,product,float(self.robot_settings["painting_speed_mm_s"]),camera,robots)
             self._standard_cancel_event=threading.Event()
             self._start_operation_ui("STANDARD WAYPOINT GENERATION")
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
+            self._standard_progress_log=""
+            self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
+            self._standard_progress_dialog.show()
             self._worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
-                product,robots,self.project_root.parent/"reachability",self._standard_cancel_event)
+                product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
+                progress_callback=lambda line:self._worker.progress.emit(line))
+            self._worker.progress.connect(self._standard_progress_dialog.update_progress)
             self._worker.succeeded.connect(self._standard_waypoints_completed)
             self._worker.failed.connect(self._standard_waypoints_failed)
             self._worker.finished.connect(self._on_worker_thread_finished)
@@ -5640,17 +5651,30 @@ class MainWindow(QMainWindow):
             event.set()
         self.stop_standard_waypoints_button.setEnabled(False)
 
+    def _finish_standard_progress(self):
+        dialog=getattr(self,"_standard_progress_dialog",None)
+        if dialog is not None:
+            self._standard_progress_log=dialog.time_label.text()+"\n"+dialog.log.toPlainText()
+            dialog.finish()
+            self._standard_progress_dialog=None
+
     def _standard_waypoints_failed(self,message):
+        self._finish_standard_progress()
+        event=getattr(self,"_standard_cancel_event",None)
         self.stop_standard_waypoints_button.hide()
         self.viewer.setEnabled(True)
         self._standard_cancel_event=None
         self._finish_operation_ui(False)
-        QMessageBox.warning(self,"Standard waypoints",message)
+        if event is None or not event.is_set():
+            QMessageBox.warning(self,"Standard waypoints",message)
+        else:
+            self.status_bar.showMessage("STANDARD WAYPOINT GENERATION CANCELLED")
 
     def _standard_waypoints_completed(self,result):
         from core.standard_waypoints import route_records
         from core.trajectory_csv_import import append_route_records
         event=getattr(self,"_standard_cancel_event",None)
+        self._finish_standard_progress()
         self.stop_standard_waypoints_button.hide()
         self.viewer.setEnabled(True)
         self._standard_cancel_event=None
@@ -5658,7 +5682,7 @@ class MainWindow(QMainWindow):
         if event is not None and event.is_set():
             return
         try:
-            mesh,robot,factor,actor,product,speed=self._standard_snapshot
+            mesh,robot,factor,actor,product,speed,camera,robots=self._standard_snapshot
             if (mesh is not self.current_mesh or robot!=self.selected_robot
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(actor,self.viewer.get_product_transform())
@@ -5692,7 +5716,8 @@ class MainWindow(QMainWindow):
             report.append("Sample counts are not coating coverage. Unresolved samples are not proven unreachable.")
             from ui.standard_waypoints_dialog import StandardWaypointReport
             dialog=StandardWaypointReport(np.asarray(mesh.vertices)*factor,np.asarray(mesh.faces),
-                result,robot,report,self)
+                result,robot,report,self,world_product=product,camera=camera,robot_bases=robots,
+                progress_log=getattr(self,"_standard_progress_log",""))
             if dialog.exec()!=QDialog.Accepted:
                 return
             if dialog.choice=="candidates":

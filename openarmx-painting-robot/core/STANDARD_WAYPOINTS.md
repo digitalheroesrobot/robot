@@ -37,3 +37,20 @@ robot. All outputs are unvalidated until the existing Analyse Trajectory 2
 
 No controller or speed defaults are changed. Robot 2/3 live scene validation
 and coordinated multi-robot execution are outside this first implementation.
+
+## Progress and configured pose
+
+The selection and candidate preview windows use configured World coordinates
+(in millimetres), and copy the main viewer camera direction, focal point,
+projection and scale into that frame. **Match main viewer** restores this
+snapshot; **View from selected robot** looks toward the part from that robot's
+installed base direction. World axes remain visible. These display transforms
+never change the product-local waypoint records or the numerical screen input.
+
+A cancellable progress window shows real surface/pass counters, completed
+strokes and rejected samples, then the live ROS parameter-service messages
+and each robot's tested/candidate/unresolved/untested counts. The elapsed
+timer is live. Geometry estimates cover only the current surface's remaining
+passes and are approximate; robot time shown is its remaining numerical
+budget, not a guaranteed completion estimate. A separate 150-second screen
+timeout remains in place. The final report also retains the progress log.
