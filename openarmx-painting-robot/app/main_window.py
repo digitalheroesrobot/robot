@@ -5751,7 +5751,8 @@ class MainWindow(QMainWindow):
                 raise ValueError("Product or robot changed during generation; run again.")
             strokes=result["strokes"]
             if not strokes:
-                internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no complete retained pass'}"
+                internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no retained internal pass after validation'}; "
+                    f"rejections: {summary['internal'].get('rejections', {})}"
                     for patch,summary in result["patch_summary"].items() if summary.get("internal")]
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
                     +" · Geometric filter: "+str(result.get("geometry_filter",{}))
@@ -5795,8 +5796,14 @@ class MainWindow(QMainWindow):
                         ends=", ".join("low-axis end" if end<0 else "high-axis end" for end in bore["open_ends"]) or "none"
                         report.append(f"  Bore Ø {bore['diameter_mm']:.1f} mm, depth {bore['depth_mm']:.1f} mm; open axial ends: {ends}; "
                                       f"max generated tilt {bore['max_design_tilt_deg']:.1f}°; sampled coating depths {bore['sampled_depth_range_mm']} mm.")
+                    if bore.get("interrupted"):
+                        report.append(f"  Interrupted cylinder; {bore.get('partial_groups',0)} independent arc candidates before final screening.")
                     if bore.get("reason"):
                         report.append("  Internal feasibility: "+bore["reason"])
+                    if bore.get("rejections"):
+                        report.append(f"  Internal search rejections: {bore['rejections']}")
+                    if not summary["groups"]:
+                        report.append("  No validated waypoint candidate retained for this bore; surface remains uncovered.")
                     report.append("  Gun-only sampled insertion/withdrawal; full arm approach and transfers require MoveIt validation.")
                 stats=coverage["patches"].get(patch)
                 if stats:

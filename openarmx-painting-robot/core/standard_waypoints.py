@@ -230,7 +230,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             strokes.extend(generated)
             patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(generated),
                 "requested_method":requested,"method":method,"nominal_passes":len(generated),"internal":info}
-            progress_event(progress,"geometry",f"Surface {patch} · {method}: {len(generated)} complete passes · {info.get('reason') or 'sampled gun entry and withdrawal found'}",
+            progress_event(progress,"geometry",f"Surface {patch} · {method}: {len(generated)} candidate groups ({info.get('partial_groups',0)} partial arcs) · {info.get('reason') or 'sampled gun entry and withdrawal found'}",
                            done=patch_index,total=len(patches))
             continue
         pattern=(circular_pattern(v,f,ids,cross,norms,np.flatnonzero((labels==patch)&(norms>tol**2)))

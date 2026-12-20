@@ -28,14 +28,16 @@ def detect_bore(vertices, faces, ids, cross, norms):
     depth=(pts-origin)@axis; lo,hi=float(depth.min()),float(depth.max())
     tol=max(.05,.005*radius)
     rims=[]
-    for loop in _boundary_loops(faces[ids]):
+    loops=list(_boundary_loops(faces[ids]))
+    for loop in loops:
         ring=vertices[loop]-origin
         z=ring@axis
         fit=_fit_circle(ring@basis)
         if fit and np.linalg.norm(fit[0])<=tol and abs(fit[1]-radius)<=tol and np.ptp(z)<=tol:
             rims.append(float(z.mean()))
     complete=hi-lo>tol and any(abs(r-lo)<=tol for r in rims) and any(abs(r-hi)<=tol for r in rims)
-    return dict(origin=origin,axis=axis,basis=basis,radius=radius,lo=lo,hi=hi,complete=bool(complete))
+    return dict(origin=origin,axis=axis,basis=basis,radius=radius,lo=lo,hi=hi,complete=bool(complete),
+                interrupted=bool(complete and len(loops)>len(rims)))
 
 
 def _axis_rotation(normal,previous=None):
@@ -45,7 +47,7 @@ def _axis_rotation(normal,previous=None):
 
 def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, footprint, pitch,
                   surface, clearance, method, tilt_limit, max_points, cancel, report):
-    """Build full rings or a helix, checking target, gun body and geometric entry.
+    """Build complete passes or independently checked arcs on interrupted bores.
 
     The entry/withdrawal witness is a sampled gun-only path, never exported as
     spray waypoints. Full arm entry and inter-group motion remain unvalidated.
@@ -58,10 +60,15 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
     gun_radius=float(profile.get("gun_body_diameter_mm",45.))/2
     margin=max(2.,float(profile.get("gun_collision_clearance_mm",2.)))
     info=dict(diameter_mm=2*radius,depth_mm=hi-lo,open_ends=[],accepted_groups=0,
-              max_design_tilt_deg=0.,sampled_depth_range_mm=None,reason="")
+              max_design_tilt_deg=0.,sampled_depth_range_mm=None,reason="",
+              interrupted=bool(bore.get("interrupted")),partial_groups=0)
     rejected=Counter(); out=[]
     if not bore["complete"]:
         info["reason"]="Incomplete cylindrical end rims; insertion opening not verified"
+        return out,info,rejected
+    if not np.all(allowed[labels==patch]):
+        info["reason"]="Bore contains explicitly excluded triangles; no internal pass generated"
+        rejected["internal_missing_or_excluded_surface"]+=1
         return out,info,rejected
     if not hasattr(surface,"first_hit"):
         info["reason"]="Full mesh ray query unavailable"
@@ -125,6 +132,82 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
             if not gun_ok(end+(point-end)*t,-normal): return False
         return True
 
+    def make_stroke(targets, radial, depths, nozzle, normal, tilt, sign, partial=False):
+        run=[]; prior=None
+        for p,n,r,(hit,face) in zip(nozzle,normal,radial,targets):
+            rot=_axis_rotation(n,prior); prior=rot[:,0]
+            run.append(dict(nozzle=p,surface=hit,normal=n,surface_normal=-r,
+                            quat=Rotation.from_matrix(rot).as_quat(),face=face,
+                            internal_tilt_deg=tilt))
+        return dict(patch_id=patch,points=run,pattern=method,
+                    internal_entry_side=sign,internal_tilt_deg=tilt,internal_partial=partial,
+                    internal_depth_range_mm=[float(depths.min()-lo),float(depths.max()-lo)])
+
+    def target_at(r,z):
+        center=origin+z*axis
+        hit=surface.first_hit(center,center+(radius+max(.1,.01*radius))*r)
+        if hit is None or not 0<=hit[1]<len(labels) or labels[hit[1]]!=patch or not allowed[hit[1]]:
+            return None
+        return hit[0],int(hit[1])
+
+    def pose_ok(p,n,hit):
+        if not gun_ok(p,-n):
+            rejected["internal_gun_collision"]+=1; return False
+        if clearance.too_close(p,patch,d):
+            rejected["internal_adjacent_standoff"]+=1; return False
+        if not surface.visible(p,[hit])[0]:
+            rejected["internal_occlusion"]+=1; return False
+        return True
+
+    def partial_pass(theta, depths):
+        # No interpolation through missing/excluded wall or colliding samples.
+        # Rotate a closed ring to a genuine gap so the seam does not split an arc.
+        radial=np.column_stack((np.cos(theta),np.sin(theta)))@basis.T
+        targets=[target_at(r,z) for r,z in zip(radial,depths)]
+        if all(t is not None for t in targets):
+            return []
+        if np.ptp(depths)<1e-8 and len(theta)>2:
+            gap=next(i for i,t in enumerate(targets[:-1]) if t is None) if any(t is None for t in targets[:-1]) else 0
+            order=np.roll(np.arange(len(theta)-1),-gap)
+            radial,depths=radial[order],depths[order]
+            targets=[targets[i] for i in order]
+        best=[]; best_count=0
+        for tilt in angles:
+            a=math.radians(tilt)
+            if d*math.cos(a)>radius: continue
+            for sign in info["open_ends"]:
+                normal=-radial*math.cos(a)+sign*axis*math.sin(a)
+                valid=[]; nozzle=[]
+                for i,t in enumerate(targets):
+                    cancel()
+                    p=None if t is None else t[0]+d*normal[i]
+                    nozzle.append(p)
+                    valid.append(t is not None and pose_ok(p,normal[i],t[0]))
+                runs=[]; current=[]
+                for i,ok in enumerate(valid):
+                    if not ok or (current and np.linalg.norm(nozzle[i]-nozzle[current[-1]])>spacing+1e-8):
+                        if current: runs.append(current)
+                        current=[]
+                    if ok: current.append(i)
+                if current: runs.append(current)
+                candidates=[]
+                for run in runs:
+                    if len(run)<2 or sum(np.linalg.norm(nozzle[j]-nozzle[i]) for i,j in zip(run,run[1:]))<1e-6:
+                        continue
+                    if not entry(nozzle[run[0]],normal[run[0]],sign):
+                        rejected["internal_entry_blocked"]+=1; continue
+                    if not entry(nozzle[run[-1]],normal[run[-1]],sign):
+                        rejected["internal_withdrawal_blocked"]+=1; continue
+                    candidates.append(make_stroke([targets[i] for i in run],radial[run],depths[run],
+                        np.asarray([nozzle[i] for i in run]),normal[run],tilt,sign,True))
+                count=sum(len(s["points"]) for s in candidates)
+                if count>best_count:
+                    best,best_count=candidates,count
+                # Every existing sampled wall target has a valid witness.
+                if best_count==sum(t is not None for t in targets):
+                    return best
+        return best
+
     try:
         for path_index,(theta,depths) in enumerate(paths,1):
             cancel()
@@ -138,11 +221,10 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
                 targets=[]
                 for r,z in zip(radial,depths):
                     cancel()
-                    center=origin+z*axis
-                    hit=surface.first_hit(center,center+(radius+max(.1,.01*radius))*r)
-                    if hit is None or not 0<=hit[1]<len(labels) or labels[hit[1]]!=patch or not allowed[hit[1]]:
+                    target=target_at(r,z)
+                    if target is None:
                         targets=[]; break
-                    targets.append((hit[0],int(hit[1])))
+                    targets.append(target)
                 if not targets:
                     rejected["internal_missing_or_excluded_surface"]+=1; continue
                 for tilt in angles:
@@ -160,41 +242,38 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
                         # are independently rechecked by the coverage stage.
                         ok=True
                         for p,n,(hit,_) in zip(nozzle,normal,targets):
-                            if not gun_ok(p,-n):
-                                rejected["internal_gun_collision"]+=1; ok=False; break
-                            if clearance.too_close(p,patch,d):
-                                rejected["internal_adjacent_standoff"]+=1; ok=False; break
-                            if not surface.visible(p,[hit])[0]:
-                                rejected["internal_occlusion"]+=1; ok=False; break
+                            if not pose_ok(p,n,hit):
+                                ok=False; break
                         if not ok: continue
                         if not entry(nozzle[0],normal[0],sign):
                             rejected["internal_entry_blocked"]+=1; continue
                         if (np.linalg.norm(nozzle[-1]-nozzle[0])>1e-7 or
                             np.linalg.norm(normal[-1]-normal[0])>1e-7) and not entry(nozzle[-1],normal[-1],sign):
                             rejected["internal_withdrawal_blocked"]+=1; continue
-                        run=[]; prior=None
-                        for p,n,r,(hit,face) in zip(nozzle,normal,radial,targets):
-                            rot=_axis_rotation(n,prior); prior=rot[:,0]
-                            run.append(dict(nozzle=p,surface=hit,normal=n,surface_normal=-r,
-                                            quat=Rotation.from_matrix(rot).as_quat(),face=face,
-                                            internal_tilt_deg=tilt))
-                        accepted=dict(patch_id=patch,points=run,pattern=method,
-                                      internal_entry_side=sign,internal_tilt_deg=tilt,
-                                      internal_depth_range_mm=[float(depths.min()-lo),float(depths.max()-lo)])
+                        accepted=make_stroke(targets,radial,depths,nozzle,normal,tilt,sign)
                         break
                     if accepted: break
                 if accepted: break
             if accepted:
                 out.append(accepted)
                 info["max_design_tilt_deg"]=max(info["max_design_tilt_deg"],accepted["internal_tilt_deg"])
-            else: rejected["internal_pass_withheld"]+=1
+            else:
+                arcs=partial_pass(theta,depths) if info["interrupted"] else []
+                if arcs:
+                    out.extend(arcs)
+                    info["partial_groups"]+=len(arcs)
+                    info["max_design_tilt_deg"]=max(info["max_design_tilt_deg"],max(s["internal_tilt_deg"] for s in arcs))
+                else:
+                    rejected["internal_pass_withheld"]+=1
     except TimeoutError as exc:
         info["reason"]=str(exc)
+        # Only completely checked passes already accepted are retained.
     info["accepted_groups"]=len(out)
     if out:
         info["sampled_depth_range_mm"]=[min(s["internal_depth_range_mm"][0] for s in out),
                                         max(s["internal_depth_range_mm"][1] for s in out)]
     if not out and not info["reason"]:
-        info["reason"]="No complete pass with sampled collision-free insertion and withdrawal"
+        info["reason"]="No full ring or eligible independent arc with sampled collision-free insertion and withdrawal"
     info["gun_samples"]=queries
+    info["rejections"]=dict(rejected)
     return out,info,rejected
