@@ -386,6 +386,32 @@ def verify_fake_hardware_components(components):
 
 
 
+def wait_for_real_robot_graph(get_names, wait, *, clock=time.monotonic,
+                              timeout=8., stable_time=.3):
+    """Wait for missing graph entries, never accept duplicate global names."""
+    required=("move_group","controller_manager","left_joint_trajectory_controller")
+    deadline=clock()+timeout
+    stable_since=None
+    while True:
+        names=list(get_names())
+        counts={name:names.count((name,"/")) for name in required}
+        detail=", ".join(f"/{name}={count}" for name,count in counts.items())
+        if any(count>1 for count in counts.values()):
+            raise PlanRejected(f"Real preflight: ambiguous global controller/MoveIt nodes: {detail}")
+        now=clock()
+        if all(count==1 for count in counts.values()):
+            if stable_since is None:
+                stable_since=now
+            if now-stable_since>=stable_time:
+                return detail
+        else:
+            stable_since=None
+        if now>=deadline:
+            raise PlanRejected(f"Real preflight: missing or unstable global controller/MoveIt nodes "
+                               f"after discovery wait: {detail}")
+        wait()
+
+
 def verify_real_preflight_hardware(components, expected_plugin):
     """Verify the operator-specified driver identity; this cannot authorize motion."""
     if (not isinstance(expected_plugin,str) or not expected_plugin.strip()
@@ -882,6 +908,13 @@ class Runtime:
     def verify_trajectory_controller(self):
         from controller_manager_msgs.srv import ListControllers
         from rcl_interfaces.srv import GetParameters
+        real_preflight=getattr(self,"real_preflight",False)
+        if real_preflight:
+            def discovery_wait():
+                self.check_cancel()
+                self.ros.spin_once(self.node,timeout_sec=.1)
+            detail=wait_for_real_robot_graph(self.node.get_node_names_and_namespaces,discovery_wait)
+            print(f"[REAL GRAPH VERIFIED] {detail}",flush=True)
         controllers=self.call("/controller_manager/list_controllers",ListControllers.Request()).controller
         if not any(c.name=="left_joint_trajectory_controller" and c.state=="active"
                    and c.type=="joint_trajectory_controller/JointTrajectoryController" for c in controllers):
@@ -891,14 +924,10 @@ class Runtime:
         vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
         if len(vals)!=1 or vals[0].string_value not in ("splines","spline"):
             raise PlanRejected("Controller must use validated spline interpolation")
-        if self.node.get_node_names_and_namespaces().count(("move_group","/"))!=1:
+        if not real_preflight and self.node.get_node_names_and_namespaces().count(("move_group","/"))!=1:
             raise PlanRejected("Expected exactly one global MoveIt instance")
-        if getattr(self,"real_preflight",False):
+        if real_preflight:
             from rcl_interfaces.msg import ParameterType as PT
-            names=self.node.get_node_names_and_namespaces()
-            if any(names.count((name,"/"))!=1 for name in
-                   ("controller_manager","left_joint_trajectory_controller")):
-                raise PlanRejected("Real preflight: ambiguous or missing global controller nodes")
             req.names=["open_loop_control","use_sim_time"]
             vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
             if len(vals)!=2 or any(v.type!=PT.PARAMETER_BOOL or v.bool_value for v in vals):
@@ -907,6 +936,10 @@ class Runtime:
             vals=self.call("/move_group/get_parameters",req).values
             if len(vals)!=1 or vals[0].type!=PT.PARAMETER_BOOL or vals[0].bool_value:
                 raise PlanRejected("Real preflight requires MoveIt wall time")
+            # Ensure none of the required graph identities disappeared or became
+            # ambiguous while the read-only controller parameters were queried.
+            detail=wait_for_real_robot_graph(self.node.get_node_names_and_namespaces,discovery_wait)
+            print(f"[REAL GRAPH RECHECKED] {detail}",flush=True)
 
     def parameters(self,names):
         from rcl_interfaces.srv import GetParameters

@@ -361,6 +361,38 @@ class RealPreflightTests(unittest.TestCase):
             with self.assertRaises(PlanRejected):
                 control.analyze_readonly_feedback_window(bad,np.zeros(7))
 
+    def test_real_graph_retries_missing_nodes_but_requires_stable_unique_counts(self):
+        required=[("move_group","/"),("controller_manager","/"),
+                  ("left_joint_trajectory_controller","/")]
+        clock=[0.]
+        def wait():
+            clock[0]+=.1
+        def read():
+            if clock[0]<.3:
+                return required[:1]
+            if clock[0]<.5:
+                return required
+            if clock[0]<.6:
+                return required[:2]
+            return required+[("move_group","/robot2")]
+        result=control.wait_for_real_robot_graph(read,wait,clock=lambda:clock[0])
+        self.assertGreaterEqual(clock[0],.9-1e-12)
+        self.assertIn("/controller_manager=1",result)
+
+    def test_real_graph_duplicate_and_missing_counts_are_reported(self):
+        required=[("move_group","/"),("controller_manager","/"),
+                  ("left_joint_trajectory_controller","/")]
+        clock=[0.]
+        def wait():
+            clock[0]+=.1
+        with self.assertRaisesRegex(PlanRejected,"/controller_manager=2"):
+            control.wait_for_real_robot_graph(lambda:required+[required[1]],wait,
+                                             clock=lambda:clock[0])
+        self.assertEqual(clock[0],0.)
+        with self.assertRaisesRegex(PlanRejected,"/left_joint_trajectory_controller=0"):
+            control.wait_for_real_robot_graph(lambda:required[:2],wait,
+                                             clock=lambda:clock[0],timeout=.5)
+
     def test_real_controller_requires_closed_loop_wall_time_and_unique_nodes(self):
         from unittest.mock import patch
         from types import ModuleType
@@ -381,7 +413,9 @@ class RealPreflightTests(unittest.TestCase):
             if req.names==["interpolation_method"]:
                 return SimpleNamespace(values=[SimpleNamespace(string_value="splines")])
             return SimpleNamespace(values=[SimpleNamespace(type=1,bool_value=config[n]) for n in req.names])
-        runtime=SimpleNamespace(real_preflight=True,call=call,
+        import time
+        runtime=SimpleNamespace(real_preflight=True,call=call,check_cancel=lambda:None,
+            ros=SimpleNamespace(spin_once=lambda *a,**k:time.sleep(.05)),
             node=SimpleNamespace(get_node_names_and_namespaces=lambda:nodes))
         with patch.dict(sys.modules,{"controller_manager_msgs.srv":controller_srv,
                 "rcl_interfaces.srv":parameter_srv,"rcl_interfaces.msg":parameter_msg}):
