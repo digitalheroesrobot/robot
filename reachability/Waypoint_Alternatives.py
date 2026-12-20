@@ -45,7 +45,7 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
             v = np.array([float(row[k]) for k in SURFACE_FIELDS])
             source = str(row.get("surface_point_source") or "RECORDED_OR_LEGACY_INFERRED")
             if source not in ("PICKED_SURFACE","INFERRED_FROM_IMPORTED_POSE",
-                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE"):
+                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE","INTERNAL_BORE_SURFACE"):
                 raise ValueError(f"Unknown surface point provenance at row {i}")
         elif explicit_nominal_mm is not None and not row.get("working_distance_mm"):
             v = np.array([0., 0., float(explicit_nominal_mm) / 1000.])
@@ -73,6 +73,11 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
         # No retreat beyond the original recorded distance, and no reduction
         # below either the existing standoff policy or the absolute floor.
         minimum = max(MIN_WORKING_DISTANCE_MM/1000., distance-cap)
+        if source=="INTERNAL_BORE_SURFACE":
+            # Geometry already has a sampled gun insertion/withdrawal witness.
+            # Do not allow an alternative TCP or extra tilt to invalidate it;
+            # retain the exact pose/roll planning path rather than hole mode.
+            continue
         result[i] = SurfaceConstraint(tuple(v), minimum, distance, source)
     return result
 

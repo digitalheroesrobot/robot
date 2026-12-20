@@ -17,6 +17,14 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
     output=[]; rejected=0; count=0
     for stroke in strokes:
         points=stroke["points"]
+        if stroke.get("pattern","").startswith("internal_"):
+            # Entry/exit witness belongs to the whole pass; never synthesize
+            # new internal knots or endpoints without another insertion check.
+            if all(np.linalg.norm(b["nozzle"]-a["nozzle"])<=spacing+1e-8 for a,b in zip(points,points[1:])):
+                output.append(stroke); count+=len(points)
+                if count>30000: raise ValueError("Standard TCP sampling budget exceeded")
+            else: rejected+=1
+            continue
         run=[points[0]]
         def flush():
             nonlocal run,count
@@ -58,7 +66,7 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
     from core.standard_waypoints import _axis,progress_event,generate
     from core.standard_spray_patterns import circular_pattern
@@ -91,6 +99,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         trial=covered.copy()
         patch=stroke["patch_id"]
         planar_circle=stroke.get("pattern")=="planar_circle"
+        internal=stroke.get("pattern","").startswith("internal_")
         if planar_circle and patch not in patch_masks:
             patch_masks[patch]=target&(labels==patch)
         for p,axis in poses(stroke):
@@ -101,6 +110,13 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                 return None,"standoff"
             if planar_circle and hasattr(surface,"clear_to_plane") and not surface.clear_to_plane(p,p+d*axis,patch_masks[patch]):
                 return None,"occluded"
+            if internal:
+                # Verify the sampled spray ray still reaches the selected wall,
+                # allowing only a small tessellation/chord sampling tolerance.
+                wall=surface.first_hit(p,p+(d+.25)*axis)
+                if (wall is None or not 0<=wall[1]<len(labels) or not target[wall[1]]
+                        or labels[wall[1]]!=patch or abs(np.linalg.norm(wall[0]-p)-d)>.25):
+                    return None,"occluded"
             hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
                                  max_axial,radius,surface,cancel)
             trial[hit]=True
@@ -122,6 +138,9 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     start=time.monotonic(); attempts=0; repairs=[]; attempted=np.zeros(len(points),bool)
     count=sum(len(s["points"]) for i,s in enumerate(strokes) if i not in blocked)
     smooth={}
+    internal_patches=set(internal_patches or ())|{s["patch_id"] for s in strokes if s.get("pattern","").startswith("internal_")}
+    if internal_patches:
+        attempted[np.isin(labels[ids],list(internal_patches))]=True
     circular_patches=set(circular_patches or ())|{s["patch_id"] for s in strokes if s.get("pattern")=="planar_circle"}
     circle_patterns={}
     circle_radii={}

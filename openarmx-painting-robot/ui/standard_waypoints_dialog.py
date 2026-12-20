@@ -181,7 +181,7 @@ class StandardWaypointDialog(QDialog):
         self.list.currentItemChanged.connect(self.on_list_highlight)
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
-        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Automatic: circular when recognized, otherwise contour.")
+        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")

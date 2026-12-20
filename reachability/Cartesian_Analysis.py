@@ -876,6 +876,8 @@ def main():
         # Preserve explicit route provenance separately from pose-only targets.
         node.fixed_x_hole_rows = {i for i,row in enumerate(rows,1)
                                   if row.get("route_method")=="HOLE"}
+        node.fixed_x_internal_rows = {i for i,row in enumerate(rows,1)
+                                      if row.get("surface_point_source")=="INTERNAL_BORE_SURFACE"}
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
         if args.fixed_x_filter:

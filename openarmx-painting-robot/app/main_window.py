@@ -5699,8 +5699,11 @@ class MainWindow(QMainWindow):
                 raise ValueError("Product or robot changed during generation; run again.")
             strokes=result["strokes"]
             if not strokes:
+                internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no complete retained pass'}"
+                    for patch,summary in result["patch_summary"].items() if summary.get("internal")]
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
-                    +" · Geometric filter: "+str(result.get("geometry_filter",{})))
+                    +" · Geometric filter: "+str(result.get("geometry_filter",{}))
+                    +("\n"+"\n".join(internal_reasons) if internal_reasons else ""))
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
@@ -5723,6 +5726,8 @@ class MainWindow(QMainWindow):
             else:
                 report.append(f"Robot 1 geometric filtering: {geometry['rejected']} proven unreachable samples removed; "
                               f"{geometry['isolated']} isolated samples withheld (no continuous stroke).")
+                if geometry.get("internal_withheld"):
+                    report.append(f"{geometry['internal_withheld']} other points withheld with incomplete internal passes.")
                 if geometry["rejected"]:
                     report.append(f"Coverage before Robot 1 filtering: {geometry['coverage_before_percent']:.2f}%; "
                                   f"retained strokes: {coverage['after_percent']:.2f}%.")
@@ -5732,6 +5737,15 @@ class MainWindow(QMainWindow):
                 report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
                 if summary["method"]=="planar_circle":
                     report.append(f"  Nominal concentric passes: {summary['nominal_passes']}; additional full-ring repairs: {summary.get('repair_groups',0)}.")
+                if summary.get("internal"):
+                    bore=summary["internal"]
+                    if "diameter_mm" in bore:
+                        ends=", ".join("low-axis end" if end<0 else "high-axis end" for end in bore["open_ends"]) or "none"
+                        report.append(f"  Bore Ø {bore['diameter_mm']:.1f} mm, depth {bore['depth_mm']:.1f} mm; open axial ends: {ends}; "
+                                      f"max generated tilt {bore['max_design_tilt_deg']:.1f}°; sampled coating depths {bore['sampled_depth_range_mm']} mm.")
+                    if bore.get("reason"):
+                        report.append("  Internal feasibility: "+bore["reason"])
+                    report.append("  Gun-only sampled insertion/withdrawal; full arm approach and transfers require MoveIt validation.")
                 stats=coverage["patches"].get(patch)
                 if stats:
                     report.append(f"  Selected area: {stats['covered_mm2']:.1f}/{stats['area_mm2']:.1f} mm² covered; {summary.get('repair_groups',0)} repair strokes")

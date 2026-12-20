@@ -49,7 +49,7 @@ def distance_bounds(rows, explicit_nominal_mm=None):
         elif mm not in (None, ""):
             # UI metadata without a measured cap is not sufficient.
             maximum = 0.0
-        bounds[i] = maximum
+        bounds[i] = 0.0 if row.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else maximum
     return bounds
 
 

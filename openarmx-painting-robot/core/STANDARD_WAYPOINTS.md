@@ -229,3 +229,41 @@ Changing standoff, cone angle or overlap changes the pitch and preview controls
 at the next Generate Standard Waypoints run. Existing edited or completed
 paths are not silently regenerated. The configured robot waypoint spacing
 remains the maximum final TCP interpolation interval.
+
+## Internal cylindrical surfaces (Robot 1)
+
+In Generate Standard Waypoints select an approved inward cylindrical CAD
+surface. Automatic and Circular recognize a complete inward cylinder and use
+Internal circular; select Internal helical for a continuous spiral with end
+rings. Incomplete rims, ambiguous normals and noncylindrical cavities are
+reported rather than approximated with fabricated wall targets.
+
+The generator fits the bore axis, diameter and depth, checks the centerline
+to the exterior at each end, and tries the least tilt in 5-degree increments
+(including the exact configured upper limit). It uses real selected mesh
+intersections and the exact configured axial distance at guide knots. Tilt is
+toward an accessible opening. Orthogonal distance to the selected wall may
+be smaller than axial distance at tilted poses; existing gun collision and
+adjacent-face clearance checks are still required. Pitch comes from the
+configured spray footprint and overlap. Interpolated samples are checked for
+gun collision, neighboring-surface clearance and target-ray visibility;
+a 0.25 mm chord/tessellation allowance is used only for intermediate target
+ray sampling. Preview controls remain sparse until Finish Spray.
+
+For each pass, a sampled straight, fixed-orientation axial insertion and
+withdrawal of the configured gun envelope must be possible. The check is
+conservative, not a search over all possible insertion orientations, and does
+not validate the robot links or controller. No insertion waypoints are added
+to the spray CSV or joint-plan JSON. Incomplete or collision-blocked passes
+are withheld; coverage repair cannot insert unchecked internal strokes.
+Numerical IK failure is not proof of geometric impossibility.
+
+Use Analyse Trajectory 2 at the configured World X with the configured
+spray distance, tilt and painting speed (150 mm/s for the tested workflow).
+Internal waypoints keep their screened TCP and spray axis; other IK
+branches and axial roll can still be searched. Additional standoff
+advance or surface tilt is not permitted for these waypoints. A changed
+standoff or lower tilt limit requires regeneration. Full-arm collision,
+approach, transfer, joint limits and dynamic preflight remain required.
+This is a geometry/coverage estimate, not certified robot execution or
+measured paint film thickness.

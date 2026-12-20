@@ -273,6 +273,14 @@ class VTKSurface:
                     return True
         return False
 
+    def first_hit(self, origin, end):
+        """First intersection against the complete mesh (product-local mm)."""
+        if np.linalg.norm(np.asarray(end)-origin)<=self.tol: return None
+        if self.locator.IntersectWithLine(origin,end,self.tol,self.t,
+                                           self.hit,self.pcoord,self.sub,self.cell):
+            return np.asarray(self.hit,float).copy(),int(self.cell)
+        return None
+
     def clear_to_plane(self, origin, target, allowed_faces=None):
         """Allow a true opening, but not a mesh obstruction before its plane."""
         delta=target-origin

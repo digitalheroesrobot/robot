@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None):
+             methods=None, clearance=None, circle_levels=None, geometry_tilt_deg=45.):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -175,6 +175,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         not all(map(math.isfinite,(d,angle,overlap,spacing))) or
         d<=0 or not 0<angle<150 or not 0<=overlap<100 or spacing<=0):
         raise ValueError("Invalid mesh or spray parameters")
+    if not np.isfinite(geometry_tilt_deg) or not 0<=geometry_tilt_deg<=45.:
+        raise ValueError("Invalid internal spray-axis tilt limit")
     if d<50.:
         raise ValueError("Standard surface waypoints require the existing 50 mm minimum standoff")
     footprint=2*d*math.tan(math.radians(angle/2))
@@ -211,6 +213,26 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         normal_spread=np.linalg.norm(np.sum(cross[ids],axis=0))/np.sum(norms[ids])
         direction=eigen[:,1] if normal_spread>.90 else eigen[:,2]
         requested=methods.get(patch,"contour")
+        from core.internal_bore import detect_bore,generate_bore
+        internal_requested=requested in ("internal_circular","internal_helical")
+        bore=(detect_bore(v,f,np.flatnonzero((labels==patch)&(norms>tol**2)),cross,norms)
+              if requested!="contour" else None)
+        if internal_requested or bore is not None:
+            method="internal_helical" if requested=="internal_helical" else "internal_circular"
+            if bore is None:
+                generated=[]; reasons={"internal_unrecognized_bore":1}
+                info={"reason":"No verified inward cylindrical CAD patch; select the complete inner bore surface."}
+            else:
+                generated,info,reasons=generate_bore(v,labels,allowed,patch,bore,profile,spacing,footprint,pitch,
+                    surface,clearance,method,geometry_tilt_deg,max_points-count,cancel,progress)
+            for key,value in reasons.items(): rejected[key]+=value
+            count+=sum(len(s["points"]) for s in generated)
+            strokes.extend(generated)
+            patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(generated),
+                "requested_method":requested,"method":method,"nominal_passes":len(generated),"internal":info}
+            progress_event(progress,"geometry",f"Surface {patch} · {method}: {len(generated)} complete passes · {info.get('reason') or 'sampled gun entry and withdrawal found'}",
+                           done=patch_index,total=len(patches))
+            continue
         pattern=(circular_pattern(v,f,ids,cross,norms,np.flatnonzero((labels==patch)&(norms>tol**2)))
                  if requested!="contour" else None)
         if requested=="circular" and pattern is None:
@@ -359,14 +381,15 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
         for item in stroke["points"]:
             p=np.asarray(item["nozzle"])/mm_per_unit
             h=np.asarray(item["surface"])/mm_per_unit
-            n=np.asarray(item["normal"]); q=np.asarray(item["quat"])
+            n=np.asarray(item["normal"]); sn=np.asarray(item.get("surface_normal",n)); q=np.asarray(item["quat"])
             if previous is not None:
                 t+=np.linalg.norm(p-previous)*mm_per_unit/speed_mm_s
-            out.append(dict(nozzle_point_product=p,surface_point_product=h,surface_normal_product=n,
+            out.append(dict(nozzle_point_product=p,surface_point_product=h,surface_normal_product=sn,
                 spray_direction_product=-n,quaternion_product_xyzw=q,
                 nozzle_point_world=r@p+shift,surface_point_world=r@h+shift,
-                surface_normal_world=r@n,spray_direction_world=-r@n,
-                surface_point_source=("CIRCULAR_VOID_PLANE" if item["face"]<0 else "PICKED_SURFACE"),_hole_route=False,face_index=int(item["face"]),
+                surface_normal_world=r@sn,spray_direction_world=-r@n,
+                surface_point_source=("CIRCULAR_VOID_PLANE" if item["face"]<0 else
+                    "INTERNAL_BORE_SURFACE" if stroke.get("pattern","").startswith("internal_") else "PICKED_SURFACE"),_hole_route=False,face_index=int(item["face"]),
                 stroke_id=group-1,group_id=group,spray_on=True,timestamp=t,t_product_s=t,
                 _is_control_point=True,_control_group_id=None,_control_point_index=None))
             previous=p
@@ -379,8 +402,14 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
     from core.standard_drafts import control_indices
     if len(strokes)!=len(groups) or any(len(s["points"])!=len(g) for s,g in zip(strokes,groups)):
         raise ValueError("Inconsistent numerical-screen output; cannot safely filter waypoints.")
-    kept=[]; statuses=[]; rejected=isolated=0; by_patch={}
+    kept=[]; statuses=[]; rejected=isolated=internal_withheld=0; by_patch={}
     for stroke,group in zip(strokes,groups):
+        if stroke.get("pattern","").startswith("internal_") and "GEOMETRY_REJECTED" in group:
+            failures=group.count("GEOMETRY_REJECTED")
+            rejected+=failures; internal_withheld+=len(group)-failures
+            patch=stroke["patch_id"]
+            by_patch[patch]=by_patch.get(patch,0)+failures
+            continue
         start=0
         def flush(end):
             nonlocal isolated
@@ -398,7 +427,7 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
                 by_patch[patch]=by_patch.get(patch,0)+1
                 start=i+1
         flush(len(group))
-    return kept,statuses,dict(rejected=rejected,isolated=isolated,by_patch=by_patch)
+    return kept,statuses,dict(rejected=rejected,isolated=isolated,internal_withheld=internal_withheld,by_patch=by_patch)
 
 
 
@@ -426,7 +455,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(vertices,faces,labels)
     result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
-                    progress=progress_callback,methods=methods,surface=surface,clearance=clearance)
+                    progress=progress_callback,methods=methods,surface=surface,clearance=clearance,geometry_tilt_deg=geometry_tilt_deg)
     result["strokes"],splits=refine_tcp_spacing(result["strokes"],vertices,faces,labels,allowed,
         surface,spacing,float(profile["standoff_mm"]),cancel,clearance=clearance)
     if splits:
@@ -435,7 +464,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
     repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
         profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
-        circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"})
+        circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"},
+        internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")})
     blocked=set(coverage["blocked_stroke_indices"])
     if blocked:
         result["rejected"]["interpolated_collision_strokes"]=coverage["blocked_gun_strokes"]

@@ -73,6 +73,8 @@ def _max_standoff_advance_m(record, point, quaternion, scale_to_m, working_dista
 
 def _is_hole_record(record, point, scale_to_m):
     """Explicit hole method or legacy native insertion-plane sentinel."""
+    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+        return False
     if record.get("_hole_route") is True:
         return True
     if record.get("face_index") == -1:
@@ -95,6 +97,8 @@ def fixed_x_hole_review(records, source_unit):
     """
     scale = _unit_scale_to_meters(source_unit)
     groups = {}
+    protected_groups={int(r.get("group_id",int(r.get("stroke_id",0))+1)) for r in records
+                      if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"}
     for index, record in enumerate(records):
         point = np.asarray(record.get("nozzle_point_product"), dtype=float)
         if point.shape != (3,) or not np.all(np.isfinite(point)):
@@ -104,9 +108,30 @@ def fixed_x_hole_review(records, source_unit):
         quaternion = _normalized_quaternion(record.get("quaternion_product_xyzw"))
         gap = _recorded_axial_distance_m(record, point, quaternion, scale)
         if gap is not None and gap < MIN_WORKING_DISTANCE_MM / 1000. - 1e-8:
+            if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+                raise ValueError(f"Waypoint {index+1}: internal surface gap is below 50 mm; regenerate route.")
             group = int(record.get("group_id", int(record.get("stroke_id", 0))+1))
+            if group in protected_groups:
+                raise ValueError(f"Group {group}: separate internal surface waypoints from legacy hole-method rows.")
             groups.setdefault(group, []).append((index+1, gap*1000.))
     return groups
+
+
+def _validate_internal_bore_record(record, point, quaternion, scale_to_m, working_distance_mm,
+                                   fixed_x_filter, robot_name, fixed_x_max_tilt_deg, index):
+    """Keep generated insertion-checked TCP and axial gap in the fixed-X workflow."""
+    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+        if not fixed_x_filter or robot_name!="robot1":
+            raise ValueError("Internal bore routes require Robot 1 stationary Analyse Trajectory 2.")
+        normal=np.asarray(record.get("surface_normal_product"),dtype=float)
+        if normal.shape!=(3,) or not np.all(np.isfinite(normal)) or np.linalg.norm(normal)<1e-9:
+            raise ValueError(f"Waypoint {index+1}: internal wall normal unavailable; regenerate route.")
+        axis=Rotation.from_quat(quaternion).as_matrix()[:,2]
+        if float(-axis@normal/np.linalg.norm(normal))<np.cos(np.deg2rad(fixed_x_max_tilt_deg))-1e-8:
+            raise ValueError(f"Waypoint {index+1}: internal tilt exceeds approved angle; regenerate route.")
+        gap=_recorded_axial_distance_m(record,point,quaternion,scale_to_m)
+        if working_distance_mm is None or gap is None or abs(gap-working_distance_mm/1000.)>1e-7:
+            raise ValueError(f"Waypoint {index+1}: internal axial standoff differs from configured distance; regenerate route.")
 
 
 def nearest_validated_waypoints(report_rows, records):
@@ -304,6 +329,8 @@ def analyze_interactive_trajectory(
             quaternion = _normalized_quaternion(
                 record.get("quaternion_product_xyzw")
             )
+            _validate_internal_bore_record(record,point,quaternion,scale_to_m,working_distance_mm,
+                                           fixed_x_filter,robot_name,fixed_x_max_tilt_deg,index)
             group_id = int(record.get("group_id", int(record.get("stroke_id", 0)) + 1))
             if group_id < 1:
                 raise ValueError(f"Trajectory point {index + 1} has an invalid group ID.")
@@ -313,7 +340,7 @@ def analyze_interactive_trajectory(
             hole_check = _is_fixed_x_hole_record if fixed_x_filter else _is_hole_record
             hole = hole_check(record, point, scale_to_m)
             hole_count += int(hole)
-            max_advance = 0.0 if hole else _max_standoff_advance_m(
+            max_advance = 0.0 if hole or record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else _max_standoff_advance_m(
                 record, point, quaternion, scale_to_m, working_distance_mm
             )
             recorded_distance = _recorded_axial_distance_m(record, point, quaternion, scale_to_m)

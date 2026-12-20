@@ -244,6 +244,10 @@ def run_fixed_x(node, strokes, stopped_error):
             node.check_stop()
             def reject(t):
                 node.check_stop()
+                if t.row_index in getattr(node,"fixed_x_internal_rows",set()):
+                    # Outside the frozen insertion-checked pose does not prove
+                    # every other allowed bore tilt impossible; retain on failure.
+                    return False
                 diagnostic=geometry_diagnostics(t,reach,node.standoff_bounds,node.alternative_constraints,tilt_deg)
                 if diagnostic["outside"]:
                     geometric_rejects[t.row_index]=diagnostic
