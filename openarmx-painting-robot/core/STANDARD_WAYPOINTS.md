@@ -73,8 +73,9 @@ At concave borders where the specified normal and distance cannot both be
 maintained, the generator splits or excludes the unsafe stroke and reports
 remaining uncovered area rather than tilting the nozzle or reducing standoff. The initial contour/circular routes are
 screened, including interpolated nozzle poses; strokes with a sampled gun
-collision or adjacent-face standoff violation are reported and excluded from the proposal. Uncovered samples
-seed short, independent local surface strokes. Every candidate must remain
+collision or adjacent-face standoff violation are reported and excluded from the proposal. Uncovered samples seed short, independent local surface strokes for noncircular
+patterns. Planar circular repairs instead require a complete, collision-checked
+ring with positive new coverage; nearly coincident rings are not added. Every candidate must remain
 on the same approved CAD patch, preserve the configured standoff and
 surface-normal spray direction, pass clearance and add previously uncovered
 area. Covered samples are accumulated only once. No stationary spray dwell
@@ -209,3 +210,22 @@ the path without implying a reachability status. Numerical generation
 previews are light yellow, with candidate counts in the Results tab rather
 than implying a successful trajectory analysis. Coverage colors on the
 product surface and white spray-off transfer previews remain independent.
+
+
+### Continuous circular passes
+
+Planar concentric paths use 95% of the nominal footprint radius as the boundary
+margin, then keep the maximum cross-pass pitch from the configured overlap.
+This avoids unnecessary inner/outer rings. Coverage is still measured against
+actual approved triangles, not the nominal footprint alone. An offset bolt hole
+can split a real circle into arcs; only verified closed inner boundaries of the
+full planar parent CAD face are bridged with circular in-plane samples. The
+nozzle stays above the plane, spray remains on, and the virtual target does
+not count as painted area or qualify for the hole-insertion distance exception.
+Excluded material, unbounded gaps, collisions and obstructions still block
+the path. Nonplanar faces are not extended through virtual gaps.
+
+Changing standoff, cone angle or overlap changes the pitch and preview controls
+at the next Generate Standard Waypoints run. Existing edited or completed
+paths are not silently regenerated. The configured robot waypoint spacing
+remains the maximum final TCP interpolation interval.

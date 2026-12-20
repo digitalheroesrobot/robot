@@ -206,12 +206,84 @@ class StandardTests(unittest.TestCase):
             faces.extend(((i,count+i,count+j),(i,count+j,j)))
         return vertices,np.asarray(faces)
 
+    def test_continuous_circle_across_real_offset_bolt_hole(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        v,f=self.annulus(inner=12.,outer=60.)
+        n=len(v)//2
+        v[:n,0]+=35.
+        # Physical bore wall extends below the plane; it must be checked,
+        # but is not a selected painting surface.
+        original_faces=len(f)
+        v=np.r_[v,v[:n]-[0,0,30]]
+        f=np.r_[f,[(i,2*n+i,2*n+(i+1)%n) for i in range(n)],
+                  [(i,2*n+(i+1)%n,(i+1)%n) for i in range(n)]]
+        labels=[1]*original_faces+[2]*(2*n)
+        allowed=[True]*original_faces+[False]*(2*n)
+        surface=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        result=generate(v,f,labels,allowed,[1],PROFILE,5.,
+                        surface=surface,methods={1:"circular"})
+        self.assertEqual(len(result["strokes"]),2)
+        void=[]
+        for stroke in result["strokes"]:
+            nozzle=np.array([p["nozzle"] for p in stroke["points"]])
+            np.testing.assert_allclose(nozzle[0],nozzle[-1],atol=1e-6)
+            self.assertLessEqual(np.linalg.norm(np.diff(nozzle,axis=0),axis=1).max(),5.+1e-8)
+            void.extend(p for p in stroke["points"] if p["face"]<0)
+        self.assertTrue(void)
+        self.assertTrue(all(np.linalg.norm(p["surface"]-[35,0,0])<=12. for p in void))
+        records=route_records(result["strokes"],1.,np.eye(4),150.)
+        cross=[r for r in records if r["face_index"]==-1]
+        self.assertTrue(all(r["spray_on"] and not r["_hole_route"] and
+                            r["surface_point_source"]=="CIRCULAR_VOID_PLANE" for r in cross))
+        _,coverage=optimize_coverage(v,f,labels,allowed,[1],result["strokes"],
+            PROFILE,5.,result["pitch_mm"],surface,lambda:None,lambda _:None,max_repairs=0)
+        self.assertEqual(coverage["blocked_baseline_strokes"],0)
+        self.assertGreater(coverage["after_percent"],99.)
+
+    def test_circle_repair_preserves_whole_rings(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        v,f=self.annulus()
+        surface=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        result=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,
+                        surface=surface,methods={1:"circular"})
+        repairs,cov=optimize_coverage(v,f,[1]*len(f),[1]*len(f),[1],result["strokes"][:1],
+            PROFILE,5.,result["pitch_mm"],surface,lambda:None,lambda _:None)
+        self.assertTrue(repairs)
+        self.assertGreater(cov["after_percent"],cov["before_percent"])
+        for stroke in repairs:
+            self.assertEqual(stroke["pattern"],"planar_circle")
+            np.testing.assert_allclose(stroke["points"][0]["nozzle"],
+                                      stroke["points"][-1]["nozzle"],atol=1e-6)
+
+    def test_virtual_hole_plane_is_not_a_hole_insertion_exception(self):
+        from Waypoint_Alternatives import constraints_from_rows
+        # Explicit virtual-plane provenance still retains the normal offset.
+        rows=[dict(surface_tool_x_m="0",surface_tool_y_m="0",surface_tool_z_m=".05",
+                   surface_point_source="CIRCULAR_VOID_PLANE",route_method="SURFACE")]
+        result=constraints_from_rows(rows, {})
+        self.assertEqual(result[1].minimum_m,.05)
+        self.assertEqual(result[1].maximum_m,.05)
+
+    def test_circular_footprint_recomputes_ring_count(self):
+        v,f=self.annulus(inner=20.,outer=80.)
+        counts=[]
+        for angle in (35.,50.,80.):
+            result=generate(v,f,[1]*len(f),[1]*len(f),[1],dict(PROFILE,spray_cone_angle_deg=angle),
+                            5.,surface=Clear(),methods={1:"circular"})
+            counts.append(result["patch_summary"][1]["nominal_passes"])
+        self.assertGreater(counts[0],counts[1])
+        self.assertEqual(counts[1:], [2,1])
+
     def test_circular_annulus_preserves_hole_standoff_and_spacing(self):
         v,f=self.annulus()
         result=generate(v,f,[7]*len(f),[1]*len(f),[7],PROFILE,5.,
                         methods={7:"circular"},surface=Clear())
         self.assertEqual(result["patch_summary"][7]["method"],"planar_circle")
-        self.assertEqual(len(result["strokes"]),3)
+        self.assertEqual(len(result["strokes"]),2)
         radii=[]
         for stroke in result["strokes"]:
             pts=np.array([p["surface"] for p in stroke["points"]])
@@ -232,9 +304,9 @@ class StandardTests(unittest.TestCase):
         except ImportError: self.skipTest("VTK unavailable")
         v,f=self.annulus()
         result=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,methods={1:"circular"})
-        self.assertEqual(len(result["strokes"]),3)
+        self.assertEqual(len(result["strokes"]),2)
         self.assertEqual(result["rejected"],{})
-        self.assertGreater(sum(len(s["points"]) for s in result["strokes"]),200)
+        self.assertGreater(sum(len(s["points"]) for s in result["strokes"]),100)
 
     def test_circular_disk_and_mixed_automatic_methods(self):
         count=48
@@ -248,8 +320,8 @@ class StandardTests(unittest.TestCase):
         self.assertEqual(result["patch_summary"][1]["method"],"planar_circle")
         self.assertEqual(result["patch_summary"][2]["method"],"contour")
         circle=[s for s in result["strokes"] if s["patch_id"]==1]
-        self.assertEqual(len(circle),3)
-        self.assertLess(np.linalg.norm(circle[0]["points"][0]["surface"]),result["pitch_mm"]/2)
+        self.assertEqual(len(circle),2)
+        self.assertLess(np.linalg.norm(circle[0]["points"][0]["surface"]),result["footprint_mm"]/2)
         with self.assertRaisesRegex(ValueError,"Surface 2: Circular requires"):
             generate(v,f,labels,[1]*len(f),[2],PROFILE,5.,surface=Clear(),methods={2:"circular"})
 

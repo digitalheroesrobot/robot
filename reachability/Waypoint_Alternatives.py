@@ -45,7 +45,7 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
             v = np.array([float(row[k]) for k in SURFACE_FIELDS])
             source = str(row.get("surface_point_source") or "RECORDED_OR_LEGACY_INFERRED")
             if source not in ("PICKED_SURFACE","INFERRED_FROM_IMPORTED_POSE",
-                              "RECORDED_OR_LEGACY_INFERRED"):
+                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE"):
                 raise ValueError(f"Unknown surface point provenance at row {i}")
         elif explicit_nominal_mm is not None and not row.get("working_distance_mm"):
             v = np.array([0., 0., float(explicit_nominal_mm) / 1000.])

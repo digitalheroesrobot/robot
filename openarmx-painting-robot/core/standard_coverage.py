@@ -58,9 +58,10 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
-    from core.standard_waypoints import _axis,progress_event
+    from core.standard_waypoints import _axis,progress_event,generate
+    from core.standard_spray_patterns import circular_pattern
     v=np.asarray(vertices,float); f=np.asarray(faces,int); labels=np.asarray(labels,int)
     if clearance is None:
         from core.standard_clearance import AdjacentStandoff
@@ -83,27 +84,35 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         records=[dict(position_mm=p["nozzle"],direction=-p["normal"],spray_on=True,
                       stroke_id=0,group_id=0) for p in stroke["points"]]
         return route_samples(records,min(resolution,spacing/2),angle_deg=2.5)
+    patch_masks={}
     def evaluate(stroke):
         # Collision check all sampled poses, including between guide knots.
         # Do not credit a partially blocked stroke or an untested transfer.
         trial=covered.copy()
+        patch=stroke["patch_id"]
+        planar_circle=stroke.get("pattern")=="planar_circle"
+        if planar_circle and patch not in patch_masks:
+            patch_masks[patch]=target&(labels==patch)
         for p,axis in poses(stroke):
             cancel()
             if surface.collides(p,axis):
                 return None,"gun"
             if clearance.too_close(p,stroke["patch_id"],d):
                 return None,"standoff"
+            if planar_circle and hasattr(surface,"clear_to_plane") and not surface.clear_to_plane(p,p+d*axis,patch_masks[patch]):
+                return None,"occluded"
             hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
                                  max_axial,radius,surface,cancel)
             trial[hit]=True
         return trial,None
-    blocked=[]; blocked_gun=blocked_standoff=0; last=time.monotonic()
+    blocked=[]; blocked_gun=blocked_standoff=blocked_occluded=0; last=time.monotonic()
     for i,stroke in enumerate(strokes,1):
         trial,reason=evaluate(stroke)
         if trial is None:
             blocked.append(i-1)
             blocked_gun+=reason=="gun"
             blocked_standoff+=reason=="standoff"
+            blocked_occluded+=reason=="occluded"
         else: covered[:]=trial
         if time.monotonic()-last>=.5 or i==len(strokes):
             progress_event(progress,"coverage",f"Coverage baseline: {percent():.2f}% · stroke {i}/{len(strokes)}",
@@ -113,6 +122,35 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     start=time.monotonic(); attempts=0; repairs=[]; attempted=np.zeros(len(points),bool)
     count=sum(len(s["points"]) for i,s in enumerate(strokes) if i not in blocked)
     smooth={}
+    circular_patches=set(circular_patches or ())|{s["patch_id"] for s in strokes if s.get("pattern")=="planar_circle"}
+    circle_patterns={}
+    circle_radii={}
+    for i,s in enumerate(strokes):
+        if i not in blocked and s.get("circle_radius_mm") is not None:
+            circle_radii.setdefault(s["patch_id"],[]).append(s["circle_radius_mm"])
+
+    def whole_circle(seed,patch):
+        if patch not in circle_patterns:
+            shape=np.flatnonzero((labels==patch)&(areas>0))
+            eligible=np.flatnonzero(target&(labels==patch)&(areas>0))
+            circle_patterns[patch]=circular_pattern(v,f,eligible,cross,2*areas,shape)
+        pattern=circle_patterns[patch]
+        if pattern is None: return None
+        radius=float(np.linalg.norm((seed-pattern["plane_origin"])@pattern["basis"]))
+        # Avoid repeated, nearly coincident rings. Missing coverage is
+        # reported rather than repaired with fragmented mini-strokes.
+        neighboring=circle_radii.setdefault(patch,[])
+        if any(abs(radius-r)<pitch*.5 for r in neighboring): return None
+        neighboring.append(radius)
+        if radius<=1e-6: return None
+        proposal=generate(v,f,labels,allowed,[patch],profile,spacing,
+                          cancel=cancel,surface=surface,clearance=clearance,
+                          methods={patch:"circular"},circle_levels={patch:[radius]})
+        if len(proposal["strokes"])!=1: return None
+        stroke=proposal["strokes"][0]
+        if np.linalg.norm(stroke["points"][0]["nozzle"]-stroke["points"][-1]["nozzle"])>1e-5:
+            return None
+        return dict(stroke,coverage_repair=True)
     def normal_at(p,face,patch):
         if patch not in smooth:
             vn=np.zeros_like(v)
@@ -173,15 +211,21 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         nearby=np.asarray(tree.query_ball_point(seed,max(resolution,pitch*.15)),int)
         attempted[nearby[labels[ids[nearby]]==labels[face]]]=True
         attempts+=1
-        n=normal_at(seed,face,int(labels[face]))
-        edges=np.roll(v[f[face]],-1,axis=0)-v[f[face]]
-        axis=edges[np.argmax(np.linalg.norm(edges,axis=1))]
-        axis=axis-n*(axis@n); axis/=max(np.linalg.norm(axis),1e-20)
+        patch=int(labels[face])
         best=None; best_gain=0.
-        for tangent_axis,sign in ((axis,1),(axis,-1),(np.cross(n,axis),1),(np.cross(n,axis),-1)):
+        if patch in circular_patches:
+            candidate=whole_circle(seed,patch)
+            candidates=() if candidate is None else (candidate,)
+        else:
+            n=normal_at(seed,face,patch)
+            edges=np.roll(v[f[face]],-1,axis=0)-v[f[face]]
+            axis=edges[np.argmax(np.linalg.norm(edges,axis=1))]
+            axis=axis-n*(axis@n); axis/=max(np.linalg.norm(axis),1e-20)
+            candidates=(projected_stroke(seed,face,tangent_axis,sign)
+                        for tangent_axis,sign in ((axis,1),(axis,-1),(np.cross(n,axis),1),(np.cross(n,axis),-1)))
+        for stroke in candidates:
             cancel()
             if time.monotonic()-start>=repair_seconds: break
-            stroke=projected_stroke(seed,face,tangent_axis,sign)
             if stroke is None or count+len(stroke["points"])>max_points: continue
             trial,_=evaluate(stroke)
             if trial is None: continue
@@ -214,7 +258,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
         target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
         attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,blocked_gun_strokes=blocked_gun,
-        blocked_standoff_strokes=blocked_standoff,resolution_mm=resolution,
+        blocked_standoff_strokes=blocked_standoff,blocked_occluded_strokes=blocked_occluded,resolution_mm=resolution,
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
         stop_reason=stop_reason,
         )

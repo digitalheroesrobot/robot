@@ -273,6 +273,19 @@ class VTKSurface:
                     return True
         return False
 
+    def clear_to_plane(self, origin, target, allowed_faces=None):
+        """Allow a true opening, but not a mesh obstruction before its plane."""
+        delta=target-origin
+        length=np.linalg.norm(delta)
+        if length<=self.tol: return False
+        end=target+delta/length*(4*self.tol)
+        hit=self.locator.IntersectWithLine(origin,end,self.tol,self.t,
+                                          self.hit,self.pcoord,self.sub,self.cell)
+        if not hit: return True
+        face=int(self.cell)
+        return (float(self.t)*(length+4*self.tol)>=length-4*self.tol
+                and (allowed_faces is None or (0<=face<len(allowed_faces) and allowed_faces[face])))
+
     def visible(self, origin, targets):
         # A ray must reach the sampled surface before any other triangle.
         # The tiny endpoint extension ensures exact boundary hits are tested.

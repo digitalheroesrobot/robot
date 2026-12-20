@@ -51,7 +51,14 @@ def _boundary_loops(faces):
                 if q not in seen:
                     stack.append(q); seen.add(q)
         if len(component)>=6 and all(len(adjacent[p])==2 for p in component):
-            yield np.asarray(component,int)
+            # Follow actual edges, rather than DFS order, for hole polygon tests.
+            loop=[first]; previous=None; current=first
+            while True:
+                nxt=next(q for q in adjacent[current] if q!=previous)
+                if nxt==first: break
+                loop.append(nxt); previous,current=current,nxt
+            if len(loop)==len(component):
+                yield np.asarray(loop,int)
 
 
 def _radial_bounds(tri):
@@ -88,19 +95,31 @@ def circular_pattern(vertices, faces, ids, cross, norms, fit_ids=None):
         # Use the largest verified circular boundary. Bolt holes cannot become
         # the center because the whole patch must lie inside the fitted rim.
         projected=(vertices-origin)@basis
+        loops=list(_boundary_loops(faces[shape]))
         fits=[]
-        for loop in _boundary_loops(faces[shape]):
+        for loop in loops:
             fit=_fit_circle(projected[loop])
             if fit is not None:
-                fits.append(fit)
+                fits.append((*fit,loop))
         if not fits:
             return None
-        center,radius=max(fits,key=lambda f:f[1])
+        center,radius,outer=max(fits,key=lambda f:f[1])
         if np.max(np.linalg.norm((points-origin)@basis-center,axis=1))>radius+max(.05,.005*radius):
             return None
         planar=projected[faces[ids]]-center
         lo,hi=_radial_bounds(planar)
-        return dict(kind="planar_circle",triangles=planar,lo=lo,hi=hi)
+        # Only bridge true inner boundaries of the parent CAD face, never
+        # gaps produced by excluded triangles or a nonplanar fit.
+        holes=[]
+        plane_tol=max(np.linalg.norm(np.ptp(vertices,axis=0))*1e-9,1e-7)
+        if np.max(abs((points-origin)@normal))<=plane_tol:
+            for loop in loops:
+                if loop is outer: continue
+                polygon=projected[loop]-center
+                if np.linalg.norm(polygon,axis=1).max()<radius-plane_tol:
+                    holes.append(polygon)
+        return dict(kind="planar_circle",triangles=planar,lo=lo,hi=hi,
+                    holes=holes,plane_origin=origin+basis@center,basis=basis,normal=normal)
     # A true cylindrical wall has an axis orthogonal to its surface normals.
     eig,axes=np.linalg.eigh((normals*weights[:,None]).T@normals)
     if eig[0]>.002 or eig[1]<.04:
@@ -120,8 +139,8 @@ def circular_segment_step(radius,spacing):
 def circular_segments(pattern,triangles,ids,radius,spacing,tol,cancel):
     """Exact circle/triangle arc clipping, then on-triangle chord approximation.
 
-    Chords never leave their generating triangle. Holes, excluded faces and
-    disconnected patches produce gaps, not fabricated spray connections.
+    Real chords stay on their triangle. Verified inner holes may be crossed
+    in the parent plane; excluded faces and disconnected patches remain gaps.
     """
     result=[]
     step=circular_segment_step(radius,spacing)/2
@@ -161,4 +180,44 @@ def circular_segments(pattern,triangles,ids,radius,spacing,tol,cancel):
             bary=(xy-tri[0])@inv.T
             p=triangles[face,0]+bary@(triangles[face,1:]-triangles[face,0])
             result.extend((x,y,face) for x,y in zip(p,p[1:]))
+    # Add circle arcs across verified inner voids. They have no surface
+    # triangle and are explicitly marked -1, never as a hole-insertion route.
+    for polygon in pattern.get("holes",()):
+        cancel()
+        angles=[0.,full]
+        for a,b in zip(polygon,np.roll(polygon,-1,axis=0)):
+            e=b-a; aa=float(e@e); bb=float(2*a@e); cc=float(a@a-radius*radius)
+            disc=bb*bb-4*aa*cc
+            if aa<=1e-30 or disc<0: continue
+            root=math.sqrt(disc)
+            for t in ((-bb-root)/(2*aa),(-bb+root)/(2*aa)):
+                if 0<=t<=1:
+                    p=a+t*e; angles.append(math.atan2(p[1],p[0])%full)
+        angles=sorted(angles)
+        for a,b in zip(angles,angles[1:]):
+            if b-a<1e-12: continue
+            mid=(a+b)/2; x,y=radius*np.array([math.cos(mid),math.sin(mid)])
+            # Ray-crossing point-in-polygon on the ordered inner boundary.
+            u=polygon; w=np.roll(u,-1,axis=0)
+            crosses=(u[:,1]>y)!=(w[:,1]>y)
+            if not np.any(crosses): continue
+            u,w=u[crosses],w[crosses]
+            if np.count_nonzero(x < u[:,0]+(w[:,0]-u[:,0])*(y-u[:,1])/(w[:,1]-u[:,1]))%2==0:
+                continue
+            n=max(1,int(math.ceil((b-a)*radius/step)))
+            if len(result)+n>200000: raise ValueError("Circular contour tessellation budget exceeded")
+            theta=np.linspace(a,b,n+1)
+            xy=radius*np.column_stack((np.cos(theta),np.sin(theta)))
+            p=pattern["plane_origin"]+xy@pattern["basis"].T
+            result.extend((x,y,-1) for x,y in zip(p,p[1:]))
     return result
+
+
+def circular_pass_levels(lo, hi, footprint, pitch):
+    """Use the footprint at edges and configured overlap between passes."""
+    width=hi-lo
+    margin=.475*footprint  # small edge reserve for sampled coverage
+    if width<=2*margin:
+        return np.array([(lo+hi)/2])
+    intervals=max(1,int(math.ceil((width-2*margin)/pitch)))
+    return np.linspace(lo+margin,hi-margin,intervals+1)

@@ -6,7 +6,7 @@ from collections import defaultdict
 import numpy as np
 from scipy.spatial.transform import Rotation
 from core.standard_spray_patterns import (METHOD_LABELS,circular_pattern,circular_segments,
-    circular_segment_step)
+    circular_segment_step,circular_pass_levels)
 
 
 PROGRESS_PREFIX = "STANDARD_PROGRESS_JSON="
@@ -158,8 +158,8 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None):
-    """Slice each approved patch into surface contours, no cross-gap spray links.
+             methods=None, clearance=None, circle_levels=None):
+    """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
     distance and perpendicular incidence use the same normal. Mesh visibility
@@ -203,6 +203,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         if not len(ids):
             progress_event(progress,"geometry",f"Surface {patch_index}/{len(patches)} (ID {patch}): no eligible triangles")
             continue
+        patch_faces=allowed&(labels==patch)
         points=v[np.unique(f[ids])]
         _,eigen=np.linalg.eigh(np.cov(points.T))
         # Planar or shallow patches use long parallel passes; curved elongated
@@ -224,7 +225,19 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             projection=tri[ids]@direction
             face_min,face_max=projection.min(axis=1),projection.max(axis=1)
         lo,hi=float(face_min.min()),float(face_max.max())
-        steps=max(1,int(math.ceil((hi-lo)/pitch)))
+        if (hi-lo)/pitch > max_points:
+            raise ValueError("Surface pass budget exceeded")
+        if method=="planar_circle":
+            levels=(np.asarray(circle_levels[patch],float) if circle_levels and patch in circle_levels
+                    else circular_pass_levels(lo,hi,footprint,pitch))
+            if not np.isfinite(levels).all() or np.any(levels<=tol) or np.any(levels<lo-tol) or np.any(levels>hi+tol):
+                raise ValueError("Circular pass outside the selected radial range")
+        else:
+            steps=max(1,int(math.ceil((hi-lo)/pitch)))
+            if steps>max_points:
+                raise ValueError("Surface pass budget exceeded")
+            levels=lo+(np.arange(steps)+.5)*(hi-lo)/steps
+        steps=len(levels)
         if steps>max_points:
             raise ValueError("Surface pass budget exceeded")
         # Weighted smooth vertex normals restricted to this patch.
@@ -247,7 +260,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         report_pass(0)
         for line in range(steps):
             cancel()
-            level=lo+(line+.5)*(hi-lo)/steps
+            level=float(levels[line])
             if method=="planar_circle":
                 segments=circular_segments(pattern,tri,ids,level,spacing,tol,cancel)
             else:
@@ -267,6 +280,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     if len(unique)==2:
                         segments.append((*unique,face))
             for chain in _chains(segments,tol*8):
+                if all(face<0 for _,_,face in chain):
+                    continue  # a circle wholly inside an opening paints no face
                 if line%2:
                     chain=[(b,a,k) for a,b,k in reversed(chain)]
                 lengths=np.array([np.linalg.norm(b-a) for a,b,k in chain])
@@ -285,7 +300,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 def flush():
                     nonlocal current,prior
                     if len(current)>=2:
-                        strokes.append(dict(patch_id=patch,points=current))
+                        if any(p["face"]>=0 for p in current):
+                            strokes.append(dict(patch_id=patch,points=current,pattern=method,
+                                                circle_radius_mm=level if method=="planar_circle" else None))
                     elif current:
                         rejected["isolated"]+=len(current)
                     current=[]; prior=None
@@ -298,13 +315,18 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     k=min(len(chain)-1,int(np.searchsorted(path,distance,side="right")-1))
                     a,b,face=chain[k]
                     point=a+(b-a)*((distance-path[k])/lengths[k])
-                    A=tri[face]; bary=np.linalg.lstsq((A[1:]-A[0]).T,point-A[0],rcond=None)[0]
-                    normal=np.r_[1-bary.sum(),bary]@vn[f[face]]
-                    if np.linalg.norm(normal)<1e-9:
-                        normal=cross[face].copy()
+                    if face<0:
+                        normal=pattern["normal"].copy()
+                    else:
+                        A=tri[face]; bary=np.linalg.lstsq((A[1:]-A[0]).T,point-A[0],rcond=None)[0]
+                        normal=np.r_[1-bary.sum(),bary]@vn[f[face]]
+                        if np.linalg.norm(normal)<1e-9:
+                            normal=cross[face].copy()
                     normal/=np.linalg.norm(normal)
                     nozzle=point+d*normal
-                    if not surface.visible(nozzle,[point])[0]:
+                    visible=(surface.clear_to_plane(nozzle,point,patch_faces) if face<0 and hasattr(surface,"clear_to_plane")
+                             else surface.visible(nozzle,[point])[0])
+                    if not visible:
                         rejected["occluded"]+=1; flush(); continue
                     if surface.collides(nozzle,-normal):
                         rejected["gun_collision"]+=1; flush(); continue
@@ -322,7 +344,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 report_pass(line+1)
                 last_update=now
         patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count,
-                              "requested_method":requested,"method":method}
+                              "requested_method":requested,"method":method,"nominal_passes":steps}
     progress_event(progress,"geometry",f"Geometry complete: {sum(len(s['points']) for s in strokes)} waypoints in {len(strokes)} strokes",done=1,total=1,remaining_s=0.)
     return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch,footprint_mm=footprint,
                 control_spacing_mm=max(20.,6*spacing,footprint),standoff_mm=d)
@@ -344,7 +366,7 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                 spray_direction_product=-n,quaternion_product_xyzw=q,
                 nozzle_point_world=r@p+shift,surface_point_world=r@h+shift,
                 surface_normal_world=r@n,spray_direction_world=-r@n,
-                surface_point_source="PICKED_SURFACE",_hole_route=False,face_index=int(item["face"]),
+                surface_point_source=("CIRCULAR_VOID_PLANE" if item["face"]<0 else "PICKED_SURFACE"),_hole_route=False,face_index=int(item["face"]),
                 stroke_id=group-1,group_id=group,spray_on=True,timestamp=t,t_product_s=t,
                 _is_control_point=True,_control_group_id=None,_control_point_index=None))
             previous=p
@@ -412,11 +434,13 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     for patch,summary in result["patch_summary"].items():
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
     repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
-        profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance)
+        profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
+        circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"})
     blocked=set(coverage["blocked_stroke_indices"])
     if blocked:
         result["rejected"]["interpolated_collision_strokes"]=coverage["blocked_gun_strokes"]
         result["rejected"]["interpolated_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
+        result["rejected"]["interpolated_occluded_strokes"]=coverage["blocked_occluded_strokes"]
         for i in blocked:
             stroke=result["strokes"][i]
             result["patch_summary"][stroke["patch_id"]]["groups"]-=1
@@ -494,6 +518,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             if blocked:
                 result["rejected"]["post_filter_collision_strokes"]=coverage["blocked_gun_strokes"]
                 result["rejected"]["post_filter_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
+                result["rejected"]["post_filter_occluded_strokes"]=coverage["blocked_occluded_strokes"]
             result["strokes"]=[s for i,s in enumerate(kept) if i not in blocked]
             result["screen"]["robot1"]=[g for i,g in enumerate(statuses) if i not in blocked]
             result["rejected"]["robot1_outside_geometric_envelope"]=filter_info["rejected"]

@@ -5343,14 +5343,9 @@ class MainWindow(QMainWindow):
         self._append_reachability_log("[FIXED X] " + "\n".join(lines))
         self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)} GEOMETRIC REMOVED | "
                                     f"{len(unresolved)} UNSOLVED RETAINED | {len(filtered)} TOTAL RETAINED")
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle("Analyse trajectory 2 — stationary product")
-        dialog.setText("\n".join(lines[:6] + lines[6:6+len(groups)]))
-        dialog.setDetailedText("\n".join(lines))
-        dialog.addButton(QMessageBox.Ok)
-        undo = dialog.addButton("Restore original route", QMessageBox.ActionRole)
-        dialog.exec()
-        if dialog.clickedButton() == undo:
+        from ui.fixed_x_results_dialog import FixedXResultsDialog
+        dialog = FixedXResultsDialog(lines[:6], lines, self)
+        if dialog.exec() == FixedXResultsDialog.RESTORE:
             self.viewer._interactive_spray_records = original
             self.viewer._interactive_route_control_groups = original_controls
             self.viewer._interactive_spray_stroke_id = max((int(r["stroke_id"]) for r in original), default=-1)
@@ -5715,6 +5710,7 @@ class MainWindow(QMainWindow):
                 f"Selected-surface geometric coverage: {coverage['before_percent']:.2f}% → {coverage['after_percent']:.2f}%"
                 + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
                 f"Nominal spray footprint: {result['footprint_mm']:.2f} mm; control spacing up to {result['control_spacing_mm']:.2f} mm (curves may need closer controls).",
+                f"Continuous circular hole-crossing guide samples: {sum(p['face']<0 for s in strokes for p in s['points'])} (spray stays on; no surface area credited to the void).",
                 f"Neighboring CAD faces: minimum nozzle gap {result['standoff_mm']:.2f} mm, including unselected surfaces. Gun-body collision checked at sampled poses.",
                 f"Added {coverage['repair_strokes']} repair strokes; uncovered area {coverage['uncovered_area_mm2']:.2f} mm²; pass spacing {result['pitch_mm']:.2f} mm",
                 f"Coverage search: {coverage['stop_reason']}.",
@@ -5734,6 +5730,8 @@ class MainWindow(QMainWindow):
                                   for patch,count in sorted(geometry["by_patch"].items()))
             for patch,summary in sorted(result["patch_summary"].items()):
                 report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
+                if summary["method"]=="planar_circle":
+                    report.append(f"  Nominal concentric passes: {summary['nominal_passes']}; additional full-ring repairs: {summary.get('repair_groups',0)}.")
                 stats=coverage["patches"].get(patch)
                 if stats:
                     report.append(f"  Selected area: {stats['covered_mm2']:.1f}/{stats['area_mm2']:.1f} mm² covered; {summary.get('repair_groups',0)} repair strokes")
