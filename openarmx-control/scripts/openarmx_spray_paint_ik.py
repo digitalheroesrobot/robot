@@ -246,8 +246,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self.get_logger().error(
                 f"{label}: MoveGroup approach or TCP/dynamic retiming failed: {error}"
             )
-            return None        finally:
-            self.collision_checking_enabled = collision_checking_enabled    @staticmethod
+            return None
+        finally:
+            self.collision_checking_enabled = collision_checking_enabled
+
+    @staticmethod
     def _q_multiply(a, b):
         ax, ay, az, aw = a
         bx, by, bz, bw = b
