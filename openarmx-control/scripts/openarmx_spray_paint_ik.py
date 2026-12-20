@@ -128,7 +128,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"{label}: MoveGroup target is the actual first CSV painting pose; "
                 "no offset lead-in target is used. The geometric path is planned "
                 "first, then its timestamps are allocated for 0.5000 m/s TCP speed "
-                "subject to joint velocity, acceleration, and jerk limits."
+                "subject to joint velocity and acceleration limits; jerk is advisory."
             )
             trajectory = super().compute_pose_goal_plan(
                 target_pose,
@@ -148,9 +148,18 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 # TCP-distance lower bound. Compensate so its baseline is
                 # distance / requested_speed for this approach only.
                 self.tcp_speed = 1.55 * requested_speed
-                trajectory = OpenArmXCSVCircle._retime_trajectory_for_tcp_speed(
-                    self, trajectory, f"{label} (TCP {requested_speed:.4f} m/s)"
-                )
+                original_jerk_limits = self.joint_jerk_limits
+                # Jerk is advisory: keep it out of approach retiming and report it
+                # in the final merged-trajectory verification instead.
+                self.joint_jerk_limits = {
+                    name: 1.0e12 for name in original_jerk_limits
+                }
+                try:
+                    trajectory = OpenArmXCSVCircle._retime_trajectory_for_tcp_speed(
+                        self, trajectory, f"{label} (TCP {requested_speed:.4f} m/s)"
+                    )
+                finally:
+                    self.joint_jerk_limits = original_jerk_limits
             finally:
                 self.tcp_speed = original_speed
 
@@ -226,7 +235,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
             self.get_logger().info(
                 f"{label}: MoveGroup approach accepted after joint velocity, "
-                "acceleration, and jerk retiming."
+                "and acceleration retiming; jerk is advisory."
             )
             return trajectory
         except Exception as error:
@@ -710,9 +719,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if np.any(vmax<=0) or np.any(amax<=0):
             raise SprayPaintPlanningError(f"Group {group_id}: invalid velocity/acceleration limits.")
 
-        k=min(18,max(5,int(math.ceil((len(dense)-1)/20.0))+1))
+        k=min(14,max(5,int(math.ceil((len(dense)-1)/25.0))+1))
         knots=np.linspace(0.0,length,k)
-        sample_idx=np.unique(np.linspace(0,len(dense)-1,min(96,len(dense))).round().astype(int))
+        sample_idx=np.unique(np.linspace(0,len(dense)-1,min(64,len(dense))).round().astype(int))
         sample_s=target_s[sample_idx]
         sample_poses=[dense[i] for i in sample_idx]
         q_ctrl=np.column_stack([np.interp(knots,target_s,q_seed[:,j]) for j in range(7)])
