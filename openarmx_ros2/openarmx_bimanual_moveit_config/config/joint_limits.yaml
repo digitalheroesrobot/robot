@@ -64,3 +64,89 @@ joint_limits:
    max_velocity: 20.943946
    has_acceleration_limits: false
    max_acceleration: 0.0
+
+  openarmx_robot2_left_joint1:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 16.754666
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint2:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 16.754666
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint3:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 5.445426
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint4:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 5.445426
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint5:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint6:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot2_left_joint7:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+
+  openarmx_robot3_left_joint1:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 16.754666
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint2:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 16.754666
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint3:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 5.445426
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint4:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 5.445426
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint5:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint6:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0
+  openarmx_robot3_left_joint7:
+   has_position_limits: true
+   has_velocity_limits: true
+   max_velocity: 20.943946
+   has_acceleration_limits: false
+   max_acceleration: 0.0

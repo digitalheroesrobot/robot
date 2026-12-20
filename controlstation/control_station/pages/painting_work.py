@@ -559,6 +559,7 @@ class PaintingWorkPage(QFrame):
         self.paint_planner_combo = QComboBox()
         planner_entries = (
             ("STANDARD TCP PLANNER", "openarmx_csv_tcp_path.py"),
+            ("JOINT TCP PLANNER", "openarmx_csv_tcp_joint_trajectory.py"),
             ("SPRAY ROLL-REDUNDANT IK", "openarmx_spray_paint_ik.py"),
         )
         for label, value in planner_entries:

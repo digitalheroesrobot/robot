@@ -107,7 +107,7 @@ class OpenArmXCSVCircle(Node):
             )
         self.acceleration_scale = float(acceleration_scale)
         # Change only this value to set the requested TCP translational speed (m/s).
-        tcp_speed = 0.05
+        tcp_speed = 0.5
         self.tcp_speed = float(tcp_speed)
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
@@ -2435,8 +2435,8 @@ def main(args=None):
     try:
         node = OpenArmXCSVCircle(
             csv_file=options.csv_file,
-            velocity_scale=options.velocity_scale,
-            acceleration_scale=options.acceleration_scale,
+            velocity_scale= 0.2, # options.velocity_scale,
+            acceleration_scale= 0.4, # options.acceleration_scale,
             verify_position_tolerance_mm=options.verify_position_tolerance_mm,
             verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
             executed_csv_file=options.executed_csv,
