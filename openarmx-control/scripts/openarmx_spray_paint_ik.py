@@ -1784,8 +1784,12 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 cursor += 6
 
             velocity = np.diff(path, axis=0) / durations[:, None]
+            normalized_velocity = velocity / velocity_scale[None, :]
             output[cursor:cursor + velocity_rows] = (
-                0.10 * velocity / velocity_scale[None, :]
+                0.35 * normalized_velocity
+                + 8.0 * np.maximum(
+                    np.abs(normalized_velocity) - 0.85, 0.0
+                ) * np.sign(normalized_velocity)
             ).reshape(-1)
             cursor += velocity_rows
             if acceleration_rows:
@@ -1981,6 +1985,116 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         candidate_count = min(max(1, self.beam_width), len(bias_schedule))
         path_candidates = []
         candidate_errors = []
+
+        joint_lower = np.asarray(
+            [limits[name][0] + 1.0e-5 for name in JOINT_NAMES], dtype=float
+        )
+        joint_upper = np.asarray(
+            [limits[name][1] - 1.0e-5 for name in JOINT_NAMES], dtype=float
+        )
+        midpoint = 0.5 * (joint_lower + joint_upper)
+        half_range = 0.5 * (joint_upper - joint_lower)
+
+        # Start with a whole-horizon solve before any sequential sample is fixed.
+        # Each sample receives an independent first-order IK estimate from the
+        # measured approach endpoint; the sparse optimizer then solves all
+        # samples together under the unchanged fixed TCP time law.
+        global_durations = np.asarray([
+            distance / self.tcp_speed
+            if distance > 1.0e-6
+            else max(
+                0.02,
+                self.quaternion_difference(
+                    dense[index].orientation, dense[index + 1].orientation
+                ) / 0.5,
+            )
+            for index, distance in enumerate(segment_distances)
+        ], dtype=float)
+        global_seed_q = np.tile(start_q, (count, 1))
+        global_seed_roll = np.zeros(count, dtype=float)
+        base_position, base_rotation, base_jacobian = self._fk_and_jacobian(start_q)
+        for sample in range(1, count):
+            target = self._target_matrix(dense[sample], 0.0)
+            pose_error = self._pose_residual(
+                base_position, base_rotation, target
+            )
+            augmented = np.zeros((6, 8), dtype=float)
+            augmented[:, :7] = base_jacobian
+            augmented[3:, 7] = -target[:3, 3]
+            delta, *_ = np.linalg.lstsq(
+                augmented, -pose_error, rcond=1.0e-8
+            )
+            if not np.all(np.isfinite(delta)):
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: non-finite first-order global IK seed "
+                    f"at sample {sample + 1}/{count}."
+                )
+            global_seed_q[sample] = np.clip(
+                start_q + delta[:7], joint_lower, joint_upper
+            )
+            global_seed_roll[sample] = float(np.clip(
+                delta[7], self.roll_min, self.roll_max
+            ))
+
+        saved_deadline = self._planning_deadline
+        global_deadline = time.monotonic() + 12.0
+        if saved_deadline is not None:
+            global_deadline = min(saved_deadline, global_deadline)
+        self._planning_deadline = global_deadline
+        try:
+            self.get_logger().info(
+                f"Group {group_id}: attempting FIRST-SAMPLE whole-horizon IK "
+                f"before sequential QP; samples={count}, "
+                f"fixed TCP speed={self.tcp_speed:.4f} m/s, "
+                "approach endpoint joint state remains anchored."
+            )
+            global_q, global_roll = self._optimize_complete_ik_horizon(
+                dense, global_seed_q, global_seed_roll, global_durations,
+                limits, vmax, amax, jmax, group_id,
+            )
+            first_op, second_op, third_op = self._difference_operators(
+                global_durations
+            )
+            center_cost = float(np.mean(np.sum(
+                ((global_q - midpoint[None, :]) / half_range[None, :]) ** 2,
+                axis=1,
+            )))
+            velocity_cost = float(np.mean(
+                (first_op @ global_q / vmax[None, :]) ** 2
+            ))
+            acceleration_cost = (
+                float(np.mean(
+                    (second_op @ global_q / amax[None, :]) ** 2
+                )) if second_op.size else 0.0
+            )
+            jerk_cost = (
+                float(np.mean(
+                    (third_op @ global_q / jmax[None, :]) ** 2
+                )) if third_op.size else 0.0
+            )
+            global_score = (
+                center_cost + 0.20 * velocity_cost
+                + 0.30 * acceleration_cost + 0.50 * jerk_cost
+            )
+            path_candidates.append((
+                global_score, global_q, global_roll, global_durations.copy(),
+                "GLOBAL_FROM_START",
+                (center_cost, velocity_cost, acceleration_cost, jerk_cost),
+            ))
+            self.get_logger().info(
+                f"Group {group_id}: FIRST-SAMPLE whole-horizon IK produced "
+                f"a complete candidate; score={global_score:.6g}."
+            )
+        except Exception as global_error:
+            candidate_errors.append(f"GLOBAL_FROM_START: {global_error}")
+            self.get_logger().warning(
+                f"Group {group_id}: FIRST-SAMPLE whole-horizon IK did not "
+                f"produce a verified seed; trying sequential candidates next: "
+                f"{global_error}"
+            )
+        finally:
+            self._planning_deadline = saved_deadline
+
         for candidate_index, center_bias in enumerate(bias_schedule[:candidate_count], 1):
             try:
                 candidate_q = self._differential_seed_path(
