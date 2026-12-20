@@ -1700,11 +1700,11 @@ class OpenArmXCSVCircle(Node):
                     96, max(24, int(math.ceil(24.0 + max(0.0, violation_ratio - 1.0) * 8.0)))
                 )
                 left = max(0, center - half_window)
-                right = min(len(poses), center + half_window + 1)
-                if right - left >= 3:
+                right = min(len(poses) - 1, center + half_window)
+                if right - left >= 2:
                     self.get_logger().warning(
                         f'{label}: launching local IK re-search; center_waypoint={center+1}, '
-                        f'window={left+1}..{right}, width={right-left}, '
+                        f'window={left+1}..{right+1}, width={right-left+1}, '
                         f'violation_ratio={violation_ratio:.3f}x, fixed_outer_anchors=True.'
                     )
                     anchor_index = max(0, left)
@@ -1717,12 +1717,12 @@ class OpenArmXCSVCircle(Node):
                     repair_state.is_diff = True
                     try:
                         local_paths, local_full_state = self._solve_continuous_ik_paths(
-                            poses[left:right], repair_state,
+                            poses[left:right+1], repair_state,
                             f'{label} local repair {left+1}-{right}', max_paths=6
                         )
                         best_repaired = None
                         best_anchor_cost = float('inf')
-                        right_anchor = source_path[min(right, len(source_path)-1)]
+                        right_anchor = source_path[right+1]
                         for local_path in local_paths:
                             endpoint_cost = self._joint_transition_cost(local_path[-1], right_anchor)
                             if endpoint_cost < best_anchor_cost:
@@ -1732,7 +1732,7 @@ class OpenArmXCSVCircle(Node):
                             spliced = (
                                 source_path[:left+1]
                                 + best_repaired[1:-1]
-                                + source_path[right:]
+                                + source_path[right+1:]
                             )
                             if len(spliced) == len(source_path):
                                 repaired_trajectory = self._build_joint_spline_trajectory(
@@ -1744,7 +1744,7 @@ class OpenArmXCSVCircle(Node):
                                 )
                                 self.get_logger().info(
                                     f'{label}: local IK re-search accepted; '
-                                    f'window={left+1}..{right}, right_anchor_cost={best_anchor_cost:.6f}.'
+                                    f'window={left+1}..{right+1}, right_anchor_cost={best_anchor_cost:.6f}.'
                                 )
                                 return repaired_trajectory
                     except Exception as repair_error:
