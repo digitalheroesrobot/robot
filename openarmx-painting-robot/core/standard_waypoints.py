@@ -1,0 +1,270 @@
+"""Product-local standard spray routes. Geometry in mm; no execution authority."""
+import math
+from collections import defaultdict
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+def patch_neighbors(faces, labels, allowed):
+    """Edge-adjacent approved CAD patches, never across excluded faces."""
+    edges = defaultdict(set)
+    for face, label, ok in zip(faces, labels, allowed):
+        if ok:
+            for i in range(3):
+                edges[tuple(sorted((int(face[i]), int(face[(i+1)%3]))))].add(int(label))
+    neighbors = defaultdict(set)
+    for group in edges.values():
+        for a in group:
+            neighbors[a].update(group-{a})
+    return neighbors
+
+
+def connected_patches(seed, neighbors):
+    found, todo = {int(seed)}, [int(seed)]
+    while todo:
+        for neighbor in neighbors.get(todo.pop(), ()):
+            if neighbor not in found:
+                found.add(neighbor)
+                todo.append(neighbor)
+    return found
+
+
+def _axis(normal, previous=None):
+    z = -normal
+    ref = previous if previous is not None else np.eye(3)[np.argmin(abs(z))]
+    x = ref - z*np.dot(ref,z)
+    if np.linalg.norm(x)<1e-8:
+        ref = np.eye(3)[np.argmin(abs(z))]
+        x = ref-z*np.dot(ref,z)
+    x /= np.linalg.norm(x)
+    return np.column_stack((x,np.cross(z,x),z))
+
+
+def _chains(segments, tol):
+    """Trace unbranched section contours; junctions become separate strokes."""
+    nodes, adjacency, edges = {}, defaultdict(list), []
+    def key(p):
+        k = tuple(np.rint(p/tol).astype(np.int64))
+        nodes.setdefault(k,p)
+        return k
+    seen_edges = set()
+    for a,b,face in segments:
+        ka,kb=key(a),key(b)
+        edge=tuple(sorted((ka,kb)))
+        if ka==kb or edge in seen_edges:
+            continue
+        seen_edges.add(edge)
+        i=len(edges); edges.append((ka,kb,face))
+        adjacency[ka].append(i); adjacency[kb].append(i)
+    used=set()
+    def walk(start,i):
+        k=start; chain=[]
+        while i not in used:
+            used.add(i)
+            a,b,f=edges[i]; other=b if k==a else a
+            chain.append((nodes[k],nodes[other],f))
+            if len(adjacency[other])!=2:
+                break
+            options=[e for e in adjacency[other] if e not in used]
+            if not options:
+                break
+            k,i=other,options[0]
+        return chain
+    for k,items in adjacency.items():
+        if len(items)!=2:
+            for i in items:
+                if i not in used:
+                    yield walk(k,i)
+    for i,(a,b,f) in enumerate(edges):
+        if i not in used:
+            yield walk(a,i)
+
+
+def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
+             *, cancel=lambda:None, max_points=30000, surface=None):
+    """Slice each approved patch into surface contours, no cross-gap spray links.
+
+    Per-patch interpolated normals approximate the original CAD smooth surface;
+    distance and perpendicular incidence use the same normal. Mesh visibility
+    and gun clearance are screened independently at each generated knot.
+    """
+    v=np.asarray(vertices,float); f=np.asarray(faces,int)
+    labels=np.asarray(labels,int); allowed=np.asarray(allowed,bool)
+    d=float(profile["standoff_mm"]); angle=float(profile["spray_cone_angle_deg"])
+    overlap=float(profile["overlap_percent"]); spacing=float(spacing_mm)
+    if (v.ndim!=2 or v.shape[1]!=3 or not np.isfinite(v).all() or
+        f.ndim!=2 or f.shape[1]!=3 or not len(f) or f.min()<0 or f.max()>=len(v) or
+        allowed.shape!=(len(f),) or labels.shape!=(len(f),) or
+        not all(map(math.isfinite,(d,angle,overlap,spacing))) or
+        d<=0 or not 0<angle<150 or not 0<=overlap<100 or spacing<=0):
+        raise ValueError("Invalid mesh or spray parameters")
+    if d<50.:
+        raise ValueError("Standard surface waypoints require the existing 50 mm minimum standoff")
+    pitch=2*d*math.tan(math.radians(angle/2))*(1-overlap/100)
+    if pitch<.01:
+        raise ValueError("Spray pass spacing too small")
+    if surface is None:
+        from core.fast_paint_coverage import VTKSurface
+        surface=VTKSurface(v,f,profile,1.)
+    tri=v[f]; cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+    norms=np.linalg.norm(cross,axis=1)
+    tol=max(np.linalg.norm(np.ptp(v,axis=0))*1e-9,1e-7)
+    strokes=[]; count=0; rejected=defaultdict(int); patch_summary={}
+    for patch in sorted(set(map(int,selected))):
+        cancel()
+        ids=np.flatnonzero(allowed & (labels==patch) & (norms>tol**2))
+        if not len(ids):
+            continue
+        points=v[np.unique(f[ids])]
+        _,eigen=np.linalg.eigh(np.cov(points.T))
+        # Planar or shallow patches use long parallel passes; curved elongated
+        # patches use cross-sections along their principal direction.
+        normal_spread=np.linalg.norm(np.sum(cross[ids],axis=0))/np.sum(norms[ids])
+        direction=eigen[:,1] if normal_spread>.90 else eigen[:,2]
+        projection=tri[ids]@direction
+        face_min,face_max=projection.min(axis=1),projection.max(axis=1)
+        lo,hi=float(face_min.min()),float(face_max.max())
+        steps=max(1,int(math.ceil((hi-lo)/pitch)))
+        if steps>max_points:
+            raise ValueError("Surface pass budget exceeded")
+        # Weighted smooth vertex normals restricted to this patch.
+        vn=np.zeros_like(v)
+        for k in range(3):
+            np.add.at(vn,f[ids,k],cross[ids])
+        lengths=np.linalg.norm(vn,axis=1)
+        vn/=np.maximum(lengths[:,None],1e-20)
+        start_count=len(strokes)
+        for line in range(steps):
+            cancel()
+            level=lo+(line+.5)*(hi-lo)/steps
+            segments=[]
+            for j in np.flatnonzero((face_min<=level)&(face_max>=level)):
+                face=int(ids[j]); values=projection[j]-level; hits=[]
+                for k in range(3):
+                    l=(k+1)%3
+                    if abs(values[k])<=tol:
+                        hits.append(tri[face,k])
+                    if values[k]*values[l]<-tol**2:
+                        hits.append(tri[face,k]+values[k]/(values[k]-values[l])*(tri[face,l]-tri[face,k]))
+                unique=[]
+                for p in hits:
+                    if not any(np.linalg.norm(p-q)<=tol for q in unique):
+                        unique.append(p)
+                if len(unique)==2:
+                    segments.append((*unique,face))
+            for chain in _chains(segments,tol*8):
+                if line%2:
+                    chain=[(b,a,k) for a,b,k in reversed(chain)]
+                lengths=np.array([np.linalg.norm(b-a) for a,b,k in chain])
+                path=np.r_[0.,np.cumsum(lengths)]
+                if path[-1]<tol:
+                    continue
+                n=max(3 if np.linalg.norm(chain[0][0]-chain[-1][1])<=tol else 2,
+                      int(math.ceil(path[-1]/spacing))+1)
+                if count+n>max_points:
+                    raise ValueError("Standard waypoint budget exceeded; select fewer patches")
+                count+=n; current=[]; prior=None
+                def flush():
+                    nonlocal current,prior
+                    if len(current)>=2:
+                        strokes.append(dict(patch_id=patch,points=current))
+                    elif current:
+                        rejected["isolated"]+=len(current)
+                    current=[]; prior=None
+                for distance in np.linspace(0.,path[-1],n):
+                    cancel()
+                    k=min(len(chain)-1,int(np.searchsorted(path,distance,side="right")-1))
+                    a,b,face=chain[k]
+                    point=a+(b-a)*((distance-path[k])/lengths[k])
+                    A=tri[face]; bary=np.linalg.lstsq((A[1:]-A[0]).T,point-A[0],rcond=None)[0]
+                    normal=np.r_[1-bary.sum(),bary]@vn[f[face]]
+                    if np.linalg.norm(normal)<1e-9:
+                        normal=cross[face].copy()
+                    normal/=np.linalg.norm(normal)
+                    nozzle=point+d*normal
+                    if not surface.visible(nozzle,[point])[0]:
+                        rejected["occluded"]+=1; flush(); continue
+                    if surface.collides(nozzle,-normal):
+                        rejected["gun_collision"]+=1; flush(); continue
+                    # Split discontinuous surface normals rather than bridging a sharp edge.
+                    if current and np.dot(normal,current[-1]["normal"])<math.cos(math.radians(35)):
+                        flush()
+                    rotation=_axis(normal,prior); prior=rotation[:,0]
+                    current.append(dict(surface=point,normal=normal,nozzle=nozzle,
+                                        quat=Rotation.from_matrix(rotation).as_quat(),face=face))
+                flush()
+        patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count}
+    return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch)
+
+
+def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
+    """Create native surface-provenance records, not pose-only CSV imports."""
+    transform=np.asarray(actor_transform,float); r=transform[:3,:3]; shift=transform[:3,3]
+    out=[]; t=0.; previous=None
+    for group,stroke in enumerate(strokes,1):
+        previous=None
+        for item in stroke["points"]:
+            p=np.asarray(item["nozzle"])/mm_per_unit
+            h=np.asarray(item["surface"])/mm_per_unit
+            n=np.asarray(item["normal"]); q=np.asarray(item["quat"])
+            if previous is not None:
+                t+=np.linalg.norm(p-previous)*mm_per_unit/speed_mm_s
+            out.append(dict(nozzle_point_product=p,surface_point_product=h,surface_normal_product=n,
+                spray_direction_product=-n,quaternion_product_xyzw=q,
+                nozzle_point_world=r@p+shift,surface_point_world=r@h+shift,
+                surface_normal_world=r@n,spray_direction_world=-r@n,
+                surface_point_source="PICKED_SURFACE",_hole_route=False,face_index=int(item["face"]),
+                stroke_id=group-1,group_id=group,spray_on=True,timestamp=t,t_product_s=t,
+                _is_control_point=True,_control_group_id=None,_control_point_index=None))
+            previous=p
+        t+=.01
+    return out
+
+
+def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
+                        world_product, world_robots, reachability_dir, cancel_event):
+    """Run geometry off the GUI thread and numerical screening in sourced ROS."""
+    import json
+    from pathlib import Path
+    import subprocess
+    import tempfile
+    import time
+    def cancel():
+        if cancel_event.is_set():
+            raise RuntimeError("Standard waypoint generation cancelled")
+    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel)
+    result["screen"]=None
+    if not result["strokes"]:
+        return result
+    from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+    root=Path(reachability_dir)
+    def encode(value):
+        if isinstance(value,np.ndarray): return value.tolist()
+        raise TypeError(type(value).__name__)
+    with tempfile.TemporaryDirectory(prefix="standard_waypoints_") as tmp:
+        src,dst,log=[Path(tmp)/name for name in ("request.json","result.json","screen.log")]
+        src.write_text(json.dumps(dict(strokes=result["strokes"],world_product=world_product,
+                                    world_robots=world_robots),default=encode))
+        command=Robot1ReachabilityRuntime(root.parent).sourced_command(
+            ["/usr/bin/python3",str(root/"Standard_Workspace.py"),str(src),str(dst)])
+        try:
+            with log.open("w") as stream:
+                process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
+                try:
+                    deadline=time.monotonic()+150
+                    while process.poll() is None:
+                        cancel()
+                        if time.monotonic()>deadline: raise TimeoutError("Numerical screen timed out")
+                        time.sleep(.1)
+                    if process.returncode or not dst.is_file():
+                        raise RuntimeError(log.read_text()[-600:])
+                    result["screen"]=json.loads(dst.read_text())
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try: process.wait(timeout=3)
+                        except subprocess.TimeoutExpired: process.kill(); process.wait()
+        except (OSError,TimeoutError,RuntimeError) as exc:
+            cancel()
+            result["screen_error"]=str(exc)
+    return result

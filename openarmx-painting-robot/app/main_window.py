@@ -2012,6 +2012,16 @@ class MainWindow(QMainWindow):
         self.import_route_csv_button.hide()
         action_layout.addWidget(self.import_route_csv_button)
 
+        self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
+        self.standard_waypoints_button.setObjectName("SecondaryButton")
+        self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
+        self.standard_waypoints_button.hide()
+        action_layout.addWidget(self.standard_waypoints_button)
+        self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
+        self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
+        self.stop_standard_waypoints_button.hide()
+        action_layout.addWidget(self.stop_standard_waypoints_button)
+
         self.route_generation_progress = QProgressBar()
         self.route_generation_progress.setObjectName("RouteGenerationProgress")
         self.route_generation_progress.setRange(0, 0)
@@ -3711,6 +3721,9 @@ class MainWindow(QMainWindow):
             route_page and recording and not self._operation_running
         )
         self.import_route_csv_button.setVisible(route_page)
+        self.standard_waypoints_button.setVisible(route_page)
+        self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
+            and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.import_route_csv_button.setEnabled(
             route_page and not self._operation_running
         )
@@ -5571,6 +5584,147 @@ class MainWindow(QMainWindow):
             error_message,
         )
 
+    def _generate_standard_waypoints(self):
+        """Select approved patches, generate ideal strokes, then screen fixed-X IK."""
+        if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
+                or self.current_mesh is None or not self._source_unit_ready()):
+            return
+        if (getattr(self.viewer, "_interactive_pending_spray_strokes", [])
+                or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
+                or getattr(self.viewer, "_interactive_spray_recording", False)):
+            QMessageBox.warning(self, "Standard waypoints", "Finish any pending manual groups first.")
+            return
+        try:
+            from ui.standard_waypoints_dialog import StandardWaypointDialog
+            from core.standard_waypoints import generate_and_screen
+            from ui.world_robot_settings import _pose_matrix
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            vertices=np.asarray(self.current_mesh.vertices,float).copy()
+            faces=np.asarray(self.current_mesh.faces,int).copy()
+            if not np.any(allowed):
+                raise ValueError("No approved paintable surfaces. Complete Surface Identification first.")
+            dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self)
+            if dialog.exec()!=QDialog.Accepted:
+                return
+            selected=dialog.selected()
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product World pose in World Robot Settings first.")
+            product=self._product_world_transform_m()
+            robots={name:_pose_matrix(pose) for name,pose in self.world_robot_settings["robots"].items()}
+            self._standard_snapshot=(self.current_mesh,self.selected_robot,factor,
+                self.viewer.get_product_transform().copy(),product,
+                float(self.robot_settings["painting_speed_mm_s"]))
+            self._standard_cancel_event=threading.Event()
+            self._start_operation_ui("STANDARD WAYPOINT GENERATION")
+            self.viewer.setEnabled(False)
+            self.stop_standard_waypoints_button.setEnabled(True)
+            self.stop_standard_waypoints_button.show()
+            self._worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
+                selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
+                product,robots,self.project_root.parent/"reachability",self._standard_cancel_event)
+            self._worker.succeeded.connect(self._standard_waypoints_completed)
+            self._worker.failed.connect(self._standard_waypoints_failed)
+            self._worker.finished.connect(self._on_worker_thread_finished)
+            self._worker.start()
+        except Exception as exc:
+            self._standard_waypoints_failed(str(exc))
+
+    def _cancel_standard_waypoints(self):
+        event=getattr(self,"_standard_cancel_event",None)
+        if event is not None:
+            event.set()
+        self.stop_standard_waypoints_button.setEnabled(False)
+
+    def _standard_waypoints_failed(self,message):
+        self.stop_standard_waypoints_button.hide()
+        self.viewer.setEnabled(True)
+        self._standard_cancel_event=None
+        self._finish_operation_ui(False)
+        QMessageBox.warning(self,"Standard waypoints",message)
+
+    def _standard_waypoints_completed(self,result):
+        from core.standard_waypoints import route_records
+        from core.trajectory_csv_import import append_route_records
+        event=getattr(self,"_standard_cancel_event",None)
+        self.stop_standard_waypoints_button.hide()
+        self.viewer.setEnabled(True)
+        self._standard_cancel_event=None
+        self._finish_operation_ui(True)
+        if event is not None and event.is_set():
+            return
+        try:
+            mesh,robot,factor,actor,product,speed=self._standard_snapshot
+            if (mesh is not self.current_mesh or robot!=self.selected_robot
+                    or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                    or not np.allclose(actor,self.viewer.get_product_transform())
+                    or not np.allclose(product,self._product_world_transform_m())):
+                raise ValueError("Product or robot changed during generation; run again.")
+            strokes=result["strokes"]
+            if not strokes:
+                raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"]))
+            total=sum(len(s["points"]) for s in strokes)
+            screen=result["screen"]
+            report=[f"Fixed World X: {product[0,3]:.4f} m",
+                f"{total} ideal waypoints in {len(strokes)} separate strokes; pass spacing {result['pitch_mm']:.2f} mm",
+                f"Geometric sample rejections: {result['rejected'] or 'none'}",
+                "Numerical candidates only: shared Robot 1 URDF model (position limits), no robot collision, connected IK, dynamics or transfer certification."]
+            full=[]
+            if screen is not None:
+                for name,groups in screen.items():
+                    passed=sum(g.count("IK_CANDIDATE") for g in groups)
+                    untested=sum(g.count("UNTESTED") for g in groups)
+                    complete=[i for i,g in enumerate(groups) if g and all(x=="IK_CANDIDATE" for x in g)]
+                    report.append(f"{name.upper()}: {passed}/{total} numerical IK candidates; {len(complete)}/{len(strokes)} all-point candidate strokes; {untested} untested.")
+                    for patch in sorted(result["patch_summary"]):
+                        indexes=[i for i,s in enumerate(strokes) if s["patch_id"]==patch]
+                        if indexes:
+                            num=sum(groups[i].count("IK_CANDIDATE") for i in indexes)
+                            den=sum(len(groups[i]) for i in indexes)
+                            report.append(f"  Surface {patch}: {num}/{den} samples")
+                    if name==robot: full=complete
+            else:
+                report.append("Numerical screening unavailable: "+result.get("screen_error","not attempted"))
+            report.append("Sample counts are not coating coverage. Unresolved samples are not proven unreachable.")
+            from ui.standard_waypoints_dialog import StandardWaypointReport
+            dialog=StandardWaypointReport(np.asarray(mesh.vertices)*factor,np.asarray(mesh.faces),
+                result,robot,report,self)
+            if dialog.exec()!=QDialog.Accepted:
+                return
+            if dialog.choice=="candidates":
+                strokes=[strokes[i] for i in full]
+            elif dialog.choice!="all":
+                return
+            if not self.viewer._interactive_spray_active:
+                self._start_interactive_spray_path(resume_existing=True)
+            if not self.viewer._interactive_spray_active:
+                raise ValueError("Route recording could not be initialized.")
+            records=route_records(strokes,factor,actor,speed)
+            merged=append_route_records(self.viewer._interactive_spray_records,records,gap_s=.01)
+            self.viewer.clear_transfer_previews(render=False)
+            self.viewer._interactive_spray_records=merged
+            self.viewer._interactive_spray_stroke_id=max(int(r["stroke_id"]) for r in merged)
+            import time
+            self.viewer._interactive_spray_start_timestamp=time.monotonic()-max(
+                float(r.get("t_product_s",0.)) for r in merged)
+            self.viewer._interactive_recorded_replay_timing=None
+            self.viewer._interactive_deleted_point_undo_stack=[]
+            self._fixed_x_export_state=None
+            self._conveyor_export_state=None
+            self.interactive_spray_path=None
+            self.stage_completed[STAGE_SPRAY_TRAJECTORY]=False
+            self.stage_completed[STAGE_SPRAY_SIMULATION]=False
+            self.viewer._refresh_interactive_recorded_path_actor()
+            self._refresh_recorded_spray_path_panel()
+            self._refresh_workflow_ui()
+            self.status_bar.showMessage("STANDARD STROKES ADDED · FINISH ROUTE AND ANALYSE TRAJECTORY 2 BEFORE EXECUTION")
+        except Exception as exc:
+            QMessageBox.warning(self,"Standard waypoints",str(exc))
+
     def _import_interactive_spray_route_csv(self):
         """Append predefined CSV groups without replacing the existing route."""
         if (
@@ -6692,6 +6846,9 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def closeEvent(self, event):
+        standard_event = getattr(self, "_standard_cancel_event", None)
+        if standard_event is not None:
+            standard_event.set()
         workspace_event = getattr(self, "_workspace_stop_event", None)
         if workspace_event is not None:
             workspace_event.set()

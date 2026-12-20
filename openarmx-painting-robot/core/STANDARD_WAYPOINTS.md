@@ -1,0 +1,39 @@
+# Standard waypoints — experimental route design, stages 1 and 2
+
+Open Route Generation after confirming the product's World pose and completing
+Surface Identification. Click **Generate Standard Waypoints**. The private
+3D selector toggles the whole approved CAD patch on a click; drag to orbit.
+Checkboxes, Select all approved, Clear selection and Include connected approved
+patches provide alternative ways to select. Connected mode follows shared edges
+between approved faces, so it may select many adjacent patches. Excluded faces
+cannot be selected. Existing manual route groups remain untouched.
+
+The generator uses product-local millimetres, the configured standoff (minimum
+50 mm), full spray cone angle, overlap and waypoint spacing. It slices each
+selected patch with evenly spaced planes, traces unbranched triangle sections
+and samples surface contours in alternating directions. Vertex normals are
+area-weighted within each patch to approximate smooth CAD normals, and positive
+tool Z points back toward the surface. Its pass pitch is
+2 * standoff * tan(full_cone_angle/2) * (1 - overlap/100).
+The full mesh screens sampled nozzle/gun clearance and line of sight. Occluded,
+colliding and isolated samples are reported, not silently connected. Sharp normal
+changes split strokes. This is a first-pass contour planner, not exact analytic
+STEP surface parameterization, global coverage optimization or continuous
+collision certification. The existing coverage simulation is still necessary.
+
+The optional fixed-X screen queries the live Robot 1 robot_description on the
+painting ROS domain, then uses that same URDF as a *numerical proxy* for all
+three configured robot installations. Every pose is transformed into each robot
+base separately. Results are independent axial IK samples using URDF position
+limits only: candidate, unresolved or untested. Failure is not proof of
+geometric impossibility. The 90-second total IK budget is divided among the
+three robots. Missing ROS/model data does not prevent geometry generation.
+The preview colors the sampled surface points and reports counts per patch;
+sample percentages are NOT area coverage. There is no automatic exclusive
+robot ownership allocation yet. The operator may append all ideal strokes or
+only strokes with all points numerically feasible for the currently selected
+robot. All outputs are unvalidated until the existing Analyse Trajectory 2
+(Robot 1) and validated simulation workflow complete.
+
+No controller or speed defaults are changed. Robot 2/3 live scene validation
+and coordinated multi-robot execution are outside this first implementation.
