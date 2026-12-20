@@ -40,6 +40,45 @@ def preview_world_camera(camera, actor_transform, mm_per_unit, world_product):
                 angle=float(camera["angle"]))
 
 
+def visible_patch_ids(selection, actor, labels, allowed):
+    """Map depth-tested VTK cell IDs back to approved CAD patch IDs.
+
+    All mesh cells must participate in the visibility pass, including excluded
+    faces: an excluded flange can still hide an approved surface behind it.
+    None means visibility is unavailable, not that every surface is hidden.
+    """
+    if selection is None:
+        return None
+    from vtkmodules.vtkCommonDataModel import vtkSelectionNode
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    labels=np.asarray(labels)
+    allowed=np.asarray(allowed,bool)
+    visible=set()
+    for i in range(selection.GetNumberOfNodes()):
+        node=selection.GetNode(i)
+        if node.GetProperties().Get(vtkSelectionNode.PROP())!=actor:
+            continue
+        ids=node.GetSelectionList()
+        if ids is None:
+            continue
+        ids=vtk_to_numpy(ids).astype(np.int64,copy=False).ravel()
+        ids=ids[(ids>=0)&(ids<len(labels))]
+        visible.update(map(int,labels[ids[allowed[ids]]]))
+    return visible
+
+
+def surface_list_state(approved, selected, visible, show_all=False):
+    """Stable visible-first order, preserving checked surfaces out of view."""
+    approved=set(approved)
+    selected=set(selected)&approved
+    if visible is None:
+        return [(p,"unknown",True) for p in sorted(approved)]
+    visible=set(visible)&approved
+    return [(p,"visible" if p in visible else "hidden",
+             show_all or p in visible or p in selected)
+            for p in sorted(approved,key=lambda p:(p not in visible,p not in selected if p not in visible else False,p))]
+
+
 def patch_neighbors(faces, labels, allowed):
     """Edge-adjacent approved CAD patches, never across excluded faces."""
     edges = defaultdict(set)

@@ -4,11 +4,14 @@ import time
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
-from vtkmodules.vtkRenderingCore import vtkCellPicker
+from vtkmodules.vtkRenderingCore import vtkCellPicker,vtkHardwareSelector
+from vtkmodules.vtkCommonDataModel import vtkDataObject
 from PySide6.QtCore import Qt,QTimer
+from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidget,QListWidgetItem,QDialogButtonBox,QCheckBox,QProgressBar,QPlainTextEdit)
-from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,PROGRESS_PREFIX)
+from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
+    visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
 
 
 def _apply_camera(plot, camera):
@@ -130,6 +133,18 @@ class StandardProgressDialog(QDialog):
         super().accept()
 
 
+class _SurfaceItem(QListWidgetItem):
+    def __init__(self,patch,count):
+        super().__init__()
+        self.patch=patch
+        self.description=f"Surface {patch}  ({count} triangles)"
+        self.rank=patch
+        self.setText(self.description)
+
+    def __lt__(self,other):
+        return self.rank<other.rank
+
+
 class StandardWaypointDialog(QDialog):
     def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot):
         super().__init__(parent)
@@ -138,26 +153,42 @@ class StandardWaypointDialog(QDialog):
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
+        self.visible_patches=None
+        self._visibility_key=None
+        self._checking_visibility=False
+        self._closing=False
         root=QVBoxLayout(self)
-        root.addWidget(QLabel("Click a surface to toggle its CAD patch. Orbit by dragging. Only approved paintable faces can be selected."))
+        instructions=QLabel("Orbit to find approved surfaces in the checklist; click the model to toggle a CAD patch. "
+                            "Click a checklist row to highlight it on the product. Teal = selected; amber = highlighted.")
+        instructions.setWordWrap(True); root.addWidget(instructions)
         row=QHBoxLayout(); root.addLayout(row,1)
+        sidebar=QVBoxLayout(); row.addLayout(sidebar,1)
         self.plot=QtInteractor(self)
         row.addWidget(self.plot,3)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
         self.mesh.cell_data["selection"]=np.zeros(len(faces),dtype=np.uint8)
-        self.actor=self.plot.add_mesh(self.mesh,scalars="selection",cmap=["#656c73","#2ebba0","#b9c2cb"],
-                                    clim=[0,2],show_scalar_bar=False,preference="cell")
-        sidebar=QVBoxLayout(); row.addLayout(sidebar,1)
+        self.actor=self.plot.add_mesh(self.mesh,scalars="selection",
+                                    cmap=["#656c73","#2ebba0","#b9c2cb","#ffbf55","#83f2da"],
+                                    clim=[0,4],show_scalar_bar=False,preference="cell")
+        self.view_summary=QLabel("Detecting surfaces in view…"); self.view_summary.setWordWrap(True)
+        sidebar.addWidget(self.view_summary)
+        self.show_all=QCheckBox("Show surfaces outside current view")
+        sidebar.addWidget(self.show_all)
         self.list=QListWidget(); sidebar.addWidget(self.list)
         for patch in sorted(set(self.labels[self.allowed].tolist())):
-            item=QListWidgetItem(f"Surface {patch}  ({np.count_nonzero(self.allowed & (self.labels==patch))} triangles)")
+            item=_SurfaceItem(patch,np.count_nonzero(self.allowed & (self.labels==patch)))
             item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Unchecked); self.list.addItem(item); self.items[patch]=item
         self.list.itemChanged.connect(self.refresh)
+        self.list.currentItemChanged.connect(self.refresh)
+        self.show_all.toggled.connect(self.refresh)
         self.connected=QCheckBox("Include connected approved patches")
         sidebar.addWidget(self.connected)
-        for label,state in (("Select all approved",True),("Clear selection",False)):
+        visible_button=QPushButton("Select surfaces in view"); sidebar.addWidget(visible_button)
+        self.visible_button=visible_button; visible_button.setEnabled(False)
+        visible_button.clicked.connect(self.select_visible)
+        for label,state in (("Select all approved (including hidden)",True),("Clear selection",False)):
             button=QPushButton(label); sidebar.addWidget(button)
             button.clicked.connect(lambda checked=False,s=state:self.set_all(s))
         self.summary=QLabel(); sidebar.addWidget(self.summary)
@@ -173,6 +204,92 @@ class StandardWaypointDialog(QDialog):
         self.refresh()
         sidebar.addWidget(QLabel(f"World X = {world_product[0,3]:.3f} m · {robot.upper()}"))
         _view_controls(sidebar,self.plot,vertices,camera,robot_bases,lambda:robot)
+        # Debounce camera motions, including programmatic camera buttons and
+        # wheel zoom. Never perform OpenGL selection inside an interaction callback.
+        self.visibility_timer=QTimer(self); self.visibility_timer.setSingleShot(True)
+        self.visibility_timer.setInterval(160)
+        self.visibility_timer.timeout.connect(self.update_visibility)
+        self.observed_camera=self.plot.camera
+        self.camera_id=self.observed_camera.AddObserver("ModifiedEvent",self.schedule_visibility)
+        self.end_id=iren.AddObserver("EndInteractionEvent",self.schedule_visibility)
+        self.configure_id=iren.AddObserver("ConfigureEvent",self.schedule_visibility)
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if hasattr(self,"visibility_timer"):
+            self.schedule_visibility()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"visibility_timer"):
+            self.schedule_visibility()
+
+    def schedule_visibility(self,*_):
+        if not self._closing and not self._checking_visibility:
+            self.visibility_timer.start()
+
+    def update_visibility(self):
+        if self._closing or not self.isVisible():
+            return
+        renderer=self.plot.renderer
+        origin=renderer.GetOrigin(); size=renderer.GetSize()
+        if min(size)<=1:
+            return
+        camera=renderer.GetActiveCamera()
+        key=(tuple(origin),tuple(size),camera.GetPosition(),camera.GetFocalPoint(),
+             camera.GetViewUp(),camera.GetParallelProjection(),camera.GetParallelScale(),
+             camera.GetViewAngle(),camera.GetClippingRange(),camera.GetWindowCenter())
+        if key==self._visibility_key:
+            return
+        self._checking_visibility=True
+        try:
+            # Real framebuffer cell-ID pass: occluded and off-screen triangles
+            # do not appear in the result. Keep excluded geometry in the pass.
+            selector=vtkHardwareSelector()
+            selector.SetRenderer(renderer)
+            selector.SetFieldAssociation(vtkDataObject.FIELD_ASSOCIATION_CELLS)
+            selector.SetArea(origin[0],origin[1],origin[0]+size[0]-1,origin[1]+size[1]-1)
+            self.visible_patches=visible_patch_ids(selector.Select(),self.actor,self.labels,self.allowed)
+            self._visibility_key=key
+        except Exception:
+            self.visible_patches=None
+            self._visibility_key=None
+        finally:
+            try:
+                self.refresh()
+            finally:
+                self._checking_visibility=False
+
+    def update_surface_list(self,selected):
+        states=surface_list_state(self.items,selected,self.visible_patches,self.show_all.isChecked())
+        blocked=self.list.blockSignals(True)
+        try:
+            for rank,(patch,state,shown) in enumerate(states):
+                item=self.items[patch]; item.rank=rank
+                suffix={"visible":"  · IN VIEW","hidden":"  · OUT OF VIEW","unknown":""}[state]
+                item.setText(item.description+suffix)
+                item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
+            self.list.sortItems()
+            for patch,_,shown in states:
+                self.items[patch].setHidden(not shown)
+        finally:
+            self.list.blockSignals(blocked)
+        visible=self.visible_patches
+        self.visible_button.setEnabled(bool(visible))
+        if visible is None:
+            self.view_summary.setText("Camera visibility unavailable — showing all approved surfaces.")
+        else:
+            hidden_checked=len(selected-visible)
+            self.view_summary.setText(f"{len(visible)} of {len(self.items)} approved surfaces in view"
+                +(f" · {hidden_checked} selected outside view" if hidden_checked else ""))
+
+    def select_visible(self):
+        if self.visible_patches is None:
+            return
+        self.list.blockSignals(True)
+        for patch in self.visible_patches:
+            self.items[patch].setCheckState(Qt.Checked)
+        self.list.blockSignals(False); self.refresh()
 
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
@@ -184,7 +301,12 @@ class StandardWaypointDialog(QDialog):
 
     def refresh(self,*_):
         selected=self.selected()
-        self.mesh.cell_data["selection"]=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
+        self.update_surface_list(selected)
+        colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
+        current=self.list.currentItem()
+        if current is not None and not current.isHidden():
+            colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
+        self.mesh.cell_data["selection"]=colors
         self.mesh.Modified(); self.plot.render()
         self.summary.setText(f"{len(selected)} surfaces selected")
         self.ok.setEnabled(bool(selected))
@@ -205,11 +327,17 @@ class StandardWaypointDialog(QDialog):
         group=connected_patches(patch,self.neighbors) if self.connected.isChecked() else {patch}
         self.list.blockSignals(True)
         for p in group: self.items[p].setCheckState(state)
+        self.list.setCurrentItem(item)
         self.list.blockSignals(False); self.refresh()
+        self.list.scrollToItem(item)
 
     def done(self,result):
+        self._closing=True
+        self.visibility_timer.stop()
+        self.observed_camera.RemoveObserver(self.camera_id)
         iren=self.plot.iren.interactor
         iren.RemoveObserver(self.press_id); iren.RemoveObserver(self.release_id)
+        iren.RemoveObserver(self.end_id); iren.RemoveObserver(self.configure_id)
         self.plot.close()
         super().done(result)
 

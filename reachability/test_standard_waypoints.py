@@ -1,5 +1,6 @@
 """Offline geometry, record provenance and fixed-world numerical screening."""
 import sys
+import os
 from pathlib import Path
 import unittest
 import json
@@ -11,7 +12,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
 from core.standard_waypoints import (generate, route_records, patch_neighbors, connected_patches,
-    preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX)
+    preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX,
+    visible_patch_ids, surface_list_state)
 from core.trajectory_csv_import import append_route_records
 from Standard_Workspace import screen
 
@@ -25,6 +27,80 @@ class Clear:
 
 
 class StandardTests(unittest.TestCase):
+    def test_camera_visible_cells_map_to_approved_patches_only(self):
+        try:
+            from vtkmodules.vtkCommonDataModel import vtkSelection,vtkSelectionNode
+            from vtkmodules.vtkRenderingCore import vtkActor
+            from vtkmodules.util.numpy_support import numpy_to_vtkIdTypeArray
+        except ImportError:
+            self.skipTest("VTK unavailable")
+        actor,other=vtkActor(),vtkActor()
+        def selection(*groups):
+            result=vtkSelection()
+            for prop,ids in groups:
+                node=vtkSelectionNode()
+                node.SetContentType(vtkSelectionNode.INDICES)
+                node.SetFieldType(vtkSelectionNode.CELL)
+                node.GetProperties().Set(vtkSelectionNode.PROP(),prop)
+                node.SetSelectionList(numpy_to_vtkIdTypeArray(np.asarray(ids,dtype=np.int64),deep=True))
+                result.AddNode(node)
+            return result
+        labels=[1,1,2,3,4,5]
+        allowed=[1,1,1,0,1,1]
+        front=selection((actor,[0,1,3,4,99,-1]),(other,[2,5]))
+        back=selection((actor,[2,5]))
+        self.assertEqual(visible_patch_ids(front,actor,labels,allowed),{1,4})
+        self.assertEqual(visible_patch_ids(back,actor,labels,allowed),{2,5})
+        self.assertEqual(visible_patch_ids(vtkSelection(),actor,labels,allowed),set())
+        self.assertIsNone(visible_patch_ids(None,actor,labels,allowed))
+
+    def test_view_filter_keeps_prior_checks_and_never_selects_other_faces(self):
+        approved={1,2,3,4,5}
+        checked={2,5}
+        self.assertEqual(surface_list_state(approved,checked,{1,4,99}),[
+            (1,"visible",True),(4,"visible",True),(2,"hidden",True),(5,"hidden",True),(3,"hidden",False)])
+        self.assertEqual(surface_list_state(approved,checked,{3}),[
+            (3,"visible",True),(2,"hidden",True),(5,"hidden",True),(1,"hidden",False),(4,"hidden",False)])
+        self.assertEqual(checked,{2,5})
+        self.assertTrue(all(shown for _,_,shown in surface_list_state(approved,checked,{3},True)))
+        self.assertTrue(all(state=="unknown" and shown for _,state,shown in surface_list_state(approved,checked,None)))
+        self.assertEqual({p for p,_,shown in surface_list_state(approved,checked,set()) if shown},checked)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"),"Live OpenGL visibility test needs an X display")
+    def test_live_camera_visibility_front_back_and_occlusion(self):
+        # Run on the Ubuntu GUI host (or Xvfb with working OpenGL).
+        import vtkmodules.vtkRenderingOpenGL2
+        from vtkmodules.vtkCommonCore import vtkPoints
+        from vtkmodules.vtkCommonDataModel import vtkCellArray,vtkPolyData,vtkDataObject
+        from vtkmodules.vtkRenderingCore import (vtkActor,vtkPolyDataMapper,vtkRenderer,
+            vtkRenderWindow,vtkHardwareSelector)
+        points=vtkPoints(); cells=vtkCellArray()
+        # Two overlapping triangles at different depths and one off-screen.
+        for z,x in [(0.,0.),(1.,0.),(0.,20.)]:
+            cells.InsertNextCell(3)
+            for px,py in [(-1.,-1.),(1.,-1.),(0.,1.)]:
+                cells.InsertCellPoint(points.InsertNextPoint(px+x,py,z))
+        mesh=vtkPolyData(); mesh.SetPoints(points); mesh.SetPolys(cells)
+        mapper=vtkPolyDataMapper(); mapper.SetInputData(mesh)
+        actor=vtkActor(); actor.SetMapper(mapper)
+        renderer=vtkRenderer(); renderer.AddActor(actor)
+        window=vtkRenderWindow(); window.SetOffScreenRendering(True)
+        window.SetSize(240,240); window.AddRenderer(renderer)
+        camera=renderer.GetActiveCamera(); camera.ParallelProjectionOn()
+        camera.SetParallelScale(1.5); camera.SetFocalPoint(0,0,.5); camera.SetViewUp(0,1,0)
+        def detect(z,allowed):
+            camera.SetPosition(0,0,z); renderer.ResetCameraClippingRange(); window.Render()
+            selector=vtkHardwareSelector(); selector.SetRenderer(renderer)
+            selector.SetFieldAssociation(vtkDataObject.FIELD_ASSOCIATION_CELLS)
+            selector.SetArea(0,0,239,239)
+            return visible_patch_ids(selector.Select(),actor,[10,20,30],allowed)
+        try:
+            self.assertEqual(detect(5,[1,1,1]),{20})
+            self.assertEqual(detect(-5,[1,1,1]),{10})
+            self.assertEqual(detect(5,[1,0,1]),set())  # excluded front still occludes
+        finally:
+            window.Finalize()
+
     def test_planar_geometry_and_native_record(self):
         result=generate(V,F,[4,4],[1,1],[4],PROFILE,5.,surface=Clear())
         self.assertEqual(len(result["strokes"]),3)

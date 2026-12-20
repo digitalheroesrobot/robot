@@ -47,6 +47,19 @@ snapshot; **View from selected robot** looks toward the part from that robot's
 installed base direction. World axes remain visible. These display transforms
 never change the product-local waypoint records or the numerical screen input.
 
+The left surface checklist follows the current camera after a short debounce
+when orbiting, zooming, resizing, or using the view buttons. A VTK depth-tested
+cell-ID pass detects approved patches with visible pixels, including partial
+visibility; a patch hidden behind any product triangle (even an excluded face)
+or outside the viewport is not listed as in view. Previously checked surfaces
+stay checked and listed even when they leave the view. Enable **Show surfaces
+outside current view** to see all approved patches; **Select surfaces in view**
+adds just the visible approved patches. Clicking a checklist row highlights its
+patch on the mesh (amber when unchecked, brighter teal when checked). If
+visibility cannot be obtained, all approved patches are shown without assuming
+which are visible. This is camera visibility only, not spray accessibility, IK
+or collision validation.
+
 A cancellable progress window shows real surface/pass counters, completed
 strokes and rejected samples, then the live ROS parameter-service messages
 and each robot's tested/candidate/unresolved/untested counts. The elapsed
