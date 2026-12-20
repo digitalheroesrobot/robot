@@ -720,7 +720,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
 
         request = GetPositionIK.Request()
-        ik = request.ik_request        ik.group_name = self.group_name
+        ik = request.ik_request
+        ik.group_name = self.group_name
         ik.robot_state = self._make_robot_state(
             {name: float(seed_q[index]) for index, name in enumerate(JOINT_NAMES)},
             template,
