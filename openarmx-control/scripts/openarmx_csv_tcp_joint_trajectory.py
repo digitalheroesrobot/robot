@@ -2747,6 +2747,60 @@ class OpenArmXCSVCircle(Node):
             velocity_excess = max(0.0, base_worst_v[3] - base_worst_v[4])
             segment_velocity_excess = max(0.0, base_worst_segment_v[5] - base_worst_segment_v[6])
             tcp_excess = max(0.0, base_max_tcp - self.tcp_speed)
+
+            # The rejection path must expose the actual local joint-space shape.
+            # These diagnostics run before raising, so failed candidates are
+            # inspectable instead of hiding their bottleneck details.
+            bottleneck_row = max(
+                0, min(len(rows) - 2, int(base_worst_segment_v[2]) - 1)
+            )
+            accel_row = max(
+                0, min(len(rows) - 1, int(base_worst_a[2]) - 1)
+            )
+            accel_name = base_worst_a[1]
+            accel_joint_index = names.index(accel_name) if accel_name in names else -1
+            accel_value = (
+                base_worst_a[3] if accel_joint_index >= 0 else 0.0
+            )
+            accel_limit = (
+                base_worst_a[4] if accel_joint_index >= 0 else 0.0
+            )
+            accel_time = (
+                jt.points[accel_row].time_from_start.sec
+                + jt.points[accel_row].time_from_start.nanosec * 1e-9
+            )
+            self.get_logger().warning(
+                f"{label}: RETIME_FAILURE_ACCELERATION "
+                f"joint={accel_name}; trajectory_point={accel_row + 1}; "
+                f"time={accel_time:.9f}s; measured={accel_value:.9f}rad/s^2; "
+                f"limit={accel_limit:.9f}rad/s^2; "
+                f"ratio={base_worst_a[0]:.9f}; "
+                f"q=[{', '.join(f'{v:+.9f}' for v in rows[accel_row])}]"
+            )
+            neighborhood_start = max(0, bottleneck_row - 5)
+            neighborhood_end = min(len(rows) - 1, bottleneck_row + 6)
+            neighborhood_rows = []
+            for row_index in range(neighborhood_start, neighborhood_end):
+                dt_local = base_times[row_index + 1] - base_times[row_index]
+                tcp_local = distances[row_index]
+                dq_values = [
+                    rows[row_index + 1][joint_index] - rows[row_index][joint_index]
+                    for joint_index in range(len(names))
+                ]
+                neighborhood_rows.append(
+                    f"{row_index + 1}->{row_index + 2}"
+                    f"(dt={dt_local:.9g}s,tcp={tcp_local:.9g}m,"
+                    f"dq=[{','.join(f'{value:+.7f}' for value in dq_values)}])"
+                )
+            self.get_logger().warning(
+                f"{label}: RETIME_FAILURE_NEIGHBORHOOD "
+                f"center_segment={bottleneck_row + 1}->{bottleneck_row + 2}; "
+                f"worst_segment_joint={base_worst_segment_v[1]}; "
+                f"worst_segment_ratio={base_worst_segment_v[0]:.9f}; "
+                f"worst_acceleration={accel_name}@{accel_row + 1}; "
+                f"segments=[{'; '.join(neighborhood_rows)}]"
+            )
+
             raise RuntimeError(
                 f"{label}: requested TCP speed {self.tcp_speed:.6f} m/s cannot be guaranteed; "
                 f"required_time_scale={scale:.6f}. BASELINE LIMIT REPORT: "
