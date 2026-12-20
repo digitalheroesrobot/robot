@@ -692,7 +692,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         start_q = np.asarray([start_map[n] for n in JOINT_NAMES])
         source_q = np.asarray([[float(p.positions[names.index(n)]) for n in JOINT_NAMES]
                                for p in source.points])
-        if np.max(np.abs(source_q[0]-start_q))>0.05:
+        if np.max(np.abs(source_q[0]-start_q))>1.0e-6:
             source_q=np.vstack((start_q,source_q))
         if len(source_q)<4:
             raise SprayPaintPlanningError(f"Group {group_id}: Cartesian seed is too short.")
@@ -727,6 +727,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q_ctrl=np.column_stack([np.interp(knots,target_s,q_seed[:,j]) for j in range(7)])
         initial=np.r_[q_ctrl.reshape(-1),np.zeros(k)]
         slopes=np.gradient(q_seed,target_s,axis=0)
+        if len(state.joint_state.velocity)==len(state.joint_state.name):
+            start_velocity_map={
+                n:float(v) for n,v in zip(state.joint_state.name,state.joint_state.velocity)
+                if math.isfinite(float(v))
+            }
+            if all(n in start_velocity_map for n in JOINT_NAMES):
+                slopes[0]=np.asarray([start_velocity_map[n] for n in JOINT_NAMES])/float(self._requested_tcp_speed)
         p_tol,r_tol=0.002,math.radians(1.0)
         speed=float(self._requested_tcp_speed)
 
@@ -896,6 +903,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             trajectory,dense=self._compute_group_joint_path(group_id,waypoints,start_state)
             endpoint=self.trajectory_end_state(trajectory,label)
             if endpoint is None: raise SprayPaintPlanningError("Could not construct optimized endpoint state.")
+            endpoint.joint_state.velocity=list(trajectory.joint_trajectory.points[-1].velocities)
             self._emit_status("SPRAY_IK_GROUP_COMPLETED",
                 f"{label}: pose, joint dynamics and collision preflight passed.",
                 extra=(f'{{"dense_waypoints":{len(dense)},'
