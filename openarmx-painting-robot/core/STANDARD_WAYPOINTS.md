@@ -26,8 +26,10 @@ collision certification. The existing coverage simulation is still necessary.
 Choose a **Default spray method** for the selected surfaces. To mix methods in
 the same job, click a surface row and change **Highlighted surface method**;
 the checklist displays its current method and the override survives camera
-rotation and selection changes. The default remains **Contour** (the original
-parallel section algorithm). **Circular** recognizes a planar round boundary
+rotation and selection changes. The dialog defaults to **Automatic** for every
+surface without an explicit override. **Contour** is the original parallel
+section algorithm (also the backwards-compatible default for direct backend
+calls without a method map). **Circular** recognizes a planar round boundary
 and generates concentric circular passes, or recognizes a cylindrical axis
 from mesh normals and generates axial-spaced circular cross-sections.
 **Automatic** uses circular for recognized round or cylindrical surfaces and

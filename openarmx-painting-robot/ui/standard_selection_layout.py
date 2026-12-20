@@ -71,6 +71,8 @@ def build_surface_selection_layout(dialog, plot, methods):
     for method,title in methods.items():
         default_method.addItem(title,method)
         patch_method.addItem(title,method)
+    # Automatic is the UI default; an explicit per-surface override still wins.
+    default_method.setCurrentIndex(default_method.findData("auto"))
     for title,combo in (("Default spray method",default_method),("Highlighted surface method",patch_method)):
         column=QVBoxLayout(); column.setSpacing(2)
         column.addWidget(QLabel(title)); column.addWidget(combo)

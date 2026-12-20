@@ -26,6 +26,11 @@ class StandardSelectionLayoutTests(unittest.TestCase):
             app.setStyleSheet("QWidget { font-size: 26px; } QPushButton { min-height: 48px; padding: 12px; } QListWidget::item { min-height: 44px; }")
             layout=build_surface_selection_layout(dialog,QWidget(),
                 {"contour":"Contour","circular":"Circular","auto":"Automatic"})
+            self.assertEqual(layout.default_method.currentData(),"auto")
+            self.assertIsNone(layout.patch_method.currentData())
+            layout.patch_method.setCurrentIndex(layout.patch_method.findData("circular"))
+            self.assertEqual(layout.patch_method.currentData(),"circular")
+            self.assertEqual(layout.default_method.currentData(),"auto")
             for i in range(131):
                 item=QListWidgetItem(f"Surface {i} · Circular · In view")
                 item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
