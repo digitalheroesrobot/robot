@@ -114,6 +114,23 @@ reading, change the joint limit, or command a recovery. A qualified operator
 must investigate zero calibration and sensor feedback and establish an
 approved, in-bounds starting pose using the site's normal procedure.
 
+### Check Ready Position (real Robot 1)
+
+The Control Station **CHECK READY POSITION** button is independent of
+ZERO POSITION and RETURN TO HOME. After the qualified operator establishes
+an approved ready posture, load the stationary CSV/companion and matching STL.
+The button launches the validated controller with
+`--preflight-real --ready-position-only`, using the saved motion settings.
+It checks the current state, model, live product geometry, collision state,
+fresh feedback and an engineering screening margin of 0.01 rad inside each
+position limit (also checked across the feedback window). This is not a
+manufacturer clearance or safety-rated standstill determination. The measured
+pose and minimum initial margin are printed to the terminal. A noisy velocity
+channel is explicitly reported as unresolved. No goal is sent, no pose is
+commanded or saved as an execution authorization, and no automatic ready
+motion is added to zero calibration or the existing home workflow. Full
+trajectory preflight is separate and remains required.
+
 ## Analyse Trajectory 2 acceleration-aware preflight
 
 The dedicated hardware-free `robot1_reachability.launch.py` supplies the

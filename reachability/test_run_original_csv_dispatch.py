@@ -32,7 +32,7 @@ class DispatchTests(unittest.TestCase):
         self.messages.question.return_value = self.messages.Yes
         methods = [node for node in ast.walk(ast.parse(SOURCE.read_text()))
                    if isinstance(node, ast.FunctionDef)
-                   and node.name in ("run_original_csv", "toggle_painting", "open_product_stl", "_wait_for_collision_registration")]
+                   and node.name in ("run_original_csv", "toggle_painting", "open_product_stl", "_wait_for_collision_registration", "check_ready_position")]
         self.file_dialog=Mock()
         ns = dict(Path=Path, math=math, json=json, time=time, shlex=shlex, QFileDialog=self.file_dialog,
                   QSettings=lambda *a: settings, QMessageBox=self.messages,
@@ -42,6 +42,7 @@ class DispatchTests(unittest.TestCase):
         self.toggle = ns["toggle_painting"]
         self.load_stl = ns["open_product_stl"]
         self.wait_for_collision = ns["_wait_for_collision_registration"]
+        self.ready = ns["check_ready_position"]
         self.ns = ns
         w = self.w = Mock()
         w._product_wait_armed = w._product_arrival_pending = False
@@ -56,12 +57,38 @@ class DispatchTests(unittest.TestCase):
         w._process_groups, w._stopping = {}, set()
         w._process_active.side_effect = lambda name: name=="environment_process"
         w._zero_calibration_completed = True
+        w._closing = False
         w.PAINT_SCRIPT = "openarmx_csv_tcp_path.py"
         w.PAINT_DIR = w.MONITOR_DIR = root
         for f in [w.PAINT_SCRIPT, "openarmx_validated_painting.py", "arm_monitor_ui.py"]:
             (root/f).touch()
         w._joint_telemetry_lock = threading.Lock()
         w._joint_telemetry_data = {}
+
+    def test_ready_button_dispatches_only_readonly_controller_with_saved_settings(self):
+        self.w._environment_mode="real"
+        self.values.update({"painting_motion/velocity_scale":.5,
+                            "painting_motion/acceleration_scale":.4})
+        self.ready(self.w)
+        args=self.w._launch_managed_process.call_args.args
+        self.assertEqual(args[0],"home_process")
+        self.assertIn("--preflight-real --ready-position-only",args[1])
+        self.assertIn("--velocity-scale 0.5 --acceleration-scale 0.4",args[1])
+        self.assertNotIn("--execute-simulation",args[1])
+        self.assertNotIn("backhome.py",args[1])
+        self.assertEqual(self.w._home_operation,"ready_check")
+
+    def test_ready_button_blocks_simulation_active_motion_and_missing_plan(self):
+        self.ready(self.w)
+        self.w._launch_managed_process.assert_not_called()
+        self.w._environment_mode="real"
+        self.w._process_active.side_effect=lambda name:name in ("environment_process","painting_process")
+        self.ready(self.w)
+        self.w._launch_managed_process.assert_not_called()
+        self.w._process_active.side_effect=lambda name:name=="environment_process"
+        self.plan.unlink()
+        self.ready(self.w)
+        self.w._launch_managed_process.assert_not_called()
 
     def test_direct_button_waits_for_selected_stl_ack(self):
         self.run(self.w)

@@ -477,7 +477,7 @@ class RealPreflightTests(unittest.TestCase):
         model.lower=model.lower.copy()
         model.lower[3]=0.
         job={"painting_speed_mm_s":150,"sections":[{"segments":[{"positions":[np.zeros(7),np.zeros(7)]}]}]}
-        runtime=SimpleNamespace(real_preflight=True,model=model,
+        runtime=SimpleNamespace(real_preflight=True,model=model,args=SimpleNamespace(ready_position_only=False),
             verify_real_preflight=Mock(),load_model=Mock(),
             verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
             scene_signature=Mock(),joint_state=Mock(return_value=q),
@@ -488,6 +488,37 @@ class RealPreflightTests(unittest.TestCase):
             queue.assert_not_called()
         runtime.approach.assert_not_called()
         runtime.verify_measured_stationary.assert_not_called()
+
+    def test_ready_pose_requires_interior_margin_without_modifying_bounds(self):
+        model=LinearModel()
+        model.lower=model.lower.copy()
+        model.lower[3]=0.
+        q=np.zeros(7)
+        q[3]=.005
+        with self.assertRaisesRegex(PlanRejected,"joint4 margin"):
+            control.assert_ready_position_margin(model,q)
+        q[3]=.02
+        self.assertAlmostEqual(control.assert_ready_position_margin(model,q),.02)
+        self.assertEqual(model.lower[3],0.)
+
+    def test_ready_check_uses_current_state_only_and_never_plans_or_executes(self):
+        from unittest.mock import Mock,patch
+        q=np.zeros(7)
+        runtime=SimpleNamespace(real_preflight=True,model=LinearModel(),
+            args=SimpleNamespace(ready_position_only=True,execute_simulation=True),
+            feedback_velocity_unresolved=True,verify_real_preflight=Mock(),
+            verify_simulation=Mock(),load_model=Mock(),
+            verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
+            scene_signature=Mock(),joint_state=Mock(return_value=q),
+            verify_measured_stationary=Mock(),validity=Mock(),recheck=Mock(),
+            approach=Mock(),prepare=Mock(),execute=Mock())
+        with patch.object(control,"make_queue") as queue:
+            control.Runtime.run(runtime,{"painting_speed_mm_s":150,"sections":[]})
+            queue.assert_not_called()
+        runtime.validity.assert_called_once_with(q,"Measured ready-position state")
+        runtime.recheck.assert_called_once_with(q)
+        runtime.execute.assert_not_called()
+        runtime.approach.assert_not_called()
 
     def test_real_execution_guard_is_independent_of_ros(self):
         with self.assertRaisesRegex(PlanRejected,"cannot execute"):

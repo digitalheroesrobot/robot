@@ -197,6 +197,7 @@ class PaintingWorkPage(QFrame):
         self._auto_zero_wait_attempts = 0
         self.monitor_process = None
         self.home_process = None
+        self._home_operation = None
         self.painting_process = None
         self.visualization_process = None
         self.stl_visualization_process = None
@@ -1664,6 +1665,13 @@ class PaintingWorkPage(QFrame):
         self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
         panel.add_widget(self.home_button)
+
+        self.ready_position_button = self._bind_translation(QPushButton(), "CHECK READY POSITION")
+        self.ready_position_button.setMinimumHeight(44)
+        self.ready_position_button.setToolTip(translate(
+            "Check the operator-established real Robot 1 pose against the selected validated job. No motion."))
+        self.ready_position_button.clicked.connect(self.check_ready_position)
+        panel.add_widget(self.ready_position_button)
 
         panel.layout.addStretch(1)
         self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
@@ -5206,6 +5214,76 @@ class PaintingWorkPage(QFrame):
         ):
             self._request_stop("painting_process")
 
+    def check_ready_position(self):
+        """Read-only commissioning check; share the home slot for mutual exclusion."""
+        if (self._environment_mode != "real"
+                or not self._process_active("environment_process")
+                or "environment_process" in self._stopping
+                or not self._zero_calibration_completed
+                or self._closing):
+            QMessageBox.warning(self, "Ready position", "Complete the normal real robot startup first.")
+            return
+        if (self._conveyor_sequence is not None or self._conveyor_job_config is not None
+                or self._product_arrival_pending or self._product_wait_armed
+                or any(self._process_active(name) or name in self._stopping
+                       or terminal_process_group_exists(self._process_groups.get(name))
+                       for name in ("home_process","painting_process","robot2_painting_process",
+                                    "robot3_painting_process","zero_calibration_process"))):
+            QMessageBox.warning(self, "Ready position", "Wait until all painting, home and calibration operations are idle.")
+            return
+        try:
+            source = self._source_csv_path or self.csv_path
+            if source is None or not Path(source).is_file():
+                raise ValueError("Load the exported Analyse Trajectory 2 CSV first")
+            source = Path(source)
+            companion = Path(str(source)+".plan.json")
+            if not companion.is_file():
+                raise ValueError("The matching .plan.json is required")
+            plan_x = float(json.loads(companion.read_text(encoding="utf-8"))["world_x_m"])
+            mesh = self.product_stl_path
+            if mesh is None or not Path(mesh).is_file():
+                raise ValueError("Load the corresponding product STL first")
+            settings = QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+            settings.sync()
+            current_x = float(settings.value("pump_paint_sim/world_product_pose/x",.590))
+            velocity = float(settings.value("painting_motion/velocity_scale",1.0))
+            acceleration = float(settings.value("painting_motion/acceleration_scale",.8))
+            if not math.isfinite(plan_x) or not math.isfinite(current_x) or abs(plan_x-current_x)>1e-6:
+                raise ValueError("Configured World X must match the exported plan")
+            if not (0<velocity<=1 and 0<acceleration<=1):
+                raise ValueError("Saved motion scales must be in (0, 1]")
+            script = self.PAINT_DIR / "openarmx_validated_painting.py"
+            if not script.is_file():
+                raise ValueError("Validated controller script not found")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Ready position", str(exc))
+            return
+        if QMessageBox.question(
+            self, "Check ready position — no motion",
+            "Confirm the qualified operator has established the intended ready pose, "
+            "the product and conveyor are stationary, the selected STL is registered, "
+            "and spraying is disabled. This only checks the current measured pose; "
+            "it does not move the robot or approve painting.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            f"exec python3 {shlex.quote(str(script))} "
+            "--preflight-real --ready-position-only "
+            "--expected-hardware-plugin openarmx_hardware/OpenArmX_v10HW "
+            f"--csv {shlex.quote(str(source.resolve()))} "
+            f"--product-stl {shlex.quote(str(Path(mesh).resolve()))} "
+            f"--stationary-world-x {plan_x!r} "
+            f"--velocity-scale {velocity!r} --acceleration-scale {acceleration!r}"
+        )
+        self._home_operation = "ready_check"
+        self._log("READY POSITION: checking the current pose only; no motion or spray commands.")
+        self._launch_managed_process("home_process", command, self.PAINT_DIR, "CHECK READY POSITION")
+        self._refresh_controls()
+
     def return_to_home(self):
         environment_active = (
             self._process_active("environment_process")
@@ -5262,6 +5340,7 @@ class PaintingWorkPage(QFrame):
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             f"{commands}"
         )
+        self._home_operation = "home_motion"
         self._launch_managed_process(
             "home_process", command, self.PAINT_DIR, "RETURN TO HOME"
         )
@@ -5591,10 +5670,14 @@ class PaintingWorkPage(QFrame):
             ):
                 self._request_stop("painting_process")
         if attribute == "home_process":
-            self._log(
-                "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
-                "HOME VERIFIED result for measured-position confirmation."
-            )
+            if self._home_operation == "ready_check":
+                self._log("READY POSITION CHECK FINISHED; see terminal for result. No motion authorization.")
+            else:
+                self._log(
+                    "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
+                    "HOME VERIFIED result for measured-position confirmation."
+                )
+            self._home_operation = None
         if attribute == "stl_visualization_process" and self._pending_stl_visualization:
             self._pending_stl_visualization = False
             pending_local_pose = self._pending_stl_robot1_local_pose
@@ -5867,9 +5950,20 @@ class PaintingWorkPage(QFrame):
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
         )
+        ready_check_active = home_active and self._home_operation == "ready_check"
         self.home_button.setText(
-            translate("⌂ RETURNING HOME...") if home_active
+            translate("⌂ RETURNING HOME...") if home_active and not ready_check_active
             else translate("⌂ RETURN TO HOME")
+        )
+        self.ready_position_button.setText(
+            translate("CHECKING READY POSITION...") if ready_check_active
+            else translate("CHECK READY POSITION"))
+        self.ready_position_button.setEnabled(
+            env_active and self._environment_mode == "real" and not env_stopping
+            and self._zero_calibration_completed and not home_active and not paint_active
+            and not paint_stopping and not self._product_wait_armed
+            and not self._product_arrival_pending and not self._closing
+            and self._conveyor_sequence is None and self._conveyor_job_config is None
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active

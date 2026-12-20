@@ -32,6 +32,7 @@ TIP="openarmx_left_hand_tcp"
 GROUP="left_arm"
 MESH_ID="pump_collision"
 START_TOL=0.001  # rad; conservative start-state gate
+READY_POSITION_MARGIN=0.01  # rad; engineering screening margin, not a safety rating
 STATIONARY_VELOCITY_TOL=0.01  # rad/s; strict instantaneous feedback gate
 READONLY_FEEDBACK_WINDOW=4.0  # seconds; commissioning analysis only
 READONLY_FEEDBACK_CHECKPOINTS=(READONLY_FEEDBACK_WINDOW,6.0,8.0)
@@ -558,6 +559,17 @@ def assert_real_position_bounds(model,q,label):
                            "No approach planning attempted from an invalid state.")
 
 
+def assert_ready_position_margin(model,q):
+    assert_real_position_bounds(model,q,"Ready-position state")
+    q=np.asarray(q,dtype=float)
+    margins=np.minimum(q-np.asarray(model.lower),np.asarray(model.upper)-q)
+    near=np.flatnonzero(margins<READY_POSITION_MARGIN)
+    if len(near):
+        raise PlanRejected(f"Ready position: insufficient interior margin (required {READY_POSITION_MARGIN:.3f} rad): "+
+                           "; ".join(f"{JOINTS[i]} margin={margins[i]:.9f} rad" for i in near))
+    return float(np.min(margins))
+
+
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
@@ -929,6 +941,8 @@ class Runtime:
                 raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
             p,v=feedback_arrays(msg)
             assert_real_position_bounds(self.model,p,"Measured joint feedback")
+            if getattr(self.args,"ready_position_only",False):
+                assert_ready_position_margin(self.model,p)
             if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
                 raise PlanRejected("Real preflight: discontinuous joint-state timestamps")
             samples.append((stamp,p,v))
@@ -1249,6 +1263,8 @@ class Runtime:
         scene_q=self.joint_state(scene)
         if getattr(self,"real_preflight",False):
             assert_real_position_bounds(self.model,scene_q,"Rechecked planning-scene state")
+            if getattr(self.args,"ready_position_only",False):
+                assert_ready_position_margin(self.model,scene_q)
         if not same(scene_q,expected):
             raise PlanRejected("Measured joint state differs from preflight start")
         from rcl_interfaces.msg import ParameterType as PT
@@ -1317,6 +1333,22 @@ class Runtime:
         self.speed=float(job["painting_speed_mm_s"])/1000.
         self.checked=set()
         start=self.joint_state(scene)
+        if getattr(self.args,"ready_position_only",False):
+            if not real_preflight:
+                raise PlanRejected("Ready-position check requires read-only real preflight")
+            margin=assert_ready_position_margin(self.model,start)
+            self.verify_measured_stationary(start)
+            self.validity(start,"Measured ready-position state")
+            self.recheck(start)
+            print(f"[READY POSITION] Measured pose in radians: {dict(zip(JOINTS,map(float,start)))}; "
+                  f"minimum initial joint-limit margin={margin:.6f} rad.",flush=True)
+            if getattr(self,"feedback_velocity_unresolved",False):
+                print("[READY POSITION GEOMETRY PASSED — VELOCITY FEEDBACK UNRESOLVED] "
+                      "No motion or spray commands issued. Hardware execution remains blocked.",flush=True)
+            else:
+                print("[READY POSITION CHECK PASSED] Current pose and feedback passed read-only checks. "
+                      "No motion authorization; full trajectory preflight still required.",flush=True)
+            return
         first_target=clean_positions(job["sections"][0]["segments"][-1]["positions"])[0]
         if real_preflight:
             assert_real_position_bounds(self.model,start,"Initial planning-scene state")
@@ -1368,10 +1400,14 @@ def main():
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")
     modes.add_argument("--preflight-real",action="store_true",help="Read-only hardware preflight; no execution or spray commands")
+    parser.add_argument("--ready-position-only",action="store_true",
+                        help="Check the current operator-established pose; no approach planning or motion")
     parser.add_argument("--expected-hardware-plugin",help="Exact Robot 1 hardware plugin reported by ros2 control list_hardware_components")
     parser.add_argument("--stationary-world-x",type=float,required=True,
                         help="Operator-confirmed stationary product World X (m)")
     args=parser.parse_args()
+    if args.ready_position_only and not args.preflight_real:
+        parser.error("--ready-position-only requires --preflight-real")
     if args.preflight_real!=bool(args.expected_hardware_plugin):
         parser.error("--preflight-real and --expected-hardware-plugin are required together")
     if not 0<args.velocity_scale<=1 or not 0<args.acceleration_scale<=1:
