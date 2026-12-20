@@ -720,7 +720,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         if np.any(changed):
             rows,cols=np.where(changed)
             worst=max(
-                (abs(float(raw_source_q[i,j]-source_q[i,j]),i,j)
+                (abs(float(raw_source_q[i,j]-source_q[i,j])),i,j)
                  for i,j in zip(rows,cols)),
                 key=lambda item:item[0],
             )
