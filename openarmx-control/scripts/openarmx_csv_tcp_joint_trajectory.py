@@ -1691,11 +1691,11 @@ class OpenArmXCSVCircle(Node):
             if repaired_paths:
                 source_path, failure_text, failed_trajectory = repaired_paths[0]
                 dominant_match = re.search(
-                    r'Dominant constraint=[^,;]+?@(\\d+),\\s*ratio=([0-9.]+)x',
+                    r'Dominant constraint=[^,;]+?@(\d+),\s*ratio=([0-9.]+)x',
                     failure_text, re.IGNORECASE
                 )
                 point_match = dominant_match or re.search(
-                    r'joint_(?:acceleration|velocity)\\s+[^@]+@point(\\d+).*?ratio=([0-9.]+)x',
+                    r'joint_(?:acceleration|velocity)\s+[^@]+@point(\d+).*?ratio=([0-9.]+)x',
                     failure_text, re.IGNORECASE
                 )
                 if point_match and failed_trajectory is not None:
