@@ -62,5 +62,85 @@ class StandardSelectionLayoutTests(unittest.TestCase):
             app.setStyleSheet(old_style)
 
 
+    def test_mouse_click_and_drag_discrimination(self):
+        os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        try:
+            from PySide6.QtCore import QEvent,QPointF,Qt
+            from PySide6.QtGui import QMouseEvent
+            from PySide6.QtWidgets import QApplication,QWidget
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
+        app=QApplication.instance() or QApplication([])
+        widget=QWidget(); widget.resize(200,100); widget.show()
+        app.processEvents()
+        hits=[]
+        observer=SurfaceClickObserver(widget,hits.append)
+        def send(kind,x,y,button,buttons):
+            pos=QPointF(x,y)
+            event=QMouseEvent(kind,pos,pos,pos,button,buttons,Qt.NoModifier)
+            QApplication.sendEvent(widget,event)
+        def press(x,y,button=Qt.LeftButton):
+            send(QEvent.MouseButtonPress,x,y,button,button)
+        def move(x,y):
+            send(QEvent.MouseMove,x,y,Qt.NoButton,Qt.LeftButton)
+        def release(x,y,button=Qt.LeftButton):
+            send(QEvent.MouseButtonRelease,x,y,button,Qt.NoButton)
+            app.processEvents()
+        try:
+            press(30,20); release(31,20)
+            self.assertEqual(hits,[(31.,20.)])
+            press(30,20); move(90,60); move(30,20); release(30,20)
+            self.assertEqual(len(hits),1,"returning to the origin after a drag is not a click")
+            press(30,20); release(40,20)
+            press(30,20,Qt.RightButton); release(30,20,Qt.RightButton)
+            release(30,20)
+            self.assertEqual(len(hits),1)
+            self.assertEqual(framebuffer_position((31,20),(200,100),(400,200)),(62,159))
+            self.assertEqual(framebuffer_position((0,0),(200,100),(400,200)),(0,199))
+            self.assertEqual(framebuffer_position((199.9,99.9),(200,100),(400,200)),(399,0))
+            self.assertIsNone(framebuffer_position((200,0),(200,100),(400,200)))
+            press(30,20)
+            send(QEvent.MouseButtonRelease,30,20,Qt.LeftButton,Qt.NoButton)
+            observer.close(); app.processEvents()
+            self.assertEqual(len(hits),1,"closing cancels deferred picking")
+        finally:
+            observer.close(); widget.close()
+
+    def test_picked_row_is_revealed_selected_and_scrolled(self):
+        os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        try:
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QApplication,QListWidget,QListWidgetItem
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from ui.standard_selection_layout import focus_surface_row
+        app=QApplication.instance() or QApplication([])
+        view=QListWidget(); view.resize(280,200)
+        for i in range(131):
+            item=QListWidgetItem(f"Surface {i:03d}")
+            item.setCheckState(Qt.Unchecked); view.addItem(item)
+        view.show(); app.processEvents()
+        try:
+            target=view.item(120)
+            target.setHidden(True)
+            focus_surface_row(view,target)
+            app.processEvents()
+            self.assertIs(view.currentItem(),target)
+            self.assertTrue(target.isSelected())
+            self.assertFalse(target.isHidden())
+            self.assertEqual(target.checkState(),Qt.Unchecked)
+            self.assertTrue(view.viewport().rect().intersects(view.visualItemRect(target)))
+            target.setCheckState(Qt.Checked)
+            view.sortItems(Qt.DescendingOrder)
+            focus_surface_row(view,target)
+            app.processEvents()
+            self.assertEqual(target.checkState(),Qt.Checked)
+            self.assertEqual(view.selectedItems(),[target])
+            self.assertTrue(view.viewport().rect().intersects(view.visualItemRect(target)))
+        finally:
+            view.close()
+
+
 if __name__=="__main__":
     unittest.main()

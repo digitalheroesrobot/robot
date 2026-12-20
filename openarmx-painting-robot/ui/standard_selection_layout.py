@@ -3,9 +3,22 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
+    QAbstractItemView, QApplication, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
     QPushButton, QCheckBox, QComboBox, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
+
+
+def focus_surface_row(surface_list, item):
+    """Reveal and select the exact picked row without changing its checkbox."""
+    blocked=surface_list.blockSignals(True)
+    try:
+        item.setHidden(False)
+        surface_list.clearSelection()
+        surface_list.setCurrentItem(item)
+        item.setSelected(True)
+        surface_list.scrollToItem(item,QAbstractItemView.PositionAtCenter)
+    finally:
+        surface_list.blockSignals(blocked)
 
 
 def build_surface_selection_layout(dialog, plot, methods):
@@ -19,6 +32,7 @@ def build_surface_selection_layout(dialog, plot, methods):
         QPushButton, QComboBox { padding: 4px 7px; min-height: 24px; }
         QCheckBox { spacing: 5px; padding: 2px; }
         QListWidget::item { padding: 3px 5px; min-height: 22px; }
+        QListWidget::item:selected { background-color: #35596b; border-left: 3px solid #ffbf55; }
     """)
     screen=dialog.screen() or QApplication.primaryScreen()
     size=screen.availableGeometry().size() if screen is not None else None
@@ -27,7 +41,7 @@ def build_surface_selection_layout(dialog, plot, methods):
     dialog.resize(width,height)
     root=QVBoxLayout(dialog)
     root.setContentsMargins(10,10,10,10); root.setSpacing(6)
-    note=QLabel("Orbit to find surfaces. Click the product to select; click a list row to highlight.")
+    note=QLabel("Click a surface to toggle selection and jump to its name. Drag to orbit; click a list row to highlight.")
     note.setWordWrap(True)
     root.addWidget(note)
     splitter=QSplitter(Qt.Horizontal); splitter.setChildrenCollapsible(False); splitter.setHandleWidth(8)
@@ -73,9 +87,10 @@ def build_surface_selection_layout(dialog, plot, methods):
         patch_method.addItem(title,method)
     # Automatic is the UI default; an explicit per-surface override still wins.
     default_method.setCurrentIndex(default_method.findData("auto"))
-    for title,combo in (("Default spray method",default_method),("Highlighted surface method",patch_method)):
+    highlighted_label=QLabel("Highlighted surface method")
+    for label,combo in ((QLabel("Default spray method"),default_method),(highlighted_label,patch_method)):
         column=QVBoxLayout(); column.setSpacing(2)
-        column.addWidget(QLabel(title)); column.addWidget(combo)
+        column.addWidget(label); column.addWidget(combo)
         method_row.addLayout(column,1)
     settings.addLayout(method_row)
     connected=QCheckBox("Include connected approved patches")
@@ -90,4 +105,4 @@ def build_surface_selection_layout(dialog, plot, methods):
     return SimpleNamespace(splitter=splitter,view_summary=view_summary,show_all=show_all,
         surface_list=surface_list,summary=summary,visible_button=visible_button,
         select_all=select_all,clear=clear,default_method=default_method,patch_method=patch_method,
-        connected=connected,view_row=view_row,world_label=world_label,buttons=buttons)
+        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons)

@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButto
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
 from core.standard_spray_patterns import METHOD_LABELS
-from ui.standard_selection_layout import build_surface_selection_layout
+from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row
+from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
 
 
 def _apply_camera(plot, camera):
@@ -157,6 +158,7 @@ class StandardWaypointDialog(QDialog):
         self.method_overrides={}
         self.visible_patches=None
         self._visibility_key=None
+        self._picked_visibility=None
         self._checking_visibility=False
         self._closing=False
         self.plot=QtInteractor(self)
@@ -180,6 +182,7 @@ class StandardWaypointDialog(QDialog):
         self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Automatic: circular when recognized, otherwise contour.")
         self.patch_method=layout.patch_method
+        self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
         self.default_method.currentIndexChanged.connect(self.refresh)
         self.patch_method.currentIndexChanged.connect(self.change_patch_method)
@@ -192,11 +195,9 @@ class StandardWaypointDialog(QDialog):
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
-        self.press=None
         iren=self.plot.iren.interactor
-        self.press_id=iren.AddObserver("LeftButtonPressEvent",self.on_press,1.0)
-        self.release_id=iren.AddObserver("LeftButtonReleaseEvent",self.on_release,1.0)
         self.picker=vtkCellPicker(); self.picker.SetTolerance(.0005); self.picker.InitializePickList(); self.picker.AddPickList(self.actor); self.picker.PickFromListOn()
+        self.click_observer=SurfaceClickObserver(self.plot,self.on_surface_click)
         self.refresh()
         layout.world_label.setText(f"World X = {world_product[0,3]:.3f} m · {robot.upper()}")
         _view_controls(layout.view_row,self.plot,vertices,camera,robot_bases,lambda:robot)
@@ -224,19 +225,24 @@ class StandardWaypointDialog(QDialog):
         if not self._closing and not self._checking_visibility:
             self.visibility_timer.start()
 
-    def update_visibility(self):
-        if self._closing or not self.isVisible():
-            return
+    def camera_visibility_key(self):
         renderer=self.plot.renderer
         origin=renderer.GetOrigin(); size=renderer.GetSize()
         if min(size)<=1:
             return
         camera=renderer.GetActiveCamera()
-        key=(tuple(origin),tuple(size),camera.GetPosition(),camera.GetFocalPoint(),
+        return (tuple(origin),tuple(size),camera.GetPosition(),camera.GetFocalPoint(),
              camera.GetViewUp(),camera.GetParallelProjection(),camera.GetParallelScale(),
              camera.GetViewAngle(),camera.GetClippingRange(),camera.GetWindowCenter())
-        if key==self._visibility_key:
+
+    def update_visibility(self):
+        if self._closing or not self.isVisible():
             return
+        key=self.camera_visibility_key()
+        if key is None or key==self._visibility_key:
+            return
+        renderer=self.plot.renderer
+        origin,size=key[:2]
         self._checking_visibility=True
         try:
             # Real framebuffer cell-ID pass: occluded and off-screen triangles
@@ -246,6 +252,11 @@ class StandardWaypointDialog(QDialog):
             selector.SetFieldAssociation(vtkDataObject.FIELD_ASSOCIATION_CELLS)
             selector.SetArea(origin[0],origin[1],origin[0]+size[0]-1,origin[1]+size[1]-1)
             self.visible_patches=visible_patch_ids(selector.Select(),self.actor,self.labels,self.allowed)
+            if self._picked_visibility is not None and self._picked_visibility[0]==key:
+                if self.visible_patches is not None:
+                    self.visible_patches.add(self._picked_visibility[1])
+            else:
+                self._picked_visibility=None
             self._visibility_key=key
         except Exception:
             self.visible_patches=None
@@ -318,7 +329,9 @@ class StandardWaypointDialog(QDialog):
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
         blocked=self.patch_method.blockSignals(True)
-        self.patch_method.setEnabled(current is not None and not current.isHidden())
+        highlighted=current is not None and not current.isHidden()
+        self.highlighted_label.setText(f"Surface {current.patch} — spray method" if highlighted else "Highlighted surface method")
+        self.patch_method.setEnabled(highlighted)
         method=self.method_overrides.get(current.patch) if current is not None else None
         self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
         self.patch_method.blockSignals(blocked)
@@ -329,32 +342,39 @@ class StandardWaypointDialog(QDialog):
         self.summary.setText(f"{len(selected)} surfaces selected")
         self.ok.setEnabled(bool(selected))
 
-    def on_press(self,obj,event):
-        self.press=tuple(obj.GetEventPosition())
-
-    def on_release(self,obj,event):
-        position=tuple(obj.GetEventPosition())
-        if self.press is None or max(abs(a-b) for a,b in zip(self.press,position))>5:
+    def on_surface_click(self,position):
+        if self._closing or not self.isVisible():
             return
-        if not self.picker.Pick(position[0],position[1],0,self.plot.renderer): return
+        render_size=self.plot.iren.interactor.GetRenderWindow().GetSize()
+        pixel=framebuffer_position(position,(self.plot.width(),self.plot.height()),render_size)
+        if pixel is None or not self.picker.Pick(pixel[0],pixel[1],0,self.plot.renderer):
+            return
         if self.picker.GetActor()!=self.actor: return
         face=int(self.picker.GetCellId())
         if not 0<=face<len(self.allowed) or not self.allowed[face]: return
         patch=int(self.labels[face]); item=self.items[patch]
         state=Qt.Unchecked if item.checkState()==Qt.Checked else Qt.Checked
         group=connected_patches(patch,self.neighbors) if self.connected.isChecked() else {patch}
-        self.list.blockSignals(True)
-        for p in group: self.items[p].setCheckState(state)
-        self.list.setCurrentItem(item)
-        self.list.blockSignals(False); self.refresh()
-        self.list.scrollToItem(item)
+        # A successful cell pick is direct visibility evidence, even while
+        # the camera's debounced visibility pass is still catching up.
+        self._picked_visibility=(self.camera_visibility_key(),patch)
+        if self.visible_patches is not None:
+            self.visible_patches.add(patch)
+        blocked=self.list.blockSignals(True)
+        try:
+            for p in group: self.items[p].setCheckState(state)
+            focus_surface_row(self.list,item)
+        finally:
+            self.list.blockSignals(blocked)
+        self.refresh()
+        focus_surface_row(self.list,item)  # refresh can reorder the rows
 
     def done(self,result):
         self._closing=True
         self.visibility_timer.stop()
         self.observed_camera.RemoveObserver(self.camera_id)
         iren=self.plot.iren.interactor
-        iren.RemoveObserver(self.press_id); iren.RemoveObserver(self.release_id)
+        self.click_observer.close()
         iren.RemoveObserver(self.end_id); iren.RemoveObserver(self.configure_id)
         self.plot.close()
         super().done(result)
