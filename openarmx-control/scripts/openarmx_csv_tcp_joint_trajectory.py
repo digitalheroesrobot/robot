@@ -1361,7 +1361,7 @@ class OpenArmXCSVCircle(Node):
         dz = second.position.z - first.position.z
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=12):
+    def _solve_continuous_ik_paths(self, waypoints, start_state, label, max_paths=5):
         self._load_joint_limits_for_spline()
         full_state = self._current_full_joint_map(start_state)
         start_q = {n: full_state[n] for n in self.expected_joint_names}
@@ -1809,7 +1809,7 @@ class OpenArmXCSVCircle(Node):
                     center = max(0, min(len(poses) - 1, len(poses) // 2))
                     violation_ratio = 2.0
                 half_window = min(
-                    96, max(24, int(math.ceil(24.0 + max(0.0, violation_ratio - 1.0) * 8.0)))
+                    32, max(24, int(math.ceil(24.0 + max(0.0, violation_ratio - 1.0) * 8.0)))
                 )
                 left = max(0, center - half_window)
                 right = min(len(poses) - 1, center + half_window)
@@ -1830,7 +1830,7 @@ class OpenArmXCSVCircle(Node):
                     try:
                         local_paths, local_full_state = self._solve_continuous_ik_paths(
                             poses[left:right+1], repair_state,
-                            f'{label} local repair {left+1}-{right}', max_paths=12
+                            f'{label} local repair {left+1}-{right}', max_paths=5
                         )
                         right_anchor = source_path[right+1]
                         feasible_repairs = []
