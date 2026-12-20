@@ -1102,11 +1102,11 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             point.positions = [float(value) for value in q[index]]
             point.velocities = [float(value) for value in qs[index] * speed]
             point.accelerations = [float(value) for value in qss[index] * speed ** 2]
-            timestamp = float(times[index])
-            whole_seconds = int(math.floor(timestamp))
+            total_nanoseconds = int(round(float(times[index]) * 1.0e9))
+            whole_seconds, nanoseconds = divmod(total_nanoseconds, 1_000_000_000)
             point.time_from_start = Duration(
                 sec=whole_seconds,
-                nanosec=int(round((timestamp - whole_seconds) * 1.0e9)),
+                nanosec=nanoseconds,
             )
             joint_trajectory.points.append(point)
 
