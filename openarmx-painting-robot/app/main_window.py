@@ -5714,6 +5714,8 @@ class MainWindow(QMainWindow):
                 f"{controls} visible control waypoints; {total} guide samples after Finish Spray; {len(strokes)} separate strokes",
                 f"Selected-surface geometric coverage: {coverage['before_percent']:.2f}% → {coverage['after_percent']:.2f}%"
                 + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
+                f"Nominal spray footprint: {result['footprint_mm']:.2f} mm; control spacing up to {result['control_spacing_mm']:.2f} mm (curves may need closer controls).",
+                f"Neighboring CAD faces: minimum nozzle gap {result['standoff_mm']:.2f} mm, including unselected surfaces. Gun-body collision checked at sampled poses.",
                 f"Added {coverage['repair_strokes']} repair strokes; uncovered area {coverage['uncovered_area_mm2']:.2f} mm²; pass spacing {result['pitch_mm']:.2f} mm",
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",

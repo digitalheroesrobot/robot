@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None):
+             methods=None, clearance=None):
     """Slice each approved patch into surface contours, no cross-gap spray links.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -177,14 +177,18 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         raise ValueError("Invalid mesh or spray parameters")
     if d<50.:
         raise ValueError("Standard surface waypoints require the existing 50 mm minimum standoff")
-    pitch=2*d*math.tan(math.radians(angle/2))*(1-overlap/100)
+    footprint=2*d*math.tan(math.radians(angle/2))
+    pitch=footprint*(1-overlap/100)
     if pitch<.01:
         raise ValueError("Spray pass spacing too small")
-    progress_event(progress,"geometry","Preparing mesh visibility and gun-clearance checks")
+    progress_event(progress,"geometry","Preparing full-mesh gun collision, neighboring-face standoff and visibility checks")
     cancel()
     if surface is None:
         from core.fast_paint_coverage import VTKSurface
-        surface=VTKSurface(v,f,profile,1.)
+        surface=VTKSurface(v,f,profile,1.,solid_gun=True)
+    if clearance is None:
+        from core.standard_clearance import AdjacentStandoff
+        clearance=AdjacentStandoff(v,f,labels)
     tri=v[f]; cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     norms=np.linalg.norm(cross,axis=1)
     tol=max(np.linalg.norm(np.ptp(v,axis=0))*1e-9,1e-7)
@@ -304,6 +308,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                         rejected["occluded"]+=1; flush(); continue
                     if surface.collides(nozzle,-normal):
                         rejected["gun_collision"]+=1; flush(); continue
+                    if clearance.too_close(nozzle,patch,d):
+                        rejected["adjacent_face_standoff"]+=1; flush(); continue
                     # Split discontinuous surface normals rather than bridging a sharp edge.
                     if current and np.dot(normal,current[-1]["normal"])<math.cos(math.radians(35)):
                         flush()
@@ -318,7 +324,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count,
                               "requested_method":requested,"method":method}
     progress_event(progress,"geometry",f"Geometry complete: {sum(len(s['points']) for s in strokes)} waypoints in {len(strokes)} strokes",done=1,total=1,remaining_s=0.)
-    return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch)
+    return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch,footprint_mm=footprint,
+                control_spacing_mm=max(20.,6*spacing,footprint),standoff_mm=d)
 
 
 def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
@@ -345,7 +352,7 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
     return out
 
 
-def prune_geometric_rejections(strokes, groups, spacing):
+def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
     """Split spray strokes at proven geometric failures, never bridge removed rows."""
     from core.standard_drafts import control_indices
     if len(strokes)!=len(groups) or any(len(s["points"])!=len(g) for s,g in zip(strokes,groups)):
@@ -359,7 +366,7 @@ def prune_geometric_rejections(strokes, groups, spacing):
                 isolated+=1
             elif end-start>=2:
                 points=stroke["points"][start:end]
-                kept.append(dict(stroke,points=points,control_indices=control_indices(points,spacing)))
+                kept.append(dict(stroke,points=points,control_indices=control_indices(points,spacing,footprint)))
                 statuses.append(group[start:end])
         for i,state in enumerate(group):
             if state=="GEOMETRY_REJECTED":
@@ -392,21 +399,24 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     from core.fast_paint_coverage import VTKSurface
     from core.standard_coverage import optimize_coverage,refine_tcp_spacing
     from core.standard_drafts import control_indices
+    from core.standard_clearance import AdjacentStandoff
     cancel()
-    surface=VTKSurface(vertices,faces,profile,1.)
+    surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
+    clearance=AdjacentStandoff(vertices,faces,labels)
     result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
-                    progress=progress_callback,methods=methods,surface=surface)
+                    progress=progress_callback,methods=methods,surface=surface,clearance=clearance)
     result["strokes"],splits=refine_tcp_spacing(result["strokes"],vertices,faces,labels,allowed,
-        surface,spacing,float(profile["standoff_mm"]),cancel)
+        surface,spacing,float(profile["standoff_mm"]),cancel,clearance=clearance)
     if splits:
         result["rejected"]["tcp_spacing_split"]=splits
     for patch,summary in result["patch_summary"].items():
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
     repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
-        profile,spacing,result["pitch_mm"],surface,cancel,progress_callback)
+        profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance)
     blocked=set(coverage["blocked_stroke_indices"])
     if blocked:
-        result["rejected"]["interpolated_collision_strokes"]=len(blocked)
+        result["rejected"]["interpolated_collision_strokes"]=coverage["blocked_gun_strokes"]
+        result["rejected"]["interpolated_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
         for i in blocked:
             stroke=result["strokes"][i]
             result["patch_summary"][stroke["patch_id"]]["groups"]-=1
@@ -418,7 +428,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         summary["groups"]+=1
         summary["repair_groups"]=summary.get("repair_groups",0)+1
     for stroke in result["strokes"]:
-        stroke["control_indices"]=control_indices(stroke["points"],spacing)
+        stroke["control_indices"]=control_indices(stroke["points"],spacing,result["footprint_mm"])
     result["screen"]=None
     if not result["strokes"]:
         return result
@@ -470,7 +480,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
     groups=(result["screen"] or {}).get("robot1")
     if groups is not None:
-        kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing)
+        kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing,result["footprint_mm"])
         result["geometry_filter"]=filter_info
         if filter_info["rejected"]:
             filter_info["coverage_before_percent"]=coverage["after_percent"]
@@ -479,10 +489,11 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 f"{filter_info['isolated']} isolated samples withheld. Rechecking retained coverage.")
             # Recalculate actual coverage, without introducing any unscreened repairs.
             _,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,kept,
-                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0)
+                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance)
             blocked=set(coverage["blocked_stroke_indices"])
             if blocked:
-                result["rejected"]["post_filter_collision_strokes"]=len(blocked)
+                result["rejected"]["post_filter_collision_strokes"]=coverage["blocked_gun_strokes"]
+                result["rejected"]["post_filter_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
             result["strokes"]=[s for i,s in enumerate(kept) if i not in blocked]
             result["screen"]["robot1"]=[g for i,g in enumerate(statuses) if i not in blocked]
             result["rejected"]["robot1_outside_geometric_envelope"]=filter_info["rejected"]

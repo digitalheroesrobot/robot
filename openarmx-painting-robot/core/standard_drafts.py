@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 
-def control_indices(points,spacing):
+def control_indices(points,spacing,footprint=None):
     """Geometry-aware simplification: straight runs become a few editable knots."""
     n=len(points)
     if n<3: return list(range(n))
@@ -16,7 +16,7 @@ def control_indices(points,spacing):
     normals=np.array([x["normal"] for x in points])
     surface=np.array([x["surface"] for x in points])
     distance=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
-    limit=max(20.,6*spacing)
+    limit=max(20.,6*spacing,float(footprint or 0.))
     tolerance=min(1.,spacing*.2)
     keep={0,n-1}; stack=[(0,n-1)]
     while stack:
@@ -34,7 +34,8 @@ def control_indices(points,spacing):
         if score.max()>1:
             split=a+1+int(np.argmax(score))
         elif length>limit:
-            split=a+1+int(np.argmin(abs(fraction-.5)))
+            segments=math.ceil(length/limit)
+            split=a+1+int(np.argmin(abs(fraction-(segments//2)/segments)))
         else:
             continue
         keep.add(split); stack.extend(((a,split),(split,b)))
@@ -48,9 +49,12 @@ def draft_route_records(strokes,mm_per_unit,actor_transform,speed,spacing):
     drafts=[]
     for stroke,(_,group) in zip(strokes,groupby(dense,key=lambda r:r["stroke_id"])):
         guide=list(group)
-        indexes=stroke.get("control_indices",control_indices(stroke["points"],spacing))
+        indexes=stroke.get("control_indices")
+        if indexes is None:
+            indexes=control_indices(stroke["points"],spacing)
+        controls=set(indexes)
         for i,r in enumerate(guide):
-            r["_is_control_point"]=i in indexes
+            r["_is_control_point"]=i in controls
         for j,i in enumerate(indexes):
             r={k:(v.copy() if isinstance(v,np.ndarray) else v) for k,v in guide[i].items()}
             r["_standard_draft_index"]=i

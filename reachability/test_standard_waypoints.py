@@ -29,6 +29,87 @@ class Clear:
 
 
 class StandardTests(unittest.TestCase):
+    def test_adjacent_excluded_wall_gap_and_full_gun_collision(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        from core.standard_clearance import AdjacentStandoff
+        # Concave 90-degree corner. The wall is NOT selected or approved.
+        v=np.r_[V,[[0,0,0],[0,60,0],[0,60,150],[0,0,150]]]
+        f=np.r_[F,F+4]; labels=[1,1,2,2]; allowed=[1,1,0,0]
+        surface=VTKSurface(v,f,PROFILE,1.)
+        gap=AdjacentStandoff(v,f,labels)
+        self.assertTrue(surface.collides(np.array([10.,30.,50.]),np.array([0.,0.,-1.])))
+        self.assertFalse(surface.collides(np.array([35.,30.,50.]),np.array([0.,0.,-1.])))
+        self.assertTrue(gap.too_close(np.array([35.,30.,50.]),1,50.))
+        self.assertFalse(gap.too_close(np.array([50.,30.,50.]),1,50.))
+        result=generate(v,f,labels,allowed,[1],PROFILE,5.,surface=surface,clearance=gap)
+        self.assertGreater(result["rejected"]["adjacent_face_standoff"],0)
+        self.assertGreater(result["rejected"]["gun_collision"],0)
+        self.assertTrue(result["strokes"])
+        for stroke in result["strokes"]:
+            for p in stroke["points"]:
+                self.assertGreaterEqual(p["nozzle"][0],50.-1e-6)
+                self.assertAlmostEqual(np.linalg.norm(p["nozzle"]-p["surface"]),50.)
+                self.assertFalse(surface.collides(p["nozzle"],-p["normal"]))
+        repairs,coverage=optimize_coverage(v,f,labels,allowed,[1],result["strokes"],
+            PROFILE,5.,result["pitch_mm"],surface,lambda:None,lambda _:None,
+            clearance=gap,max_attempts=10)
+        self.assertLess(coverage["after_percent"],100.)
+        for stroke in repairs:
+            for p in stroke["points"]:
+                self.assertFalse(gap.too_close(p["nozzle"],1,50.))
+
+    def test_enclosed_product_feature_inside_gun_body(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.fast_paint_coverage import VTKSurface
+        from core.standard_clearance import AdjacentStandoff
+        # A tiny triangle entirely inside the gun, behind the nozzle.
+        # Its distance to the tip is 70 mm, so standoff alone cannot detect it.
+        v=np.r_[V,[[-2,28,120],[2,28,120],[0,32,120]]]+[50,0,0]
+        v[4:,0]+=50
+        f=np.r_[F,[[4,5,6]]]
+        origin=np.array([100.,30.,50.]); axis=np.array([0.,0.,-1.])
+        gap=AdjacentStandoff(v,f,[1,1,2])
+        self.assertFalse(gap.too_close(origin,1,50.))
+        surface=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        self.assertTrue(surface.collides(origin,axis))
+        self.assertFalse(surface.collides(origin+[50,0,0],axis))
+
+    def test_intermediate_neighbor_gap_rejects_whole_stroke(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        from core.standard_clearance import AdjacentStandoff
+        v=np.r_[V,[[49,29,30],[51,29,30],[51,31,30],[49,31,30]]]
+        f=np.r_[F,F+4]; labels=[1,1,2,2]
+        gap=AdjacentStandoff(v,f,labels)
+        points=[dict(nozzle=np.array([x,30.,50.]),normal=np.array([0.,0.,1.]),
+                     surface=np.array([x,30.,0.])) for x in (0.,100.)]
+        self.assertTrue(all(not gap.too_close(p["nozzle"],1,50.) for p in points))
+        strokes=[dict(patch_id=1,points=points)]
+        repairs,coverage=optimize_coverage(v,f,labels,[1,1,0,0],[1],strokes,
+            PROFILE,5.,23.3,Clear(),lambda:None,lambda _:None,max_repairs=0,clearance=gap)
+        self.assertEqual(repairs,[])
+        self.assertEqual(coverage["blocked_standoff_strokes"],1)
+        self.assertEqual(coverage["blocked_gun_strokes"],0)
+        self.assertEqual(coverage["after_percent"],0.)
+
+    def test_footprint_reduces_control_count_without_changing_dense_guide(self):
+        result=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())
+        strokes=result["strokes"]
+        original=sum(len(control_indices(s["points"],5.)) for s in strokes)
+        for s in strokes:
+            s["control_indices"]=control_indices(s["points"],5.,result["footprint_mm"])
+        draft=draft_route_records(strokes,1.,np.eye(4),150.,5.)
+        self.assertLess(len(draft),original)
+        finished=expand_standard_drafts(draft,1.,np.eye(4),5.)
+        dense=route_records(strokes,1.,np.eye(4),150.)
+        np.testing.assert_array_equal([r["nozzle_point_product"] for r in finished],
+                                      [r["nozzle_point_product"] for r in dense])
+        self.assertAlmostEqual(result["footprint_mm"],100*np.tan(np.deg2rad(25)))
+        self.assertAlmostEqual(result["pitch_mm"],result["footprint_mm"]*.5)
+
     def test_coverage_repair_real_vtk_selected_area_and_gain(self):
         try: import vtkmodules
         except ImportError: self.skipTest("VTK unavailable")

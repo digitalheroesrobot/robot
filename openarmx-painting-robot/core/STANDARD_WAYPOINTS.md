@@ -60,9 +60,20 @@ and the validated simulation workflow.
 Generate Standard Waypoints now uses the same sampled cone, facing,
 first-hit visibility and area-weighting tests as Fast Analysis, restricted
 to the selected approved triangles. The full product mesh still participates
-in occlusion and gun collision. The initial contour/circular routes are
+in occlusion and configured gun-body/nozzle collision. Standard generation
+also rejects product vertices enclosed by the conservative gun-cylinder volume,
+which a triangle surface-intersection test alone can miss. Every other CAD patch,
+including unselected and excluded faces, must also be at least the configured
+working distance from the nozzle tip. This separate distance test uses the
+actual triangles after a bounding-box broad phase; it does not treat the
+bounding box itself as a collision. It applies to initial knots, inserted
+knots, intermediate poses and coverage repair strokes. Target standoff is
+measured from the intended same-patch surface point along its smooth normal.
+At concave borders where the specified normal and distance cannot both be
+maintained, the generator splits or excludes the unsafe stroke and reports
+remaining uncovered area rather than tilting the nozzle or reducing standoff. The initial contour/circular routes are
 screened, including interpolated nozzle poses; strokes with a sampled gun
-collision are reported and excluded from the proposal. Uncovered samples
+collision or adjacent-face standoff violation are reported and excluded from the proposal. Uncovered samples
 seed short, independent local surface strokes. Every candidate must remain
 on the same approved CAD patch, preserve the configured standoff and
 surface-normal spray direction, pass clearance and add previously uncovered
@@ -70,7 +81,10 @@ area. Covered samples are accumulated only once. No stationary spray dwell
 or spray-on inter-group connector is added. Search is bounded to 32 repairs,
 128 seeds and a 20-second repair-search budget, and reports residual area
 rather than claiming complete coverage. Sampling does not certify coating
-thickness, continuous-arm collision freedom or execution.
+thickness, continuous gun/arm collision freedom or execution. Intermediate
+poses for coverage/clearance are sampled at no more than half the configured
+TCP spacing and 2.5 degrees of axis rotation (also bounded by coverage
+resolution). Full robot collision and motion validation are still required.
 
 The results dialog shows the initial/final selected-surface area estimate,
 per-patch coverage, residual surface shading and the repair strokes. The
@@ -80,7 +94,11 @@ the sparse displayed controls. On the main route page the guide is drawn as
 a line, with geometry-reduced control point markers only. The dense guide
 is retained privately because coverage and IK require it, and is not inserted
 into the actual route until **Finish Spray Path**. The configured waypoint
-spacing is a maximum TCP interval; tighter intervals are retained when
+spacing is a maximum TCP interval. The editable control spacing can grow to
+the nominal footprint diameter 2 * standoff * tan(full_cone_angle/2),
+while the cross-pass pitch still includes the configured overlap. Geometry
+and normal-direction error bounds still retain controls at corners and curves.
+Tighter guide intervals are retained when
 required by curves or local clearance checks. This keeps review sparse while
 preserving the checked path geometry at finalization.
 

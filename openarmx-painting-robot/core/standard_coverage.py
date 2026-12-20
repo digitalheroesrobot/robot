@@ -7,10 +7,13 @@ from scipy.spatial.transform import Rotation
 from core.fast_paint_coverage import _triangle_samples,cone_hit_indices,route_samples
 
 
-def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,standoff,cancel):
+def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,standoff,cancel,*,clearance=None):
     """Keep the configured maximum TCP spacing, including offset curved walls."""
     from core.standard_waypoints import _axis
     labels=np.asarray(labels); allowed=np.asarray(allowed,bool)
+    if clearance is None:
+        from core.standard_clearance import AdjacentStandoff
+        clearance=AdjacentStandoff(vertices,faces,labels)
     output=[]; rejected=0; count=0
     for stroke in strokes:
         points=stroke["points"]
@@ -41,7 +44,8 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
                 normal=(1-t)*a["normal"]+t*b["normal"]; normal/=np.linalg.norm(normal)
                 nozzle=p+standoff*normal
                 if (np.linalg.norm(nozzle-prev["nozzle"])>spacing+1e-8 or
-                        surface.collides(nozzle,-normal) or not surface.visible(nozzle,[p])[0]): break
+                        surface.collides(nozzle,-normal) or not surface.visible(nozzle,[p])[0] or
+                        clearance.too_close(nozzle,stroke["patch_id"],standoff)): break
                 rot=_axis(normal,Rotation.from_quat(prev["quat"]).as_matrix()[:,0])
                 prev=dict(surface=p,normal=normal,nozzle=nozzle,quat=Rotation.from_matrix(rot).as_quat(),face=face)
                 added.append(prev)
@@ -54,10 +58,13 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
     from core.standard_waypoints import _axis,progress_event
     v=np.asarray(vertices,float); f=np.asarray(faces,int); labels=np.asarray(labels,int)
+    if clearance is None:
+        from core.standard_clearance import AdjacentStandoff
+        clearance=AdjacentStandoff(v,f,labels)
     target=np.asarray(allowed,bool)&np.isin(labels,list(selected))
     d=float(profile["standoff_mm"]); half=math.radians(float(profile["spray_cone_angle_deg"])/2)
     tangent=math.tan(half); resolution=min(5.,spacing,2*d*tangent/8)
@@ -75,7 +82,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     def poses(stroke):
         records=[dict(position_mm=p["nozzle"],direction=-p["normal"],spray_on=True,
                       stroke_id=0,group_id=0) for p in stroke["points"]]
-        return route_samples(records,resolution)
+        return route_samples(records,min(resolution,spacing/2),angle_deg=2.5)
     def evaluate(stroke):
         # Collision check all sampled poses, including between guide knots.
         # Do not credit a partially blocked stroke or an untested transfer.
@@ -83,15 +90,20 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         for p,axis in poses(stroke):
             cancel()
             if surface.collides(p,axis):
-                return None
+                return None,"gun"
+            if clearance.too_close(p,stroke["patch_id"],d):
+                return None,"standoff"
             hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
                                  max_axial,radius,surface,cancel)
             trial[hit]=True
-        return trial
-    blocked=[]; last=time.monotonic()
+        return trial,None
+    blocked=[]; blocked_gun=blocked_standoff=0; last=time.monotonic()
     for i,stroke in enumerate(strokes,1):
-        trial=evaluate(stroke)
-        if trial is None: blocked.append(i-1)
+        trial,reason=evaluate(stroke)
+        if trial is None:
+            blocked.append(i-1)
+            blocked_gun+=reason=="gun"
+            blocked_standoff+=reason=="standoff"
         else: covered[:]=trial
         if time.monotonic()-last>=.5 or i==len(strokes):
             progress_event(progress,"coverage",f"Coverage baseline: {percent():.2f}% · stroke {i}/{len(strokes)}",
@@ -142,7 +154,8 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             nozzle=p+d*normal
             if run and (np.linalg.norm(nozzle-run[-1]["nozzle"])>spacing+1e-6
                         or np.linalg.norm(p-run[-1]["surface"])<1e-6): break
-            if not surface.visible(nozzle,[p])[0] or surface.collides(nozzle,-normal): break
+            if (not surface.visible(nozzle,[p])[0] or surface.collides(nozzle,-normal) or
+                    clearance.too_close(nozzle,patch,d)): break
             rot=_axis(normal,previous); previous=rot[:,0]
             run.append(dict(surface=p.copy(),normal=normal,nozzle=nozzle,
                             quat=Rotation.from_matrix(rot).as_quat(),face=cell))
@@ -170,7 +183,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             if time.monotonic()-start>=repair_seconds: break
             stroke=projected_stroke(seed,face,tangent_axis,sign)
             if stroke is None or count+len(stroke["points"])>max_points: continue
-            trial=evaluate(stroke)
+            trial,_=evaluate(stroke)
             if trial is None: continue
             gain=float(weights[trial&~covered].sum())
             if gain>best_gain+1e-9:
@@ -200,7 +213,8 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes · {len(blocked)} blocked baseline strokes",done=1,total=1)
     return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
         target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
-        attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,resolution_mm=resolution,
+        attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,blocked_gun_strokes=blocked_gun,
+        blocked_standoff_strokes=blocked_standoff,resolution_mm=resolution,
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
         stop_reason=stop_reason,
         )

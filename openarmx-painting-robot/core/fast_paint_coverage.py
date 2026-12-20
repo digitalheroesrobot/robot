@@ -151,7 +151,7 @@ def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axi
 
 class VTKSurface:
     """One private full-resolution locator and reusable collision filter per job."""
-    def __init__(self, vertices, faces, profile, source_mm_factor):
+    def __init__(self, vertices, faces, profile, source_mm_factor, *, solid_gun=False):
         from vtkmodules.vtkCommonCore import vtkPoints, reference
         from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkStaticCellLocator
         from vtkmodules.vtkCommonMath import vtkMatrix4x4
@@ -192,6 +192,7 @@ class VTKSurface:
         nozzle = value("nozzle_length_mm",25.)
         orifice = value("nozzle_orifice_mm",1.4)
         append = vtkAppendPolyData()
+        self.gun_sections = []
         for height, radius, center, sides in (
             (nozzle, max(orifice, diameter*.09, .2*source_mm_factor), -nozzle/2,16),
             (length, max(diameter/2,.5*source_mm_factor), -nozzle-length/2,24)):
@@ -200,7 +201,9 @@ class VTKSurface:
             cylinder = vtkCylinderSource()
             cylinder.SetCenter(0,center,0)
             cylinder.SetHeight(height)
-            cylinder.SetRadius(radius/math.cos(math.pi/sides))
+            outer_radius = radius/math.cos(math.pi/sides)
+            cylinder.SetRadius(outer_radius)
+            self.gun_sections.append((height, outer_radius, center))
             cylinder.SetResolution(sides)
             cylinder.CappingOn()
             cylinder.Update()
@@ -225,6 +228,11 @@ class VTKSurface:
         self.collision.SetCellTolerance(clearance)
         self.collision.SetCollisionModeToFirstContact()
         self.collision_error = False
+        # Mesh/mesh surface intersection misses an entirely enclosed product
+        # triangle. Standard generation additionally tests the gun volume.
+        self.product_vertex_tree = None
+        if solid_gun:
+            self.product_vertex_tree = cKDTree(np.asarray(vertices)[np.unique(faces)])
         self.collision.AddObserver('ErrorEvent', self._on_collision_error)
 
     def _on_collision_error(self, *_):
@@ -249,7 +257,21 @@ class VTKSurface:
         self.collision.Update()
         if self.collision_error:
             raise RuntimeError('Sprayer collision query failed.')
-        return self.collision.GetNumberOfContacts() > 0
+        if self.collision.GetNumberOfContacts() > 0:
+            return True
+        if self.product_vertex_tree is not None:
+            for height, radius, center in self.gun_sections:
+                midpoint = origin + center*axis
+                ids = self.product_vertex_tree.query_ball_point(midpoint, math.hypot(height/2,radius))
+                if not ids:
+                    continue
+                delta = self.product_vertex_tree.data[ids] - midpoint
+                axial = delta @ axis
+                radial2 = np.maximum(0., np.einsum("ij,ij->i",delta,delta)-axial**2)
+                # Circumscribed cylinder is conservative at polygon facets.
+                if np.any((np.abs(axial)<=height/2+self.tol)&(radial2<=(radius+self.tol)**2)):
+                    return True
+        return False
 
     def visible(self, origin, targets):
         # A ray must reach the sampled surface before any other triangle.
