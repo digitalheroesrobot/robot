@@ -1750,8 +1750,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         row += jerk_rows
         for sample in range(1, count - 1):
             r = row + sample - 1
-            for point in (sample, sample + 1):
-                sparsity[r, (point - 1) * 8 + 7] = 1
+            for point in (sample - 1, sample, sample + 1):
+                if point > 0:
+                    sparsity[r, (point - 1) * 8 + 7] = 1
 
         evaluation_count = 0
         def residual(vector):
@@ -2046,10 +2047,96 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
 
         if not path_candidates:
-            details = " | ".join(candidate_errors[-3:])
+            # The sequential QP can fail before producing a complete seed even
+            # when each TCP pose is individually reachable. Generate complete
+            # kinematic seeds with three independent numerical IK methods, then
+            # let the sparse horizon optimizer resolve continuity/dynamics.
+            fallback_errors = []
+            fallback_durations = []
+            for sample in range(1, count):
+                distance = segment_distances[sample - 1]
+                orientation_delta = self.quaternion_difference(
+                    dense[sample - 1].orientation, dense[sample].orientation
+                )
+                fallback_durations.append(
+                    distance / self.tcp_speed
+                    if distance > 1.0e-6
+                    else max(0.02, orientation_delta / 0.5)
+                )
+
+            for solver_name in ("DLS", "JACOBIAN_TRANSPOSE", "SVD_PINV"):
+                try:
+                    self._check_planning_deadline(
+                        f"whole-path {solver_name} fallback seed generation"
+                    )
+                    seed_path = [start_q.copy()]
+                    seed_rolls = [0.0]
+                    for sample in range(1, count):
+                        self._check_planning_deadline(
+                            f"{solver_name} seed sample {sample + 1}/{count}"
+                        )
+                        next_q, next_roll = self._fallback_ik_candidate(
+                            dense[sample], seed_path[-1], seed_rolls[-1],
+                            limits, solver_name,
+                        )
+                        seed_path.append(np.asarray(next_q, dtype=float).copy())
+                        seed_rolls.append(float(next_roll))
+
+                    seed_path = np.asarray(seed_path, dtype=float)
+                    seed_rolls = np.asarray(seed_rolls, dtype=float)
+                    optimized_q, optimized_roll = self._optimize_complete_ik_horizon(
+                        dense, seed_path, seed_rolls, fallback_durations,
+                        limits, vmax, amax, jmax, group_id,
+                    )
+                    first_op, second_op, third_op = self._difference_operators(
+                        fallback_durations
+                    )
+                    midpoint = 0.5 * (joint_lower + joint_upper)
+                    half_range = 0.5 * (joint_upper - joint_lower)
+                    center_cost = float(np.mean(np.sum(
+                        ((optimized_q - midpoint[None, :]) / half_range[None, :]) ** 2,
+                        axis=1,
+                    )))
+                    velocity_cost = float(np.mean(
+                        (first_op @ optimized_q / vmax[None, :]) ** 2
+                    ))
+                    acceleration_cost = (
+                        float(np.mean(
+                            (second_op @ optimized_q / amax[None, :]) ** 2
+                        )) if second_op.size else 0.0
+                    )
+                    jerk_cost = (
+                        float(np.mean(
+                            (third_op @ optimized_q / jmax[None, :]) ** 2
+                        )) if third_op.size else 0.0
+                    )
+                    score = (
+                        center_cost + 0.20 * velocity_cost
+                        + 0.30 * acceleration_cost + 0.50 * jerk_cost
+                    )
+                    path_candidates.append((
+                        score, optimized_q, optimized_roll,
+                        np.asarray(fallback_durations, dtype=float),
+                        f"GLOBAL_{solver_name}",
+                        (center_cost, velocity_cost, acceleration_cost, jerk_cost),
+                    ))
+                    self.get_logger().info(
+                        f"Group {group_id}: global fallback seed "
+                        f"{solver_name} produced a complete optimized path; "
+                        f"score={score:.6g}."
+                    )
+                except Exception as fallback_error:
+                    fallback_errors.append(f"{solver_name}: {fallback_error}")
+                    self.get_logger().warning(
+                        f"Group {group_id}: global fallback seed "
+                        f"{solver_name} failed: {fallback_error}"
+                    )
+
+        if not path_candidates:
+            details = " | ".join(candidate_errors[-3:] + fallback_errors[-3:])
             raise SprayPaintPlanningError(
-                f"Group {group_id}: all {candidate_count} complete-path IK "
-                f"candidates failed before full-path validation. {details}"
+                f"Group {group_id}: all sequential and whole-horizon IK "
+                f"candidate generators failed before hard path validation. {details}"
             )
 
         path_candidates.sort(key=lambda item: item[0])
