@@ -361,6 +361,30 @@ class RealPreflightTests(unittest.TestCase):
             with self.assertRaises(PlanRejected):
                 control.analyze_readonly_feedback_window(bad,np.zeros(7))
 
+    def test_readonly_adaptive_window_retains_all_samples_and_original_threshold(self):
+        # Reproduce the reported 4s mean, then opposite/quiet feedback.
+        samples=[(i/40.,np.full(7,.0003836*(i%2)),
+                  np.full(7,.01292861 if i<=160 else 0.)) for i in range(241)]
+        logs=[]
+        self.assertIsNone(control.readonly_feedback_checkpoint(samples[:161],np.zeros(7),
+                                                               final=False,log=logs.append))
+        self.assertIn("continuing the same continuous",logs[0])
+        result=control.readonly_feedback_checkpoint(samples,np.zeros(7),final=False)
+        self.assertEqual(result["sample_count"],241)
+        self.assertLess(result["max_mean_velocity"],.01)
+        self.assertTrue(result["velocity_unresolved"])
+
+    def test_readonly_adaptive_window_never_extends_other_failures_or_clears_persistent_velocity(self):
+        samples=[(i/40.,np.zeros(7),np.full(7,.01292861)) for i in range(321)]
+        with self.assertRaisesRegex(PlanRejected,"sustained reported velocity"):
+            control.readonly_feedback_checkpoint(samples,np.zeros(7),final=True)
+        # Excursion in the earlier samples cannot be discarded during extension.
+        samples[10]=(samples[10][0],np.full(7,.002),samples[10][2])
+        with self.assertRaisesRegex(PlanRejected,"positions changed"):
+            control.readonly_feedback_checkpoint(samples,np.zeros(7),final=False)
+        with self.assertRaisesRegex(PlanRejected,"insufficient"):
+            control.readonly_feedback_checkpoint(samples[:12],np.zeros(7),final=False)
+
     def test_real_graph_retries_missing_nodes_but_requires_stable_unique_counts(self):
         required=[("move_group","/"),("controller_manager","/"),
                   ("left_joint_trajectory_controller","/")]

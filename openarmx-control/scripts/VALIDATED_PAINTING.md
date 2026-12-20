@@ -87,10 +87,13 @@ override may be used as a hardware limit.
 
 ### Inconsistent stationary motor velocity feedback
 
-Read-only commissioning collects a continuous four-second measured feedback
-window, verifies every sample against the same 0.001 rad start-state
+Read-only commissioning starts with a continuous four-second measured feedback
+window (extended to six and at most eight seconds only when the mean reported
+velocity exceeds the threshold while positions remain bounded, retaining all
+previous samples). It verifies every sample against the same 0.001 rad start-state
 tolerance, rejects excessive position span or sustained mean reported
-velocity over 0.01 rad/s, and reports peak velocity. If the raw instantaneous
+velocity over 0.01 rad/s at the final checkpoint, and reports peak velocity.
+Position, timestamp and data integrity failures are never retried or discarded. If the raw instantaneous
 velocity fails the unchanged 0.01 rad/s threshold despite bounded positions,
 the program can assess the plan **without motion** and reports
 `REAL PLAN PREFLIGHT PASSED — VELOCITY FEEDBACK UNRESOLVED` only if the

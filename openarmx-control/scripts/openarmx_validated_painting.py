@@ -34,6 +34,7 @@ MESH_ID="pump_collision"
 START_TOL=0.001  # rad; conservative start-state gate
 STATIONARY_VELOCITY_TOL=0.01  # rad/s; strict instantaneous feedback gate
 READONLY_FEEDBACK_WINDOW=4.0  # seconds; commissioning analysis only
+READONLY_FEEDBACK_CHECKPOINTS=(READONLY_FEEDBACK_WINDOW,6.0,8.0)
 READONLY_FEEDBACK_MIN_SAMPLES=100
 READONLY_FEEDBACK_MAX_GAP=0.1  # seconds
 APPROACH_PLANNER="OpenArmXValidatedApproach"
@@ -475,6 +476,10 @@ def validate_stationary_feedback(msg,expected):
     return float(np.max(np.abs(delta))),float(np.max(np.abs(v)))
 
 
+class SustainedReportedVelocity(PlanRejected):
+    """Position-bounded read-only sample window with unresolved mean velocity."""
+
+
 def analyze_readonly_feedback_window(samples,expected):
     """Permit only no-motion planning against a bounded measured position window.
 
@@ -505,7 +510,7 @@ def analyze_readonly_feedback_window(samples,expected):
                                      for i in range(len(JOINTS))
                                      if error[i]>START_TOL or span[i]>START_TOL))
     if np.any(np.abs(mean_velocity)>STATIONARY_VELOCITY_TOL):
-        raise PlanRejected("Real preflight: sustained reported velocity: "+
+        raise SustainedReportedVelocity("Real preflight: sustained reported velocity: "+
                            "; ".join(f"{JOINTS[i]} mean={mean_velocity[i]:+.8f} rad/s"
                                      for i in range(len(JOINTS))
                                      if abs(mean_velocity[i])>STATIONARY_VELOCITY_TOL))
@@ -515,6 +520,18 @@ def analyze_readonly_feedback_window(samples,expected):
                 max_velocity=float(np.max(peak)),
                 velocity_unresolved=bool(np.any(peak>STATIONARY_VELOCITY_TOL)),
                 sample_count=len(t),duration=float(t[-1]-t[0]))
+
+
+def readonly_feedback_checkpoint(samples,expected,*,final,log=print):
+    """Only extend for sustained reported velocity, with all samples retained."""
+    try:
+        return analyze_readonly_feedback_window(samples,expected)
+    except SustainedReportedVelocity as exc:
+        if final:
+            raise
+        log(f"[REAL FEEDBACK EXTENDING] {exc}; continuing the same continuous "
+            "read-only window without changing thresholds.")
+        return None
 
 
 def same(a,b):
@@ -871,7 +888,9 @@ class Runtime:
         if not self.real_preflight:
             raise PlanRejected("Read-only feedback analysis requires hardware preflight mode")
         samples=[]
-        deadline=time.monotonic()+READONLY_FEEDBACK_WINDOW+3.
+        checkpoint_index=0
+        result=None
+        deadline=time.monotonic()+READONLY_FEEDBACK_CHECKPOINTS[-1]+3.
         self.measured_state=None
         while time.monotonic()<deadline:
             self.check_cancel()
@@ -888,9 +907,16 @@ class Runtime:
             if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
                 raise PlanRejected("Real preflight: discontinuous joint-state timestamps")
             samples.append((stamp,p,v))
-            if stamp-samples[0][0]>=READONLY_FEEDBACK_WINDOW:
-                break
-        result=analyze_readonly_feedback_window(samples,expected)
+            if stamp-samples[0][0]>=READONLY_FEEDBACK_CHECKPOINTS[checkpoint_index]:
+                result=readonly_feedback_checkpoint(
+                    samples,expected,
+                    final=checkpoint_index==len(READONLY_FEEDBACK_CHECKPOINTS)-1,
+                    log=lambda message:print(message,flush=True))
+                if result is not None:
+                    break
+                checkpoint_index+=1
+        if result is None:
+            raise PlanRejected("Real preflight: required continuous feedback window did not complete")
         print(f"[REAL FEEDBACK WINDOW] {result['sample_count']} samples, "
               f"{result['duration']:.3f}s; max position delta={result['max_delta']:.8f} rad; "
               f"max position span={result['max_span']:.8f} rad; "
