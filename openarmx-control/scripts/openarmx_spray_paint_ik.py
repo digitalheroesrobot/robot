@@ -706,6 +706,9 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             raise SprayPaintPlanningError(
                 f"Group {group_id}: no valid RobotState for Cartesian roll-seed search."
             )
+        seed_start_pose=self._get_tcp_fk(
+            seed_start_state,f"Group {group_id} Cartesian seed start"
+        )
         seed_trajectory=None
         seed_failures=[]
         for candidate_index,final_roll in enumerate(roll_candidates, start=1):
@@ -721,13 +724,25 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                     self._pose_with_roll(pose,final_roll*smooth_progress)
                 )
 
+            planning_waypoints=candidate_waypoints
+            if seed_start_pose is not None:
+                while (
+                    planning_waypoints
+                    and self.tcp_poses_match(planning_waypoints[0],seed_start_pose)
+                ):
+                    planning_waypoints=planning_waypoints[1:]
+            if not planning_waypoints:
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: all Cartesian seed waypoints already match start pose."
+                )
+
             request=GetCartesianPath.Request()
             request.header.frame_id=self.base_frame
             request.header.stamp=self.get_clock().now().to_msg()
             request.start_state=copy.deepcopy(seed_start_state)
             request.group_name=self.group_name
             request.link_name=self.tcp_link
-            request.waypoints=candidate_waypoints
+            request.waypoints=planning_waypoints
             request.max_step=self.max_step
             request.jump_threshold=self.jump_threshold
             request.avoid_collisions=self.collision_checking_enabled
