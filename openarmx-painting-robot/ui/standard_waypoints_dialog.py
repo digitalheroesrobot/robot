@@ -59,7 +59,7 @@ class StandardProgressDialog(QDialog):
     """Live terminal and stage-local progress; no invented overall percentage."""
     def __init__(self,cancel,parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Generating standard waypoints")
+        self.setWindowTitle("Generating standard waypoints — Robot 1")
         self.setWindowModality(Qt.WindowModal)
         self.resize(850,520)
         self._cancel=cancel
@@ -411,7 +411,8 @@ class StandardWaypointReport(QDialog):
         else:
             self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
         sidebar=QVBoxLayout(); row.addLayout(sidebar,2)
-        self.robot=QComboBox(); self.robot.addItems(["robot1","robot2","robot3"]); self.robot.setCurrentText(robot)
+        self.robot=QComboBox(); self.robot.addItems(list(robot_bases)); self.robot.setCurrentText(robot)
+        self.robot.setEnabled(self.robot.count()>1)
         sidebar.addWidget(QLabel("Preview robot")); sidebar.addWidget(self.robot)
         tabs=QTabWidget()
         text=QPlainTextEdit(); text.setReadOnly(True); text.setPlainText("\n".join(report))

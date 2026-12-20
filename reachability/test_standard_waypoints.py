@@ -439,15 +439,23 @@ class StandardTests(unittest.TestCase):
                 "deadline=time.monotonic()+3\n"
                 "while not marker.exists() and time.monotonic()<deadline: time.sleep(.05)\n"
                 "if not marker.exists(): sys.exit(2)\n"
-                "json.dump({},open(sys.argv[2],'w'))\n")
+                "request=json.load(open(sys.argv[1]))\n"
+                "assert list(request['world_robots'])==['robot1'],request['world_robots']\n"
+                "json.dump({'robot1':[]},open(sys.argv[2],'w'))\n")
             def callback(line):
                 if line=="live model response": marker.touch()
             def command(_self,args): return [sys.executable,*args[1:]]
             with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
                 result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
-                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),progress_callback=callback)
-            self.assertEqual(result["screen"],{})
+                    np.eye(4),{"robot1":np.eye(4),"robot2":np.eye(4),"robot3":np.eye(4)},
+                    tmp,threading.Event(),progress_callback=callback)
+            self.assertEqual(result["screen"],{"robot1":[]})
             self.assertTrue(marker.exists())
+
+    def test_standard_worker_requires_robot1(self):
+        with self.assertRaisesRegex(ValueError,"Robot 1 pose"):
+            generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                np.eye(4),{"robot2":np.eye(4)},Path("."),threading.Event())
 
     def test_budget_cancel_and_vtk_visibility(self):
         with self.assertRaisesRegex(ValueError,"budget"):

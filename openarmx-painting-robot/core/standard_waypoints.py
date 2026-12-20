@@ -348,7 +348,11 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
                         methods=None):
-    """Run geometry off the GUI thread and numerical screening in sourced ROS."""
+    """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
+    # Keep all installations configured elsewhere; this workflow is Robot 1 only.
+    if "robot1" not in world_robots:
+        raise ValueError("Standard waypoint generation requires the configured Robot 1 pose.")
+    world_robots={"robot1":world_robots["robot1"]}
     import json
     from pathlib import Path
     import subprocess
@@ -390,7 +394,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     result["screen"]=None
     if not result["strokes"]:
         return result
-    progress_event(progress_callback,"screen","Preparing numerical workspace request")
+    progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     root=Path(reachability_dir)
     def encode(value):

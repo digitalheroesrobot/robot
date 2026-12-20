@@ -93,13 +93,16 @@ this workflow. Export remains available while reviewing, but exports of
 control-only drafts explicitly remain unvalidated and cannot carry a
 validated joint plan. Finish must precede simulation and trajectory analysis.
 
-The optional fixed-X screen queries the live Robot 1 robot_description on the
-painting ROS domain, then uses that same URDF as a *numerical proxy* for all
-three configured robot installations. Every pose is transformed into each robot
-base separately. Results are independent axial IK samples using URDF position
-limits only: candidate, unresolved or untested. Failure is not proof of
-geometric impossibility. The 90-second total IK budget is divided among the
-three robots. Missing ROS/model data does not prevent geometry generation.
+Standard waypoint generation currently supports Robot 1 only. Select Robot 1
+in the main application before starting. The fixed-X screen queries its live
+robot_description on the painting ROS domain and transforms every pose into
+the configured Robot 1 base. Robots 2 and 3 are not screened or offered in
+the result dialog; their installation settings and the generic multi-robot
+screening implementation are retained for future use. Results are independent
+axial IK samples using URDF position limits only: candidate, unresolved or
+untested. Failure is not proof of geometric impossibility. Robot 1 receives
+the full 90-second IK budget, rather than sharing it among three robots.
+Missing ROS/model data does not prevent geometry generation.
 The preview colors the sampled surface points and reports counts per patch;
 sample percentages are NOT area coverage. There is no automatic exclusive
 robot ownership allocation yet. The operator may append all ideal strokes or
@@ -141,7 +144,7 @@ selection dialog and does not change the rest of the application.
 
 A cancellable progress window shows real surface/pass counters, completed
 strokes and rejected samples, then the live ROS parameter-service messages
-and each robot's tested/candidate/unresolved/untested counts. The elapsed
+and Robot 1's tested/candidate/unresolved/untested counts. The elapsed
 timer is live. Geometry estimates cover only the current surface's remaining
 passes and are approximate; robot time shown is its remaining numerical
 budget, not a guaranteed completion estimate. A separate 150-second screen

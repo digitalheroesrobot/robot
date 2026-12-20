@@ -2017,6 +2017,7 @@ class MainWindow(QMainWindow):
 
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
+        self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1 only.")
         self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
@@ -5596,6 +5597,10 @@ class MainWindow(QMainWindow):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
+        if self.selected_robot != "robot1":
+            QMessageBox.information(self, "Standard waypoints",
+                "Standard waypoint generation currently supports Robot 1 only. Select Robot 1 first.")
+            return
         if (getattr(self.viewer, "_interactive_pending_spray_strokes", [])
                 or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
                 or getattr(self.viewer, "_interactive_spray_recording", False)):
@@ -5616,7 +5621,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("Confirm the product World pose in World Robot Settings first.")
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
-            robots={name:_pose_matrix(pose) for name,pose in self.world_robot_settings["robots"].items()}
+            robots={"robot1":_pose_matrix(self.world_robot_settings["robots"]["robot1"])}
             main_camera=self.viewer.plotter.camera
             camera=preview_world_camera(dict(position=main_camera.GetPosition(),
                 focal=main_camera.GetFocalPoint(),up=main_camera.GetViewUp(),
@@ -5711,7 +5716,7 @@ class MainWindow(QMainWindow):
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
-                "Numerical candidates only: shared Robot 1 URDF model (position limits), no robot collision, connected IK, dynamics or transfer certification."]
+                "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
             for patch,summary in sorted(result["patch_summary"].items()):
                 report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
                 stats=coverage["patches"].get(patch)
