@@ -1305,12 +1305,14 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
-    def _joint_continuity_penalty(self, history, current, candidate, tcp_distance):
+    def _joint_continuity_penalty(
+        self, history, current, candidate, segment_dt
+    ):
         """Score IK candidates over a jump-sized, multi-waypoint repair horizon."""
         if len(history) < 2:
             return 0.0, 1
         cost = 0.0
-        dt = max(float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4)
+        dt = max(float(segment_dt), 1e-4)
         max_window = 1
         for name in self.expected_joint_names:
             velocity_limit = max(
@@ -1417,16 +1419,31 @@ class OpenArmXCSVCircle(Node):
             candidates = []
             rejected_velocity_transitions = 0
             limiting_transition = None
-            segment_dt = max(float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4)
+            tcp_segment_dt = max(
+                float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4
+            )
             for solution in solutions:
                 for parent_index, parent in enumerate(parents):
-                    # Reject IK branch changes that cannot fit the requested
-                    # TCP arc-length timing. Do not rely on a later global
-                    # retime to hide an impossible joint-space transition.
+                    # Translation must retain the configured TCP speed. A
+                    # rotation-only segment has no translational distance, so
+                    # allocate enough time for its joint motion instead of
+                    # treating it as a 0.1 ms TCP segment.
+                    segment_dt = tcp_segment_dt
                     worst_ratio = 0.0
                     worst_joint = ""
                     worst_speed = 0.0
                     worst_limit = 0.0
+                    required_joint_dt = 0.0
+                    for name in self.expected_joint_names:
+                        allowed_speed = max(
+                            float(self._joint_velocity_limits[name])
+                            * self.velocity_scale, 1e-6
+                        )
+                        joint_delta = abs(solution[name] - parent["q"][name])
+                        required_joint_dt = max(
+                            required_joint_dt, joint_delta / allowed_speed
+                        )
+                    segment_dt = max(segment_dt, required_joint_dt, 1e-4)
                     for name in self.expected_joint_names:
                         measured_speed = abs(
                             solution[name] - parent["q"][name]
@@ -1451,7 +1468,7 @@ class OpenArmXCSVCircle(Node):
 
                     transition = self._joint_transition_cost(parent["q"], solution)
                     continuity, repair_window = self._joint_continuity_penalty(
-                        parent["history"], parent["q"], solution, tcp_distance
+                        parent["history"], parent["q"], solution, segment_dt
                     )
                     candidates.append({
                         "q": solution,
@@ -2632,8 +2649,22 @@ class OpenArmXCSVCircle(Node):
         # TCP speed defines the baseline time axis. No segment receives its own
         # joint-limit slowdown; all later correction is trajectory-wide.
         base_times = [0.0]
-        for distance in distances:
-            base_times.append(base_times[-1] + max(distance / self.tcp_speed, 1e-4))
+        for index, distance in enumerate(distances):
+            # Keep every translational segment at or below the configured TCP
+            # speed, while allowing rotation-only segments enough time to
+            # satisfy the per-joint velocity limits.
+            joint_dt = max(
+                (
+                    abs(rows[index + 1][joint_index] - rows[index][joint_index])
+                    / velocity_limits[name]
+                    for joint_index, name in enumerate(names)
+                ),
+                default=0.0,
+            )
+            segment_dt = max(
+                float(distance) / self.tcp_speed, joint_dt, 1e-4
+            )
+            base_times.append(base_times[-1] + segment_dt)
 
         def profiles(times):
             velocities = [[0.0] * len(names) for _ in rows]
