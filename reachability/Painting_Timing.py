@@ -273,6 +273,19 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
                           _bounded_path=True)
         except PlanRejected as exc:
             last_error+=f"; bounded C2 interpolation rejected: {exc}"
+    if paint_speed is not None and paint_speed <= STANDARD_PAINT_SPEED_M_S and not _bounded_path:
+        # Preserve the existing standard-speed fast path, including its bounded
+        # C2 fallback. Only a rejected paint path reaches the additional timing
+        # search. The same 150 mm/s command and live limits are used throughout.
+        candidates = []
+        if not _position_violations(BPoly.from_power_basis(path).c, model.lower, model.upper):
+            candidates.append((path,"NATURAL_CUBIC"))
+        candidates.append((_bounded_joint_path(s,q),"BOUNDED_C2"))
+        for candidate,mode in candidates:
+            try:
+                return _high_speed_paint_retime(candidate,s,model,velocity,acceleration,paint_speed,jerk,mode)
+            except PlanRejected as exc:
+                last_error+=f"; stable asymmetric {mode} rejected: {exc}"
     raise PlanRejected(last_error+"; requested painting speed preserved" if paint_speed is not None else last_error)
 
 

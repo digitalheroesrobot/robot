@@ -119,6 +119,34 @@ class DynamicsTests(unittest.TestCase):
             self.assertEqual(integrated.call_args.args[6],.15)
             self.assertEqual(integrated.call_args.kwargs["budget"],30.)
 
+    def test_standard_speed_failed_legacy_timing_uses_same_speed_stable_fallback(self):
+        import Painting_Timing as timing
+        model=LinearModel()
+        x=np.linspace(0.,.3,31);q=np.zeros((len(x),7));q[:,0]=x
+        v=np.full(7,2.);a=np.full(7,2.)
+        real_validate=timing.validate_bounds
+        calls=[]
+        def legacy_failure(spline,*args,subdivide_derivatives=False,**kwargs):
+            calls.append(subdivide_derivatives)
+            if not subdivide_derivatives:
+                raise PlanRejected("Acceleration limit exceeded in conservative spline bound")
+            return real_validate(spline,*args,subdivide_derivatives=True,**kwargs)
+        with patch("Painting_Timing.validate_bounds",side_effect=legacy_failure):
+            plan=retime(q,model,v,a,paint_speed=.15)
+        self.assertIn(False,calls)
+        self.assertIn(True,calls)
+        self.assertEqual(plan["cruise_speed"],.15)
+        self.assertIn(plan["speed_profile"],("ASYMMETRIC_QUINTIC","ASYMMETRIC_COSINE"))
+        real_validate(plan["spline"],model.lower,model.upper,v,a,subdivide_derivatives=True)
+        poses=np.column_stack((q[:,:3],np.zeros((len(q),3)),np.ones(len(q))))
+        validate_paint_geometry(plan,model,poses,list(validation_samples(plan)))
+        np.testing.assert_allclose(plan["positions"][[0,-1]],q[[0,-1]],atol=1e-12)
+
+    def test_standard_speed_fallback_never_reduces_impossible_speed(self):
+        q=np.zeros((3,7));q[:,0]=[0.,.005,.01]
+        with self.assertRaisesRegex(PlanRejected,"requested painting speed preserved"):
+            retime(q,LinearModel(),np.full(7,.1),np.full(7,.01),paint_speed=.15)
+
     def test_high_speed_hole_restart_uses_slower_geometry_seed_only(self):
         x=np.linspace(0,.15,5)
         poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
@@ -262,6 +290,34 @@ class DynamicsTests(unittest.TestCase):
         self.assertTrue(checked)
         self.assertEqual(len(corrected),len(poses))
         np.testing.assert_allclose(corrected[:,:3],poses[:,:3],atol=1e-5)
+
+    def test_integrated_reprojects_inaccurate_hole_endpoint_seeds(self):
+        from Integrated_Painting import optimize_integrated_hole
+        class EndpointModel(LinearModel):
+            def solve(self,p,r,q,**kwargs):
+                q=q.copy()
+                q[:3]=p
+                return q,0.,0.,0.
+        model=EndpointModel()
+        x=np.linspace(0,.30,9)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[SimpleNamespace(row_index=252+i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        seed[0,0]+=.0006692
+        seed[-1,0]-=.0005
+        v=np.full(7,2.);a=np.full(7,2.)
+        messages=[]
+        def check(q,p,d,r):
+            plan=retime(q,model,v,a,paint_speed=.15)
+            validate_paint_geometry(plan,model,p,list(validation_samples(plan)),
+                                    sample_validator=hole_sample_validator(poses,r))
+        q,p,d=optimize_integrated_hole(model,targets,poses,seed,v,a,.15,180,
+                np.zeros(len(x)),budget=6.,candidate_validator=check,log=messages.append)
+        np.testing.assert_allclose(p[[0,-1],:3],poses[[0,-1],:3],atol=1e-9)
+        self.assertTrue(any("endpoint 252: strict axial IK seed restored" in m for m in messages))
+        self.assertTrue(any("endpoint 260: strict axial IK seed restored" in m for m in messages))
+        self.assertEqual(seed[0,0],.0006692)
 
     def test_integrated_cannot_bypass_independent_validation(self):
         from Integrated_Painting import optimize_integrated_hole

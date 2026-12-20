@@ -2469,7 +2469,7 @@ class ProductViewer(QWidget):
         starts = np.r_[0, np.flatnonzero(np.diff(segment_ids) != 0) + 1]
         ends = np.r_[starts[1:], len(records)]
         from core.waypoint_display import (UNANALYZED_COLOR,PASSED_COLOR,CORRECTED_COLOR,
-            FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR)
+            FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR,DYNAMIC_BLOCKED_COLOR)
         statuses=np.asarray([item.get("_reachability_status","") for item in records])
         corrected_mask=statuses=="CORRECTED_REACHABLE"
         passed_mask=statuses=="ORIGINAL_REACHABLE"
@@ -2477,6 +2477,12 @@ class ProductViewer(QWidget):
         pending_mask=~(corrected_mask|passed_mask|failed_mask)
         categories=((pending_mask,UNANALYZED_COLOR),(passed_mask,PASSED_COLOR),
                     (failed_mask,FAILED_COLOR),(corrected_mask,CORRECTED_COLOR))
+        dynamic_blocked=(passed_mask|corrected_mask)&np.asarray([
+            item.get("_fixed_x_dynamic_status")=="GEOMETRY_ONLY" for item in records])
+        # Retain the geometric arrow colors, but make TCP markers orange
+        # for a section that failed the most recent dynamic preflight.
+        point_categories=tuple((mask&~dynamic_blocked,color) for mask,color in categories)+(
+            (dynamic_blocked,DYNAMIC_BLOCKED_COLOR),)
 
         # Batch all independent stroke lines and glyphs. A dense generated
         # route can contain thousands of poses and hundreds of groups; creating
@@ -2537,8 +2543,8 @@ class ProductViewer(QWidget):
                 line_width=3.,lighting=False,pickable=False,render=False,reset_camera=False)
             self._interactive_spray_route_actors.append(actor)
 
-        # Spray arrows and TCP markers use exactly the same status color.
-        # Share a single display-only arrow budget across all categories.
+        # Arrow colors show geometry; orange TCP markers identify sections
+        # blocked by the last dynamic preflight. Bound the display workload.
         eligible=np.ones(len(records),dtype=bool)
         for start_index,end_index in zip(starts,ends):
             if end_index-start_index<2 and not corrected_mask[start_index]:
@@ -2583,7 +2589,7 @@ class ProductViewer(QWidget):
         # colored overlay, original-pose ghost, or competing route gradient.
         control_mask=np.asarray([bool(item.get("_is_control_point",True)) for item in records])
         point_actors=[]
-        for status_mask,color in categories:
+        for status_mask,color in point_categories:
             for mask,point_size in ((status_mask&control_mask,15.),
                                     (status_mask&~control_mask,6. if color==UNANALYZED_COLOR else 9.)):
                 if not np.any(mask):
@@ -2600,6 +2606,7 @@ class ProductViewer(QWidget):
         labels=((pending_mask,"LIGHT YELLOW · Not analyzed"),
                 (passed_mask,"GREEN · Passed (unchanged)"),
                 (corrected_mask,"BLUE · Passed (modified)"),
+                (dynamic_blocked,"ORANGE TCP · Last dynamic preflight blocked (section)"),
                 (statuses=="UNREACHABLE","RED · Failed"),
                 (statuses=="UNRESOLVED","RED · Unsolved (retained)"))
         legend_lines=[f"{label}: {int(np.count_nonzero(mask))}" for mask,label in labels if np.any(mask)]
@@ -2841,7 +2848,15 @@ class ProductViewer(QWidget):
             )
         rotation = self._interactive_product_rotation_matrix(transform[:3, :3])
 
+        dynamics_by_row={}
+        if analysis.get("fixed_x_filter"):
+            for section in (analysis.get("fixed_x_dynamics") or {}).get("sections",[]):
+                for row in section.get("source_rows",[]):
+                    dynamics_by_row[int(row)]=section.get("status")
         for index, (record, result) in enumerate(zip(records, results)):
+            record.pop("_fixed_x_dynamic_status",None)
+            if index+1 in dynamics_by_row:
+                record["_fixed_x_dynamic_status"]=dynamics_by_row[index+1]
             if int(result.get("index", index)) != index:
                 raise ValueError("Reachability result order does not match the recorded route.")
 
@@ -2905,6 +2920,7 @@ class ProductViewer(QWidget):
         # Keep all remaining route points visible but explicitly unclassified.
         # They must never be colored as unreachable merely because analysis stopped.
         for record in records[len(results):]:
+            record.pop("_fixed_x_dynamic_status",None)
             record["_reachability_status"] = "NOT_ANALYZED"
 
         self._reachability_analysis_summary = {

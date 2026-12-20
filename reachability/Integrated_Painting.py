@@ -78,6 +78,31 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     inverse=_profile_inverse(.9)
     lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
     q0=np.clip(q0.ravel(),lo,hi).reshape(n,7)
+    # The approximate source seeds may be outside the strict 10 µm endpoint
+    # corridor (e.g. from MoveIt's Cartesian sampling). Project endpoints to
+    # the original selected TCP/axis before optimizing the entire interior.
+    # Do not pin or accept a failed projection. The existing joint/pose/roll
+    # gates and independent dynamic/collision certification stay mandatory.
+    def endpoint_ok(i,q):
+        xyz,r,_,_=model.fk(q)
+        return (np.linalg.norm(xyz-p[i,:3])<=1e-5
+                and np.linalg.norm(r[:,2]-axes[i])<=1e-4
+                and abs(axial_roll_deg(original[i],r))<=roll_limit+1e-6)
+    solve=getattr(model,"solve",None)
+    if callable(solve):
+        selected_r=Rotation.from_quat(p[:,3:]).as_matrix()
+        for i in (0,n-1):
+            stop()
+            if endpoint_ok(i,q0[i]):
+                continue
+            sol=solve(p[i,:3],selected_r[i],q0[i],regularization=1e-6)
+            if sol is not None:
+                q1=np.asarray(sol[0],float)
+                if (q1.shape==(7,) and np.isfinite(q1).all()
+                        and np.all(q1>=model.lower) and np.all(q1<=model.upper)
+                        and endpoint_ok(i,q1)):
+                    q0[i]=q1
+                    log(f"Integrated endpoint {targets[i].row_index}: strict axial IK seed restored")
     errors=[]
     # Stronger geometry penalties on subsequent passes; warm-start the actual
     # coupled solver, rather than discarding the improved dynamic solution.
@@ -86,10 +111,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     # interior joints and all FK-dependent timing knots remain variables.
     free=np.ones(n*7,dtype=bool)
     for i in (0,n-1):
-        xyz,r,_,_=model.fk(q0[i])
-        if (np.linalg.norm(xyz-p[i,:3])<=1e-5
-                and np.linalg.norm(r[:,2]-axes[i])<=1e-4
-                and abs(axial_roll_deg(original[i],r))<=roll_limit+1e-6):
+        if endpoint_ok(i,q0[i]):
             free[i*7:(i+1)*7]=False
     def expand(x):
         full=q0.ravel().copy()

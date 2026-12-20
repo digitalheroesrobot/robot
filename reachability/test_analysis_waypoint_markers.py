@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from test_unconditional_csv_export import load_methods
-from core.waypoint_display import UNANALYZED_COLOR,PASSED_COLOR,CORRECTED_COLOR,FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR
+from core.waypoint_display import UNANALYZED_COLOR,PASSED_COLOR,CORRECTED_COLOR,FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR,DYNAMIC_BLOCKED_COLOR
 
 VIEWER = Path(__file__).resolve().parents[1] / "openarmx-painting-robot/ui/viewer_3d.py"
 
@@ -120,6 +120,36 @@ class AnalysisMarkersTests(unittest.TestCase):
                      "LIGHT YELLOW · Not analyzed: 1"):
             self.assertIn(text, legend)
         viewer._draw_transfer_previews.assert_called_once()
+
+    def test_dynamic_failed_sections_have_orange_tcp_but_keep_geometric_arrows(self):
+        records=[record(0,"ORIGINAL_REACHABLE"),record(5,"CORRECTED_REACHABLE"),
+                 record(10,"ORIGINAL_REACHABLE"),record(15,"UNRESOLVED")]
+        for r in records[:2]:
+            r["_fixed_x_dynamic_status"]="GEOMETRY_ONLY"
+        records[2]["_fixed_x_dynamic_status"]="PREFLIGHT_PASSED"
+        viewer=self.draw(records)
+        points=[(m,p) for m,p,_ in viewer.plotter.meshes if p.get("pickable") and "point_size" in p]
+        self.assertCountEqual([x for m,p in points if p["color"]==DYNAMIC_BLOCKED_COLOR for x in m.points[:,0]],[0.,5.])
+        self.assertCountEqual([x for m,p in points for x in m.points[:,0]],[0.,5.,10.,15.])
+        self.assertCountEqual([x for m,p in self.spray_glyphs(viewer) if p["color"]==CORRECTED_COLOR for x in m.data.points[:,0]],[5.])
+        self.assertIn("ORANGE TCP · Last dynamic preflight blocked (section): 2",viewer.plotter.texts[0][0])
+
+    def test_analysis_maps_dynamic_source_rows_and_clears_stale_results(self):
+        recs=[dict(record(x),quaternion_product_xyzw=[0.,0.,0.,1.],
+                   _fixed_x_dynamic_status="GEOMETRY_ONLY") for x in (0.,5.,10.)]
+        v=SimpleNamespace(_interactive_spray_records=recs,_actor_matrix_array=lambda:np.eye(4),
+            _interactive_product_rotation_matrix=lambda m:m,_refresh_interactive_recorded_path_actor=Mock())
+        apply=load_methods(VIEWER,{"apply_reachability_analysis"},dict(np=np))["apply_reachability_analysis"]
+        result=dict(product_transform=np.eye(4),fixed_x_filter=True,
+            results=[dict(index=i,status="PASS",corrected=False) for i in range(3)],
+            fixed_x_dynamics=dict(sections=[dict(source_rows=[1,2],status="GEOMETRY_ONLY"),
+                                            dict(source_rows=[3],status="PREFLIGHT_PASSED")]))
+        apply(v,result)
+        self.assertEqual([r["_fixed_x_dynamic_status"] for r in recs],
+                         ["GEOMETRY_ONLY","GEOMETRY_ONLY","PREFLIGHT_PASSED"])
+        self.assertTrue(all(r["_reachability_status"]=="ORIGINAL_REACHABLE" for r in recs))
+        apply(v,{**result,"fixed_x_filter":False})
+        self.assertTrue(all("_fixed_x_dynamic_status" not in r for r in recs))
 
     def test_all_corrected_singleton_remains_selectable_and_arrow_visible(self):
         viewer = self.draw([record(5, "CORRECTED_REACHABLE")])

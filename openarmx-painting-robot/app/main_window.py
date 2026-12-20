@@ -5330,7 +5330,9 @@ class MainWindow(QMainWindow):
         if dynamics and dynamics.get("speed_mm_s") is not None:
             lines.append(f"Controller preflight at {dynamics['speed_mm_s']:.1f} mm/s:")
             for section in dynamics["sections"]:
-                lines.append(f"  Section {section['section']}: {section['status']}"
+                rows=section.get("source_rows",[])
+                span=f" · source rows {rows[0]}–{rows[-1]} ({len(rows)} waypoints)" if rows else ""
+                lines.append(f"  Section {section['section']} (source group {section.get('source_group','?')}){span}: {section['status']}"
                              + (f" — {section['reason']}" if section["reason"] else ""))
             lines.append("")
         if not joint_ready:
@@ -5366,7 +5368,9 @@ class MainWindow(QMainWindow):
             else:
                 lines.append("  No geometric impossibility proof; original pose retained for correction.")
             lines.append("  "+format_nearest_waypoint(row.get("nearest_validated")))
-        lines += ["", "Unsolved points remain editable; re-run analysis before exporting them.",
+        lines += ["", "Orange TCP markers indicate geometry-reachable sections blocked by the last dynamic preflight; "
+                  "green/blue arrows still describe geometry. A blocked section is not proof every waypoint is defective.",
+                  "Unsolved points remain editable; re-run analysis before exporting them.",
                   "Plans are checked against the current MoveIt scene, not a guarantee of controller execution or painting speed."]
         self._append_reachability_log("[FIXED X] " + "\n".join(lines))
         self.status_bar.showMessage(f"FIXED X ANALYSIS | {len(removed)} GEOMETRIC REMOVED | "
