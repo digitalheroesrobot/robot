@@ -27,6 +27,110 @@ class Clear:
 
 
 class StandardTests(unittest.TestCase):
+    @staticmethod
+    def annulus(inner=20.,outer=80.,count=64):
+        theta=np.arange(count)*2*np.pi/count
+        ring=np.column_stack((np.cos(theta),np.sin(theta),np.zeros(count)))
+        vertices=np.r_[ring*inner,ring*outer]
+        faces=[]
+        for i in range(count):
+            j=(i+1)%count
+            faces.extend(((i,count+i,count+j),(i,count+j,j)))
+        return vertices,np.asarray(faces)
+
+    def test_circular_annulus_preserves_hole_standoff_and_spacing(self):
+        v,f=self.annulus()
+        result=generate(v,f,[7]*len(f),[1]*len(f),[7],PROFILE,5.,
+                        methods={7:"circular"},surface=Clear())
+        self.assertEqual(result["patch_summary"][7]["method"],"planar_circle")
+        self.assertEqual(len(result["strokes"]),3)
+        radii=[]
+        for stroke in result["strokes"]:
+            pts=np.array([p["surface"] for p in stroke["points"]])
+            r=np.linalg.norm(pts[:,:2],axis=1)
+            self.assertLess(np.ptp(r),.05)
+            self.assertGreater(r.min(),20)
+            self.assertLess(r.max(),80)
+            self.assertLessEqual(np.linalg.norm(np.diff(pts,axis=0),axis=1).max(),5.+1e-7)
+            np.testing.assert_allclose(pts[0],pts[-1],atol=1e-7)
+            for p in stroke["points"]:
+                np.testing.assert_allclose(p["nozzle"]-p["surface"],[0,0,50],atol=1e-9)
+                np.testing.assert_allclose(Rotation.from_quat(p["quat"]).as_matrix()[:,2],[0,0,-1],atol=1e-9)
+            radii.append(r.mean())
+        self.assertLessEqual(max(np.diff(radii)),result["pitch_mm"])
+
+    def test_circular_annulus_real_vtk_clearance_and_visibility(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        v,f=self.annulus()
+        result=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,methods={1:"circular"})
+        self.assertEqual(len(result["strokes"]),3)
+        self.assertEqual(result["rejected"],{})
+        self.assertGreater(sum(len(s["points"]) for s in result["strokes"]),200)
+
+    def test_circular_disk_and_mixed_automatic_methods(self):
+        count=48
+        theta=np.arange(count)*2*np.pi/count
+        ring=np.column_stack((60*np.cos(theta),60*np.sin(theta),np.zeros(count)))
+        v=np.r_[ring,[[0,0,0]],V+[200,0,0]]
+        f=np.r_[np.array([(count,i,(i+1)%count) for i in range(count)]),F+count+1]
+        labels=[1]*count+[2,2]
+        result=generate(v,f,labels,[1]*len(f),[1,2],PROFILE,5.,surface=Clear(),
+                        methods={1:"auto",2:"auto"})
+        self.assertEqual(result["patch_summary"][1]["method"],"planar_circle")
+        self.assertEqual(result["patch_summary"][2]["method"],"contour")
+        circle=[s for s in result["strokes"] if s["patch_id"]==1]
+        self.assertEqual(len(circle),3)
+        self.assertLess(np.linalg.norm(circle[0]["points"][0]["surface"]),result["pitch_mm"]/2)
+        with self.assertRaisesRegex(ValueError,"Surface 2: Circular requires"):
+            generate(v,f,labels,[1]*len(f),[2],PROFILE,5.,surface=Clear(),methods={2:"circular"})
+
+    def test_circular_arc_clips_excluded_interior_and_collision(self):
+        v,f=self.annulus()
+        # Keep the outer circular rim, but remove one interior triangle;
+        # the other triangle at each angular sector retains its rim edge.
+        allowed=np.ones(len(f),bool); allowed[1]=False
+        class Block(Clear):
+            def collides(self,origin,axis): return origin[0]<-45 and origin[1]>0
+        result=generate(v,f,[1]*len(f),allowed,[1],PROFILE,4.,surface=Block(),methods={1:"circular"})
+        self.assertTrue(result["strokes"])
+        self.assertGreater(result["rejected"]["gun_collision"],0)
+        for s in result["strokes"]:
+            for p in s["points"]:
+                self.assertTrue(allowed[p["face"]])
+                self.assertFalse(Block().collides(p["nozzle"],-p["normal"]))
+
+    def test_circular_cylinder_uses_axis_even_when_short_and_rotated(self):
+        n=48; theta=np.arange(n)*2*np.pi/n
+        ring=np.column_stack((80*np.cos(theta),80*np.sin(theta),np.zeros(n)))
+        v=np.r_[ring,ring+[0,0,30]]
+        f=[]
+        for i in range(n):
+            j=(i+1)%n
+            f.extend(((i,j,j+n),(i,j+n,i+n)))
+        f=np.asarray(f)
+        rot=Rotation.from_euler("xyz",[32.,15.,78.],degrees=True).as_matrix()
+        shift=np.array([200,30,800])
+        result=generate(v@rot.T+shift,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,
+                        surface=Clear(),methods={1:"auto"})
+        self.assertEqual(result["patch_summary"][1]["method"],"cylindrical_circle")
+        self.assertEqual(len(result["strokes"]),2)
+        for s in result["strokes"]:
+            local=(np.array([p["surface"] for p in s["points"]])-shift)@rot
+            self.assertLess(np.ptp(local[:,2]),1e-8)
+            np.testing.assert_allclose(local[0],local[-1],atol=1e-7)
+            for p in s["points"]:
+                self.assertAlmostEqual(np.linalg.norm(p["nozzle"]-p["surface"]),50.)
+
+    def test_contour_remains_default_and_auto_rejects_invalid_pattern(self):
+        args=(V,F,[1,1],[1,1],[1],PROFILE,5.)
+        default=generate(*args,surface=Clear())
+        explicit=generate(*args,surface=Clear(),methods={1:"contour"})
+        for a,b in zip(default["strokes"],explicit["strokes"]):
+            np.testing.assert_array_equal([p["nozzle"] for p in a["points"]],[p["nozzle"] for p in b["points"]])
+        with self.assertRaisesRegex(ValueError,"Unknown standard spray method"):
+            generate(*args,surface=Clear(),methods={1:"unknown"})
+
     def test_camera_visible_cells_map_to_approved_patches_only(self):
         try:
             from vtkmodules.vtkCommonDataModel import vtkSelection,vtkSelectionNode

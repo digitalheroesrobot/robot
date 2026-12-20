@@ -21,6 +21,33 @@ changes split strokes. This is a first-pass contour planner, not exact analytic
 STEP surface parameterization, global coverage optimization or continuous
 collision certification. The existing coverage simulation is still necessary.
 
+## Spray methods
+
+Choose a **Default spray method** for the selected surfaces. To mix methods in
+the same job, click a surface row and change **Highlighted surface method**;
+the checklist displays its current method and the override survives camera
+rotation and selection changes. The default remains **Contour** (the original
+parallel section algorithm). **Circular** recognizes a planar round boundary
+and generates concentric circular passes, or recognizes a cylindrical axis
+from mesh normals and generates axial-spaced circular cross-sections.
+**Automatic** uses circular for recognized round or cylindrical surfaces and
+otherwise uses contour. Manual Circular on unsupported geometry reports the
+surface ID and stops rather than silently choosing another method.
+
+Planar circle centers are fitted to a verified circular CAD mesh boundary,
+not the camera or the product origin. The full parent patch is used only for
+shape recognition; actual arcs are clipped per approved triangle and split at
+gaps, excluded areas, occlusions and gun collisions. Radius and axial spacing
+use the configured spray pitch; circular sampling also limits arc chord error.
+These are geometry-based approximations on the tessellated CAD mesh, not
+analytic CAD curves or a guarantee of complete coating coverage. The final
+report and progress log identify the method actually applied to each patch.
+All methods preserve the configured working distance, perpendicular spray
+direction, original route/CSV format and existing numerical screen. Circular
+surface painting is not the separate hole method; it does not enable a
+short-distance exception. The operator must still complete Analyse Trajectory 2
+and the validated simulation workflow.
+
 The optional fixed-X screen queries the live Robot 1 robot_description on the
 painting ROS domain, then uses that same URDF as a *numerical proxy* for all
 three configured robot installations. Every pose is transformed into each robot

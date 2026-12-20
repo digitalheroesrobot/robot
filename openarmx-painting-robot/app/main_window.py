@@ -5620,6 +5620,7 @@ class MainWindow(QMainWindow):
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
+            methods=dialog.selected_methods()
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -5636,7 +5637,7 @@ class MainWindow(QMainWindow):
             self._worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
-                progress_callback=lambda line:self._worker.progress.emit(line))
+                progress_callback=lambda line:self._worker.progress.emit(line),methods=methods)
             self._worker.progress.connect(self._standard_progress_dialog.update_progress)
             self._worker.succeeded.connect(self._standard_waypoints_completed)
             self._worker.failed.connect(self._standard_waypoints_failed)
@@ -5697,6 +5698,8 @@ class MainWindow(QMainWindow):
                 f"{total} ideal waypoints in {len(strokes)} separate strokes; pass spacing {result['pitch_mm']:.2f} mm",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
                 "Numerical candidates only: shared Robot 1 URDF model (position limits), no robot collision, connected IK, dynamics or transfer certification."]
+            for patch,summary in sorted(result["patch_summary"].items()):
+                report.append(f"Surface {patch}: {summary['requested_method']} → {summary['method'].replace('_',' ')}; {summary['groups']} strokes")
             full=[]
             if screen is not None:
                 for name,groups in screen.items():

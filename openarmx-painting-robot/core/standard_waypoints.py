@@ -5,6 +5,8 @@ import time
 from collections import defaultdict
 import numpy as np
 from scipy.spatial.transform import Rotation
+from core.standard_spray_patterns import (METHOD_LABELS,circular_pattern,circular_segments,
+    circular_segment_step)
 
 
 PROGRESS_PREFIX = "STANDARD_PROGRESS_JSON="
@@ -155,7 +157,8 @@ def _chains(segments, tol):
 
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
-             *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None):
+             *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
+             methods=None):
     """Slice each approved patch into surface contours, no cross-gap spray links.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -187,6 +190,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     tol=max(np.linalg.norm(np.ptp(v,axis=0))*1e-9,1e-7)
     strokes=[]; count=0; rejected=defaultdict(int); patch_summary={}
     patches=sorted(set(map(int,selected)))
+    methods=dict(methods or {})
+    if any(method not in METHOD_LABELS for method in methods.values()):
+        raise ValueError("Unknown standard spray method")
     for patch_index,patch in enumerate(patches,1):
         cancel()
         ids=np.flatnonzero(allowed & (labels==patch) & (norms>tol**2))
@@ -199,8 +205,20 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         # patches use cross-sections along their principal direction.
         normal_spread=np.linalg.norm(np.sum(cross[ids],axis=0))/np.sum(norms[ids])
         direction=eigen[:,1] if normal_spread>.90 else eigen[:,2]
-        projection=tri[ids]@direction
-        face_min,face_max=projection.min(axis=1),projection.max(axis=1)
+        requested=methods.get(patch,"contour")
+        pattern=(circular_pattern(v,f,ids,cross,norms,np.flatnonzero((labels==patch)&(norms>tol**2)))
+                 if requested!="contour" else None)
+        if requested=="circular" and pattern is None:
+            raise ValueError(f"Surface {patch}: Circular requires a recognized planar round face or cylindrical wall. Select Contour or Automatic.")
+        method=pattern["kind"] if pattern is not None else "contour"
+        progress_event(progress,"geometry",f"Surface {patch} · {METHOD_LABELS[requested]} → {method.replace('_',' ')}")
+        if method=="planar_circle":
+            face_min,face_max=pattern["lo"],pattern["hi"]
+        else:
+            if method=="cylindrical_circle":
+                direction=pattern["direction"]
+            projection=tri[ids]@direction
+            face_min,face_max=projection.min(axis=1),projection.max(axis=1)
         lo,hi=float(face_min.min()),float(face_max.max())
         steps=max(1,int(math.ceil((hi-lo)/pitch)))
         if steps>max_points:
@@ -217,7 +235,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         def report_pass(line, sample=None, sample_total=None):
             elapsed=time.monotonic()-patch_started
             remaining=elapsed*(steps-line)/line if line>0 else None
-            detail=f"Surface {patch_index}/{len(patches)} (ID {patch}) · pass {min(line+1,steps)}/{steps}"
+            detail=f"Surface {patch_index}/{len(patches)} (ID {patch}) · {method.replace('_',' ')} · pass {min(line+1,steps)}/{steps}"
             if sample is not None:
                 detail+=f" · sample {sample}/{sample_total}"
             detail+=f" · {len(strokes)} completed strokes · {sum(rejected.values())} rejected samples"
@@ -226,21 +244,24 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         for line in range(steps):
             cancel()
             level=lo+(line+.5)*(hi-lo)/steps
-            segments=[]
-            for j in np.flatnonzero((face_min<=level)&(face_max>=level)):
-                face=int(ids[j]); values=projection[j]-level; hits=[]
-                for k in range(3):
-                    l=(k+1)%3
-                    if abs(values[k])<=tol:
-                        hits.append(tri[face,k])
-                    if values[k]*values[l]<-tol**2:
-                        hits.append(tri[face,k]+values[k]/(values[k]-values[l])*(tri[face,l]-tri[face,k]))
-                unique=[]
-                for p in hits:
-                    if not any(np.linalg.norm(p-q)<=tol for q in unique):
-                        unique.append(p)
-                if len(unique)==2:
-                    segments.append((*unique,face))
+            if method=="planar_circle":
+                segments=circular_segments(pattern,tri,ids,level,spacing,tol,cancel)
+            else:
+                segments=[]
+                for j in np.flatnonzero((face_min<=level)&(face_max>=level)):
+                    face=int(ids[j]); values=projection[j]-level; hits=[]
+                    for k in range(3):
+                        l=(k+1)%3
+                        if abs(values[k])<=tol:
+                            hits.append(tri[face,k])
+                        if values[k]*values[l]<-tol**2:
+                            hits.append(tri[face,k]+values[k]/(values[k]-values[l])*(tri[face,l]-tri[face,k]))
+                    unique=[]
+                    for p in hits:
+                        if not any(np.linalg.norm(p-q)<=tol for q in unique):
+                            unique.append(p)
+                    if len(unique)==2:
+                        segments.append((*unique,face))
             for chain in _chains(segments,tol*8):
                 if line%2:
                     chain=[(b,a,k) for a,b,k in reversed(chain)]
@@ -250,6 +271,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     continue
                 n=max(3 if np.linalg.norm(chain[0][0]-chain[-1][1])<=tol else 2,
                       int(math.ceil(path[-1]/spacing))+1)
+                if method=="planar_circle":
+                    n=max(n,int(math.ceil(path[-1]/circular_segment_step(level,spacing)))+1)
+                elif method=="cylindrical_circle" and np.linalg.norm(chain[0][0]-chain[-1][1])<=tol:
+                    n=max(n,13)
                 if count+n>max_points:
                     raise ValueError("Standard waypoint budget exceeded; select fewer patches")
                 count+=n; current=[]; prior=None
@@ -290,7 +315,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             if now-last_update>=.5 or line+1==steps:
                 report_pass(line+1)
                 last_update=now
-        patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count}
+        patch_summary[patch]={"area_mm2":float(norms[ids].sum()/2),"groups":len(strokes)-start_count,
+                              "requested_method":requested,"method":method}
     progress_event(progress,"geometry",f"Geometry complete: {sum(len(s['points']) for s in strokes)} waypoints in {len(strokes)} strokes",done=1,total=1,remaining_s=0.)
     return dict(strokes=strokes, rejected=dict(rejected), patch_summary=patch_summary,pitch_mm=pitch)
 
@@ -320,7 +346,8 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
 
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
-                        world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None):
+                        world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
+                        methods=None):
     """Run geometry off the GUI thread and numerical screening in sourced ROS."""
     import json
     from pathlib import Path
@@ -330,7 +357,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     def cancel():
         if cancel_event.is_set():
             raise RuntimeError("Standard waypoint generation cancelled")
-    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,progress=progress_callback)
+    result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,progress=progress_callback,methods=methods)
     result["screen"]=None
     if not result["strokes"]:
         return result

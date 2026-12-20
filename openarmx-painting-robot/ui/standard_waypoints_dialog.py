@@ -9,9 +9,10 @@ from vtkmodules.vtkCommonDataModel import vtkDataObject
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
-    QListWidget,QListWidgetItem,QDialogButtonBox,QCheckBox,QProgressBar,QPlainTextEdit)
+    QListWidget,QListWidgetItem,QDialogButtonBox,QCheckBox,QProgressBar,QPlainTextEdit,QComboBox)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
+from core.standard_spray_patterns import METHOD_LABELS
 
 
 def _apply_camera(plot, camera):
@@ -153,6 +154,7 @@ class StandardWaypointDialog(QDialog):
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
+        self.method_overrides={}
         self.visible_patches=None
         self._visibility_key=None
         self._checking_visibility=False
@@ -183,6 +185,21 @@ class StandardWaypointDialog(QDialog):
         self.list.itemChanged.connect(self.refresh)
         self.list.currentItemChanged.connect(self.refresh)
         self.show_all.toggled.connect(self.refresh)
+        sidebar.addWidget(QLabel("Default spray method"))
+        self.default_method=QComboBox()
+        for method,title in METHOD_LABELS.items():
+            self.default_method.addItem(title,method)
+        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Automatic: circular when recognized, otherwise contour.")
+        sidebar.addWidget(self.default_method)
+        sidebar.addWidget(QLabel("Highlighted surface method"))
+        self.patch_method=QComboBox()
+        self.patch_method.addItem("Use default",None)
+        for method,title in METHOD_LABELS.items():
+            self.patch_method.addItem(title,method)
+        sidebar.addWidget(self.patch_method)
+        self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
+        self.default_method.currentIndexChanged.connect(self.refresh)
+        self.patch_method.currentIndexChanged.connect(self.change_patch_method)
         self.connected=QCheckBox("Include connected approved patches")
         sidebar.addWidget(self.connected)
         visible_button=QPushButton("Select surfaces in view"); sidebar.addWidget(visible_button)
@@ -267,7 +284,8 @@ class StandardWaypointDialog(QDialog):
             for rank,(patch,state,shown) in enumerate(states):
                 item=self.items[patch]; item.rank=rank
                 suffix={"visible":"  · IN VIEW","hidden":"  · OUT OF VIEW","unknown":""}[state]
-                item.setText(item.description+suffix)
+                method=self.method_overrides.get(patch,self.default_method.currentData())
+                item.setText(item.description+suffix+"\n"+METHOD_LABELS[method])
                 item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
             self.list.sortItems()
             for patch,_,shown in states:
@@ -294,6 +312,21 @@ class StandardWaypointDialog(QDialog):
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
+    def selected_methods(self):
+        return {patch:self.method_overrides.get(patch,self.default_method.currentData())
+                for patch in self.selected()}
+
+    def change_patch_method(self,*_):
+        current=self.list.currentItem()
+        if current is None or current.isHidden():
+            return
+        method=self.patch_method.currentData()
+        if method is None:
+            self.method_overrides.pop(current.patch,None)
+        else:
+            self.method_overrides[current.patch]=method
+        self.refresh()
+
     def set_all(self,state):
         self.list.blockSignals(True)
         for item in self.items.values(): item.setCheckState(Qt.Checked if state else Qt.Unchecked)
@@ -304,6 +337,11 @@ class StandardWaypointDialog(QDialog):
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
+        blocked=self.patch_method.blockSignals(True)
+        self.patch_method.setEnabled(current is not None and not current.isHidden())
+        method=self.method_overrides.get(current.patch) if current is not None else None
+        self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
+        self.patch_method.blockSignals(blocked)
         if current is not None and not current.isHidden():
             colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
         self.mesh.cell_data["selection"]=colors

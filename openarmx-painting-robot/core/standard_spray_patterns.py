@@ -1,0 +1,164 @@
+"""Geometry-only pattern selection and circular contours in product-local mm."""
+import math
+from collections import defaultdict
+import numpy as np
+
+METHOD_LABELS = {"contour": "Contour", "circular": "Circular", "auto": "Automatic"}
+
+
+def _basis(normal):
+    u=np.eye(3)[np.argmin(abs(normal))]
+    u=u-normal*np.dot(u,normal)
+    u/=np.linalg.norm(u)
+    return np.column_stack((u,np.cross(normal,u)))
+
+
+def _fit_circle(points):
+    """Least-squares circle fit with scale-independent rank and residual checks."""
+    points=np.asarray(points,float)
+    origin=points.mean(axis=0)
+    delta=points-origin
+    scale=float(np.max(np.linalg.norm(delta,axis=1)))
+    if scale<1e-8 or len(points)<6:
+        return None
+    p=delta/scale
+    a=np.column_stack((2*p,np.ones(len(p))))
+    x,_,rank,singular=np.linalg.lstsq(a,np.sum(p*p,axis=1),rcond=None)
+    if rank<3 or singular[-1]<singular[0]*1e-3:
+        return None
+    center=origin+scale*x[:2]
+    radii=np.linalg.norm(points-center,axis=1)
+    radius=float(radii.mean())
+    if radius<1e-8 or np.max(abs(radii-radius))>max(.05,.005*radius):
+        return None
+    return center,radius
+
+
+def _boundary_loops(faces):
+    edges=np.sort(np.concatenate((faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]])),axis=1)
+    unique,counts=np.unique(edges,axis=0,return_counts=True)
+    adjacent=defaultdict(list)
+    for a,b in unique[counts==1]:
+        adjacent[int(a)].append(int(b)); adjacent[int(b)].append(int(a))
+    seen=set()
+    for first in sorted(adjacent):
+        if first in seen:
+            continue
+        component=[]; stack=[first]; seen.add(first)
+        while stack:
+            p=stack.pop(); component.append(p)
+            for q in adjacent[p]:
+                if q not in seen:
+                    stack.append(q); seen.add(q)
+        if len(component)>=6 and all(len(adjacent[p])==2 for p in component):
+            yield np.asarray(component,int)
+
+
+def _radial_bounds(tri):
+    """Exact minimum and maximum distance from the origin to each 2-D triangle."""
+    maximum=np.linalg.norm(tri,axis=2).max(axis=1)
+    a=tri; b=np.roll(tri,-1,axis=1); e=b-a
+    t=np.clip(-np.sum(a*e,axis=2)/np.maximum(np.sum(e*e,axis=2),1e-30),0,1)
+    minimum=np.linalg.norm(a+t[:,:,None]*e,axis=2).min(axis=1)
+    signs=e[:,:,0]*(-a[:,:,1])-e[:,:,1]*(-a[:,:,0])
+    inside=(signs>=0).all(axis=1)|(signs<=0).all(axis=1)
+    minimum[inside]=0.
+    return minimum,maximum
+
+
+def circular_pattern(vertices, faces, ids, cross, norms, fit_ids=None):
+    """Recognize planar circular boundary or cylindrical surface; never guess a hole."""
+    # Identify the parent CAD surface even if only part is paintable. The
+    # actual contour is always clipped to the eligible triangle IDs.
+    shape=ids if fit_ids is None else fit_ids
+    points=vertices[np.unique(faces[shape])]
+    normals=cross[shape]/norms[shape,None]
+    weights=norms[shape]/norms[shape].sum()
+    mean=np.sum(normals*weights[:,None],axis=0)
+    spread=np.linalg.norm(mean)
+    if spread>.98:
+        normal=mean/spread
+        if np.min(normals@normal)<.95:
+            return None
+        basis=_basis(normal)
+        origin=points.mean(axis=0)
+        diameter=float(np.linalg.norm(np.ptp(points,axis=0)))
+        if np.max(abs((points-origin)@normal))>max(.05,.002*diameter):
+            return None
+        # Use the largest verified circular boundary. Bolt holes cannot become
+        # the center because the whole patch must lie inside the fitted rim.
+        projected=(vertices-origin)@basis
+        fits=[]
+        for loop in _boundary_loops(faces[shape]):
+            fit=_fit_circle(projected[loop])
+            if fit is not None:
+                fits.append(fit)
+        if not fits:
+            return None
+        center,radius=max(fits,key=lambda f:f[1])
+        if np.max(np.linalg.norm((points-origin)@basis-center,axis=1))>radius+max(.05,.005*radius):
+            return None
+        planar=projected[faces[ids]]-center
+        lo,hi=_radial_bounds(planar)
+        return dict(kind="planar_circle",triangles=planar,lo=lo,hi=hi)
+    # A true cylindrical wall has an axis orthogonal to its surface normals.
+    eig,axes=np.linalg.eigh((normals*weights[:,None]).T@normals)
+    if eig[0]>.002 or eig[1]<.04:
+        return None
+    axis=axes[:,0]
+    origin=points.mean(axis=0)
+    if _fit_circle((points-origin)@_basis(axis)) is None:
+        return None
+    return dict(kind="cylindrical_circle",direction=axis)
+
+
+def circular_segment_step(radius,spacing):
+    """Chord sagitta <=0.05 mm, additionally respect user waypoint spacing."""
+    return min(spacing, math.sqrt(max(8*radius*.05,1e-12)), math.pi*radius/6)
+
+
+def circular_segments(pattern,triangles,ids,radius,spacing,tol,cancel):
+    """Exact circle/triangle arc clipping, then on-triangle chord approximation.
+
+    Chords never leave their generating triangle. Holes, excluded faces and
+    disconnected patches produce gaps, not fabricated spray connections.
+    """
+    result=[]
+    step=circular_segment_step(radius,spacing)/2
+    full=2*math.pi
+    for local in np.flatnonzero((pattern["lo"]<=radius+tol)&(pattern["hi"]>=radius-tol)):
+        cancel()
+        tri=pattern["triangles"][local]
+        face=int(ids[local])
+        angles=[0.,full]
+        for a,b in zip(tri,np.roll(tri,-1,axis=0)):
+            e=b-a
+            aa=float(e@e); bb=float(2*a@e); cc=float(a@a-radius*radius)
+            disc=bb*bb-4*aa*cc
+            if aa<=1e-30 or disc<0:
+                continue
+            root=math.sqrt(disc)
+            for t in ((-bb-root)/(2*aa),(-bb+root)/(2*aa)):
+                if 0<=t<=1:
+                    p=a+t*e
+                    angles.append(math.atan2(p[1],p[0])%full)
+        # Barycentric mapping works for a slightly nonplanar triangulated patch
+        # and keeps all emitted 3-D segment endpoints on the original mesh.
+        inv=np.linalg.inv((tri[1:]-tri[0]).T)
+        angles=sorted(angles)
+        for a,b in zip(angles,angles[1:]):
+            if b-a<1e-12:
+                continue
+            mid=(a+b)/2
+            weights=inv@(radius*np.array([math.cos(mid),math.sin(mid)])-tri[0])
+            if min(weights[0],weights[1],1-weights.sum()) < -1e-10:
+                continue
+            n=max(1,int(math.ceil((b-a)*radius/step)))
+            if len(result)+n>200000:
+                raise ValueError("Circular contour tessellation budget exceeded")
+            theta=np.linspace(a,b,n+1)
+            xy=radius*np.column_stack((np.cos(theta),np.sin(theta)))
+            bary=(xy-tri[0])@inv.T
+            p=triangles[face,0]+bary@(triangles[face,1:]-triangles[face,0])
+            result.extend((x,y,face) for x,y in zip(p,p[1:]))
+    return result
