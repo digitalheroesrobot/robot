@@ -1036,10 +1036,10 @@ class OpenArmXCSVCircle(Node):
             self._emit_status('PLAN_FAIL', f'{label}: MoveGroup trajectory validation failed.')
             return None
         try:
-            return self._retime_trajectory_for_tcp_speed(trajectory, label)
+            return self._retime_movegroup_locally(trajectory, label)
         except Exception as error:
-            self._emit_status('PLAN_FAIL', f'{label}: TCP-speed timing failed: {error}')
-            self.get_logger().error(f'{label}: TCP-speed timing failed: {error}')
+            self._emit_status('PLAN_FAIL', f'{label}: local MoveGroup timing failed: {error}')
+            self.get_logger().error(f'{label}: local MoveGroup timing failed: {error}')
             return None
     def tcp_poses_match(self, first, second):
         dx = first.position.x - second.position.x
@@ -2064,8 +2064,158 @@ class OpenArmXCSVCircle(Node):
             return None
         return response.pose_stamped[0].pose
 
+    def _retime_movegroup_locally(self, trajectory, label):
+        """Locally stretch MoveGroup intervals that violate joint dynamic limits."""
+        jt = trajectory.joint_trajectory
+        names = self.expected_joint_names
+        if len(jt.points) < 2 or list(jt.joint_names) != names:
+            raise RuntimeError(f"{label}: invalid MoveGroup trajectory structure.")
+        self._load_joint_limits_for_spline()
+        velocity_limits = {
+            name: float(self._joint_velocity_limits[name]) * self.velocity_scale
+            for name in names
+        }
+        acceleration_limits = {
+            name: float(self.joint_acceleration_limits[name]) * self.acceleration_scale
+            for name in names
+        }
+        jerk_limits = {name: float(self.joint_jerk_limits[name]) for name in names}
+        points = jt.points
+        rows = [[float(v) for v in point.positions] for point in points]
+        if any(len(row) != len(names) or not all(math.isfinite(v) for v in row) for row in rows):
+            raise RuntimeError(f"{label}: invalid joint positions.")
+        original_times = [
+            point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
+            for point in points
+        ]
+        intervals = [
+            max(original_times[i + 1] - original_times[i], 1e-4)
+            for i in range(len(points) - 1)
+        ]
+
+        def calculate():
+            velocities = [[0.0] * len(names) for _ in rows]
+            accelerations = [[0.0] * len(names) for _ in rows]
+            segment_velocities = []
+            for i, dt in enumerate(intervals):
+                segment_velocities.append([
+                    (rows[i + 1][j] - rows[i][j]) / dt for j in range(len(names))
+                ])
+            for i in range(1, len(rows) - 1):
+                left_dt, right_dt = intervals[i - 1], intervals[i]
+                span = left_dt + right_dt
+                for j in range(len(names)):
+                    vl = segment_velocities[i - 1][j]
+                    vr = segment_velocities[i][j]
+                    velocities[i][j] = (
+                        (rows[i + 1][j] - rows[i - 1][j]) / span
+                    )
+                    accelerations[i][j] = 2.0 * (vr - vl) / span
+            return velocities, accelerations, segment_velocities
+
+        limiting = None
+        for _ in range(160):
+            velocities, accelerations, segment_velocities = calculate()
+            factors = [1.0] * len(intervals)
+            limiting = None
+
+            for i, segment in enumerate(segment_velocities):
+                for j, name in enumerate(names):
+                    measured = abs(segment[j])
+                    ratio = measured / velocity_limits[name]
+                    if ratio > 1.000001:
+                        factors[i] = max(factors[i], ratio * 1.002)
+                        if limiting is None or ratio > limiting[0]:
+                            limiting = (ratio, "velocity", name, i, measured, velocity_limits[name])
+
+            for i in range(1, len(rows) - 1):
+                span = intervals[i - 1] + intervals[i]
+                for j, name in enumerate(names):
+                    measured = abs(accelerations[i][j])
+                    ratio = measured / acceleration_limits[name]
+                    if ratio > 1.000001:
+                        factor = math.sqrt(ratio * 1.002)
+                        factors[i - 1] = max(factors[i - 1], factor)
+                        factors[i] = max(factors[i], factor)
+                        if limiting is None or ratio > limiting[0]:
+                            limiting = (ratio, "acceleration", name, i, measured, acceleration_limits[name])
+
+            previous_acceleration = [0.0] * len(names)
+            previous_dt = intervals[0]
+            for i in range(1, len(rows) - 1):
+                dt = max(0.5 * (intervals[i - 1] + intervals[i]), 1e-6)
+                for j, name in enumerate(names):
+                    jerk = abs(accelerations[i][j] - previous_acceleration[j]) / dt
+                    ratio = jerk / jerk_limits[name]
+                    if ratio > 1.000001:
+                        factor = (ratio * 1.002) ** (1.0 / 3.0)
+                        for k in range(max(0, i - 2), min(len(intervals), i + 1)):
+                            factors[k] = max(factors[k], factor)
+                        if limiting is None or ratio > limiting[0]:
+                            limiting = (ratio, "jerk", name, i, jerk, jerk_limits[name])
+                previous_acceleration = accelerations[i]
+                previous_dt = dt
+
+            if max(factors, default=1.0) <= 1.000001:
+                break
+            intervals = [dt * factor for dt, factor in zip(intervals, factors)]
+        else:
+            raise RuntimeError(f"{label}: local dynamic-limit retiming did not converge.")
+
+        velocities, accelerations, segment_velocities = calculate()
+        max_v = (0.0, "", -1, 0.0, 0.0)
+        max_a = (0.0, "", -1, 0.0, 0.0)
+        max_j = (0.0, "", -1, 0.0, 0.0)
+        previous_acceleration = [0.0] * len(names)
+        for i, dt in enumerate(intervals):
+            for j, name in enumerate(names):
+                value = abs(segment_velocities[i][j])
+                if value / velocity_limits[name] > max_v[0]:
+                    max_v = (value / velocity_limits[name], name, i + 1, value, velocity_limits[name])
+        for i in range(1, len(rows) - 1):
+            dt = max(0.5 * (intervals[i - 1] + intervals[i]), 1e-6)
+            for j, name in enumerate(names):
+                value = abs(accelerations[i][j])
+                if value / acceleration_limits[name] > max_a[0]:
+                    max_a = (value / acceleration_limits[name], name, i + 1, value, acceleration_limits[name])
+                jerk = abs(accelerations[i][j] - previous_acceleration[j]) / dt
+                if jerk / jerk_limits[name] > max_j[0]:
+                    max_j = (jerk / jerk_limits[name], name, i + 1, jerk, jerk_limits[name])
+            previous_acceleration = accelerations[i]
+
+        times = [0.0]
+        for dt in intervals:
+            times.append(times[-1] + dt)
+        for i, point in enumerate(points):
+            point.velocities = list(velocities[i])
+            point.accelerations = list(accelerations[i])
+            timestamp_ns = int(round(times[i] * 1e9))
+            point.time_from_start.sec, point.time_from_start.nanosec = divmod(timestamp_ns, 1_000_000_000)
+
+        original_duration = max(original_times[-1] - original_times[0], 1e-9)
+        self.get_logger().info(
+            f"{label}: MOVEGROUP_LOCAL_RETIME duration={times[-1]:.3f}s "
+            f"(original={original_duration:.3f}s); "
+            f"max_joint_velocity={max_v[3]:.6f}/{max_v[4]:.6f} rad/s "
+            f"({max_v[1]}, segment={max_v[2]}); "
+            f"max_joint_acceleration={max_a[3]:.6f}/{max_a[4]:.6f} rad/s^2 "
+            f"({max_a[1]}, point={max_a[2]}); "
+            f"max_joint_jerk={max_j[3]:.6f}/{max_j[4]:.6f} rad/s^3 "
+            f"({max_j[1]}, point={max_j[2]})."
+        )
+        if limiting is not None:
+            _, kind, joint, point_index, measured, limit = limiting
+            self.get_logger().info(
+                f"{label}: LOCAL_LIMIT_CAUSE constraint={kind}; joint={joint}; "
+                f"point/segment={point_index}; measured={measured:.6f}; "
+                f"limit={limit:.6f}; only adjacent interval durations were increased."
+            )
+        if not self.validate_trajectory(trajectory, label):
+            raise RuntimeError(f"{label}: locally retimed MoveGroup trajectory failed validation.")
+        return trajectory
+
     def _combine_planned_trajectories(self, plan_queue, label):
-        """Join preflighted approach, group, and transition paths on one time axis."""
+        """Join segments while preserving each segment's independently retimed timeline."""
         motion_items = [
             item for item in plan_queue
             if item.get('kind') in ('approach', 'group', 'transition')
@@ -2086,22 +2236,30 @@ class OpenArmXCSVCircle(Node):
         combined.joint_trajectory.header.frame_id = self.base_frame
         first = JointTrajectoryPoint()
         first.positions = [float(measured[name]) for name in self.expected_joint_names]
+        first.velocities = [0.0] * len(self.expected_joint_names)
+        first.accelerations = [0.0] * len(self.expected_joint_names)
         combined.joint_trajectory.points.append(first)
         previous = list(first.positions)
+        elapsed = 0.0
 
         for item in motion_items:
             source = item['trajectory'].joint_trajectory
-            if list(source.joint_names) != self.expected_joint_names or not source.points:
-                raise RuntimeError(f"{label}: {item['label']} has invalid joint names or no points.")
+            if list(source.joint_names) != self.expected_joint_names or len(source.points) < 2:
+                raise RuntimeError(f"{label}: {item['label']} has invalid joint names or insufficient points.")
+            source_times = [
+                p.time_from_start.sec + p.time_from_start.nanosec * 1e-9
+                for p in source.points
+            ]
+            if any(source_times[i + 1] <= source_times[i] for i in range(len(source_times) - 1)):
+                raise RuntimeError(f"{label}: {item['label']} has non-increasing segment times.")
             start = [float(v) for v in source.points[0].positions]
-            if len(start) != len(previous) or not all(math.isfinite(v) for v in start):
-                raise RuntimeError(f"{label}: {item['label']} has an invalid start point.")
             gap = max(abs(start[i] - previous[i]) for i in range(len(previous)))
             if gap > 0.05:
                 raise RuntimeError(
                     f"{label}: discontinuity before {item['label']}; "
                     f"maximum joint gap={gap:.6f} rad."
                 )
+            source_origin = source_times[0]
             for point_index, source_point in enumerate(source.points):
                 positions = [float(v) for v in source_point.positions]
                 if len(positions) != len(previous) or not all(math.isfinite(v) for v in positions):
@@ -2109,18 +2267,31 @@ class OpenArmXCSVCircle(Node):
                         f"{label}: invalid joint positions in {item['label']} "
                         f"at point {point_index + 1}."
                     )
-                if max(abs(positions[i] - previous[i]) for i in range(len(previous))) <= 1e-9:
+                if point_index == 0 and max(
+                    abs(positions[i] - previous[i]) for i in range(len(previous))
+                ) <= 1e-8:
                     continue
+                if point_index == 0:
+                    raise RuntimeError(
+                        f"{label}: segment start mismatch in {item['label']} "
+                        f"({gap:.6f} rad); cannot preserve segment timing safely."
+                    )
                 point = JointTrajectoryPoint()
                 point.positions = positions
+                point.velocities = list(source_point.velocities) if source_point.velocities else [0.0] * len(previous)
+                point.accelerations = list(source_point.accelerations) if source_point.accelerations else [0.0] * len(previous)
+                timestamp_ns = int(round((elapsed + source_times[point_index] - source_origin) * 1e9))
+                point.time_from_start.sec, point.time_from_start.nanosec = divmod(timestamp_ns, 1_000_000_000)
                 combined.joint_trajectory.points.append(point)
                 previous = positions
+            elapsed += source_times[-1] - source_origin
 
         if len(combined.joint_trajectory.points) < 2:
             raise RuntimeError(f"{label}: combined trajectory has fewer than two points.")
         self.get_logger().info(
-            f"{label}: combined {len(motion_items)} preplanned motion segments "
-            f"into {len(combined.joint_trajectory.points)} joint points."
+            f"{label}: combined {len(motion_items)} preplanned segments "
+            f"without changing their individual timing; duration={elapsed:.3f}s; "
+            f"points={len(combined.joint_trajectory.points)}."
         )
         return combined
 
@@ -2427,6 +2598,20 @@ class OpenArmXCSVCircle(Node):
                 self._emit_status('RECORD_STOP', 'Monitor recording stopped')
                 return False
             group_trajectory, group_end_state = group_result
+            try:
+                group_trajectory = self._retime_trajectory_for_tcp_speed(
+                    group_trajectory, f'CSV painting group {group_id}'
+                )
+            except Exception as error:
+                self._emit_status(
+                    'JOB_PREFLIGHT_FAILED',
+                    f'Group {group_id} uniform TCP timing failed: {error}'
+                )
+                self._emit_status('RECORD_STOP', 'Monitor recording stopped')
+                self.get_logger().error(
+                    f'Group {group_id} uniform TCP timing failed: {error}'
+                )
+                return False
             plan_queue.append({
                 'kind': 'group_start', 'group_id': group_id,
                 'group_index': group_index, 'group_count': len(group_items),
@@ -2501,9 +2686,14 @@ class OpenArmXCSVCircle(Node):
             combined_trajectory = self._combine_planned_trajectories(
                 plan_queue, "Complete CSV painting job"
             )
-            combined_trajectory = self._retime_trajectory_for_tcp_speed(
-                combined_trajectory, "Complete CSV painting job"
+            full_state = self._current_full_joint_map()
+            self._check_combined_trajectory_collision(
+                combined_trajectory, full_state, "Complete CSV painting job"
             )
+            if not self.validate_trajectory(
+                combined_trajectory, "Complete CSV painting job"
+            ):
+                raise RuntimeError("Combined trajectory failed final validation.")
         except Exception as error:
             self._emit_status('JOB_PREFLIGHT_FAILED', f'Combined trajectory validation failed: {error}')
             self._emit_status('RECORD_STOP', 'Monitor recording stopped')
@@ -2515,7 +2705,7 @@ class OpenArmXCSVCircle(Node):
         self._execution_record_group_id = "COMPLETE_JOB"
         self._emit_status(
             'WHOLE_TRAJECTORY_EXECUTION_START',
-            'Executing the complete preplanned and globally retimed trajectory in one action.',
+            'Executing the complete preplanned trajectory with per-segment timing in one action.',
             extra=json.dumps({
                 'group_count': len(group_items),
                 'waypoint_count': total_waypoints,
@@ -2524,7 +2714,7 @@ class OpenArmXCSVCircle(Node):
         )
         if not self.execute_trajectory(
             combined_trajectory,
-            "Complete globally retimed CSV painting job",
+            "Complete CSV painting job (locally retimed MoveGroup + uniform-speed painting groups)",
             timeline_waypoints=[pose for _, points in group_items for pose in points],
             timeline_start_wp=0,
         ):
