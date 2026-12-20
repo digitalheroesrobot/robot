@@ -45,7 +45,7 @@ class SprayPaintPlanningError(RuntimeError):
 
 
 class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
-    """CSV painting executor with multi-start whole-path nullspace IK."""
+    """CSV painting executor with Cartesian-seeded constrained joint-spline optimization."""
 
     def __init__(
         self,
@@ -63,7 +63,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         self.require_complete_preflight = True
         self.tcp_speed = float(kwargs.get("tcp_speed", self.tcp_speed))
         self._requested_tcp_speed = self.tcp_speed
-        # Do not accept a painting speed at or below half the requested speed.
+        # The painting TCP speed is a fixed process requirement.
         if abs(self._requested_tcp_speed-0.5)>1.0e-6:
             raise ValueError("Spray painting TCP speed is fixed at 0.5000 m/s.")
         self._group_planned_speeds = {}
@@ -837,14 +837,26 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     @staticmethod
     def _profile(trajectory):
         points=trajectory.joint_trajectory.points
-        if len(points)<2: raise SprayPaintPlanningError("Trajectory needs at least two points.")
-        times=[p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in points]
-        if any(times[i+1]<=times[i] for i in range(len(times)-1)):
+        count=len(points)
+        if count<2:
+            raise SprayPaintPlanningError("Trajectory needs at least two points.")
+        times=np.asarray([
+            p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in points
+        ],dtype=float)
+        if not np.all(np.isfinite(times)) or np.any(np.diff(times)<=0.0):
             raise SprayPaintPlanningError("Trajectory timestamps are not strictly increasing.")
-        positions=[list(p.positions) for p in points]
-        velocities=[list(p.velocities) if len(p.velocities)==7 else [0.0]*7 for p in points]
-        accelerations=[list(p.accelerations) if len(p.accelerations)==7 else [0.0]*7 for p in points]
-        return times,positions,velocities,accelerations
+        positions=np.asarray([p.positions for p in points],dtype=float)
+        if positions.shape!=(count,7) or not np.all(np.isfinite(positions)):
+            raise SprayPaintPlanningError("Trajectory has invalid joint positions.")
+        if all(len(p.velocities)==7 for p in points):
+            velocities=np.asarray([p.velocities for p in points],dtype=float)
+        else:
+            velocities=np.gradient(positions,times,axis=0,edge_order=2 if count>2 else 1)
+        if all(len(p.accelerations)==7 for p in points):
+            accelerations=np.asarray([p.accelerations for p in points],dtype=float)
+        else:
+            accelerations=np.gradient(velocities,times,axis=0,edge_order=2 if count>2 else 1)
+        return times.tolist(),positions.tolist(),velocities.tolist(),accelerations.tolist()
 
     def _validate_fixed_speed_group(self,group_id,trajectory,dense,distances):
         _,_,velocities,accelerations=self._profile(trajectory)
@@ -888,29 +900,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self.get_logger().error(f"{label}: {error}")
             return None
 
-    @staticmethod
-    def _scale_trajectory_time(trajectory, factor):
-        """Scale every point timestamp without changing the geometric joint path."""
-        if not math.isfinite(factor) or factor < 1.0:
-            raise SprayPaintPlanningError(
-                f"Invalid trajectory time scale factor: {factor!r}."
-            )
-        for point in trajectory.joint_trajectory.points:
-            seconds = (
-                float(point.time_from_start.sec)
-                + float(point.time_from_start.nanosec) * 1.0e-9
-            ) * factor
-            whole = int(math.floor(seconds))
-            point.time_from_start = Duration(
-                sec=whole,
-                nanosec=int(round((seconds - whole) * 1_000_000_000)),
-            )
-            if point.time_from_start.nanosec >= 1_000_000_000:
-                point.time_from_start = Duration(
-                    sec=whole + 1, nanosec=0
-                )
-        return trajectory
-
     def _combine_planned_trajectories(self, plan_queue, label):
         """Merge without changing the fixed painting TCP time law."""
         for item in plan_queue:
@@ -927,56 +916,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         """Validate merged motion; never slow painting to mask a joint-limit violation."""
         self.tcp_speed=self._requested_tcp_speed
         return self._retime_trajectory_for_tcp_speed_impl(trajectory,label)
-
-    def _retime_trajectory_for_tcp_speed(self, trajectory, label):
-        """Validate globally and, if needed, uniformly slow the complete path."""
-        original_speed = float(self.tcp_speed)
-        for attempt in range(4):
-            try:
-                validated = self._retime_trajectory_for_tcp_speed_impl(
-                    trajectory, label
-                )
-                self.get_logger().info(
-                    f"{label}: FINAL TCP SPEED={self.tcp_speed:.4f} m/s "
-                    f"(requested={self._requested_tcp_speed:.4f} m/s, "
-                    f"deficit={self._requested_tcp_speed-self.tcp_speed:.4f} m/s, "
-                    f"{100.0*(self._requested_tcp_speed-self.tcp_speed)/self._requested_tcp_speed:.1f}%)."
-                )
-                return validated
-            except SprayPaintPlanningError as error:
-                match = re.search(
-                    r"Approximate maximum uniform TCP speed for this joint path: "
-                    r"([0-9]+(?:\.[0-9]+)?) m/s",
-                    str(error),
-                )
-                if match is None:
-                    match = re.search(
-                        r"Approximate maximum uniform TCP speed: "
-                        r"([0-9]+(?:\.[0-9]+)?) m/s",
-                        str(error),
-                    )
-                if match is None:
-                    raise
-                feasible_speed = float(match.group(1))
-                if (
-                    not math.isfinite(feasible_speed)
-                    or feasible_speed <= 0.0
-                    or feasible_speed >= self.tcp_speed - 1.0e-6
-                    or attempt >= 3
-                ):
-                    raise
-                factor = self.tcp_speed / feasible_speed
-                self._scale_trajectory_time(trajectory, factor)
-                self.tcp_speed = feasible_speed
-                self.get_logger().warning(
-                    f"{label}: global joint dynamics require a lower uniform "
-                    f"TCP speed; scaling the complete merged trajectory by "
-                    f"{factor:.4f}, {original_speed:.4f} -> "
-                    f"{feasible_speed:.4f} m/s (attempt {attempt+1})."
-                )
-        raise SprayPaintPlanningError(
-            f"{label}: global dynamic validation did not converge."
-        )
 
     def _combine_planned_trajectories_impl(self, plan_queue, label):
         """Merge trajectories while preserving their planned timestamps."""
@@ -1120,7 +1059,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
 
 def main(args=None):
     parser = argparse.ArgumentParser(
-        description="OpenArmX spray-paint multi-start whole-path IK planner."
+        description="OpenArmX Cartesian-seeded constrained spray spline planner."
     )
     parser.add_argument("--csv", dest="csv_file", default=None)
     parser.add_argument("--executed-csv", default=None)
@@ -1151,8 +1090,6 @@ def main(args=None):
         parser.error("--tcp-speed must be finite and positive.")
     if DEFAULT_ROLL_MIN_DEG > DEFAULT_ROLL_MAX_DEG:
         parser.error("DEFAULT_ROLL_MIN_DEG must not exceed DEFAULT_ROLL_MAX_DEG.")
-    if DEFAULT_ROLL_STEP_DEG <= 0.0:
-        parser.error("DEFAULT_ROLL_STEP_DEG must be positive.")
     if not 0.1 <= options.verify_position_tolerance_mm <= 50.0:
         parser.error("--verify-position-tolerance-mm must be between 0.1 and 50.")
     if not 0.1 <= options.verify_orientation_tolerance_deg <= 180.0:
