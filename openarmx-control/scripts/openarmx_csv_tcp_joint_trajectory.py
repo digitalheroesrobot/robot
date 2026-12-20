@@ -1443,7 +1443,8 @@ class OpenArmXCSVCircle(Node):
                         required_joint_dt = max(
                             required_joint_dt, joint_delta / allowed_speed
                         )
-                    segment_dt = max(segment_dt, required_joint_dt, 1e-4)
+                    if float(tcp_distance) <= 1e-9:
+                        segment_dt = max(required_joint_dt, 1e-4)
                     for name in self.expected_joint_names:
                         measured_speed = abs(
                             solution[name] - parent["q"][name]
@@ -2661,9 +2662,12 @@ class OpenArmXCSVCircle(Node):
                 ),
                 default=0.0,
             )
-            segment_dt = max(
-                float(distance) / self.tcp_speed, joint_dt, 1e-4
-            )
+            if float(distance) <= 1e-9:
+                segment_dt = max(joint_dt, 1e-4)
+            else:
+                # Never lengthen a segment that translates: doing so would
+                # reduce its requested TCP painting speed.
+                segment_dt = max(float(distance) / self.tcp_speed, 1e-4)
             base_times.append(base_times[-1] + segment_dt)
 
         def profiles(times):
