@@ -2148,16 +2148,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
             for index, distance in enumerate(segment_distances)
         ], dtype=float)
-        # Build a continuous pose-accurate seed by tracking each dense TCP
-        # sample from the preceding solved configuration. Do not impose joint
-        # dynamic limits here: the following sparse horizon solve considers
-        # the complete path and the final validator enforces hard limits.
-        global_seed_q, global_seed_roll = self._generate_continuation_ik_seed(
-            dense, start_q, limits, group_id
-        )
-
         saved_deadline = self._planning_deadline
-        global_deadline = time.monotonic() + 12.0
+        global_deadline = time.monotonic() + 20.0
         if saved_deadline is not None:
             global_deadline = min(saved_deadline, global_deadline)
         self._planning_deadline = global_deadline
@@ -2167,6 +2159,13 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"before sequential QP; samples={count}, "
                 f"fixed TCP speed={self.tcp_speed:.4f} m/s, "
                 "approach endpoint joint state remains anchored."
+            )
+            # Build a continuous pose-accurate seed by tracking each dense TCP
+            # sample from the preceding solved configuration. Dynamic limits
+            # remain hard acceptance constraints in the complete-horizon solve
+            # and the independent final validator.
+            global_seed_q, global_seed_roll = self._generate_continuation_ik_seed(
+                dense, start_q, limits, group_id
             )
             global_q, global_roll = self._optimize_complete_ik_horizon(
                 dense, global_seed_q, global_seed_roll, global_durations,
