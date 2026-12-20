@@ -246,8 +246,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             self.get_logger().error(
                 f"{label}: MoveGroup approach or TCP/dynamic retiming failed: {error}"
             )
-            return None
-        finally:
+            return None        finally:
             self.collision_checking_enabled = collision_checking_enabled    @staticmethod
     def _q_multiply(a, b):
         ax, ay, az, aw = a
@@ -466,8 +465,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 return False
         return True
 
-    def _densify_group(self, waypoints):
-        dense = []        for index, target in enumerate(waypoints):            if index == 0:
+    def _densify_group(self, waypoints):        dense = []        for index, target in enumerate(waypoints):            if index == 0:
                 dense.append(self.copy_pose(target))
                 continue
             previous = waypoints[index - 1]
@@ -716,8 +714,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             )
 
         request = GetPositionIK.Request()
-        ik = request.ik_request
-        ik.group_name = self.group_name
+        ik = request.ik_request        ik.group_name = self.group_name
         ik.robot_state = self._make_robot_state(
             {name: float(seed_q[index]) for index, name in enumerate(JOINT_NAMES)},
             template,
@@ -759,7 +756,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         limits = self._load_spray_position_limits()
         for index, name in enumerate(JOINT_NAMES):
             lower, upper = limits[name]
-            if q[index] < lower - 1.0e-8 or q[index] > upper + 1.0e-8:                return None, f"{name}={q[index]:.6f} outside [{lower:.6f}, {upper:.6f}]"
+            if q[index] < lower - 1.0e-8 or q[index] > upper + 1.0e-8:
+                return None, f"{name}={q[index]:.6f} outside [{lower:.6f}, {upper:.6f}]"
         return q, "success"
 
     def _compute_group_joint_path_at_speed(self, group_id, waypoints, start_state):
@@ -976,7 +974,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
             raise SprayPaintPlanningError(
                 f"Group {group_id}: sequential IK spline contains non-finite values."
             )
-
         vmax = np.asarray(
             [self._joint_velocity_limits[name] * self.velocity_scale for name in JOINT_NAMES],
             dtype=float,
@@ -1019,7 +1016,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 )
             for joint_index, name in enumerate(JOINT_NAMES):
                 velocity_ratio = abs(qd[sample_index, joint_index]) / vmax[joint_index]
-                acceleration_ratio = abs(qdd[sample_index, joint_index]) / amax[joint_index]                jerk_ratio = abs(qj[sample_index, joint_index]) / max(jmax[joint_index], 1.0e-9)
+                acceleration_ratio = abs(qdd[sample_index, joint_index]) / amax[joint_index]
+                jerk_ratio = abs(qj[sample_index, joint_index]) / max(jmax[joint_index], 1.0e-9)
                 if velocity_ratio > worst_v[0]:
                     worst_v = (float(velocity_ratio), name, float(qd[sample_index, joint_index]))
                 if acceleration_ratio > worst_a[0]:
@@ -1187,8 +1185,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _combine_planned_trajectories(self, plan_queue, label):
         """Merge without changing the fixed painting TCP time law."""
         for item in plan_queue:
-            if item.get("kind")=="group_segment":
-                speed=float(item.get("planned_tcp_speed",self._requested_tcp_speed))
+            if item.get("kind")=="group_segment":                speed=float(item.get("planned_tcp_speed",self._requested_tcp_speed))
                 if abs(speed-self._requested_tcp_speed)>1e-6:
                     raise SprayPaintPlanningError(
                         f"{label}: group TCP speed {speed:.6f} differs from fixed "
