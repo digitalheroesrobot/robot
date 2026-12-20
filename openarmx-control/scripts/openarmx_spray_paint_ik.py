@@ -1994,13 +1994,6 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                         "Multi-start IK candidate returned incomplete path metadata."
                     )
 
-                # Refine the entire dense trajectory at once. The optimizer may
-                # redistribute redundant joint/roll motion globally, but it may
-                # not move the TCP samples or alter translational segment times.
-                candidate_q, candidate_roll = self._optimize_complete_ik_horizon(
-                    dense, candidate_q, candidate_roll, candidate_durations,
-                    limits, vmax, amax, jmax, group_id,
-                )
 
                 # Score the entire candidate, including joint-limit margin and
                 # normalized velocity, acceleration and jerk at fixed TCP timing.
@@ -2139,6 +2132,62 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 f"candidate generators failed before hard path validation. {details}"
             )
 
+        path_candidates.sort(key=lambda item: item[0])
+
+        # Spend the bounded nonlinear-solver budget only on the best few
+        # complete seeds, rather than running a costly horizon solve for every
+        # joint-center bias. Keep the unrefined seed if refinement fails.
+        refined_candidates = []
+        for seed_item in path_candidates[:min(3, len(path_candidates))]:
+            (
+                seed_score, seed_q, seed_roll, seed_durations,
+                seed_bias, seed_costs,
+            ) = seed_item
+            try:
+                optimized_q, optimized_roll = self._optimize_complete_ik_horizon(
+                    dense, seed_q, seed_roll, seed_durations,
+                    limits, vmax, amax, jmax, group_id,
+                )
+                first_op, second_op, third_op = self._difference_operators(
+                    seed_durations
+                )
+                center_cost = float(np.mean(np.sum(
+                    ((optimized_q - midpoint[None, :]) / half_range[None, :]) ** 2,
+                    axis=1,
+                )))
+                velocity_cost = float(np.mean(
+                    (first_op @ optimized_q / vmax[None, :]) ** 2
+                ))
+                acceleration_cost = (
+                    float(np.mean(
+                        (second_op @ optimized_q / amax[None, :]) ** 2
+                    )) if second_op.size else 0.0
+                )
+                jerk_cost = (
+                    float(np.mean(
+                        (third_op @ optimized_q / jmax[None, :]) ** 2
+                    )) if third_op.size else 0.0
+                )
+                optimized_score = (
+                    center_cost + 0.20 * velocity_cost
+                    + 0.30 * acceleration_cost + 0.50 * jerk_cost
+                )
+                refined_candidates.append((
+                    optimized_score, optimized_q, optimized_roll,
+                    seed_durations, f"GLOBAL_{seed_bias}",
+                    (center_cost, velocity_cost, acceleration_cost, jerk_cost),
+                ))
+            except Exception as optimizer_error:
+                self.get_logger().warning(
+                    f"Group {group_id}: global refinement of seed "
+                    f"{seed_bias} failed; retaining its complete original "
+                    f"IK path for hard validation: {optimizer_error}"
+                )
+                refined_candidates.append(seed_item)
+
+        path_candidates = (
+            refined_candidates + path_candidates[min(3, len(path_candidates)):]
+        )
         path_candidates.sort(key=lambda item: item[0])
         (
             selected_score, q_dense, roll_dense, selected_durations,
