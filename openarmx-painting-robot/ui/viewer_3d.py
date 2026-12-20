@@ -480,6 +480,7 @@ class ProductViewer(QWidget):
         self._transfer_previews = {}
         self._transfer_preview_actors = []
         self._transfer_preview_context = None
+        self._transfer_job = None
         self._automatic_transfer_timer = QTimer(self)
         self._automatic_transfer_timer.setSingleShot(True)
         self._automatic_transfer_timer.timeout.connect(self._generate_automatic_transfer_previews)
@@ -1543,7 +1544,7 @@ class ProductViewer(QWidget):
             )
         return self._robot_product_transform.copy()
 
-    def set_recorded_path_page(self, page):
+    def set_recorded_path_page(self, page, *, refresh_route=True):
         """Show route-editing or simulation controls for the active workflow page."""
         page = str(page).lower()
         if page == "simulation":
@@ -1595,9 +1596,10 @@ class ProductViewer(QWidget):
         if not self._interactive_recorded_replay_timer.isActive():
             self.recorded_path_stop_button.setEnabled(False)
         self.interactive_recorded_path_panel.setVisible(has_route and not route_page)
-        if route_page and has_route:
+        if route_page and has_route and refresh_route:
             self._refresh_interactive_recorded_path_actor()
-        self.plotter.render()
+        elif refresh_route:
+            self.plotter.render()
 
 
     @staticmethod
@@ -2296,11 +2298,18 @@ class ProductViewer(QWidget):
             raise ValueError("Robot painting speed must be greater than zero.")
         points = np.asarray([r["nozzle_point_product"] for r in records], dtype=np.float64)
         stroke_ids = np.asarray([r["stroke_id"] for r in records], dtype=np.int64)
-        spray_distance = 0.0
-        for stroke_id in dict.fromkeys(stroke_ids.tolist()):
-            ids = np.flatnonzero(stroke_ids == stroke_id)
-            if len(ids) > 1:
-                spray_distance += float(np.sum(np.linalg.norm(np.diff(points[ids], axis=0), axis=1)) * mm_factor)
+        same_stroke=stroke_ids[1:]==stroke_ids[:-1]
+        distances=np.linalg.norm(np.diff(points,axis=0),axis=1)*mm_factor
+        # Normal finalized strokes are contiguous. Avoid a complete scan for
+        # each group; retain the historical noncontiguous metric fallback.
+        if len(np.unique(stroke_ids))==1+np.count_nonzero(~same_stroke):
+            spray_distance=float(np.sum(distances[same_stroke]))
+        else:
+            spray_distance=0.0
+            for stroke_id in dict.fromkeys(stroke_ids.tolist()):
+                ids=np.flatnonzero(stroke_ids==stroke_id)
+                if len(ids)>1:
+                    spray_distance+=float(np.sum(np.linalg.norm(np.diff(points[ids],axis=0),axis=1))*mm_factor)
         timeline, elapsed = [], 0.0
         # Transfer motion is planned separately by MoveIt2; this is only a
         # short spray-off timeline marker, not a robot controller frequency.
@@ -2314,10 +2323,7 @@ class ProductViewer(QWidget):
                                  "spray_on": False, "kind": "SPRAY_OFF_MOVEIT2_TRANSFER_MARKER"})
                 elapsed += off_tick
                 continue
-            distance = float(np.linalg.norm(
-                np.asarray(second["nozzle_point_product"], dtype=np.float64)
-                - np.asarray(first["nozzle_point_product"], dtype=np.float64)
-            )) * mm_factor
+            distance=float(distances[i-1])
             if distance <= 1e-12:
                 continue
             duration = distance / speed
@@ -2466,51 +2472,48 @@ class ProductViewer(QWidget):
         corrected_mask = statuses == "CORRECTED_REACHABLE"
         corrected_color = "#00E5FF"
 
+        # Batch all independent stroke lines and glyphs. A dense generated
+        # route can contain thousands of poses and hundreds of groups; creating
+        # or rendering a separate actor for every group overwhelms older GPUs.
+        route_positions = np.asarray([r["nozzle_point_world"] for r in records], dtype=np.float64)
+        directions = np.asarray([r["spray_direction_world"] for r in records], dtype=np.float64)
+        line_chunks, line_cells, line_scalars = [], [], []
+        endpoint_positions, endpoint_directions, endpoint_radii = [], [], []
+        offset = 0
+        marker_spacing = max(float(self._interactive_spray_sampling_spacing), 1e-6)
+        start_radius = max(marker_spacing * 0.90, 1.2)
+        end_radius = max(marker_spacing * 0.55, 0.8)
+
         def add_spray_arrows(points, directions, color):
-            """One glyph per displayed spray axis, never a second pose triad."""
             direction_lengths = np.linalg.norm(directions, axis=1)
             valid = np.isfinite(direction_lengths) & (direction_lengths > 1e-12)
             if not np.any(valid):
                 return
-            arrow_data = pv.PolyData(points[valid])
-            arrow_data["spray_direction"] = directions[valid] / direction_lengths[valid, None]
+            points,directions,lengths=points[valid],directions[valid],direction_lengths[valid]
+            # Display-only cap: never resample, drop or modify a painting
+            # waypoint. All TCP markers remain independently pickable.
+            if len(points)>1000:
+                take=np.linspace(0,len(points)-1,1000,dtype=np.int64)
+                points,directions,lengths=points[take],directions[take],lengths[take]
+            arrow_data = pv.PolyData(points)
+            arrow_data["spray_direction"] = directions / lengths[:,None]
             arrow_source = pv.Arrow(
-                scale=max(float(self._interactive_spray_sampling_spacing) * 1.25, 1.5),
+                scale=max(marker_spacing * 1.25, 1.5),
                 tip_length=0.35, tip_radius=0.14, shaft_radius=0.045,
+                shaft_resolution=6, tip_resolution=8,
             )
-            arrow_mesh = arrow_data.glyph(
-                orient="spray_direction", scale=False, geom=arrow_source,
-            )
-            actor = self.plotter.add_mesh(
-                arrow_mesh, color=color, lighting=False, pickable=False,
-            )
+            arrow_mesh = arrow_data.glyph(orient="spray_direction",scale=False,geom=arrow_source)
+            actor = self.plotter.add_mesh(arrow_mesh,color=color,lighting=False,pickable=False,
+                                         render=False,reset_camera=False)
             self._interactive_spray_route_actors.append(actor)
 
         for start_index, end_index in zip(starts, ends):
-            points = np.asarray([
-                records[index]["nozzle_point_world"]
-                for index in range(int(start_index), int(end_index))
-            ], dtype=np.float64)
+            points = route_positions[start_index:end_index]
             if len(points) < 2:
                 continue
-
-            # Color follows cumulative physical distance, not point index.
-            # This keeps the gradient visually consistent when sample spacing
-            # or the number of recorded samples changes.
-            segment_lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
-            cumulative_distance = np.concatenate((
-                np.asarray([0.0], dtype=np.float64),
-                np.cumsum(segment_lengths),
-            ))
-            total_distance = float(cumulative_distance[-1])
-            if total_distance > 1e-12:
-                route_progress = cumulative_distance / total_distance
-            else:
-                route_progress = np.linspace(0.0, 1.0, len(points))
-            sample_progress[int(start_index):int(end_index)] = route_progress
-
-            # Display the checked curve without drawing its interpolated
-            # markers until Finish Spray. All other strokes are unchanged.
+            cumulative = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]
+            route_progress = cumulative/cumulative[-1] if cumulative[-1]>1e-12 else np.linspace(0.,1.,len(points))
+            sample_progress[start_index:end_index] = route_progress
             guide=records[int(start_index)].get("_standard_guide")
             if guide:
                 transform=self._actor_matrix_array()
@@ -2520,123 +2523,60 @@ class ProductViewer(QWidget):
             else:
                 line_points=points
                 line_progress=route_progress
-            path = pv.PolyData(line_points)
-            path.lines = np.asarray(
-                [len(line_points), *range(len(line_points))], dtype=np.int64
-            )
-            path["route_progress"] = line_progress
-            actor = self.plotter.add_mesh(
-                path,
-                scalars="route_progress",
-                cmap=route_colors,
-                clim=(0.0, 1.0),
-                show_scalar_bar=False,
-                line_width=4.0,
-                lighting=False,
-                pickable=False,
-            )
+            line_chunks.append(line_points)
+            line_scalars.append(line_progress)
+            line_cells.append(np.r_[len(line_points),np.arange(offset,offset+len(line_points),dtype=np.int64)])
+            offset+=len(line_points)
+            endpoint_positions.extend((points[0],points[-1]))
+            endpoint_directions.extend((points[1]-points[0],points[-1]-points[-2]))
+            endpoint_radii.extend((start_radius,end_radius))
+
+        if line_chunks:
+            path=pv.PolyData(np.concatenate(line_chunks))
+            path.lines=np.concatenate(line_cells)
+            path["route_progress"]=np.concatenate(line_scalars)
+            actor=self.plotter.add_mesh(path,scalars="route_progress",cmap=route_colors,clim=(0.,1.),
+                show_scalar_bar=False,line_width=4.,lighting=False,pickable=False,render=False,reset_camera=False)
             self._interactive_spray_route_actors.append(actor)
 
-            # Keep the original white spray arrows for other samples. Corrected
-            # samples get a single cyan arrow in a separate batched actor below.
-            directions = np.asarray([
-                records[index]["spray_direction_world"]
-                for index in range(int(start_index), int(end_index))
-            ], dtype=np.float64)
-            normal = ~corrected_mask[int(start_index):int(end_index)]
-            add_spray_arrows(points[normal], directions[normal], "#F5F5F5")
+        normal=(~corrected_mask)
+        # Preserve the historical rule that only corrected singleton strokes
+        # receive an axis marker.
+        for start_index,end_index in zip(starts,ends):
+            if end_index-start_index<2:
+                normal[start_index:end_index]=False
+        add_spray_arrows(route_positions[normal],directions[normal],"#F5F5F5")
 
-            # Compact endpoint spheres identify the route start and finish.
-            # A single low-poly arrow actor inside both spheres shows the
-            # trajectory order without adding per-point rendering overhead.
-            marker_spacing = max(
-                float(self._interactive_spray_sampling_spacing), 1e-6
-            )
-            start_radius = max(marker_spacing * 0.90, 1.2)
-            end_radius = max(marker_spacing * 0.55, 0.8)
-            endpoint_markers = (
-                (points[0], "#246BFD", start_radius),
-                (points[-1], "#F04438", end_radius),
-            )
-            for endpoint, color, endpoint_radius in endpoint_markers:
-                marker = pv.Sphere(
-                    radius=endpoint_radius,
-                    center=endpoint,
-                    theta_resolution=20,
-                    phi_resolution=20,
-                )
-                marker_actor = self.plotter.add_mesh(
-                    marker,
-                    color=color,
-                    opacity=0.32,
-                    lighting=False,
-                    pickable=False,
-                )
-                self._interactive_spray_route_actors.append(marker_actor)
-
-            if len(points) >= 2:
-                endpoint_directions = np.asarray(
-                    (points[1] - points[0], points[-1] - points[-2]),
-                    dtype=np.float64,
-                )
-                direction_lengths = np.linalg.norm(
-                    endpoint_directions, axis=1
-                )
-                valid_endpoints = (
-                    np.isfinite(direction_lengths)
-                    & (direction_lengths > 1e-12)
-                )
-                if np.any(valid_endpoints):
-                    endpoint_directions = (
-                        endpoint_directions[valid_endpoints]
-                        / direction_lengths[valid_endpoints, None]
-                    )
-                    endpoint_origins = np.asarray(
-                        (points[0], points[-1]), dtype=np.float64
-                    )[valid_endpoints]
-                    endpoint_radii = np.asarray(
-                        (start_radius, end_radius), dtype=np.float64
-                    )[valid_endpoints]
-                    # Center each arrow inside its sphere and point it along
-                    # the actual first/last trajectory segment.
-                    arrow_data = pv.PolyData(
-                        endpoint_origins
-                        - endpoint_directions * endpoint_radii[:, None] * 0.55
-                    )
-                    arrow_data["route_direction"] = endpoint_directions
-                    endpoint_arrow = pv.Arrow(
-                        scale=1.10,
-                        tip_length=0.38,
-                        tip_radius=0.20,
-                        shaft_radius=0.075,
-                        shaft_resolution=6,
-                        tip_resolution=8,
-                    )
-                    # PyVista expects a scalar-array name for per-point
-                    # glyph scaling. Passing a NumPy array directly can trigger
-                    # an ambiguous truth-value check inside the glyph pipeline.
-                    arrow_data["marker_radius"] = endpoint_radii
-                    endpoint_arrows = arrow_data.glyph(
-                        orient="route_direction",
-                        scale="marker_radius",
-                        factor=1.0,
-                        geom=endpoint_arrow,
-                    )
-                    endpoint_arrow_actor = self.plotter.add_mesh(
-                        endpoint_arrows,
-                        color="#FFFFFF",
-                        lighting=False,
-                        pickable=False,
-                    )
-                    self._interactive_spray_route_actors.append(
-                        endpoint_arrow_actor
-                    )
+        if endpoint_positions:
+            ep=np.asarray(endpoint_positions); ed=np.asarray(endpoint_directions); radii=np.asarray(endpoint_radii)
+            # Every actual endpoint remains pickable in the TCP point actor.
+            # Bound decorative endpoint glyphs even for thousands of tiny groups.
+            if len(ep)>800:
+                groups=np.linspace(0,len(ep)//2-1,400,dtype=np.int64)
+                take=np.column_stack((2*groups,2*groups+1)).ravel()
+                ep,ed,radii=ep[take],ed[take],radii[take]
+            for points,color,radius in ((ep[::2],"#246BFD",start_radius),(ep[1::2],"#F04438",end_radius)):
+                sphere_data=pv.PolyData(points)
+                sphere_mesh=sphere_data.glyph(orient=False,scale=False,geom=pv.Sphere(radius=radius,theta_resolution=8,phi_resolution=8))
+                actor=self.plotter.add_mesh(sphere_mesh,color=color,opacity=.32,lighting=False,pickable=False,
+                                            render=False,reset_camera=False)
+                self._interactive_spray_route_actors.append(actor)
+            length=np.linalg.norm(ed,axis=1)
+            valid=np.isfinite(length)&(length>1e-12)
+            if np.any(valid):
+                axis=ed[valid]/length[valid,None]
+                arrow_data=pv.PolyData(ep[valid]-axis*radii[valid,None]*.55)
+                arrow_data["route_direction"]=axis
+                arrow_data["marker_radius"]=radii[valid]
+                glyph=arrow_data.glyph(orient="route_direction",scale="marker_radius",factor=1.,
+                    geom=pv.Arrow(scale=1.10,tip_length=.38,tip_radius=.20,shaft_radius=.075,
+                                  shaft_resolution=6,tip_resolution=8))
+                actor=self.plotter.add_mesh(glyph,color="#FFFFFF",lighting=False,pickable=False,
+                                            render=False,reset_camera=False)
+                self._interactive_spray_route_actors.append(actor)
 
         # Original user control points are larger; automatically interpolated
         # samples are smaller. Both actors remain independently pickable.
-        route_positions = np.asarray([
-            item["nozzle_point_world"] for item in records
-        ], dtype=np.float64)
         control_mask = np.asarray([
             bool(item.get("_is_control_point", True)) for item in records
         ], dtype=bool)
@@ -2663,7 +2603,7 @@ class ProductViewer(QWidget):
                 render_points_as_spheres=True,
                 opacity=1.0,
                 lighting=False,
-                pickable=True,
+                pickable=True, render=False, reset_camera=False,
             )
             point_actors.append(point_actor)
             self._interactive_spray_route_actors.append(point_actor)
@@ -2683,7 +2623,7 @@ class ProductViewer(QWidget):
                 )).ravel()
                 actor = self.plotter.add_mesh(
                     data, color=color, point_size=point_size,
-                    render_points_as_spheres=True, lighting=False, pickable=True,
+                    render_points_as_spheres=True, lighting=False, pickable=True, render=False, reset_camera=False,
                 )
                 point_actors.append(actor)
                 self._interactive_spray_route_actors.append(actor)
@@ -2720,7 +2660,7 @@ class ProductViewer(QWidget):
                 point_size=19.0,
                 render_points_as_spheres=True,
                 lighting=False,
-                pickable=False,
+                pickable=False, render=False, reset_camera=False,
             )
             self._interactive_spray_route_actors.append(failed_outline_actor)
             failed_actor = self.plotter.add_mesh(
@@ -2729,7 +2669,7 @@ class ProductViewer(QWidget):
                 point_size=12.0,
                 render_points_as_spheres=True,
                 lighting=False,
-                pickable=False,
+                pickable=False, render=False, reset_camera=False,
             )
             self._interactive_spray_route_actors.append(failed_actor)
 
@@ -2742,7 +2682,7 @@ class ProductViewer(QWidget):
         if len(unresolved_points):
             actor=self.plotter.add_mesh(pv.PolyData(unresolved_points),color="#DA70FF",
                                         point_size=19.,render_points_as_spheres=True,
-                                        lighting=False,pickable=False)
+                                        lighting=False,pickable=False,render=False,reset_camera=False)
             self._interactive_spray_route_actors.append(actor)
         # One analysis legend, present even when no waypoints needed correction.
         # Show only applicable categories; unprocessed points keep route colors.
@@ -2761,7 +2701,7 @@ class ProductViewer(QWidget):
             legend = self.plotter.add_text(
                 "TRAJECTORY ANALYSIS\n" + "\n".join(legend_lines),
                 position="upper_left", font_size=9, color="#FFFFFF",
-                name="reachability_status_legend",
+                name="reachability_status_legend", render=False,
             )
             self._interactive_spray_route_actors.append(legend)
 
@@ -2777,6 +2717,9 @@ class ProductViewer(QWidget):
             self._schedule_automatic_transfers()
 
     def clear_transfer_previews(self, _checked=False, *, render=True):
+        job=getattr(self,"_transfer_job",None)
+        if job is not None:
+            job.cancel.set()
         for actor in getattr(self, "_transfer_preview_actors", []):
             try:
                 self.plotter.remove_actor(actor, render=False)
@@ -2819,54 +2762,48 @@ class ProductViewer(QWidget):
             return
         if not self._transfer_previews:
             return
-        matrix = self._actor_matrix_array()
-        factor = self._get_source_mm_factor()
+        from core.transfer_preview import transfer_arrow_markers
+        matrix=self._actor_matrix_array()
+        factor=self._get_source_mm_factor()
+        chunks,cells,origins,directions,lengths=[],[],[],[],[]
+        offset=0
         for preview in self._transfer_previews.values():
-            points = (preview.positions_mm/factor) @ matrix[:3,:3].T + matrix[:3,3]
-            poly = pv.PolyData(points)
-            poly.lines = np.asarray([len(points), *range(len(points))], dtype=np.int64)
-            # Both transfer lines and direction arrows are subdued white.
-            # Collision status remains available in the legend and group report.
-            line = self.plotter.add_mesh(poly, color="#FFFFFF", line_width=3,
-                                        opacity=0.45,
-                                        lighting=False, pickable=False)
+            points=(preview.positions_mm/factor)@matrix[:3,:3].T+matrix[:3,3]
+            if len(points)<2:
+                continue
+            chunks.append(points)
+            cells.append(np.r_[len(points),np.arange(offset,offset+len(points),dtype=np.int64)])
+            offset+=len(points)
+            o,d,l=transfer_arrow_markers(points)
+            if len(o):
+                origins.append(o); directions.append(d); lengths.append(l)
+        if chunks:
+            poly=pv.PolyData(np.concatenate(chunks)); poly.lines=np.concatenate(cells)
+            line=self.plotter.add_mesh(poly,color="#FFFFFF",line_width=3,opacity=.45,
+                lighting=False,pickable=False,render=False,reset_camera=False)
             self._transfer_preview_actors.append(line)
             self._interactive_spray_route_actors.append(line)
-            # The arrows show TCP travel, not the spray-axis quaternion.
-            # Work in display coordinates so directions follow product rotation.
-            from core.transfer_preview import transfer_arrow_markers
-            origins, directions, lengths = transfer_arrow_markers(points)
-            if len(origins):
-                arrow_data = pv.PolyData(origins)
-                arrow_data["transfer_direction"] = directions
-                arrow_data["transfer_arrow_length"] = lengths
-                arrow_mesh = arrow_data.glyph(
-                    orient="transfer_direction",
-                    scale="transfer_arrow_length",
-                    factor=1.0,
-                    geom=pv.Arrow(scale=1.0, tip_length=0.4, tip_radius=0.20,
-                                  shaft_radius=0.06, shaft_resolution=6,
-                                  tip_resolution=8),
-                )
-                # Match the translucent transfer line, not painting waypoints.
-                arrows = self.plotter.add_mesh(arrow_mesh, color="#FFFFFF",
-                                               opacity=0.45,
-                                               lighting=False, pickable=False)
-                self._transfer_preview_actors.append(arrows)
-                self._interactive_spray_route_actors.append(arrows)
-        solid_count = sum(p.collision_mode != "SURFACE_ONLY"
-                          for p in self._transfer_previews.values())
-        surface_count = len(self._transfer_previews) - solid_count
-        legend_lines = ["WHITE PATHS / ARROWS: SPRAY-OFF CAD PREVIEW"]
-        if solid_count:
-            legend_lines.append(f"{solid_count} SOLID CAD PREVIEW(S)")
-        if surface_count:
-            legend_lines.append(
-                f"{surface_count} OPEN MESH PREVIEW(S) · SURFACE ONLY · INTERIOR NOT CHECKED")
-        legend_lines.append("ROBOT MOTION NOT VALIDATED")
-        legend = self.plotter.add_text("\n".join(legend_lines),
-                                      position="lower_left", font_size=9,
-                                      color="#FFFFFF", name="spray_off_transfer_legend")
+        if origins:
+            o,d,l=np.concatenate(origins),np.concatenate(directions),np.concatenate(lengths)
+            if len(o)>1000:
+                take=np.linspace(0,len(o)-1,1000,dtype=np.int64)
+                o,d,l=o[take],d[take],l[take]
+            data=pv.PolyData(o); data["transfer_direction"]=d; data["transfer_arrow_length"]=l
+            glyph=data.glyph(orient="transfer_direction",scale="transfer_arrow_length",factor=1.,
+                geom=pv.Arrow(scale=1.,tip_length=.4,tip_radius=.20,shaft_radius=.06,
+                              shaft_resolution=6,tip_resolution=8))
+            actor=self.plotter.add_mesh(glyph,color="#FFFFFF",opacity=.45,lighting=False,
+                pickable=False,render=False,reset_camera=False)
+            self._transfer_preview_actors.append(actor)
+            self._interactive_spray_route_actors.append(actor)
+        solid_count=sum(p.collision_mode!="SURFACE_ONLY" for p in self._transfer_previews.values())
+        surface_count=len(self._transfer_previews)-solid_count
+        lines=["WHITE PATHS / ARROWS: SPRAY-OFF CAD PREVIEW"]
+        if solid_count: lines.append(f"{solid_count} SOLID CAD PREVIEW(S)")
+        if surface_count: lines.append(f"{surface_count} OPEN MESH PREVIEW(S) · SURFACE ONLY · INTERIOR NOT CHECKED")
+        lines.append("ROBOT MOTION NOT VALIDATED")
+        legend=self.plotter.add_text("\n".join(lines),position="lower_left",font_size=9,
+            color="#FFFFFF",name="spray_off_transfer_legend",render=False)
         self._transfer_preview_actors.append(legend)
         self._interactive_spray_route_actors.append(legend)
 
@@ -2881,7 +2818,11 @@ class ProductViewer(QWidget):
                 or not getattr(self, "_transfer_sprayer_profile", None)):
             return
         try:
-            if self._transfer_context() != self._transfer_preview_context:
+            context=self._transfer_context()
+            job=getattr(self,"_transfer_job",None)
+            if job is not None and context!=job.context:
+                job.cancel.set()
+            if context != self._transfer_preview_context:
                 timer.start(150)
                 self.transfer_preview_status_label.setText("SPRAY-OFF TRANSFERS: calculating…")
                 self.transfer_preview_status_label.setToolTip("")
@@ -2889,63 +2830,83 @@ class ProductViewer(QWidget):
             pass
 
     def _generate_automatic_transfer_previews(self):
-        replay = getattr(self, "_interactive_recorded_replay_timer", None)
+        """Start/poll a single private worker; never block the Qt event loop."""
+        job=getattr(self,"_transfer_job",None)
+        replay=getattr(self,"_interactive_recorded_replay_timer",None)
         if self._interactive_spray_active or (replay is not None and replay.isActive()):
+            if job is not None:
+                job.cancel.set()
             return
-        records = self._interactive_spray_records
-        if len(records) < 2 or self.current_mesh is None:
+        records=self._interactive_spray_records
+        if len(records)<2 or self.current_mesh is None:
+            if job is not None:
+                job.cancel.set()
             return
-        mesh = None
         try:
-            from core.transfer_preview import MeshClearance, ordered_group_connections, plan_group_connections
-            context = self._transfer_context()
-            if context == self._transfer_preview_context:
+            if job is not None:
+                # Cancelled work is never allowed to overlap a replacement.
+                if job.thread.is_alive():
+                    self._automatic_transfer_timer.start(150)
+                    return
+                self._transfer_job=None
+                message=job.poll()
+                context=self._transfer_context()
+                if not job.cancel.is_set() and job.context==context and message is not None:
+                    kind,value=message
+                    if kind=="error":
+                        self._transfer_preview_context=context
+                        self.transfer_preview_status_label.setText(f"SPRAY-OFF TRANSFERS FAILED: {value}")
+                        return
+                    previews,failures,pairs,details=value
+                    self._transfer_preview_context=context
+                    self._transfer_previews=previews
+                    # Append transfer actors only, not a second copy of every
+                    # painting marker; keep the coverage overlay untouched.
+                    for actor in self._transfer_preview_actors:
+                        self.plotter.remove_actor(actor,render=False)
+                        if actor in self._interactive_spray_route_actors:
+                            self._interactive_spray_route_actors.remove(actor)
+                    self._transfer_preview_actors=[]
+                    self._draw_transfer_previews()
+                    self.plotter.render()
+                    for line in details:
+                        print(f"[AUTO TRANSFER] {line}",flush=True)
+                    open_count=sum(p.collision_mode=="SURFACE_ONLY" for p in previews.values())
+                    hole_count=sum(p.method=="HOLE_AXIS_TRANSFER" for p in previews.values())
+                    self.transfer_preview_status_label.setText(
+                        f"SPRAY-OFF CAD PREVIEWS: {len(previews)}/{len(pairs)} · "
+                        f"{hole_count} hole-axis · {len(failures)} unplanned"
+                        +(f" · {open_count} surface-only (interior unchecked)" if open_count else "")
+                        +" · Robot motion not validated")
+                    self.transfer_preview_status_label.setToolTip("\n".join(details))
+                    return
+            context=self._transfer_context()
+            if context==self._transfer_preview_context:
                 return
             self.clear_transfer_previews(render=False)
-            pairs = ordered_group_connections(records)
-            profile = getattr(self, "_transfer_sprayer_profile", None)
+            from core.transfer_preview import TransferPreviewJob,ordered_group_connections
+            if not ordered_group_connections(records):
+                self._transfer_preview_context=context
+                self.transfer_preview_status_label.setText("SPRAY-OFF CAD PREVIEWS: no group boundaries")
+                return
+            profile=getattr(self,"_transfer_sprayer_profile",None)
             if not profile:
                 raise ValueError("Configure the active sprayer first.")
-            if pairs:
-                mesh = MeshClearance(self._to_polydata(self.current_mesh),
-                                     float(self._get_source_mm_factor()))
-                previews, failures = plan_group_connections(
-                    records, mesh, profile,
-                    float(self._robot_motion_settings["waypoint_spacing_mm"]))
-            else:
-                previews, failures = {}, {}
-        except (ValueError, TypeError, RuntimeError, TimeoutError, KeyError, AttributeError, ImportError) as exc:
+            snapshot=[dict(stroke_id=int(r["stroke_id"]),group_id=int(r.get("group_id",int(r["stroke_id"])+1)),
+                spray_on=bool(r.get("spray_on",int(r["stroke_id"])>=0)),_repeat_count=int(r.get("_repeat_count",1)),
+                _hole_route=bool(r.get("_hole_route",False)),surface_point_source=r.get("surface_point_source"),
+                nozzle_point_product=np.asarray(r["nozzle_point_product"],dtype=float).copy(),
+                quaternion_product_xyzw=np.asarray(r["quaternion_product_xyzw"],dtype=float).copy()) for r in records]
+            self._transfer_job=TransferPreviewJob(
+                vertices=np.array(self.current_mesh.vertices,dtype=float,copy=True),
+                faces=np.array(self.current_mesh.faces,copy=True),records=snapshot,
+                profile=dict(profile),mm_per_unit=float(self._get_source_mm_factor()),
+                spacing_mm=float(self._robot_motion_settings["waypoint_spacing_mm"]),context=context)
+            self.transfer_preview_status_label.setText("SPRAY-OFF TRANSFERS: calculating in background…")
+            self._automatic_transfer_timer.start(150)
+        except (ValueError,TypeError,RuntimeError,TimeoutError,KeyError,AttributeError,ImportError) as exc:
             self.transfer_preview_status_label.setText(f"SPRAY-OFF TRANSFERS FAILED: {exc}")
-            print(f"[AUTO TRANSFER] {exc}", flush=True)
-            return
-        finally:
-            if mesh is not None:
-                mesh.close()
-        self._transfer_preview_context = context
-        self._transfer_previews = previews
-        # Only transfer actors changed; the spray geometry and coverage are
-        # unchanged. Do not remove a valid coverage overlay after an edit.
-        self._refresh_interactive_recorded_path_actor(invalidate_coverage=False)
-        details = []
-        for first, second in pairs:
-            a, b = records[first], records[second]
-            label = f"Group {a['group_id']} → {b['group_id']}"
-            if (first, second) in failures:
-                details.append(f"{label}: UNPLANNED — {failures[first, second]}")
-            else:
-                preview = previews[first, second]
-                distance = float(np.linalg.norm(np.diff(preview.positions_mm, axis=0), axis=1).sum())
-                details.append(f"{label}: {preview.method}, {distance:.1f} mm, {preview.collision_mode}")
-        for line in details:
-            print(f"[AUTO TRANSFER] {line}", flush=True)
-        open_count = sum(p.collision_mode == "SURFACE_ONLY" for p in previews.values())
-        hole_count = sum(p.method == "HOLE_AXIS_TRANSFER" for p in previews.values())
-        self.transfer_preview_status_label.setText(
-            f"SPRAY-OFF CAD PREVIEWS: {len(previews)}/{len(pairs)} · "
-            f"{hole_count} hole-axis · {len(failures)} unplanned"
-            + (f" · {open_count} surface-only (interior unchecked)" if open_count else "")
-            + " · Robot motion not validated")
-        self.transfer_preview_status_label.setToolTip("\n".join(details))
+            print(f"[AUTO TRANSFER] {exc}",flush=True)
 
     def apply_reachability_analysis(self, analysis):
         """Apply corrected selected-robot poses and retain original/corrected/failed markers."""
@@ -12182,7 +12143,6 @@ class ProductViewer(QWidget):
         )
         self._interactive_pending_spray_strokes = []
 
-        finalized_sample_count = 0
         # Each explicitly saved control-point set is one recorder group.
         # Internal excluded-face/collision splits retain distinct stroke IDs
         # for safe playback, but share the saved group's recorder group ID.
@@ -12213,13 +12173,10 @@ class ProductViewer(QWidget):
                 refresh_actor=False,
                 group_id=next_group_id,
             )
-            finalized_sample_count += stroke_sample_count
             if stroke_sample_count:
                 next_group_id += 1
             else:
                 self._interactive_route_control_groups.pop(next_group_id, None)
-        if finalized_sample_count:
-            self._refresh_interactive_recorded_path_actor()
 
         # Temporary per-stroke previews are replaced by the exact finalized
         # spray-point route once FINISH has completed its projection step.
@@ -12274,7 +12231,7 @@ class ProductViewer(QWidget):
             if len(records) >= 2:
                 self.interactive_recorded_path_panel.show()
                 self.recorded_path_replay_button.setEnabled(True)
-                self._optimize_interactive_recorded_path()
+                self._optimize_interactive_recorded_path(refresh_actor=False)
                 records = list(self._interactive_spray_records)
                 route_optimization = getattr(
                     self, "_interactive_spray_route_optimization", None
@@ -12285,7 +12242,6 @@ class ProductViewer(QWidget):
                 if route_timing:
                     mm_factor = float(self._get_source_mm_factor() or 1.0)
                     route_length = float(route_timing["spray_distance_mm"]) / mm_factor
-            self._refresh_interactive_recorded_path_actor()
 
         result = {
             "schema": "INTERACTIVE_SURFACE_FOLLOWING_SPRAY_PATH_V2",
@@ -12387,13 +12343,12 @@ class ProductViewer(QWidget):
                     f"SPRAY TIME {self._format_route_time(route_timing['estimated_duration_s'])}  |  "
                     "MOVEIT2 TRANSFERS"
                 )
-            self._refresh_interactive_recorded_path_actor()
         self.plotter.add_text(
             f"INTERACTIVE SPRAY PATH COMPLETE  |  {len(records)} RECORDED POSES",
             position="upper_left", font_size=10, color="#00E676",
-            name="interactive_spray_complete_hud",
+            name="interactive_spray_complete_hud", render=False,
         )
-        self.plotter.render()
+        self._refresh_interactive_recorded_path_actor()
         return result
 
     def _on_patch_mouse_press(self, interactor, event):
@@ -15719,6 +15674,7 @@ class ProductViewer(QWidget):
     # =========================================================
 
     def closeEvent(self, event):
+        self.clear_transfer_previews(render=False)
         self._clear_fast_coverage()
         try:
             self.plotter.close()

@@ -39,6 +39,24 @@ class SelectionTests(unittest.TestCase):
     def test_legacy_off_boundary_allowed_without_paint_rows(self):
         self.assertEqual(transfer.transfer_endpoints([record(1),record(2,spray_on=False),record(2)],0,2),(0,2))
 
+    def test_indexed_boundary_validation_matches_original(self):
+        from unittest.mock import patch
+        variants=[[1,1,2,2,3],[1,2,1,3],[9,4,4,2],[1,2,3,2]]
+        for variant in variants:
+            rows=[record(g,nozzle_point_product=[i,0,0],quaternion_product_xyzw=[0,0,0,1])
+                  for i,g in enumerate(variant)]
+            rows[-1]["_repeat_count"]=2
+            expected={}
+            for a,b in transfer.ordered_group_connections(rows):
+                try: transfer.transfer_endpoints(rows,a,b)
+                except ValueError as exc: expected[a,b]=str(exc)
+            from types import SimpleNamespace
+            with patch.object(transfer,"plan_transfer",return_value=object()):
+                previews,failures=transfer.plan_group_connections(rows,SimpleNamespace(mm_per_unit=1.),PROFILE,5)
+            self.assertEqual(failures,expected)
+            self.assertEqual(set(previews),set(transfer.ordered_group_connections(rows))-set(expected))
+
+
 class MathTests(unittest.TestCase):
     def test_transfer_arrows_follow_forward_segments_and_ignore_duplicates(self):
         points = np.array([[0,0,0],[4,0,0],[4,0,0],[4,3,0],[4,3,-2]],dtype=float)
@@ -111,6 +129,45 @@ class MeshTests(unittest.TestCase):
         self.mesh=transfer.MeshClearance(src.GetOutput(),1.)
     def tearDown(self):
         self.mesh.close()
+    def test_background_preview_uses_private_mesh_and_preserves_path(self):
+        vertices=np.array([[-5,-5,0],[5,-5,0],[5,5,0],[-5,5,0]],dtype=float)
+        faces=np.array([[0,1,2],[0,2,3]])
+        rows=[record(1,nozzle_point_product=[-20,-20,0],quaternion_product_xyzw=pose([0,0,0],90)[1]),
+              record(2,nozzle_point_product=[-20,20,0],quaternion_product_xyzw=pose([0,0,0],90)[1])]
+        job=transfer.TransferPreviewJob(vertices=vertices,faces=faces,records=rows,profile=PROFILE,
+                mm_per_unit=1.,spacing_mm=5.,context="test")
+        job.thread.join(10)
+        self.assertFalse(job.thread.is_alive())
+        kind,result=job.poll()
+        self.assertEqual(kind,"done",result)
+        previews,failures,pairs,details=result
+        self.assertEqual(pairs,[(0,1)])
+        self.assertFalse(failures)
+        np.testing.assert_allclose(previews[0,1].positions_mm[[0,-1]],[[-20,-20,0],[-20,20,0]])
+        self.assertFalse(previews[0,1].spray_on)
+        self.assertEqual(job.context,"test")
+
+    def test_background_cancel_never_publishes_stale_preview(self):
+        from unittest.mock import patch
+        from threading import Event
+        started,release=Event(),Event()
+        vertices=np.array([[0,0,0],[1,0,0],[0,1,0]],dtype=float)
+        rows=[record(1),record(2)]
+        def slow(*args,**kwargs):
+            started.set(); release.wait(3)
+            return {},{}
+        with patch.object(transfer,"plan_group_connections",side_effect=slow):
+            job=transfer.TransferPreviewJob(vertices=vertices,faces=np.array([[0,1,2]]),
+                records=rows,profile=PROFILE,mm_per_unit=1.,spacing_mm=5.,context="old")
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertTrue(job.thread.is_alive())
+                job.cancel.set()
+            finally:
+                release.set(); job.thread.join(5)
+            self.assertFalse(job.thread.is_alive())
+            self.assertIsNone(job.poll())
+
     def test_direct_clear_and_not_painting(self):
         result=transfer.plan_transfer(pose([-20,-20,0],90),pose([-20,20,0],90),self.mesh,PROFILE,5)
         self.assertEqual(result.method,"DIRECT")

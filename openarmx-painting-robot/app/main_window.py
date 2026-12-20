@@ -6018,15 +6018,19 @@ class MainWindow(QMainWindow):
             f"TOTAL EXECUTION TIME: {self.viewer._format_route_time(total_duration)}"
         )
 
-        self._recorded_spray_list_updating = True
+        list_widget=self.recorded_spray_group_list
+        self.recorded_spray_path_empty_label.setVisible(not metrics)
+        list_widget.setVisible(bool(metrics))
+        self.recorded_spray_path_total_label.setText(total_text)
+        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"])
+                        for m in metrics)
+        if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
+            return
+        self._recorded_spray_list_updating=True
+        updates=list_widget.updatesEnabled()
+        list_widget.setUpdatesEnabled(False)
         try:
-            list_widget = self.recorded_spray_group_list
-            empty_label = self.recorded_spray_path_empty_label
-            total_label = self.recorded_spray_path_total_label
             list_widget.clear()
-            empty_label.setVisible(not metrics)
-            list_widget.setVisible(bool(metrics))
-            total_label.setText(total_text)
 
             for index, metric in enumerate(metrics, start=1):
                 item = QListWidgetItem()
@@ -6137,8 +6141,10 @@ class MainWindow(QMainWindow):
                 )
 
                 list_widget.setItemWidget(item, row)
+            self._recorded_spray_panel_signature=signature
         finally:
-            self._recorded_spray_list_updating = False
+            list_widget.setUpdatesEnabled(updates)
+            self._recorded_spray_list_updating=False
 
     def _set_recorded_spray_group_repeat_count(self, group_id, repeat_count):
         """Store a per-group CSV repeat count without duplicating editor records."""
@@ -6486,7 +6492,7 @@ class MainWindow(QMainWindow):
 
     def _finish_interactive_spray_path(self):
         """Finalize only the groups explicitly committed with GROUP SAVE."""
-        if self._operation_running or not self.viewer._interactive_spray_active:
+        if self._operation_running or getattr(self,"_finishing_spray_route",False) or not self.viewer._interactive_spray_active:
             return
         uncommitted = [
             item for item in (
@@ -6509,20 +6515,27 @@ class MainWindow(QMainWindow):
         )
         from PySide6.QtWidgets import QApplication
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        QApplication.processEvents()
-
+        self._finishing_spray_route=True
+        self.finish_spray_path_button.setEnabled(False)
+        from PySide6.QtCore import QEventLoop
+        previous_suppression=getattr(self,"_suppress_route_readiness_callback",False)
+        self._suppress_route_readiness_callback=True
+        error=None
         try:
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
             result = self.viewer.finish_interactive_spray_path()
         except Exception as exc:
+            error=str(exc)
+        finally:
+            self._suppress_route_readiness_callback=previous_suppression
+            self._finishing_spray_route=False
             self.route_generation_progress.hide()
             QApplication.restoreOverrideCursor()
-            QMessageBox.critical(
-                self, "Spray Route Generation Error", str(exc)
-            )
+            self.finish_spray_path_button.setEnabled(bool(self.viewer._interactive_spray_active))
+        if error is not None:
+            self._refresh_workflow_ui()
+            QMessageBox.critical(self,"Spray Route Generation Error",error)
             return
-
-        self.route_generation_progress.hide()
-        QApplication.restoreOverrideCursor()
         self.interactive_spray_path = result
         if result is None:
             self.status_bar.showMessage("INTERACTIVE SPRAY PATH CANCELLED")
@@ -6535,7 +6548,7 @@ class MainWindow(QMainWindow):
         route_ready = route_timing.get("safety_status") == "SAFE"
         self.stage_completed[STAGE_SPRAY_TRAJECTORY] = bool(route_ready)
         self.stage_completed[STAGE_SPRAY_SIMULATION] = False
-        self.viewer.set_recorded_path_page("route")
+        self.viewer.set_recorded_path_page("route", refresh_route=False)
         self._refresh_workflow_ui()
 
         nozzle_points = np.asarray(result["nozzle_points_product"], dtype=float)
@@ -6559,7 +6572,6 @@ class MainWindow(QMainWindow):
         self.route_edit_button.setVisible(True)
         self.route_edit_button.setEnabled(True)
         self._show_interactive_route_summary(result)
-        self._refresh_recorded_spray_path_panel()
         self._refresh_workflow_ui()
 
     def _show_interactive_route_summary(self, result):

@@ -162,3 +162,18 @@ timer is live. Geometry estimates cover only the current surface's remaining
 passes and are approximate; robot time shown is its remaining numerical
 budget, not a guaranteed completion estimate. A separate 150-second screen
 timeout remains in place. The final report also retains the progress log.
+
+
+## Finish Spray performance
+
+Finalization materializes the original dense checked guide, without changing
+its points or spacing. Route lines are batched as independent polyline cells
+and all TCP marker locations remain pickable. Spray-axis and transfer-arrow
+glyphs are low-poly and capped at 1,000 per visual category for dense routes;
+decorative endpoint glyphs are capped at 400 groups;
+this is display-only and does not affect CSV, analysis, coverage or motion.
+The renderer adds the actors without intermediate renders and refreshes the
+final route once. Automatic CAD transfer previews run in a single private
+background worker; stale results are discarded on edits and the existing
+clearance checks and planning time budget are unchanged. Previews remain
+visual only and are never exported as painting waypoints.

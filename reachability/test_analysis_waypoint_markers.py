@@ -145,6 +145,22 @@ class AnalysisMarkersTests(unittest.TestCase):
         viewer._refresh_interactive_recorded_path_actor()
         viewer._clear_fast_coverage.assert_called_once()
 
+    def test_large_route_render_batches_without_dropping_waypoints_or_joining_groups(self):
+        records=[record(float(i),stroke=i//100,control=(i%10==0)) for i in range(30000)]
+        viewer=self.draw(records)
+        paths=[mesh for mesh,props,_ in viewer.plotter.meshes if "scalars" in props and hasattr(mesh,"lines")]
+        self.assertEqual(len(paths),1)
+        np.testing.assert_array_equal(paths[0].points[:,0],np.arange(30000))
+        cells=paths[0].lines.reshape(300,101)
+        np.testing.assert_array_equal(cells[:,0],np.full(300,100))
+        np.testing.assert_array_equal(cells[:,1:].ravel(),np.arange(30000))
+        markers=[mesh for mesh,props,_ in viewer.plotter.meshes if props.get("pickable") and "point_size" in props]
+        self.assertEqual(sum(len(mesh.points) for mesh in markers),30000)
+        self.assertLessEqual(sum(len(mesh.data.points) for mesh,_ in self.spray_glyphs(viewer)),1000)
+        self.assertLessEqual(len(viewer.plotter.meshes),8)
+        self.assertTrue(all(props.get("render") is False for _,props,_ in viewer.plotter.meshes))
+        viewer.plotter.render.assert_called_once()
+
     def test_unchanged_analysis_always_has_legend(self):
         viewer = self.draw([record(0, "ORIGINAL_REACHABLE"), record(5, "ORIGINAL_REACHABLE")])
         self.assertIn("GREEN · Unchanged: 2", viewer.plotter.texts[0][0])

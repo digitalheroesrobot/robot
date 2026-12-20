@@ -87,22 +87,25 @@ def expand_standard_drafts(records,mm_per_unit,actor_transform,spacing):
             raise ValueError("Waypoint spacing changed. Remove and regenerate the standard groups before Finish Spray.")
         if not math.isclose(float(first["_standard_draft_mm_per_unit"]),float(mm_per_unit),abs_tol=1e-9,rel_tol=0):
             raise ValueError("CAD units changed. Remove and regenerate the standard groups before Finish Spray.")
-        for row,i in zip(rows,indexes):
-            for key in ("nozzle_point_product","surface_point_product","surface_normal_product","spray_direction_product","quaternion_product_xyzw"):
-                if not np.allclose(row[key],guide[i][key],rtol=0,atol=1e-8):
-                    raise ValueError("A standard draft control was edited. Regenerate that group before Finish Spray; final waypoint editing is available after Finish.")
+        for key in ("nozzle_point_product","surface_point_product","surface_normal_product","spray_direction_product","quaternion_product_xyzw"):
+            if not np.allclose([row[key] for row in rows],[guide[i][key] for i in indexes],rtol=0,atol=1e-8):
+                raise ValueError("A standard draft control was edited. Regenerate that group before Finish Spray; final waypoint editing is available after Finish.")
         # Apply current group IDs, ordering, repeat and relative timing metadata.
         # Transform local guides with the current product actor, not a stale pose.
         t0=float(first["timestamp"])-float(guide[0]["timestamp"])
         p0=float(first["t_product_s"])-float(guide[0]["t_product_s"])
-        for original in guide:
+        transformed={}
+        for key in ("nozzle_point","surface_point","surface_normal","spray_direction"):
+            values=np.asarray([r[key+"_product"] for r in guide],dtype=float)@rmat.T
+            if key in ("nozzle_point","surface_point"):
+                values+=shift
+            transformed[key+"_world"]=values
+        for i,original in enumerate(guide):
             record=dict(original)
             for key in ("stroke_id","group_id","_repeat_count","_draw_order"):
                 if key in first: record[key]=first[key]
-            for key in ("nozzle_point","surface_point"):
-                record[key+"_world"]=rmat@record[key+"_product"]+shift
-            for key in ("surface_normal","spray_direction"):
-                record[key+"_world"]=rmat@record[key+"_product"]
+            for key,values in transformed.items():
+                record[key]=values[i].copy()
             record["timestamp"]+=t0; record["t_product_s"]+=p0
             result.append(record)
     return result

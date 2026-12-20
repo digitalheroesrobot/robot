@@ -78,19 +78,40 @@ def is_hole_record(record):
                 record.get("surface_point_source") == "HOLE_INSERTION_PLANE")
 
 
-def plan_group_connections(records, mesh, profile, spacing_mm, budget_s=20.):
+def plan_group_connections(records, mesh, profile, spacing_mm, budget_s=20., *, cancel=None):
     """Plan independent preview-only boundary paths; report every failed pair."""
     pairs = ordered_group_connections(records)
     previews, failures = {}, {}
     deadline = time.monotonic() + budget_s
+    # Index group limits in one pass rather than scanning the whole dense
+    # route separately for every boundary. Ordered pairs already guarantee
+    # consecutive spray-on rows with distinct group IDs.
+    limits={}
+    for i,r in enumerate(records):
+        if not bool(r.get("spray_on",int(r.get("stroke_id",0))>=0)):
+            continue
+        group=int(r.get("group_id",int(r.get("stroke_id",0))+1))
+        entry=limits.setdefault(group,[i,i,False])
+        entry[1]=i
+        entry[2]|=int(r.get("_repeat_count",1))!=1
 
     def pose(r):
         return (np.asarray(r["nozzle_point_product"], dtype=float)*mesh.mm_per_unit,
                 r["quaternion_product_xyzw"])
 
     for first, second in pairs:
+        if cancel is not None and cancel.is_set():
+            return {},{}
         try:
-            transfer_endpoints(records, first, second)
+            a,b=records[first],records[second]
+            ga=int(a.get("group_id",int(a.get("stroke_id",0))+1))
+            gb=int(b.get("group_id",int(b.get("stroke_id",0))+1))
+            if limits[ga][1]!=first:
+                raise ValueError("The first selected point must be the end of its painting group.")
+            if limits[gb][0]!=second:
+                raise ValueError("The second selected point must be the start of its painting group.")
+            if limits[ga][2] or limits[gb][2]:
+                raise ValueError("Automatic transfers currently require single-pass groups.")
             remaining = deadline-time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Automatic transfer batch time budget exceeded.")
@@ -104,6 +125,68 @@ def plan_group_connections(records, mesh, profile, spacing_mm, budget_s=20.):
         except (ValueError, TypeError, KeyError, RuntimeError, TimeoutError) as exc:
             failures[first, second] = str(exc)
     return previews, failures
+
+
+class TransferPreviewJob:
+    """Single background CAD preview worker; no GUI actors or live mesh shared."""
+    def __init__(self, *, vertices, faces, records, profile, mm_per_unit, spacing_mm, context):
+        from threading import Event,Thread
+        from queue import Queue
+        self.context=context
+        self.cancel=Event()
+        self.mailbox=Queue(maxsize=1)
+
+        def run():
+            mesh=None
+            try:
+                if self.cancel.is_set():
+                    return
+                pairs=ordered_group_connections(records)
+                if pairs:
+                    # VTK data and locators are owned exclusively by this worker.
+                    from vtkmodules.vtkCommonCore import vtkPoints
+                    from vtkmodules.vtkCommonDataModel import vtkPolyData,vtkCellArray
+                    from vtkmodules.util.numpy_support import numpy_to_vtk,numpy_to_vtkIdTypeArray
+                    poly=vtkPolyData()
+                    points=vtkPoints(); points.SetData(numpy_to_vtk(np.ascontiguousarray(vertices),deep=True))
+                    poly.SetPoints(points)
+                    cells=vtkCellArray()
+                    indices=np.ascontiguousarray(faces,dtype=np.int64).ravel()
+                    offsets=np.arange(0,len(indices)+1,3,dtype=np.int64)
+                    cells.SetData(numpy_to_vtkIdTypeArray(offsets,deep=True),
+                                  numpy_to_vtkIdTypeArray(indices,deep=True))
+                    poly.SetPolys(cells)
+                    mesh=MeshClearance(poly,mm_per_unit)
+                    previews,failures=plan_group_connections(records,mesh,profile,spacing_mm,cancel=self.cancel)
+                else:
+                    previews,failures={},{}
+                if not self.cancel.is_set():
+                    details=[]
+                    for first,second in pairs:
+                        label=f"Group {records[first]['group_id']} → {records[second]['group_id']}"
+                        if (first,second) in failures:
+                            details.append(f"{label}: UNPLANNED — {failures[first,second]}")
+                        else:
+                            preview=previews[first,second]
+                            distance=float(np.linalg.norm(np.diff(preview.positions_mm,axis=0),axis=1).sum())
+                            details.append(f"{label}: {preview.method}, {distance:.1f} mm, {preview.collision_mode}")
+                    self.mailbox.put_nowait(("done",(previews,failures,pairs,details)))
+            except Exception as exc:
+                if not self.cancel.is_set():
+                    self.mailbox.put_nowait(("error",f"{type(exc).__name__}: {exc}"))
+            finally:
+                if mesh is not None:
+                    mesh.close()
+
+        self.thread=Thread(target=run,name="painting-transfer-preview",daemon=True)
+        self.thread.start()
+
+    def poll(self):
+        from queue import Empty
+        try:
+            return self.mailbox.get_nowait()
+        except Empty:
+            return None
 
 
 def gun_spheres(profile, mm_per_unit=1.):
