@@ -1415,8 +1415,40 @@ class OpenArmXCSVCircle(Node):
                 if previous_pose is not None else 0.0
             )
             candidates = []
+            rejected_velocity_transitions = 0
+            limiting_transition = None
+            segment_dt = max(float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4)
             for solution in solutions:
                 for parent_index, parent in enumerate(parents):
+                    # Reject IK branch changes that cannot fit the requested
+                    # TCP arc-length timing. Do not rely on a later global
+                    # retime to hide an impossible joint-space transition.
+                    worst_ratio = 0.0
+                    worst_joint = ""
+                    worst_speed = 0.0
+                    worst_limit = 0.0
+                    for name in self.expected_joint_names:
+                        measured_speed = abs(
+                            solution[name] - parent["q"][name]
+                        ) / segment_dt
+                        allowed_speed = max(
+                            float(self._joint_velocity_limits[name])
+                            * self.velocity_scale, 1e-6
+                        )
+                        ratio = measured_speed / allowed_speed
+                        if ratio > worst_ratio:
+                            worst_ratio = ratio
+                            worst_joint = name
+                            worst_speed = measured_speed
+                            worst_limit = allowed_speed
+                    if worst_ratio > 1.000001:
+                        rejected_velocity_transitions += 1
+                        if limiting_transition is None or worst_ratio > limiting_transition[0]:
+                            limiting_transition = (
+                                worst_ratio, worst_joint, worst_speed, worst_limit
+                            )
+                        continue
+
                     transition = self._joint_transition_cost(parent["q"], solution)
                     continuity, repair_window = self._joint_continuity_penalty(
                         parent["history"], parent["q"], solution, tcp_distance
@@ -1428,6 +1460,25 @@ class OpenArmXCSVCircle(Node):
                         "cost": parent["cost"] + transition + continuity,
                         "parent": parent_index,
                     })
+            if not candidates:
+                detail = ""
+                if limiting_transition is not None:
+                    ratio, joint, measured, limit = limiting_transition
+                    detail = (
+                        f"; worst rejected transition={joint} "
+                        f"{measured:.6f}/{limit:.6f} rad/s ({ratio:.3f}x)"
+                    )
+                self.get_logger().error(
+                    f"{label}: no TCP-speed-feasible IK transition at waypoint "
+                    f"{wi+1}/{len(waypoints)}; rejected_transitions="
+                    f"{rejected_velocity_transitions}; tcp_distance={tcp_distance:.6f} m; "
+                    f"segment_dt={segment_dt:.6f} s{detail}"
+                )
+                raise RuntimeError(
+                    f"No IK branch can reach waypoint {wi+1}/{len(waypoints)} "
+                    f"within the requested TCP speed and joint velocity limits"
+                    f"{detail}."
+                )
             candidates.sort(key=lambda c: c["cost"])
 
             # Keep the IK search beam diverse by its current joint solution.
