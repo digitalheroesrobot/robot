@@ -18,6 +18,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from moveit_msgs.msg import RobotState, RobotTrajectory
+from moveit_msgs.srv import GetCartesianPath
 from moveit_msgs.srv import GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from trajectory_msgs.msg import JointTrajectoryPoint
@@ -674,11 +675,128 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         dense = self._densify_group(waypoints)
         if len(dense) < 4:
             raise SprayPaintPlanningError(f"Group {group_id}: too few Cartesian samples.")
-        seed_trajectory = self.compute_cartesian_path(
-            dense, f"Group {group_id} Cartesian optimization seed", start_state=start_state
+        # The CSV tool orientation can be unnecessarily restrictive for a
+        # redundant 7-DOF arm. Search smooth TCP-local-Z roll profiles before
+        # declaring the Cartesian seed unreachable. The first pose remains
+        # exactly aligned with the measured approach endpoint.
+        target_xyz_for_seed=np.asarray([
+            [p.position.x,p.position.y,p.position.z] for p in dense
+        ],dtype=float)
+        seed_path_s=np.r_[
+            0.0,
+            np.cumsum(np.linalg.norm(np.diff(target_xyz_for_seed,axis=0),axis=1))
+        ]
+        seed_path_length=float(seed_path_s[-1])
+        if seed_path_length<=1.0e-6:
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: Cartesian seed path has no translational length."
+            )
+        roll_candidates=np.linspace(self.roll_min,self.roll_max,7).tolist()
+        roll_candidates=sorted(
+            {round(float(value),9) for value in roll_candidates}
+            | {round(float(min(max(0.0,self.roll_min),self.roll_max)),9)},
+            key=abs,
         )
+        seed_trajectory=None
+        seed_failures=[]
+        for candidate_index,final_roll in enumerate(roll_candidates, start=1):
+            self._check_planning_deadline(
+                f"group {group_id}: Cartesian roll seed {candidate_index}/{len(roll_candidates)}"
+            )
+            ramp_length=max(0.03,0.20*seed_path_length)
+            candidate_waypoints=[]
+            for pose_index,pose in enumerate(dense):
+                progress=min(1.0,float(seed_path_s[pose_index])/ramp_length)
+                smooth_progress=progress*progress*(3.0-2.0*progress)
+                candidate_waypoints.append(
+                    self._pose_with_roll(pose,final_roll*smooth_progress)
+                )
+
+            request=GetCartesianPath.Request()
+            request.header.frame_id=self.base_frame
+            request.header.stamp=self.get_clock().now().to_msg()
+            request.start_state=copy.deepcopy(start_state)
+            request.group_name=self.group_name
+            request.link_name=self.tcp_link
+            request.waypoints=candidate_waypoints
+            request.max_step=self.max_step
+            request.jump_threshold=self.jump_threshold
+            request.avoid_collisions=self.collision_checking_enabled
+            request.max_velocity_scaling_factor=self.velocity_scale
+            request.max_acceleration_scaling_factor=self.acceleration_scale
+
+            service_wait=min(10.0,self._planning_time_remaining())
+            if service_wait<=0.0 or not self.cartesian_client.wait_for_service(
+                timeout_sec=service_wait
+            ):
+                raise SprayPaintPlanningError(
+                    "MoveIt /compute_cartesian_path unavailable during roll-seed search."
+                )
+            future=self.cartesian_client.call_async(request)
+            call_wait=min(60.0,self._planning_time_remaining())
+            if call_wait<=0.0:
+                raise SprayPaintPlanningError(
+                    f"Group {group_id}: planning deadline expired during Cartesian roll search."
+                )
+            rclpy.spin_until_future_complete(self,future,timeout_sec=call_wait)
+            self._check_planning_deadline(
+                f"group {group_id}: Cartesian roll seed response"
+            )
+            if not future.done() or future.result() is None:
+                seed_failures.append(
+                    f"roll={math.degrees(final_roll):+.1f}deg: no response/timeout"
+                )
+                continue
+
+            response=future.result()
+            if response.error_code.val!=1:
+                seed_failures.append(
+                    f"roll={math.degrees(final_roll):+.1f}deg: "
+                    f"MoveIt error={response.error_code.val}"
+                )
+                continue
+            fraction=float(response.fraction)
+            self.get_logger().info(
+                f"Group {group_id}: Cartesian roll seed "
+                f"{candidate_index}/{len(roll_candidates)} "
+                f"(final local-Z roll={math.degrees(final_roll):+.1f}deg): "
+                f"fraction={fraction:.4f}."
+            )
+            if fraction<self.minimum_fraction:
+                partial=response.solution.joint_trajectory
+                endpoint=(
+                    [float(v) for v in partial.points[-1].positions]
+                    if partial.points else []
+                )
+                seed_failures.append(
+                    f"roll={math.degrees(final_roll):+.1f}deg: "
+                    f"fraction={fraction:.4f}, partial_points={len(partial.points)}, "
+                    f"partial_endpoint={endpoint}"
+                )
+                continue
+            candidate_trajectory=response.solution
+            if not self.validate_trajectory(
+                candidate_trajectory,
+                f"Group {group_id} Cartesian optimization seed "
+                f"(roll {math.degrees(final_roll):+.1f}deg)",
+            ):
+                seed_failures.append(
+                    f"roll={math.degrees(final_roll):+.1f}deg: trajectory validation failed"
+                )
+                continue
+            seed_trajectory=candidate_trajectory
+            self.get_logger().info(
+                f"Group {group_id}: complete Cartesian seed found with "
+                f"local-Z roll profile ending at {math.degrees(final_roll):+.1f}deg."
+            )
+            break
+
         if seed_trajectory is None:
-            raise SprayPaintPlanningError(f"Group {group_id}: complete MoveIt Cartesian seed failed.")
+            raise SprayPaintPlanningError(
+                f"Group {group_id}: no complete Cartesian seed found after "
+                f"{len(roll_candidates)} smooth local-Z roll profiles. "
+                + " | ".join(seed_failures)
+            )
         source = seed_trajectory.joint_trajectory
         names = list(source.joint_names)
         if not source.points or any(n not in names for n in JOINT_NAMES):
