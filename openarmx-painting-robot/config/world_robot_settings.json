@@ -1,4 +1,8 @@
 {
+  "workspace_conveyor_speed_mm_s": 30.0,
+  "workspace_x_resolution_mm": 5.0,
+  "workspace_x_min_m": 0.0,
+  "workspace_x_max_m": 5.1,
   "selected_robot": "robot1",
   "product_world_configured": true,
   "robots": {
@@ -46,8 +50,8 @@
       1.2
     ],
     "rpy_deg": [
-      126.0,
-      17.000000000000004,
+      126.20000000000003,
+      17.00000000000001,
       107.0
     ]
   }
