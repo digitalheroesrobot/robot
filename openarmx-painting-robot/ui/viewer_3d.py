@@ -1416,7 +1416,8 @@ class ProductViewer(QWidget):
         row.addWidget(self.recorded_path_stop_button)
         self.recorded_path_export_button = QPushButton("EXPORT CSV")
         self.recorded_path_export_button.setToolTip(
-            "Export current spray poses, even without successful analysis. Unvalidated exports are not approved for execution."
+            "Export current spray poses and the matching joint-plan JSON after successful Analyse Trajectory 2. "
+            "Edited routes can be revalidated before export. CSV-only unvalidated exports are not approved for execution."
         )
         self.recorded_path_export_button.clicked.connect(
             self._export_interactive_trajectory_csv
@@ -1843,6 +1844,8 @@ class ProductViewer(QWidget):
                                 "\nInter-group transfers are planned by the controller, not exported.\nLoad the corresponding product STL in Control Station for collision validation.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
+            if painting_plan is not None:
+                unvalidated_reason = "Joint-plan export failed; review the error and run Analyse Trajectory 2 again."
         recorded_duration = max(
             float(output_rows[-1]["t"]) if output_rows else 0.0,
             0.0,

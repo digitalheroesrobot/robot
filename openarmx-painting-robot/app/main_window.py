@@ -619,7 +619,7 @@ class MainWindow(QMainWindow):
                 float(self.robot_settings["painting_speed_mm_s"]),
                 float(self.robot_settings["waypoint_spacing_mm"]))
 
-    def _export_analysis_route_csv(self):
+    def _export_analysis_route_csv(self, *, offer_revalidation=True):
         """Export the current route even when analysis is unavailable or incomplete."""
         from core.standard_drafts import has_standard_drafts
         if has_standard_drafts(getattr(self.viewer,"_interactive_spray_records",[])):
@@ -632,7 +632,7 @@ class MainWindow(QMainWindow):
             from core.conveyor_group_report import route_signature
             state = getattr(self, "_fixed_x_export_state", None)
             try:
-                valid = bool(state and state["complete"]
+                matches = bool(state
                     and state["mesh"] is self.current_mesh
                     and state["robot"] == self.selected_robot
                     and state["settings"] == self._conveyor_motion_settings_snapshot()
@@ -640,10 +640,31 @@ class MainWindow(QMainWindow):
                     and route_signature(self.viewer._interactive_spray_records) == state["signature"]
                     and np.allclose(self._get_selected_robot_product_transform(), state["transform"], atol=1e-9, rtol=0))
             except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
-                valid = False
-            if not valid:
-                return self._export_current_route_csv(
-                    "No current complete fixed-X analysis; unsolved waypoints may be present.")
+                matches = False
+            if not (matches and state.get("complete")):
+                records = self.viewer._interactive_spray_records
+                reason = "No current complete fixed-X analysis; unsolved waypoints may be present."
+                if state and state.get("signature"):
+                    reason = ("The fixed-X route or its settings changed, or the previous analysis was incomplete. "
+                              "The remaining waypoints need a fresh joint-path preflight.")
+                    if matches:
+                        reason = (f"{state.get('unresolved_count', 0)} unsolved waypoints remain; "
+                                  "the complete retained route has not passed fixed-X preflight.")
+                        if state.get("painting_plan_error"):
+                            reason += " Joint candidate: " + str(state["painting_plan_error"])
+                if (offer_revalidation and len(records) >= 2
+                        and self.selected_robot == "robot1"
+                        and self.active_stage == STAGE_SPRAY_SIMULATION):
+                    if QMessageBox.question(self, "Revalidate edited painting route?",
+                        "The previous Analyse Trajectory 2 result cannot certify the current route. "
+                        "Deleting waypoints can create new connections that have not been checked.\n\n"
+                        "Run Analyse Trajectory 2 now and automatically continue export? "
+                        "CSV and .plan.json will be saved together if all retained sections pass. "
+                        "Otherwise only an explicitly unvalidated CSV will be available.\n\n"
+                        "Choose No to export the current CSV without validation.",
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+                        return self._analyse_fixed_x_trajectory(export_after=True)
+                return self._export_current_route_csv(reason)
             # Only pass the candidate for the exact current fixed-X snapshot.
             plan = state.get("painting_plan")
             if plan is not None:
@@ -5003,13 +5024,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(footer)
         dialog.exec()
 
-    def _analyse_fixed_x_trajectory(self):
+    def _analyse_fixed_x_trajectory(self, *, export_after=False):
         if self.selected_robot != "robot1":
             QMessageBox.warning(self, "Analyse trajectory 2", "Fixed-X analysis currently uses Robot 1’s live MoveIt scene.")
             return
-        self._analyse_interactive_trajectory(fixed_x=True)
+        return self._analyse_interactive_trajectory(fixed_x=True, export_after=export_after)
 
-    def _analyse_interactive_trajectory(self, *, fixed_x=False):
+    def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
         if (
             self._operation_running
@@ -5040,7 +5061,8 @@ class MainWindow(QMainWindow):
             )
             return
         if self._runtime_retry_busy or not self._trajectory_runtime_ready:
-            self.runtime_recovery_requested.emit("fixed_x" if fixed_x else "trajectory")
+            self.runtime_recovery_requested.emit("fixed_x_export" if fixed_x and export_after else
+                                                 "fixed_x" if fixed_x else "trajectory")
             return
 
         try:
@@ -5157,6 +5179,7 @@ class MainWindow(QMainWindow):
         self._reachability_robot_transform_snapshot = robot_product_transform.copy()
         self._reachability_robot_name_snapshot = robot_name
 
+        self._export_after_fixed_x_analysis = bool(fixed_x and export_after)
         self._reachability_stop_event = threading.Event()
         self.analyse_trajectory_button.hide()
         self.analyse_trajectory_2_button.hide()
@@ -5232,6 +5255,8 @@ class MainWindow(QMainWindow):
         from core.fixed_x_route import filter_fixed_x_route
         from core.trajectory_reachability import format_nearest_waypoint
         from core.conveyor_group_report import route_signature
+        export_after = getattr(self, "_export_after_fixed_x_analysis", False)
+        self._export_after_fixed_x_analysis = False
         if result.get("stopped"):
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
@@ -5279,6 +5304,7 @@ class MainWindow(QMainWindow):
             # Only proven geometric rejects are removed. Any retained
             # numerical failure or isolated point prevents a validated export designation.
             "complete": bool(route_ready and not unresolved),
+            "unresolved_count": len(unresolved),
             "painting_plan": result.get("painting_plan"),
             "painting_plan_error": result.get("painting_plan_error"),
             "signature": route_signature(filtered),
@@ -5292,12 +5318,14 @@ class MainWindow(QMainWindow):
         self._reachability_robot_transform_snapshot = None
         self._reachability_robot_name_snapshot = None
         self._finish_operation_ui(True)
+        joint_ready = bool(self._fixed_x_export_state["complete"] and result.get("painting_plan"))
         lines = [f"Stationary product World X: {result['product_world_x_m']:.6f} m",
                  f"Approved maximum surface tilt: {result.get('fixed_x_max_tilt_deg',10.):.1f}°",
                  f"Input: {len(original)} | Planned: {result['pass_count']} | Corrected: {result['corrected_count']}",
                  f"Geometrically unreachable and removed: {len(removed)}",
                  f"Unsolved and RETAINED for reanalysis: {len(unresolved)}",
-                 "Export: " + ("retained route only; geometric coverage omitted" if self._fixed_x_export_state["complete"] else "current retained waypoints available as unvalidated CSV"), ""]
+                 "Export: " + ("CSV + joint-plan JSON ready (live controller preflight still required)"
+                               if joint_ready else "CSV only — retained route is not fully joint-validated"), ""]
         dynamics = result.get("fixed_x_dynamics")
         if dynamics and dynamics.get("speed_mm_s") is not None:
             lines.append(f"Controller preflight at {dynamics['speed_mm_s']:.1f} mm/s:")
@@ -5305,8 +5333,8 @@ class MainWindow(QMainWindow):
                 lines.append(f"  Section {section['section']}: {section['status']}"
                              + (f" — {section['reason']}" if section["reason"] else ""))
             lines.append("")
-        if not result.get("painting_plan"):
-            lines.append("No validated joint companion; geometry-only CSV remains available.")
+        if not joint_ready:
+            lines.append("No complete validated joint companion; geometry-only CSV remains available.")
             if result.get("painting_plan_error"):
                 lines.append(f"Reason: {result['painting_plan_error']}")
         for group, counts in groups.items():
@@ -5355,6 +5383,10 @@ class MainWindow(QMainWindow):
             self.viewer._refresh_interactive_recorded_path_actor()
             self._refresh_recorded_spray_path_panel()
             self._refresh_workflow_ui()
+        elif export_after:
+            # Do not reopen the revalidation question after an unsuccessful
+            # retry. The existing exporter reports the precise remaining error.
+            QTimer.singleShot(0, lambda: self._export_analysis_route_csv(offer_revalidation=False))
 
     def _on_interactive_reachability_complete(self, result):
         try:
@@ -5542,6 +5574,8 @@ class MainWindow(QMainWindow):
                 )
         except Exception as exc:
             traceback.print_exc()
+            self._export_after_fixed_x_analysis = False
+            self._fixed_x_export_state = None
             self._conveyor_export_state = None
             self._reachability_input_snapshot = None
             self._reachability_transform_snapshot = None
@@ -5575,6 +5609,8 @@ class MainWindow(QMainWindow):
             scrollbar.setValue(scrollbar.maximum())
 
     def _on_interactive_reachability_failed(self, error_message):
+        self._export_after_fixed_x_analysis = False
+        self._fixed_x_export_state = None
         self._append_reachability_log("[FAILED] " + str(error_message))
         self._reachability_input_snapshot = None
         self._reachability_transform_snapshot = None

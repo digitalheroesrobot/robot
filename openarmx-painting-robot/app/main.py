@@ -126,6 +126,8 @@ class RuntimeReadinessMonitor(QObject):
                     # Each handler rechecks stage, robot, geometry and unit.
                     if mode=="workspace":
                         self.window._analyse_painting_workspace()
+                    elif mode=="fixed_x_export":
+                        self.window._analyse_fixed_x_trajectory(export_after=True)
                     elif mode=="fixed_x":
                         self.window._analyse_fixed_x_trajectory()
                     else:
