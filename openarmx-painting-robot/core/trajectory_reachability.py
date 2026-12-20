@@ -205,6 +205,7 @@ def analyze_interactive_trajectory(
     fixed_x_paint_speed_mm_s=None,
     fixed_x_velocity_scale=1.,
     fixed_x_acceleration_scale=.8,
+    fixed_x_candidate_cache=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     records = [dict(record) for record in records]
@@ -425,6 +426,16 @@ def analyze_interactive_trajectory(
             command.extend(("--fixed-x-paint-speed-mm-s",str(float(fixed_x_paint_speed_mm_s)),
                             "--fixed-x-velocity-scale",str(float(fixed_x_velocity_scale)),
                             "--fixed-x-acceleration-scale",str(float(fixed_x_acceleration_scale))))
+        cache_path = work / "fixed-x-candidate-cache.json"
+        if fixed_x_filter and fixed_x_paint_speed_mm_s == 150.:
+            # Session-local hints only. Never part of the exported plan.
+            try:
+                cache_text=json.dumps(fixed_x_candidate_cache or {"schema":1,"entries":{}},allow_nan=False)
+                if len(cache_text.encode("utf-8"))<=4_000_000:
+                    cache_path.write_text(cache_text,encoding="utf-8")
+            except (OSError,ValueError,TypeError):
+                pass
+            command.extend(("--fixed-x-candidate-cache",str(cache_path)))
         # The painting editor can be started without sourcing ROS. Ensure
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -439,6 +450,16 @@ def analyze_interactive_trajectory(
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         output_text = ""
+        from collections import deque
+        # The ordinary stdout tail loses early-group failures. Keep small
+        # independent histories so the final report includes recovery evidence.
+        recovery_logs={tag:deque(maxlen=20) for tag in ("ENDPOINT","CANDIDATES","CACHE","RESCUE")}
+        def collect_recovery(line):
+            if fixed_x_filter:
+                for tag,history in recovery_logs.items():
+                    if f"[FIXED X {tag}]" in line:
+                        history.append(line.strip()[:500])
+                        break
         try:
             if process.stdout is not None:
                 with selectors.DefaultSelector() as selector:
@@ -458,11 +479,13 @@ def analyze_interactive_trajectory(
                             line = key.fileobj.readline()
                             if line:
                                 output_text = (output_text + line)[-12000:]
+                                collect_recovery(line)
                                 if progress_callback is not None:
                                     progress_callback(line.rstrip("\r\n"))
                     # Drain any output already buffered after process exit.
                     for line in process.stdout:
                         output_text = (output_text + line)[-12000:]
+                        collect_recovery(line)
                         if progress_callback is not None:
                             progress_callback(line.rstrip("\r\n"))
             return_code = process.wait()
@@ -647,7 +670,16 @@ def analyze_interactive_trajectory(
                     progress_callback(f"[PAINT PLAN] {painting_plan_error}; CSV still available.")
         if fixed_x_filter and not stopped and painting_plan is None and not painting_plan_error:
             painting_plan_error = "No joint candidate was produced; review Analyse Trajectory 2 logs."
+        candidate_cache=None
+        if fixed_x_filter and not stopped and cache_path.is_file():
+            try:
+                if cache_path.stat().st_size<=4_000_000:
+                    candidate_cache=json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError,ValueError):
+                pass
         return {
+            "fixed_x_candidate_cache":candidate_cache,
+            "fixed_x_recovery_log":[line for history in recovery_logs.values() for line in history],
             "painting_plan": painting_plan,
             "painting_plan_error": painting_plan_error,
             "fixed_x_dynamics": dynamics,

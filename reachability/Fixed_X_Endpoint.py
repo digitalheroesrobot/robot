@@ -97,15 +97,18 @@ def endpoint_candidates(model, targets, anchors, velocity, constraints,
                      for d in (suffix[0][2],np.linalg.norm(c.tool_offset_m),c.minimum_m,c.maximum_m)))
         attempted=set()
         candidates=[]
+        rejected={"exact_ik":0,"constrained_ik":0,"pose_or_joint_limit":0,"joint_jump":0,"forward_edge":0,"timeout":0}
         def accept(q,d):
             item=valid(i,q,d)
             if item is None:
+                rejected["pose_or_joint_limit"]+=1
                 return
             # The relevant TCP spacing is the *corrected* path spacing.
             # Original CSV spacing can be entirely different after tilting.
             p=model.fk(item[1])[0]
             duration=float(np.linalg.norm(p-next_p))/minimum_speed
             if np.any(np.abs(item[1]-next_q)>jump_limit+1e-9):
+                rejected["joint_jump"]+=1
                 return
             # A rest-to-cruise endpoint may legitimately take longer than
             # chord/minimum cruise. Rank speed demand, do not reject a ramp
@@ -118,6 +121,7 @@ def endpoint_candidates(model, targets, anchors, velocity, constraints,
             # Check the edge in forward order even though IK runs backward.
             if not validate_alternative_path(model,targets[i:i+2],constraints,[item,suffix[0]],
                     stop=lambda:check(local_deadline),tilt_deg=tilt_deg):
+                rejected["forward_edge"]+=1
                 return
             cost=float(np.linalg.norm((item[1]-qseed)/np.maximum(model.span,1e-9))
                        +.1*np.linalg.norm(np.maximum(0.,ratio-1.)))
@@ -150,6 +154,8 @@ def endpoint_candidates(model, targets, anchors, velocity, constraints,
                 result=model.solve(hit-d*r[:,2],r,qseed)
                 if result is not None:
                     accept(result[0],d)
+                else:
+                    rejected["exact_ik"]+=1
                 if len(candidates)>=3:
                     break
             if len(candidates)>=3:
@@ -172,10 +178,15 @@ def endpoint_candidates(model, targets, anchors, velocity, constraints,
                     stop=lambda:check(local_deadline),
                     deadline=min(local_deadline,time.monotonic()+.45))
             except TimeoutError:
+                rejected["timeout"]+=1
                 check(local_deadline)
                 continue
             if item is not None:
                 accept(item[1],item[2])
+            else:
+                rejected["constrained_ik"]+=1
+        if not candidates:
+            log(f"[FIXED X ENDPOINT] Row {t.row_index} numerical rejection counts: {rejected}")
         return sorted(candidates,key=lambda z:z[0])[:3]
 
     # Per-window budgets keep the small frozen-suffix attempt from consuming

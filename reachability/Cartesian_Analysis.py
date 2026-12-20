@@ -540,6 +540,32 @@ class CartesianAnalysis(SequentialPathBuilder):
         from Fixed_X_Dynamics import certify_or_optimize
         return certify_or_optimize(self,start,targets,result,method)
 
+    def fixed_x_preflight(self, start, targets, result, method):
+        from Fixed_X_Dynamics import certify_or_optimize
+        return certify_or_optimize(self,start,targets,result,method,optimize=False)
+
+    def fixed_x_dynamic_candidates(self,start,targets):
+        """Extra connected surface IK branches, only after geometric success failed timing."""
+        from itertools import islice
+        from Fixed_X_Rescue import fixed_x_candidates
+        from Conveyor_Search import relative_times
+        if len(targets)<2 or any(t.row_index not in self.alternative_constraints for t in targets):
+            return
+        limits=self._fixed_x_live_limits[1] if hasattr(self,"_fixed_x_live_limits") else [
+            self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        proposals=list(islice(fixed_x_candidates(self.axial_model,targets,relative_times(targets,.1,.005),
+                left_positions(start),limits,self.alternative_constraints,self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,time.monotonic()+10.,self.get_logger().info,
+                beam_width=4,seed_count=8,tilt_deg=self.args.fixed_x_max_tilt_deg,reverse_first=True),3))
+        for selected,_ in proposals:
+            self.check_stop()
+            poses=[v[0] for v in selected]
+            result=self.sampled_axial_stroke(start,poses,[(v[1],0.,v[3],0.) for v in selected],source_knots=True)
+            if result is not None:
+                yield (*result[:3],"DYNAMIC_ALTERNATE_COMPLETE",poses)
+            else:
+                self.get_logger().info("[FIXED X CANDIDATES] Alternate connected IK rejected by live geometry/approach")
+
     def fixed_x_recovery_runs(self, start, targets):
         """Numerical partition of a failed expanded-tilt stroke; no scene changes."""
         from Fixed_X_Rescue import partition_surface_runs
@@ -574,7 +600,8 @@ class CartesianAnalysis(SequentialPathBuilder):
                 if result is not None:
                     yield (*result[:3],"ENDPOINT_REVERSE_COMPLETE",poses)
                 else:
-                    self.get_logger().info("[FIXED X ENDPOINT] Forward approach or live path rejected")
+                    self.get_logger().info("[FIXED X ENDPOINT] Forward approach or live path rejected: "
+                        +str(getattr(self,"last_failure_reason","no detailed failure code")))
         yield from validate(proposals)
         # If all greedy candidates fail, do a coupled local fit with two fixed
         # boundary knots. Use the same live limits as the final certificate.
@@ -907,6 +934,7 @@ def analysis_args():
     parser.add_argument("--fixed-x-paint-speed-mm-s", type=float, default=None)
     parser.add_argument("--fixed-x-velocity-scale", type=float, default=1.)
     parser.add_argument("--fixed-x-acceleration-scale", type=float, default=.8)
+    parser.add_argument("--fixed-x-candidate-cache", default=None)
     extra, remaining = parser.parse_known_args()
     old = sys.argv
     try:
@@ -920,6 +948,7 @@ def analysis_args():
     args.fixed_x_paint_speed_mm_s = extra.fixed_x_paint_speed_mm_s
     args.fixed_x_velocity_scale = extra.fixed_x_velocity_scale
     args.fixed_x_acceleration_scale = extra.fixed_x_acceleration_scale
+    args.fixed_x_candidate_cache = extra.fixed_x_candidate_cache if extra.fixed_x_filter else None
     if args.fixed_x_paint_speed_mm_s is not None and (
             not args.fixed_x_filter or not math.isfinite(args.fixed_x_paint_speed_mm_s)
             or args.fixed_x_paint_speed_mm_s <= 0

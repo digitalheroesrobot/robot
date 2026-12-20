@@ -103,8 +103,9 @@ def split_geometry(targets, reject):
         yield previous, section
 
 
-def try_local(node, current, targets):
+def local_candidates(node, current, targets):
     """Same existing collision-aware fast path and pose correction hierarchy."""
+    found_geometry=False
     for name, method in (
         ("fast_stroke", "CARTESIAN_COMPLETE"),
         ("constant_roll_stroke", "CARTESIAN_CONSTANT_ROLL_COMPLETE"),
@@ -119,9 +120,17 @@ def try_local(node, current, targets):
         node.get_logger().info(
             f"[FIXED X TIMING] {name} rows {targets[0].row_index}-{targets[-1].row_index}: "
             f"{time.perf_counter()-started:.3f}s ({'PASS' if result else 'NO PATH'})")
-        if result:
-            return result, result[3] if len(result)>3 else method
-    return None, UNSOLVED_STATUS
+        found_geometry=found_geometry or bool(result)
+        yield result, result[3] if result and len(result)>3 else method
+    extra=getattr(node,"fixed_x_dynamic_candidates",None)
+    if found_geometry and extra is not None and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.:
+        for result in extra(current,targets):
+            yield result,result[3]
+
+
+def try_local(node,current,targets):
+    return next(((result,method) for result,method in local_candidates(node,current,targets)
+                 if result),(None,UNSOLVED_STATUS))
 
 
 def run_fixed_x(node, strokes, stopped_error):
@@ -151,14 +160,17 @@ def run_fixed_x(node, strokes, stopped_error):
     plan_sections = []
     plan_capture_error = None
     dynamics = []
-    def record(targets, result, method, *, prevalidated=False):
+    from Fixed_X_Candidates import read_cache,write_cache,remember,choose_certified
+    cache_path=getattr(getattr(node,"args",None),"fixed_x_candidate_cache",None)
+    cache=read_cache(cache_path)
+    adaptive=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.
+    def record(targets, result, method, *, prevalidated=False,dynamic_error=None):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
         next_id += 1
         # Dynamics failure never turns a geometrically solvable row into a
         # rejected waypoint. It only withholds the validated joint companion.
         if result and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
-            dynamic_error=None
             if not prevalidated:
                 result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
             dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
@@ -182,6 +194,8 @@ def run_fixed_x(node, strokes, stopped_error):
                     if timing is not None:
                         captured["timing"]=timing
                     plan_sections.append(captured)
+                    if adaptive and cache_path and dynamic_error is None:
+                        remember(node,targets,captured,cache)
                 except (ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
                     plan_capture_error = str(exc)
             current = result[0]
@@ -217,10 +231,17 @@ def run_fixed_x(node, strokes, stopped_error):
         if len(targets) == 1:
             record(targets, None, ISOLATED_STATUS)
             return
-        result, method = try_local(node, current, targets)
-        if result:
-            record(targets, result, method)
-            return
+        if adaptive:
+            result,method,error=choose_certified(node,current,targets,local_candidates(node,current,targets),cache)
+            if result:
+                record(targets,result,method,prevalidated=True,dynamic_error=error)
+                return
+            method=UNSOLVED_STATUS
+        else:
+            result, method = try_local(node, current, targets)
+            if result:
+                record(targets, result, method)
+                return
         if len(targets)>16 and allow_partition and tilt_deg>MAX_TILT_DEG:
             started=time.perf_counter()
             parts=node.fixed_x_recovery_runs(current,targets)
@@ -295,7 +316,13 @@ def run_fixed_x(node, strokes, stopped_error):
                         f"{section[0].row_index}-{section[-1].row_index}: "
                         f"{time.perf_counter()-started:.3f}s ({'PASS' if accepted else 'NO PATH'})")
                 if accepted:
-                    record(section,accepted,accepted[3])
+                    if adaptive:
+                        from itertools import chain
+                        result,method,error=choose_certified(node,current,section,
+                            chain([(accepted,accepted[3])],local_candidates(node,current,section)),cache)
+                        record(section,result,method,prevalidated=True,dynamic_error=error)
+                    else:
+                        record(section,accepted,accepted[3])
                 elif len(parts)==1 and len(section)==len(targets):
                     # All full-stroke methods and this continuation have
                     # already been tried on the same input. Refine locally.
@@ -350,5 +377,10 @@ def run_fixed_x(node, strokes, stopped_error):
                 json.dumps(dict(speed_mm_s=getattr(node.args,"fixed_x_paint_speed_mm_s",None),
                                 sections=dynamics, joint_candidate_error=plan_capture_error),
                            allow_nan=False),encoding="utf-8")
+    if adaptive and cache_path:
+        try:
+            write_cache(cache_path,cache)
+        except (OSError,ValueError,TypeError) as exc:
+            node.get_logger().info(f"[FIXED X CACHE] Optional cache not saved: {exc}")
     node.make_markers(node.selected_points)
     return all_ok

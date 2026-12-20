@@ -5240,6 +5240,8 @@ class MainWindow(QMainWindow):
             fixed_x_paint_speed_mm_s=(float(self.robot_settings["painting_speed_mm_s"]) if fixed_x else None),
             fixed_x_velocity_scale=motion.value("painting_motion/velocity_scale",1.),
             fixed_x_acceleration_scale=motion.value("painting_motion/acceleration_scale",.8),
+            fixed_x_candidate_cache=(getattr(self,"_fixed_x_candidate_cache",None)
+                if fixed_x and getattr(self,"_fixed_x_cache_mesh",None) is self.current_mesh else None),
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
@@ -5300,6 +5302,8 @@ class MainWindow(QMainWindow):
         self.stage_completed[STAGE_SPRAY_TRAJECTORY] = False
         self.stage_completed[STAGE_SPRAY_SIMULATION] = False
         self._refresh_recorded_spray_path_panel()
+        self._fixed_x_candidate_cache=result.get("fixed_x_candidate_cache")
+        self._fixed_x_cache_mesh=self.current_mesh
         self._fixed_x_export_state = {
             # Only proven geometric rejects are removed. Any retained
             # numerical failure or isolated point prevents a validated export designation.
@@ -5372,6 +5376,10 @@ class MainWindow(QMainWindow):
             else:
                 lines.append("  No geometric impossibility proof; original pose retained for correction.")
             lines.append("  "+format_nearest_waypoint(row.get("nearest_validated")))
+        recovery_log=result.get("fixed_x_recovery_log") or []
+        if recovery_log and not joint_ready:
+            lines += ["", "Recovery diagnostics (bounded log excerpts; full progress log remains available):"]
+            lines.extend(recovery_log)
         lines += ["", "Orange TCP markers indicate geometry-reachable sections blocked by the last dynamic preflight; "
                   "green/blue arrows still describe geometry. A blocked section is not proof every waypoint is defective.",
                   "Unsolved points remain editable; re-run analysis before exporting them.",

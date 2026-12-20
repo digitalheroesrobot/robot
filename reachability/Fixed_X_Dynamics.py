@@ -199,7 +199,7 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
     return check_surface
 
 
-def certify_or_optimize(node,start,targets,result,method=None):
+def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
     speed=node.args.fixed_x_paint_speed_mm_s/1000.
@@ -221,9 +221,9 @@ def certify_or_optimize(node,start,targets,result,method=None):
                                       constraints[t.row_index].minimum_m,constraints[t.row_index].maximum_m)
                                for t,p,axis in zip(targets,selected,axes)])
             surface_check=surface_sample_validator(node,targets,constraints,model,distance)
-        if method=="ENDPOINT_REVERSE_COMPLETE":
+        if method in ("ENDPOINT_REVERSE_COMPLETE","REUSED_CERTIFIED_COMPLETE","DYNAMIC_ALTERNATE_COMPLETE"):
             if surface_check is None:
-                raise PlanRejected("Missing original surface constraints for endpoint recovery")
+                raise PlanRejected("Missing original surface constraints for recovery candidate")
             certify(node,start,section,limits,speed,surface_check)
         elif method in ("ANCHORED_GAP_COMPLETE","NEIGHBOR_SEEDED_COMPLETE") and surface_check is not None:
             certify(node,start,section,limits,speed,surface_check)
@@ -234,11 +234,11 @@ def certify_or_optimize(node,start,targets,result,method=None):
         return result,method,None
     except (PlanRejected,TimeoutError) as exc:
         original_error=str(exc)
-        if method=="ENDPOINT_REVERSE_COMPLETE":
-            # Reject this candidate rather than globally altering its preserved
-            # suffix. The caller can try another local window, then keep the
-            # original partition if no complete candidate passes.
-            node.get_logger().info(f"[FIXED X ENDPOINT] Forward dynamic/scene preflight rejected: {exc}")
+        if not optimize or method in ("ENDPOINT_REVERSE_COMPLETE","REUSED_CERTIFIED_COMPLETE"):
+            # Reject rather than globally alter a preserved suffix/cache.
+            # Other candidate methods may be attempted by the caller.
+            tag="ENDPOINT" if method=="ENDPOINT_REVERSE_COMPLETE" else "CACHE" if method=="REUSED_CERTIFIED_COMPLETE" else "CANDIDATES"
+            node.get_logger().info(f"[FIXED X {tag}] Forward dynamic/scene preflight rejected: {exc}")
             return result,method,original_error
         node.get_logger().info(f"[FIXED X DYNAMICS] Fast path at {speed*1000:.1f} mm/s: {exc}; optimizing")
     try:
