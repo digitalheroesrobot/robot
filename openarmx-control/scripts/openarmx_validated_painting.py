@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Robot 1 fixed-X controller: simulation, read-only preflight, or supervised one-group dry run.
+"""Robot 1 fixed-X controller: simulation, read-only preflight, or supervised physical motion.
 
 The original CSV controller is unchanged. Never silently use a different IK
 branch, skip a group, or fall back to the original controller on rejection.
@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 from scipy.spatial.transform import Rotation
 import signal
+import select
 import sys
 import time
 
@@ -45,6 +46,7 @@ DRY_RUN_MAX_JOINT_VELOCITY=0.25  # rad/s
 DRY_RUN_MAX_JOINT_ACCELERATION=0.5  # rad/s²
 DRY_RUN_TRACK_TOL=START_TOL
 DRY_RUN_FEEDBACK_TIMEOUT=0.25
+REAL_MOTION_CONFIRMATION="CONFIRM ALL GROUPS MOTION ONLY"
 DRY_RUN_CONFIRMATION="CONFIRM ONE GROUP DRY RUN"
 APPROACH_PLANNER="OpenArmXValidatedApproach"
 APPROACH_CONFIG={
@@ -256,7 +258,7 @@ def require_one_dry_run_group(job):
     return job["sections"][0]
 
 
-def dry_run_plan(plan, model, velocity, acceleration, jerk):
+def dry_run_plan(plan, model, velocity, acceleration, jerk, *, speed_factor=DRY_RUN_MAX_SPEED_FACTOR):
     """Uniform integer time dilation preserves every controller spline coefficient.
 
     Rebuild from the exact nanosecond timestamps and derivatives sent to the
@@ -268,7 +270,9 @@ def dry_run_plan(plan, model, velocity, acceleration, jerk):
     acceleration=np.minimum(np.asarray(acceleration),DRY_RUN_MAX_JOINT_ACCELERATION)
     # Use an integer dilation so rounding the original nanosecond knots
     # cannot cut corners or alter their relative timing.
-    factor=max(math.ceil(1./DRY_RUN_MAX_SPEED_FACTOR),
+    if not 0.<speed_factor<=DRY_RUN_MAX_SPEED_FACTOR:
+        raise PlanRejected("Physical motion speed factor exceeds commissioning ceiling")
+    factor=max(math.ceil(1./speed_factor),
                math.ceil(float(np.max(np.abs(plan["spline"].derivative(1).c)/velocity))),
                math.ceil(math.sqrt(float(np.max(np.abs(plan["spline"].derivative(2).c)/acceleration)))))
     ns=np.rint(np.asarray(plan["times"])*1e9).astype(np.int64)
@@ -283,8 +287,11 @@ def dry_run_plan(plan, model, velocity, acceleration, jerk):
     for key in ("ramp","ramp_end"):
         if key in scaled:
             scaled[key]*=factor
-    if "cruise_speed" in scaled:
-        scaled["cruise_speed"]/=factor
+    if "paint_window" in scaled:
+        scaled["paint_window"]=tuple(t*factor for t in scaled["paint_window"])
+    for key in ("cruise_speed","target_speed","min_cruise_speed","max_cruise_speed"):
+        if key in scaled:
+            scaled[key]/=factor
     scaled["spline"]=BPoly.from_derivatives(scaled["times"],np.stack((
         scaled["positions"],scaled["velocities"],scaled["accelerations"]),axis=1))
     # Leave a tracking-error allowance inside the existing position limits.
@@ -955,9 +962,11 @@ class Runtime:
         self.node=rclpy.create_node("openarmx_validated_painting")
         self.args=args
         self.real_dry_run=bool(getattr(args,"execute_real_dry_run",False))
-        # Both hardware modes share every read-only validation and avoid ROS
+        self.real_motion=bool(getattr(args,"execute_real",False))
+        self.physical_execution=self.real_dry_run or self.real_motion
+        # All hardware modes share every read-only validation and avoid ROS
         # monitor publishers (including any painting/spray events).
-        self.real_preflight=bool(getattr(args,"preflight_real",False) or self.real_dry_run)
+        self.real_preflight=bool(getattr(args,"preflight_real",False) or self.physical_execution)
         self.dry_run_authorized=False
         self.pending_real_goal=None
         self.cancel=False
@@ -1034,7 +1043,7 @@ class Runtime:
         from controller_manager_msgs.srv import ListHardwareComponents
         components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
         owners=verify_real_preflight_hardware(components,self.args.expected_hardware_plugin)
-        if getattr(self,"real_dry_run",False):
+        if getattr(self,"physical_execution",getattr(self,"real_dry_run",False)):
             required={j+"/position" for j in JOINTS}
             claimed=[i.name for c in components for i in c.command_interfaces
                      if i.name in required and getattr(i,"is_available",False)
@@ -1070,7 +1079,7 @@ class Runtime:
                 raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
             p,v=feedback_arrays(msg)
             assert_real_position_bounds(self.model,p,"Measured joint feedback")
-            if getattr(self.args,"ready_position_only",False) or (getattr(self,"real_dry_run",False)
+            if getattr(self.args,"ready_position_only",False) or (getattr(self,"physical_execution",getattr(self,"real_dry_run",False))
                     and not getattr(self,"dry_run_authorized",False)):
                 assert_ready_position_margin(self.model,p)
             if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
@@ -1114,7 +1123,7 @@ class Runtime:
         if not any(c.name=="left_joint_trajectory_controller" and c.state=="active"
                    and c.type=="joint_trajectory_controller/JointTrajectoryController" for c in controllers):
             raise PlanRejected("Expected active Robot 1 joint trajectory controller")
-        if getattr(self,"real_dry_run",False):
+        if getattr(self,"physical_execution",getattr(self,"real_dry_run",False)):
             required={j+"/position" for j in JOINTS}
             matches=[c for c in controllers if c.name=="left_joint_trajectory_controller"]
             if len(matches)!=1 or set(getattr(matches[0],"claimed_interfaces",[]))!=required:
@@ -1136,7 +1145,7 @@ class Runtime:
             vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
             if len(vals)!=2 or any(v.type!=PT.PARAMETER_BOOL or v.bool_value for v in vals):
                 raise PlanRejected("Real preflight requires closed-loop controller feedback and wall time")
-            if getattr(self,"real_dry_run",False):
+            if getattr(self,"physical_execution",getattr(self,"real_dry_run",False)):
                 req.names=[f"constraints.{j}.trajectory" for j in JOINTS]+[
                     f"constraints.{j}.goal" for j in JOINTS]+[
                     "constraints.stopped_velocity_tolerance","constraints.goal_time"]
@@ -1416,7 +1425,7 @@ class Runtime:
         scene_q=self.joint_state(scene)
         if getattr(self,"real_preflight",False):
             assert_real_position_bounds(self.model,scene_q,"Rechecked planning-scene state")
-            if getattr(self.args,"ready_position_only",False) or (getattr(self,"real_dry_run",False)
+            if getattr(self.args,"ready_position_only",False) or (getattr(self,"physical_execution",getattr(self,"real_dry_run",False))
                     and not getattr(self,"dry_run_authorized",False)):
                 assert_ready_position_margin(self.model,scene_q)
         if not same(scene_q,expected):
@@ -1474,27 +1483,34 @@ class Runtime:
         self.recheck(plan["positions"][-1])
 
     def prepare_real_dry_run(self,queue,section):
+        return Runtime.prepare_physical_queue(self,queue,[{**section,"group_id":queue[0][1]}])
+
+    def prepare_physical_queue(self,queue,sections):
         prepared=[]
+        by_group={str(section["group_id"]):section for section in sections}
         for kind,gid,original in queue:
-            plan=dry_run_plan(original,self.model,self.velocity,self.acceleration,self.jerk)
+            factor=(self.args.spray_off_speed_factor if getattr(self,"real_motion",False)
+                    and kind!="paint" else DRY_RUN_MAX_SPEED_FACTOR)
+            plan=dry_run_plan(original,self.model,self.velocity,self.acceleration,self.jerk,speed_factor=factor)
             # Re-validate the slowed spline in the same spatial/time sampling
-            # policy, without any collision-cache assumptions.
+            # policy. Only cache exact previously validated joint positions.
             samples=list(validation_samples(plan))
             if kind=="paint":
-                validate_paint_geometry(plan,self.model,section["poses"],samples)
+                validate_paint_geometry(plan,self.model,by_group[str(gid)]["poses"],samples)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
                 if key not in self.checked:
                     self.validity(q,f"Dry-run {kind} sample at {t:.4f}s")
                     self.checked.add(key)
-            print(f"[DRY RUN PREFLIGHT] {kind}: {plan['duration']:.3f}s; "
+            label="REAL MOTION PREFLIGHT" if getattr(self,"real_motion",False) else "DRY RUN PREFLIGHT"
+            print(f"[{label}] {kind}: {plan['duration']:.3f}s; "
                   f"{plan['dry_run_factor']}x time dilation; {len(samples)} collision samples",flush=True)
             prepared.append((kind,gid,plan))
         return prepared
 
     def require_real_dry_run_clearance(self):
-        if (not getattr(self,"real_dry_run",False) or not self.real_preflight
+        if (not getattr(self,"physical_execution",getattr(self,"real_dry_run",False)) or not self.real_preflight
                 or getattr(self,"feedback_velocity_unresolved",False)):
             raise PlanRejected("Real dry run blocked: stationary velocity feedback must be resolved; no motion permission")
 
@@ -1509,6 +1525,22 @@ class Runtime:
         if input(f"Type {DRY_RUN_CONFIRMATION} to continue: ").strip()!=DRY_RUN_CONFIRMATION:
             raise PlanRejected("Real dry run not authorized by operator")
         self.check_cancel()
+
+    def authorize_real_motion(self):
+        self.require_real_dry_run_clearance()
+        print("Qualified operator only: verify the actual product pose, stationary conveyor, "
+              "physically isolated spray, exclusion zone, safety interlocks and independent stop. "
+              f"Type {REAL_MOTION_CONFIRMATION} to authorize motion.",flush=True)
+        print("[REAL MOTION AUTHORIZATION REQUIRED]",flush=True)
+        deadline=time.monotonic()+120.
+        while time.monotonic()<deadline:
+            self.check_cancel()
+            if select.select([sys.stdin],[],[],.1)[0]:
+                if sys.stdin.readline().strip()!=REAL_MOTION_CONFIRMATION:
+                    raise PlanRejected("Physical motion authorization declined")
+                self.check_cancel()
+                return
+        raise PlanRejected("Physical motion authorization timed out")
 
     def execute_real_segment(self,plan):
         """Explicit controller action with error tolerances, no spray events."""
@@ -1686,6 +1718,10 @@ class Runtime:
     def run(self,job):
         real_preflight=getattr(self,"real_preflight",False)
         real_dry_run=getattr(self,"real_dry_run",False)
+        real_motion=getattr(self,"real_motion",False)
+        physical_execution=real_dry_run or real_motion
+        if real_motion and not 0<float(job["painting_speed_mm_s"])<=150.:
+            raise PlanRejected("Physical motion requires exported painting speed no greater than 150 mm/s")
         if real_dry_run:
             section=require_one_dry_run_group(job)
         if real_preflight:
@@ -1724,10 +1760,10 @@ class Runtime:
         if real_preflight:
             assert_real_position_bounds(self.model,start,"Initial planning-scene state")
             assert_real_position_bounds(self.model,first_target,"First painting joint state")
-            if real_dry_run:
+            if physical_execution:
                 assert_ready_position_margin(self.model,start)
             self.verify_measured_stationary(start)
-            if real_dry_run:
+            if physical_execution:
                 self.require_real_dry_run_clearance()
         self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")
@@ -1735,22 +1771,30 @@ class Runtime:
         queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
-        if real_dry_run:
+        if physical_execution:
             self.require_real_dry_run_clearance()
-            queue=self.prepare_real_dry_run(queue,section)
+            queue=(self.prepare_physical_queue(queue,job["sections"]) if real_motion
+                   else self.prepare_real_dry_run(queue,section))
             self.recheck(start)
-            self.authorize_real_dry_run()
+            if real_motion:
+                self.authorize_real_motion()
+            else:
+                self.authorize_real_dry_run()
             self.recheck(start)
             self.require_real_dry_run_clearance()
             self.dry_run_authorized=True
             try:
                 for kind,gid,plan in queue:
-                    print(f"[REAL DRY RUN] {kind} group {gid}; spray disabled externally; "
+                    label="REAL MOTION" if real_motion else "REAL DRY RUN"
+                    print(f"[{label}] {kind} group {gid}; spray disabled externally; "
                           f"duration={plan['duration']:.3f}s",flush=True)
                     self.execute_real_segment(plan)
             finally:
                 self.dry_run_authorized=False
-            print("[REAL DRY RUN COMPLETED] One group; no spray commands issued.",flush=True)
+            if real_motion:
+                print(f"[REAL MOTION COMPLETED] {len(job['sections'])} groups; no spray commands issued.",flush=True)
+            else:
+                print("[REAL DRY RUN COMPLETED] One group; no spray commands issued.",flush=True)
             return
         if real_preflight:
             if getattr(self,"feedback_velocity_unresolved",False):
@@ -1796,12 +1840,12 @@ class Runtime:
             else:
                 print("[REAL STOP UNCONFIRMED] Pending action acknowledgement; use independent stop.",flush=True)
         if self.active is not None and self.active.accepted:
-            if getattr(self,"real_dry_run",False):
+            if getattr(self,"physical_execution",getattr(self,"real_dry_run",False)):
                 print("[REAL STOP REQUESTED] Cancelling controller goal; "
                       "use the independent stop if motion is uncertain.",flush=True)
             future=self.active.cancel_goal_async()
             self.ros.spin_until_future_complete(self.node,future,timeout_sec=5.)
-            if getattr(self,"real_dry_run",False):
+            if getattr(self,"physical_execution",getattr(self,"real_dry_run",False)):
                 if not future.done() or future.result() is None or not future.result().goals_canceling:
                     print("[REAL STOP UNCONFIRMED] Cancel not acknowledged; use independent stop.",flush=True)
                 else:
@@ -1823,6 +1867,10 @@ def main():
     modes.add_argument("--preflight-real",action="store_true",help="Read-only hardware preflight; no execution or spray commands")
     modes.add_argument("--execute-real-dry-run",action="store_true",
                         help="Explicit interactive one-group real commissioning dry run; no spray commands")
+    modes.add_argument("--execute-real",action="store_true",
+                        help="Supervised physical motion of all validated groups, spray isolated")
+    parser.add_argument("--spray-off-speed-factor",type=float,default=DRY_RUN_MAX_SPEED_FACTOR,
+                        help="Maximum transfer speed fraction of validated timing (0, 0.1]")
     parser.add_argument("--ready-position-only",action="store_true",
                         help="Check the current operator-established pose; no approach planning or motion")
     parser.add_argument("--expected-hardware-plugin",help="Exact Robot 1 hardware plugin reported by ros2 control list_hardware_components")
@@ -1831,10 +1879,12 @@ def main():
     args=parser.parse_args()
     if args.ready_position_only and not args.preflight_real:
         parser.error("--ready-position-only requires --preflight-real")
-    if (args.preflight_real or args.execute_real_dry_run)!=bool(args.expected_hardware_plugin):
+    if (args.preflight_real or args.execute_real_dry_run or args.execute_real)!=bool(args.expected_hardware_plugin):
         parser.error("Real modes require --expected-hardware-plugin; simulation must not specify one")
-    if args.execute_real_dry_run and args.expected_hardware_plugin!="openarmx_hardware/OpenArmX_v10HW":
+    if (args.execute_real_dry_run or args.execute_real) and args.expected_hardware_plugin!="openarmx_hardware/OpenArmX_v10HW":
         parser.error("Real dry run supports only the reviewed OpenArmX V10 hardware plugin")
+    if not 0<args.spray_off_speed_factor<=DRY_RUN_MAX_SPEED_FACTOR:
+        parser.error("Spray-off speed factor must be in (0, 0.1]")
     if not 0<args.velocity_scale<=1 or not 0<args.acceleration_scale<=1:
         parser.error("Motion scales must be in (0, 1]")
     import rclpy
@@ -1869,3 +1919,4 @@ def main():
 
 if __name__=="__main__":
     sys.exit(main())
+

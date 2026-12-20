@@ -40,6 +40,7 @@ from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
 from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QInputDialog
 import json
 
 def _rpy_to_quaternion(roll, pitch, yaw):
@@ -4108,15 +4109,14 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        # RUN ORIGINAL CSV explicitly selects the new controller only for a
-        # standalone stationary Robot 1 simulation. The same handler is also
-        # called by the three-robot conveyor sequence, which must stay legacy.
+        # Standalone Robot 1 uses the validated controller in either environment.
+        # Keep the three-robot conveyor sequence on its existing controller.
         standalone = self._conveyor_sequence is None and self._conveyor_job_config is None
         companion = Path(str(source_csv) + ".plan.json")
-        use_validated = standalone and self._environment_mode == "simulation" and companion.is_file()
-        if standalone and self._environment_mode == "real" and companion.is_file():
+        use_validated = standalone and self._environment_mode in ("simulation","real") and companion.is_file()
+        if standalone and self._environment_mode == "real" and not use_validated:
             QMessageBox.warning(self, "Validated painting",
-                "The companion-plan controller is simulation-only. No real motion was started.")
+                "Real motion requires the exact Analyse Trajectory 2 CSV and matching .plan.json. No legacy fallback.")
             return
 
         selected_mesh = None
@@ -4164,9 +4164,17 @@ class PaintingWorkPage(QFrame):
             # The STL-only visualizer owns registration; the CSV viewer never
             # registers a second/default mesh. Wait for this exact fresh STL.
             started_at = time.time()
+            local_pose = None
+            if self._environment_mode == "real":
+                local_pose = {key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
+                              for key in ("x", "y", "z", "roll", "pitch", "yaw")}
+                if not all(math.isfinite(value) for value in local_pose.values()):
+                    QMessageBox.warning(self, "Validated painting", "Invalid Robot 1 product pose.")
+                    return
             self._start_csv_visualization(source_csv, product_x=initial_x,
-                                          register_collision=False, mesh_path=selected_mesh)
-            self._start_stl_visualization()
+                                          register_collision=False, mesh_path=selected_mesh,
+                                          robot1_local_pose=local_pose)
+            self._start_stl_visualization(robot1_local_pose=local_pose)
             self._log("RUN ORIGINAL CSV: waiting for selected STL collision registration; "
                       "validated Robot 1 controller will verify live geometry and pose.")
             self._product_arrival_pending = True
@@ -4844,13 +4852,15 @@ class PaintingWorkPage(QFrame):
         # Only RUN ORIGINAL CSV explicitly hands off a stationary source CSV.
         # A missing/changed plan after dispatch must block rather than fall back.
         use_validated_plan = validated_csv is not None
+        real_motion = use_validated_plan and self._environment_mode == "real"
+        spray_off_factor = 0.1
         if use_validated_plan:
-            if (self._environment_mode != "simulation"
+            if (self._environment_mode not in ("simulation","real")
                     or self._conveyor_sequence is not None
                     or self._conveyor_job_config is not None
                     or Path(validated_csv).resolve() != self.csv_path.resolve()):
                 QMessageBox.warning(self, "Validated painting",
-                    "Validated control requires the selected stationary Robot 1 simulation CSV.")
+                    "Validated control requires the selected stationary Robot 1 CSV.")
                 return
             try:
                 selected_mesh = self.product_stl_path
@@ -4869,11 +4879,20 @@ class PaintingWorkPage(QFrame):
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 QMessageBox.warning(self, "Validated painting", f"Invalid companion plan: {exc}")
                 return
+            if real_motion:
+                percent, accepted = QInputDialog.getDouble(
+                    self, "Real motion — spray-off transfer speed",
+                    "Transfer speed (% of validated timing; maximum 10% during commissioning):",
+                    10.0, 1.0, 10.0, 1)
+                if not accepted:
+                    return
+                spray_off_factor = percent / 100.0
             if QMessageBox.question(
-                self, "Validated painting — simulation only",
+                self, "Validated painting — real motion" if real_motion else "Validated painting — simulation",
                 f"Confirm the product is stationary at World X={plan_x:.6f} m with the exported pose, and that the selected STL is the same product and CAD origin (mm). "
-                "The full plan will be collision- and timing-checked before any simulated motion. "
-                "No physical spray control will be issued. Continue?",
+                + ("All groups will be checked before a separate physical-motion authorization. Spray must be physically isolated; commissioning caps remain active."
+                   if real_motion else "The full plan will be collision- and timing-checked before any simulated motion. No physical spray control will be issued.")
+                + " Continue?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             ) != QMessageBox.Yes:
                 return
@@ -5119,8 +5138,10 @@ class PaintingWorkPage(QFrame):
         else:
             arguments = (
                 f"--velocity-scale {velocity_scale!r} --acceleration-scale {acceleration_scale!r} "
-                f"--stationary-world-x {plan_x!r} --execute-simulation "
-                f"--product-stl {shlex.quote(str(selected_mesh))}"
+                f"--stationary-world-x {plan_x!r} "
+                + (f"--execute-real --expected-hardware-plugin openarmx_hardware/OpenArmX_v10HW "
+                   f"--spray-off-speed-factor {spray_off_factor!r} " if real_motion else "--execute-simulation ")
+                + f"--product-stl {shlex.quote(str(selected_mesh))}"
                 if use_validated_plan else
                 f"--velocity-scale {velocity_scale:.2f} "
                 f"--acceleration-scale {acceleration_scale:.2f} "
@@ -5136,6 +5157,8 @@ class PaintingWorkPage(QFrame):
                 f"--csv {shlex.quote(str(self.csv_path))} "
                 + arguments
             )
+        self._validated_real_motion = real_motion
+        self._real_motion_authorization_requested = False
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
@@ -5169,8 +5192,40 @@ class PaintingWorkPage(QFrame):
         self._painting_output_buffer = (
             self._painting_output_buffer + str(output)
         )[-512:]
-        if "PROGRAM_END: CSV TCP PATH COMPLETED" in self._painting_output_buffer:
+        if getattr(self, "_validated_real_motion", False):
+            if ("[REAL MOTION AUTHORIZATION REQUIRED]" in self._painting_output_buffer
+                    and not self._real_motion_authorization_requested):
+                self._real_motion_authorization_requested = True
+                process = self.painting_process
+                QTimer.singleShot(0, lambda: self._authorize_validated_real_motion(process))
+            if "[REAL MOTION COMPLETED]" in self._painting_output_buffer:
+                self._painting_completion_signal_received = True
+        elif "PROGRAM_END: CSV TCP PATH COMPLETED" in self._painting_output_buffer:
             self._painting_completion_signal_received = True
+
+    def _authorize_validated_real_motion(self, process):
+        if (process is None or process is not self.painting_process
+                or not self._process_active("painting_process")
+                or self._environment_mode != "real" or self._closing
+                or self._painting_stop_requested or "painting_process" in self._stopping):
+            return
+        confirmed = QMessageBox.warning(
+            self, "Authorize physical robot motion",
+            "Full plan preflight completed. Qualified operator only: verify the actual product pose, "
+            "stationary conveyor, physically isolated spray, exclusion zone, active safety interlocks, "
+            "approved hardware limits and independent stop. All validated groups may move. "
+            "Software checks are not safety-rated safeguards. Authorize motion now?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+        if (process is not self.painting_process or not self._process_active("painting_process")
+                or self._environment_mode != "real" or self._closing
+                or self._painting_stop_requested or "painting_process" in self._stopping):
+            return
+        if confirmed:
+            command = b"CONFIRM ALL GROUPS MOTION ONLY\n"
+            if process.write(command) != len(command):
+                self._request_stop("painting_process")
+        process.closeWriteChannel()
 
     def _record_painting_failure(self):
         """Increment the incomplete-cycle counter at most once per run."""
@@ -5537,7 +5592,12 @@ class PaintingWorkPage(QFrame):
                     and exit_code == 0
                     and exit_status == QProcess.ExitStatus.NormalExit
                 )
-                if self._painting_cycle_completed:
+                if getattr(self, "_validated_real_motion", False):
+                    self._log("REAL MOTION COMPLETED; no painted product counted." if self._painting_cycle_completed
+                              else "REAL MOTION INCOMPLETE / STOPPED; no painted product counted.")
+                    self._painting_result_recorded = True
+                    self._validated_real_motion = False
+                elif self._painting_cycle_completed:
                     self._log(
                         "PAINTING COMPLETION SIGNAL VERIFIED; HOME MOTION IS AVAILABLE."
                     )

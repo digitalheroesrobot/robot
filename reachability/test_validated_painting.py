@@ -1705,6 +1705,82 @@ class RealDryRunTests(unittest.TestCase):
         self.assertIsNone(runtime.active)
         self.assertIsNone(runtime.pending_real_goal)
 
+    def test_all_groups_physical_motion_uses_only_real_executor_in_order(self):
+        from unittest.mock import Mock, patch
+        r=self.runtime()
+        r.real_dry_run=False
+        r.real_motion=True
+        r.physical_execution=True
+        r.prepare_physical_queue=Mock()
+        r.authorize_real_motion=Mock()
+        job=self.job()
+        job["sections"].append({**job["sections"][0],"group_id":2})
+        queue=[("paint",1,self.plan),("transfer",2,self.plan),("paint",2,self.plan)]
+        r.prepare_physical_queue.return_value=queue
+        with patch.object(control,"make_queue",return_value=queue):
+            control.Runtime.run(r,job)
+        r.prepare_physical_queue.assert_called_once_with(queue,job["sections"])
+        r.authorize_real_motion.assert_called_once()
+        self.assertEqual(r.execute_real_segment.call_count,3)
+        r.execute.assert_not_called()
+        r.authorize_real_dry_run.assert_not_called()
+        self.assertFalse(r.dry_run_authorized)
+
+    def test_multi_group_motion_declined_or_failed_stops_entire_queue(self):
+        from unittest.mock import Mock, patch
+        for declined in (True,False):
+            r=self.runtime()
+            r.real_dry_run=False
+            r.real_motion=True
+            r.physical_execution=True
+            job=self.job()
+            job["sections"].append({**job["sections"][0],"group_id":2})
+            queue=[("paint",1,self.plan),("paint",2,self.plan)]
+            r.prepare_physical_queue=Mock(return_value=queue)
+            r.authorize_real_motion=Mock(side_effect=PlanRejected("declined") if declined else None)
+            r.execute_real_segment.side_effect=PlanRejected("tracking failure")
+            with patch.object(control,"make_queue",return_value=queue):
+                with self.assertRaises(PlanRejected):
+                    control.Runtime.run(r,job)
+            self.assertEqual(r.execute_real_segment.call_count,0 if declined else 1)
+            self.assertFalse(r.dry_run_authorized)
+            r.execute.assert_not_called()
+
+    def test_physical_queue_uses_each_groups_own_poses_and_separate_transfer_factor(self):
+        from unittest.mock import Mock
+        first=self.original
+        second=retime(path([.15,.20,.25]),self.model,self.velocity,self.acceleration,
+                      paint_speed=.15,jerk=self.jerk)
+        transfer=retime_transfer_exact(path([.1,.15]),self.model,self.velocity,self.acceleration,jerk=self.jerk)
+        runtime=SimpleNamespace(real_motion=True,args=SimpleNamespace(spray_off_speed_factor=.05),
+                    model=self.model,velocity=self.velocity,acceleration=self.acceleration,
+                    jerk=self.jerk,checked=set(),check_cancel=Mock(),validity=Mock())
+        queue=[("paint",1,first),("transfer",2,transfer),("paint",2,second)]
+        result=control.Runtime.prepare_physical_queue(runtime,queue,
+                    [{"group_id":1,"poses":poses([0.,.05,.1])},
+                     {"group_id":2,"poses":poses([.15,.20,.25])}])
+        self.assertEqual([(k,g) for k,g,_ in result],[(k,g) for k,g,_ in queue])
+        self.assertGreaterEqual(result[1][2]["dry_run_factor"],20)
+        self.assertGreaterEqual(result[0][2]["dry_run_factor"],10)
+        runtime.validity.assert_called()
+        with self.assertRaises(PlanRejected):
+            control.dry_run_plan(transfer,self.model,self.velocity,self.acceleration,self.jerk,speed_factor=.11)
+
+    def test_physical_motion_still_blocks_unresolved_velocity(self):
+        from unittest.mock import Mock, patch
+        r=self.runtime()
+        r.real_dry_run=False
+        r.real_motion=True
+        r.physical_execution=True
+        r.feedback_velocity_unresolved=True
+        r.authorize_real_motion=Mock()
+        with patch.object(control,"make_queue") as queue:
+            with self.assertRaisesRegex(PlanRejected,"velocity feedback"):
+                control.Runtime.run(r,self.job())
+            queue.assert_not_called()
+        r.authorize_real_motion.assert_not_called()
+        r.execute_real_segment.assert_not_called()
+
 
 if __name__=="__main__":
     unittest.main()
