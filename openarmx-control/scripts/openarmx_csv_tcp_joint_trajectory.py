@@ -2395,23 +2395,32 @@ class OpenArmXCSVCircle(Node):
                         ar = a / acceleration_limits[name]
                         if ar > worst_a[0]:
                             worst_a = (ar, name, i + 1, a, acceleration_limits[name])
-            max_segment_v_ratio = 0.0
-            for i, dt in enumerate(times[i + 1] - times[i] for i in range(len(times) - 1)):
+            worst_segment_v = (0.0, "", -1, 0.0, 0.0, 0.0, 0.0)
+            for i in range(len(times) - 1):
+                dt = times[i + 1] - times[i]
                 for j, name in enumerate(names):
-                    ratio = abs(rows[i + 1][j] - rows[i][j]) / dt / velocity_limits[name]
-                    max_segment_v_ratio = max(max_segment_v_ratio, ratio)
+                    dq = abs(rows[i + 1][j] - rows[i][j])
+                    segment_speed = dq / max(dt, 1e-12)
+                    ratio = segment_speed / velocity_limits[name]
+                    if ratio > worst_segment_v[0]:
+                        worst_segment_v = (
+                            ratio, name, i + 1, dq, dt,
+                            segment_speed, velocity_limits[name],
+                        )
+            max_segment_v_ratio = worst_segment_v[0]
             max_tcp = max(
                 (distances[i] / (times[i + 1] - times[i]) for i in range(len(distances))),
                 default=0.0,
             )
-            return velocities, accelerations, worst_v, worst_a, max_segment_v_ratio, max_tcp
+            return velocities, accelerations, worst_v, worst_a, worst_segment_v, max_tcp
 
         initial_duration = base_times[-1]
         scale = 1.0
         final_times = list(base_times)
         for iteration in range(64):
             final_times = [t * scale for t in base_times]
-            velocities, accelerations, worst_v, worst_a, segment_v_ratio, max_tcp = metrics(final_times)
+            velocities, accelerations, worst_v, worst_a, worst_segment_v, max_tcp = metrics(final_times)
+            segment_v_ratio = worst_segment_v[0]
             required = max(worst_v[0], worst_a[0] ** 0.5, segment_v_ratio, max_tcp / self.tcp_speed, 1.0)
             if required <= 1.0 + 1e-8:
                 break
@@ -2420,7 +2429,8 @@ class OpenArmXCSVCircle(Node):
             raise RuntimeError(f"{label}: global time scaling did not converge.")
 
         final_times = [t * scale for t in base_times]
-        velocities, accelerations, worst_v, worst_a, segment_v_ratio, max_tcp = metrics(final_times)
+        velocities, accelerations, worst_v, worst_a, worst_segment_v, max_tcp = metrics(final_times)
+        segment_v_ratio = worst_segment_v[0]
         if worst_v[0] > 1.00001 or worst_a[0] > 1.00001 or segment_v_ratio > 1.00001:
             raise RuntimeError(
                 f"{label}: hard limit failure after global scaling "
@@ -2482,12 +2492,37 @@ class OpenArmXCSVCircle(Node):
             limiting_text = f"joint_segment_velocity_ratio:{segment_v_ratio:.6f}"
         else:
             limiting_text = f"tcp_segment_speed_ratio:{max_tcp / self.tcp_speed:.6f}"
+        segment_ratio, segment_joint, segment_index, segment_dq, segment_dt, segment_speed, segment_limit = worst_segment_v
+        segment_required_dt = segment_dq / max(segment_limit, 1e-12)
+        base_segment_dt = base_times[segment_index] - base_times[segment_index - 1]
+        base_segment_speed = segment_dq / max(base_segment_dt, 1e-12)
+        acceleration_scale_required = math.sqrt(max(worst_a[0], 0.0))
+        self.get_logger().warning(
+            f"{label}: RETIME_BOTTLENECK_DETAIL "
+            f"cause=JOINT_SEGMENT_VELOCITY; joint={segment_joint}; "
+            f"segment={segment_index}->{segment_index + 1}; "
+            f"trajectory_points={segment_index + 1},{segment_index + 2}; "
+            f"joint_delta={segment_dq:.9f}rad; "
+            f"base_dt={base_segment_dt:.9f}s; base_joint_speed={base_segment_speed:.9f}rad/s; "
+            f"allowed_joint_speed={segment_limit:.9f}rad/s; "
+            f"required_dt={segment_required_dt:.9f}s; actual_dt={segment_dt:.9f}s; "
+            f"actual_joint_speed={segment_speed:.9f}rad/s; ratio={segment_ratio:.9f}; "
+            f"uniform_scale={scale:.9f}; "
+            f"velocity_point_limit_ratio={worst_v[0]:.9f} "
+            f"(joint={worst_v[1]},point={worst_v[2]}); "
+            f"acceleration_limit_ratio={worst_a[0]:.9f} "
+            f"(joint={worst_a[1]},point={worst_a[2]}, "
+            f"measured={worst_a[3]:.9f},limit={worst_a[4]:.9f}); "
+            f"acceleration_time_scale_required={acceleration_scale_required:.9f}; "
+            f"jerk_is_advisory_only=true"
+        )
         self.get_logger().info(
             f"{label}: GROUP_UNIFORM_RETIME configured_tcp={self.tcp_speed:.6f} m/s; "
             f"achieved_average_tcp={achieved_tcp:.6f} m/s; "
             f"max_segment_tcp={max_tcp:.6f} m/s; "
             f"duration={final_times[-1]:.3f}s; uniform_time_scale={scale:.6f}; "
             f"limiting_constraint={limiting_text}; "
+            f"bottleneck_joint_segment={segment_joint}:{segment_index}->{segment_index + 1}; "
             f"speed_reduction={(1.0 - achieved_tcp / self.tcp_speed) * 100.0:.2f}%; "
             f"max_joint_velocity={worst_v[3]:.6f}/{worst_v[4]:.6f} rad/s "
             f"({worst_v[0]:.4f}, {worst_v[1]}, point={worst_v[2]}); "
