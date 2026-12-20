@@ -1657,13 +1657,14 @@ class OpenArmXCSVCircle(Node):
             last_error = None
             repaired_paths = []
             for path_index, joint_path in enumerate(joint_paths, start=1):
+                candidate_trajectory = None
                 try:
-                    trajectory = self._build_joint_spline_trajectory(
+                    candidate_trajectory = self._build_joint_spline_trajectory(
                         joint_path, full_state, label,
                         global_start_wp=global_start_wp + removed
                     )
                     trajectory = self._retime_trajectory_for_tcp_speed(
-                        trajectory,
+                        candidate_trajectory,
                         f'{label} IK candidate {path_index}/{len(joint_paths)}'
                     )
                     self.get_logger().info(
@@ -1681,21 +1682,41 @@ class OpenArmXCSVCircle(Node):
                         f'{label}: IK path candidate {path_index}/{len(joint_paths)} '
                         f'rejected by spline/speed validation: {path_error}'
                     )
-                    repaired_paths.append((joint_path, str(path_error)))
+                    repaired_paths.append((joint_path, str(path_error), candidate_trajectory))
 
-            # Re-search a broad neighborhood around the reported violating
-            # trajectory sample. Keep the original TCP poses and fixed outer
-            # joint anchors; only the interior IK branch is replaced.
+            # Re-search around the original TCP waypoint corresponding to the
+            # actual limiting spline sample. The sample index is not a waypoint
+            # index: map it through the pre-retiming spline timestamp instead
+            # of proportionally scaling one index space into the other.
             if repaired_paths:
-                source_path, failure_text = repaired_paths[0]
-                point_match = re.search(r'point\\s*(\\d+)', failure_text, re.IGNORECASE)
-                sample_index = int(point_match.group(1)) - 1 if point_match else len(source_path) // 2
-                sample_count = max(2, len(source_path))
-                center = max(0, min(len(poses) - 1, int(round(
-                    sample_index * (len(poses) - 1) / max(1, sample_count - 1)
-                ))))
-                ratio_match = re.search(r'ratio=([0-9.]+)x', failure_text)
-                violation_ratio = float(ratio_match.group(1)) if ratio_match else 2.0
+                source_path, failure_text, failed_trajectory = repaired_paths[0]
+                dominant_match = re.search(
+                    r'Dominant constraint=[^,;]+?@(\\d+),\\s*ratio=([0-9.]+)x',
+                    failure_text, re.IGNORECASE
+                )
+                point_match = dominant_match or re.search(
+                    r'joint_(?:acceleration|velocity)\\s+[^@]+@point(\\d+).*?ratio=([0-9.]+)x',
+                    failure_text, re.IGNORECASE
+                )
+                if point_match and failed_trajectory is not None:
+                    sample_number = int(point_match.group(1))
+                    sample_index = max(0, min(
+                        len(failed_trajectory.joint_trajectory.points) - 1,
+                        sample_number - 1
+                    ))
+                    sample_point = failed_trajectory.joint_trajectory.points[sample_index]
+                    sample_time = (
+                        float(sample_point.time_from_start.sec)
+                        + float(sample_point.time_from_start.nanosec) * 1e-9
+                    )
+                    # _spline_parameters uses 0.05 s between original IK
+                    # waypoints; the timestamp identifies the actual segment.
+                    center = int(math.floor(sample_time / 0.05 + 1e-9))
+                    center = max(0, min(len(poses) - 1, center))
+                    violation_ratio = float(point_match.group(2))
+                else:
+                    center = max(0, min(len(poses) - 1, len(poses) // 2))
+                    violation_ratio = 2.0
                 half_window = min(
                     96, max(24, int(math.ceil(24.0 + max(0.0, violation_ratio - 1.0) * 8.0)))
                 )
