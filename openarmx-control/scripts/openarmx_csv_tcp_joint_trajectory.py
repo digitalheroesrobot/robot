@@ -126,7 +126,7 @@ class OpenArmXCSVCircle(Node):
             'openarmx_left_joint7': 120.0,
         }
         # Change only this value to set the requested TCP translational speed (m/s).
-        tcp_speed = 0.5
+        tcp_speed = 0.2
         self.tcp_speed = float(tcp_speed)
         if not math.isfinite(self.tcp_speed) or self.tcp_speed <= 0.0:
             raise ValueError('tcp_speed must be a finite value greater than 0 m/s.')
