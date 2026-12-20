@@ -2497,6 +2497,21 @@ class OpenArmXCSVCircle(Node):
         else:
             raise RuntimeError(f"{label}: global time scaling did not converge.")
 
+        if scale > 1.00001:
+            limiting_ratio, limiting_joint, limiting_point, measured, limit = max(
+                (worst_v[0], worst_v[1], worst_v[2], worst_v[3], worst_v[4]),
+                (worst_a[0] ** 0.5, worst_a[1], worst_a[2], math.sqrt(worst_a[3]), math.sqrt(worst_a[4])),
+                (worst_segment_v[0], worst_segment_v[1], worst_segment_v[2], worst_segment_v[5], worst_segment_v[6]),
+                key=lambda item: item[0],
+            )
+            raise RuntimeError(
+                f"{label}: requested TCP speed {self.tcp_speed:.6f} m/s cannot be "
+                f"guaranteed by the selected IK path; required_time_scale={scale:.6f}, "
+                f"limiting_joint={limiting_joint}, point_or_segment={limiting_point}, "
+                f"measured={measured:.6f}, limit={limit:.6f}. "
+                "The path was rejected instead of silently reducing the painting speed."
+            )
+
         final_times = [t * scale for t in base_times]
         velocities, accelerations, worst_v, worst_a, worst_segment_v, max_tcp = metrics(final_times)
         segment_v_ratio = worst_segment_v[0]
