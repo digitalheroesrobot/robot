@@ -1517,26 +1517,43 @@ class OpenArmXCSVCircle(Node):
         jt.joint_names = list(names)
         jt.header.frame_id = self.base_frame
         total = times[-1]
-        sample_period = .02
-        sample_times = set(sample_period*i for i in range(int(total/sample_period)+1))
-        sample_times.update(times)
-        sample_times.add(total)
-        for t in sorted(sample_times):
-            if t >= total:
-                q, v, a = rows[-1], [0.0]*len(names), [0.0]*len(names)
+        sample_period = 0.02
+        nanoseconds_per_second = 1_000_000_000
+
+        # Merge sample and spline-boundary times at integer-nanosecond precision.
+        # This prevents nearly identical float values from becoming duplicate
+        # JointTrajectory timestamps after ROS duration conversion.
+        sample_times_ns = {
+            int(round(sample_period * index * nanoseconds_per_second))
+            for index in range(int(total / sample_period) + 1)
+        }
+        sample_times_ns.update(
+            int(round(value * nanoseconds_per_second)) for value in times
+        )
+        sample_times_ns.add(int(round(total * nanoseconds_per_second)))
+
+        for timestamp_ns in sorted(sample_times_ns):
+            t = timestamp_ns / nanoseconds_per_second
+            if timestamp_ns >= int(round(total * nanoseconds_per_second)):
+                q, v, a = rows[-1], [0.0] * len(names), [0.0] * len(names)
             else:
                 seg = 0
-                while seg < len(times)-2 and t > times[seg+1]:
+                while seg < len(times) - 2 and t > times[seg + 1]:
                     seg += 1
-                dt = times[seg+1]-times[seg]
-                q, v, a = self._hermite_sample(rows[seg],rows[seg+1],tangents[seg],tangents[seg+1],dt,max(0.0,min(1.0,(t-times[seg])/dt)))
+                dt = times[seg + 1] - times[seg]
+                u = max(0.0, min(1.0, (t - times[seg]) / dt))
+                q, v, a = self._hermite_sample(
+                    rows[seg], rows[seg + 1],
+                    tangents[seg], tangents[seg + 1], dt, u
+                )
+
             point = JointTrajectoryPoint()
-            point.positions, point.velocities, point.accelerations = list(q), list(v), list(a)
-            sec = int(t)
-            nsec = int(round((t-sec)*1e9))
-            if nsec >= 1_000_000_000:
-                sec += 1; nsec -= 1_000_000_000
-            point.time_from_start.sec, point.time_from_start.nanosec = sec, nsec
+            point.positions = list(q)
+            point.velocities = list(v)
+            point.accelerations = list(a)
+            sec, nsec = divmod(timestamp_ns, nanoseconds_per_second)
+            point.time_from_start.sec = sec
+            point.time_from_start.nanosec = nsec
             jt.points.append(point)
         if not self.validate_trajectory(trajectory,label):
             raise RuntimeError("Generated joint trajectory failed validation.")
