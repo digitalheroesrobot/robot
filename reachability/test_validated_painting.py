@@ -274,6 +274,99 @@ class HardwareCompatibilityTests(unittest.TestCase):
             control.verify_fake_hardware_components([fake,real])
 
 
+class RealPreflightTests(unittest.TestCase):
+    def component(self,plugin="vendor/ActualDriver",state="active",joints=None):
+        return SimpleNamespace(name="robot1",class_type=plugin,
+            state=SimpleNamespace(label=state),
+            command_interfaces=[SimpleNamespace(name=j+"/position") for j in
+                (control.JOINTS if joints is None else joints)])
+
+    def test_expected_driver_and_all_position_interfaces(self):
+        self.assertEqual(control.verify_real_preflight_hardware(
+            [self.component()],"vendor/ActualDriver"),("robot1",))
+
+    def test_real_preflight_rejects_fake_wrong_inactive_missing_and_duplicate(self):
+        for components,expected in [
+            ([self.component("fake_components/GenericSystem")],"fake_components/GenericSystem"),
+            ([self.component("mock_components/GenericSystem")],"vendor/ActualDriver"),
+            ([self.component()],"other/Driver"),
+            ([self.component(state="inactive")],"vendor/ActualDriver"),
+            ([self.component(joints=control.JOINTS[:-1])],"vendor/ActualDriver"),
+            ([self.component(),self.component()],"vendor/ActualDriver"),
+            ([],"vendor/ActualDriver"),
+        ]:
+            with self.subTest(expected=expected,components=components),self.assertRaises(PlanRejected):
+                control.verify_real_preflight_hardware(components,expected)
+
+    def test_stationary_feedback_must_be_complete_finite_and_match(self):
+        msg=SimpleNamespace(name=control.JOINTS,position=[0.]*7,velocity=[0.]*7)
+        control.validate_stationary_feedback(msg,np.zeros(7))
+        for field,bad in [("velocity",[]),("velocity",[.1]*7),
+                          ("position",[.01]*7),("position",[float("nan")]*7)]:
+            original=getattr(msg,field)
+            setattr(msg,field,bad)
+            with self.subTest(field=field,bad=bad),self.assertRaises(PlanRejected):
+                control.validate_stationary_feedback(msg,np.zeros(7))
+            setattr(msg,field,original)
+
+    def test_real_controller_requires_closed_loop_wall_time_and_unique_nodes(self):
+        from unittest.mock import patch
+        from types import ModuleType
+        controller_srv=ModuleType("controller_manager_msgs.srv")
+        controller_srv.ListControllers=SimpleNamespace(Request=SimpleNamespace)
+        parameter_srv=ModuleType("rcl_interfaces.srv")
+        parameter_srv.GetParameters=SimpleNamespace(Request=SimpleNamespace)
+        parameter_msg=ModuleType("rcl_interfaces.msg")
+        parameter_msg.ParameterType=SimpleNamespace(PARAMETER_BOOL=1)
+        nodes=[("move_group","/"),("controller_manager","/"),
+               ("left_joint_trajectory_controller","/")]
+        config={"open_loop_control":False,"use_sim_time":False}
+        def call(name,req):
+            if name.endswith("list_controllers"):
+                return SimpleNamespace(controller=[SimpleNamespace(
+                    name="left_joint_trajectory_controller",state="active",
+                    type="joint_trajectory_controller/JointTrajectoryController")])
+            if req.names==["interpolation_method"]:
+                return SimpleNamespace(values=[SimpleNamespace(string_value="splines")])
+            return SimpleNamespace(values=[SimpleNamespace(type=1,bool_value=config[n]) for n in req.names])
+        runtime=SimpleNamespace(real_preflight=True,call=call,
+            node=SimpleNamespace(get_node_names_and_namespaces=lambda:nodes))
+        with patch.dict(sys.modules,{"controller_manager_msgs.srv":controller_srv,
+                "rcl_interfaces.srv":parameter_srv,"rcl_interfaces.msg":parameter_msg}):
+            control.Runtime.verify_trajectory_controller(runtime)
+            for key in config:
+                config[key]=True
+                with self.assertRaises(PlanRejected):
+                    control.Runtime.verify_trajectory_controller(runtime)
+                config[key]=False
+            nodes.append(("controller_manager","/"))
+            with self.assertRaisesRegex(PlanRejected,"ambiguous"):
+                control.Runtime.verify_trajectory_controller(runtime)
+
+    def test_real_execution_guard_is_independent_of_ros(self):
+        with self.assertRaisesRegex(PlanRejected,"cannot execute"):
+            control.Runtime.execute(SimpleNamespace(real_preflight=True),None)
+
+    def test_real_preflight_never_executes_even_if_internal_flag_is_true(self):
+        from unittest.mock import Mock,patch
+        q=np.zeros(7)
+        job={"painting_speed_mm_s":150,"sections":[{"segments":[{"positions":[q,q]}]}]}
+        runtime=SimpleNamespace(real_preflight=True,args=SimpleNamespace(execute_simulation=True),
+            verify_real_preflight=Mock(),verify_simulation=Mock(),load_model=Mock(),
+            verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
+            scene_signature=Mock(),joint_state=Mock(return_value=q),
+            verify_measured_stationary=Mock(),validity=Mock(),
+            approach=Mock(),prepare=Mock(),optimized_intergroup=Mock(),recheck=Mock(),
+            emit=Mock(),execute=Mock())
+        with patch.object(control,"make_queue",return_value=[("paint",1,{})]):
+            control.Runtime.run(runtime,job)
+        runtime.verify_real_preflight.assert_called_once()
+        runtime.verify_simulation.assert_not_called()
+        runtime.verify_measured_stationary.assert_called_once()
+        runtime.execute.assert_not_called()
+        self.assertEqual(runtime.emit.call_args.args[0],"JOB_PREFLIGHT_COMPLETED")
+
+
 class JointLimitCompatibilityTests(unittest.TestCase):
     PT=SimpleNamespace(PARAMETER_NOT_SET=0,PARAMETER_BOOL=1,
                        PARAMETER_INTEGER=2,PARAMETER_DOUBLE=3)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Robot 1 fixed-X simulation controller. Default is NO motion (preflight).
+"""Robot 1 fixed-X controller: simulation execution or read-only hardware preflight.
 
 The original CSV controller is unchanged. Never silently use a different IK
 branch, skip a group, or fall back to the original controller on rejection.
@@ -382,6 +382,46 @@ def verify_fake_hardware_components(components):
 
 
 
+def verify_real_preflight_hardware(components, expected_plugin):
+    """Verify the operator-specified driver identity; this cannot authorize motion."""
+    if (not isinstance(expected_plugin,str) or not expected_plugin.strip()
+            or expected_plugin.startswith(("fake_components/","mock_components/"))):
+        raise PlanRejected("Real preflight requires the exact deployed non-fake hardware plugin")
+    required={j+"/position" for j in JOINTS}
+    owners={}
+    for component in components:
+        claimed={i.name for i in component.command_interfaces}&required
+        if not claimed:
+            continue
+        plugin=getattr(component,"plugin_name",None)
+        if not hasattr(component,"plugin_name"):
+            plugin=getattr(component,"class_type",None)
+        old=getattr(component,"class_type",None)
+        if (plugin!=expected_plugin or (old and old!=plugin)
+                or getattr(getattr(component,"state",None),"label",None)!="active"):
+            raise PlanRejected(f"Real preflight: unverified or inactive Robot 1 component {component.name}: {plugin!r}")
+        for interface in claimed:
+            if interface in owners:
+                raise PlanRejected("Real preflight: duplicate Robot 1 position interface")
+            owners[interface]=component.name
+    if set(owners)!=required:
+        raise PlanRejected("Real preflight: all seven Robot 1 position interfaces must be present")
+    return tuple(sorted(set(owners.values())))
+
+
+def validate_stationary_feedback(msg,expected):
+    names=list(msg.name)
+    if (len(names)!=len(set(names)) or len(msg.position)!=len(names)
+            or len(msg.velocity)!=len(names) or not set(JOINTS)<=set(names)):
+        raise PlanRejected("Real preflight: incomplete measured position/velocity feedback")
+    p=np.asarray([msg.position[names.index(j)] for j in JOINTS],dtype=float)
+    v=np.asarray([msg.velocity[names.index(j)] for j in JOINTS],dtype=float)
+    if not np.isfinite(p).all() or not np.isfinite(v).all():
+        raise PlanRejected("Real preflight: nonfinite measured position/velocity feedback")
+    if not same(p,expected) or np.max(np.abs(v))>0.01:
+        raise PlanRejected("Real preflight: robot moving or measured state differs from planning scene")
+
+
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
@@ -649,6 +689,7 @@ class Runtime:
         self.ros=rclpy
         self.node=rclpy.create_node("openarmx_validated_painting")
         self.args=args
+        self.real_preflight=bool(getattr(args,"preflight_real",False))
         self.cancel=False
         self.active=None
         self.clients={}
@@ -661,10 +702,23 @@ class Runtime:
                          (GetMotionPlan,"/plan_kinematic_path"),
                          (GetPlannerParams,"/get_planner_params"),
                          (SetPlannerParams,"/set_planner_params")]:
+            if self.real_preflight and name=="/set_planner_params":
+                continue
             self.clients[name]=self.node.create_client(typ,name)
-        self.executor=ActionClient(self.node,ExecuteTrajectory,"/execute_trajectory")
-        self.status=self.node.create_publisher(String,"/monitor_status",10)
-        self.monitor=self.node.create_publisher(RobotTrajectory,"/monitored_trajectory",10)
+        # Hardware preflight has no execution client or control/monitor publishers.
+        self.executor=None
+        self.status=None
+        self.monitor=None
+        if not self.real_preflight:
+            self.executor=ActionClient(self.node,ExecuteTrajectory,"/execute_trajectory")
+            self.status=self.node.create_publisher(String,"/monitor_status",10)
+            self.monitor=self.node.create_publisher(RobotTrajectory,"/monitored_trajectory",10)
+        else:
+            from sensor_msgs.msg import JointState
+            from rclpy.qos import qos_profile_sensor_data
+            self.measured_state=None
+            self.measured_subscription=self.node.create_subscription(
+                JointState,"/joint_states",self._measured_state_callback,qos_profile_sensor_data)
         from tf2_ros import Buffer, TransformListener
         self.tf=Buffer()
         self.tf_listener=TransformListener(self.tf,self.node)
@@ -672,6 +726,8 @@ class Runtime:
     def emit(self,event,message,extra=None):
         from std_msgs.msg import String
         print(f"[MONITOR] {event}: {message}",flush=True)
+        if getattr(self,"real_preflight",False):
+            return
         m=String()
         m.data=json.dumps(dict(event=event,message=message,extra=json.dumps(extra or {}),
                                stamp=self.node.get_clock().now().nanoseconds*1e-9))
@@ -702,6 +758,35 @@ class Runtime:
         from controller_manager_msgs.srv import ListHardwareComponents
         components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
         verify_fake_hardware_components(components)
+        self.verify_trajectory_controller()
+
+    def verify_real_preflight(self):
+        from controller_manager_msgs.srv import ListHardwareComponents
+        components=self.call("/controller_manager/list_hardware_components",ListHardwareComponents.Request()).component
+        owners=verify_real_preflight_hardware(components,self.args.expected_hardware_plugin)
+        self.verify_trajectory_controller()
+        print(f"[REAL PREFLIGHT] Identified {self.args.expected_hardware_plugin}: {', '.join(owners)}; no motion permission.",flush=True)
+
+    def _measured_state_callback(self,msg):
+        self.measured_state=(time.monotonic(),msg)
+
+    def verify_measured_stationary(self,expected):
+        # Independent fresh feedback, not simply a planning-scene start state.
+        self.measured_state=None
+        deadline=time.monotonic()+3.
+        while self.measured_state is None and time.monotonic()<deadline:
+            self.check_cancel()
+            self.ros.spin_once(self.node,timeout_sec=.05)
+        if self.measured_state is None:
+            raise PlanRejected("Real preflight: no fresh /joint_states feedback")
+        received,msg=self.measured_state
+        stamp=msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
+        now=self.node.get_clock().now().nanoseconds*1e-9
+        if time.monotonic()-received>1. or not 0<stamp or not -.1<=now-stamp<=1.:
+            raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
+        validate_stationary_feedback(msg,expected)
+
+    def verify_trajectory_controller(self):
         from controller_manager_msgs.srv import ListControllers
         from rcl_interfaces.srv import GetParameters
         controllers=self.call("/controller_manager/list_controllers",ListControllers.Request()).controller
@@ -715,6 +800,20 @@ class Runtime:
             raise PlanRejected("Controller must use validated spline interpolation")
         if self.node.get_node_names_and_namespaces().count(("move_group","/"))!=1:
             raise PlanRejected("Expected exactly one global MoveIt instance")
+        if getattr(self,"real_preflight",False):
+            from rcl_interfaces.msg import ParameterType as PT
+            names=self.node.get_node_names_and_namespaces()
+            if any(names.count((name,"/"))!=1 for name in
+                   ("controller_manager","left_joint_trajectory_controller")):
+                raise PlanRejected("Real preflight: ambiguous or missing global controller nodes")
+            req.names=["open_loop_control","use_sim_time"]
+            vals=self.call("/left_joint_trajectory_controller/get_parameters",req).values
+            if len(vals)!=2 or any(v.type!=PT.PARAMETER_BOOL or v.bool_value for v in vals):
+                raise PlanRejected("Real preflight requires closed-loop controller feedback and wall time")
+            req.names=["use_sim_time"]
+            vals=self.call("/move_group/get_parameters",req).values
+            if len(vals)!=1 or vals[0].type!=PT.PARAMETER_BOOL or vals[0].bool_value:
+                raise PlanRejected("Real preflight requires MoveIt wall time")
 
     def parameters(self,names):
         from rcl_interfaces.srv import GetParameters
@@ -858,11 +957,13 @@ class Runtime:
     def approach(self,start,target):
         from moveit_msgs.msg import Constraints,JointConstraint
         from moveit_msgs.srv import GetMotionPlan
-        self.ensure_approach_planner()
+        real_preflight=getattr(self,"real_preflight",False)
+        if not real_preflight:
+            self.ensure_approach_planner()
         req=GetMotionPlan.Request()
         m=req.motion_plan_request
         m.pipeline_id="ompl"
-        m.planner_id=APPROACH_PLANNER
+        m.planner_id="" if real_preflight else APPROACH_PLANNER
         m.group_name=GROUP
         m.start_state=self.state_with(start)
         m.num_planning_attempts=1
@@ -960,7 +1061,11 @@ class Runtime:
         return plan
 
     def recheck(self, expected):
-        self.verify_simulation()
+        if getattr(self,"real_preflight",False):
+            self.verify_real_preflight()
+            self.verify_measured_stationary(expected)
+        else:
+            self.verify_simulation()
         scene=self.scene()
         assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(scene),
                                "since preflight")
@@ -973,6 +1078,8 @@ class Runtime:
         print("[LIVE MODEL VERIFIED] Robot description and all typed joint-limit values unchanged.",flush=True)
 
     def execute(self,plan):
+        if getattr(self,"real_preflight",False):
+            raise PlanRejected("Hardware preflight cannot execute motion")
         from moveit_msgs.msg import RobotTrajectory
         from moveit_msgs.action import ExecuteTrajectory
         from trajectory_msgs.msg import JointTrajectoryPoint
@@ -1017,8 +1124,12 @@ class Runtime:
         self.recheck(plan["positions"][-1])
 
     def run(self,job):
-        self.verify_simulation()
-        print("[SIMULATION VERIFIED] Active fake hardware and spline controller.",flush=True)
+        real_preflight=getattr(self,"real_preflight",False)
+        if real_preflight:
+            self.verify_real_preflight()
+        else:
+            self.verify_simulation()
+            print("[SIMULATION VERIFIED] Active fake hardware and spline controller.",flush=True)
         self.load_model(job)
         scene=self.verify_product_mesh(job)
         self.base_state=scene.robot_state
@@ -1027,12 +1138,17 @@ class Runtime:
         self.checked=set()
         start=self.joint_state(scene)
         first_target=clean_positions(job["sections"][0]["segments"][-1]["positions"])[0]
-        self.validity(start,"Current simulation robot state")
+        if real_preflight:
+            self.verify_measured_stationary(start)
+        self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
         queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
+        if real_preflight:
+            print("[REAL PREFLIGHT PASSED] No motion or spray commands issued. Not a hardware execution authorization.",flush=True)
+            return
         if not self.args.execute_simulation:
             return
         self.emit("RECORD_START","Starting validated simulation recording")
@@ -1063,10 +1179,15 @@ def main():
     parser.add_argument("--product-stl",required=True,help="Same millimetre STL loaded in Control Station")
     parser.add_argument("--velocity-scale",type=float,required=True)
     parser.add_argument("--acceleration-scale",type=float,required=True)
-    parser.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--execute-simulation",action="store_true",help="Execute only after full live preflight and fake hardware verification")
+    modes.add_argument("--preflight-real",action="store_true",help="Read-only hardware preflight; no execution or spray commands")
+    parser.add_argument("--expected-hardware-plugin",help="Exact Robot 1 hardware plugin reported by ros2 control list_hardware_components")
     parser.add_argument("--stationary-world-x",type=float,required=True,
                         help="Operator-confirmed stationary product World X (m)")
     args=parser.parse_args()
+    if args.preflight_real!=bool(args.expected_hardware_plugin):
+        parser.error("--preflight-real and --expected-hardware-plugin are required together")
     if not 0<args.velocity_scale<=1 or not 0<args.acceleration_scale<=1:
         parser.error("Motion scales must be in (0, 1]")
     import rclpy

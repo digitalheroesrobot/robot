@@ -41,6 +41,50 @@ The existing TCP controller and nine-column CSV remain unchanged.
    Substitute the actual exported World X and actual saved motion scales. Add
    `--execute-simulation` only to execute in a stationary fake-hardware RViz job.
 
+## Real Robot 1: read-only commissioning preflight
+
+This is a separate commissioning step, not permission to execute the
+simulation plan on hardware. The real **RUN ORIGINAL CSV** companion-plan
+dispatch remains blocked. Do not start or enable the hardware just for this
+test unless the site's qualified operator has already made the cell safe
+and the normal startup procedure is complete. Keep spray disabled, the
+conveyor stationary, guards/interlocks active, and the product physically
+registered to the analysed pose.
+
+With the existing real Control Station environment running and the correct
+STL registered, collect the driver and controller identities:
+
+```bash
+cd ~/openarmx_ws
+python3 scripts/ros_network.py exec control -- ros2 control list_hardware_components
+python3 scripts/ros_network.py exec control -- ros2 control list_controllers
+```
+
+The real launch in this repository expects `openarmx_hardware/OpenArmX_v10HW`.
+Confirm the live service reports that same driver before using it below. Use
+actual approved real-hardware motion scales, not simulation settings:
+
+```bash
+python3 scripts/ros_network.py exec control -- \
+  bash -c 'source /opt/ros/humble/setup.bash; source install/setup.bash; \
+  python3 openarmx-control/scripts/openarmx_validated_painting.py \
+    --preflight-real --expected-hardware-plugin "openarmx_hardware/OpenArmX_v10HW" \
+    --csv /absolute/path/route.csv --product-stl /absolute/path/product.stl \
+    --stationary-world-x ANALYSED_X \
+    --velocity-scale APPROVED_SCALE --acceleration-scale APPROVED_SCALE'
+```
+
+Replace the CSV, STL, X and scale placeholders. This mode has no execution action client,
+no monitor-status publisher, and no planner-parameter setter. It verifies
+the driver identity, active spline controller, live MoveIt model and limits,
+fresh stationary joint feedback, selected STL pose/triangles, and preflights
+all painting groups and spray-off transitions using the existing configured
+OMPL planner and independent collision/dynamics checks. It cannot activate
+spray or send motion. Even a successful report does not verify physical
+clearances, hardware tracking, braking, safety interlocks or vendor-approved
+limits; those require on-site commissioning. No simulation-only acceleration
+override may be used as a hardware limit.
+
 ## Analyse Trajectory 2 acceleration-aware preflight
 
 The dedicated hardware-free `robot1_reachability.launch.py` supplies the
