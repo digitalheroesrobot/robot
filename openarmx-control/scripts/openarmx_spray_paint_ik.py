@@ -465,7 +465,10 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
                 return False
         return True
 
-    def _densify_group(self, waypoints):        dense = []        for index, target in enumerate(waypoints):            if index == 0:
+    def _densify_group(self, waypoints):
+        dense = []
+        for index, target in enumerate(waypoints):
+            if index == 0:
                 dense.append(self.copy_pose(target))
                 continue
             previous = waypoints[index - 1]
@@ -1185,7 +1188,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
     def _combine_planned_trajectories(self, plan_queue, label):
         """Merge without changing the fixed painting TCP time law."""
         for item in plan_queue:
-            if item.get("kind")=="group_segment":                speed=float(item.get("planned_tcp_speed",self._requested_tcp_speed))
+            if item.get("kind")=="group_segment":
+                speed=float(item.get("planned_tcp_speed",self._requested_tcp_speed))
                 if abs(speed-self._requested_tcp_speed)>1e-6:
                     raise SprayPaintPlanningError(
                         f"{label}: group TCP speed {speed:.6f} differs from fixed "
@@ -1226,7 +1230,8 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         start.time_from_start = Duration(sec=0, nanosec=0)
         combined.joint_trajectory.points.append(start)
 
-        previous = list(start.positions)        elapsed = 0.0
+        previous = list(start.positions)
+        elapsed = 0.0
         for item in motion_items:
             source = item["trajectory"].joint_trajectory
             if list(source.joint_names) != list(JOINT_NAMES) or not source.points:
