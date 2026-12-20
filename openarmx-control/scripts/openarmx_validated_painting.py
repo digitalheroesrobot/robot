@@ -534,6 +534,30 @@ def readonly_feedback_checkpoint(samples,expected,*,final,log=print):
         return None
 
 
+def assert_real_position_bounds(model,q,label):
+    """Real preflight must not plan from a measured out-of-bounds state.
+
+    The start-state agreement tolerance is not a joint-limit tolerance.
+    Do not clip feedback, enlarge limits, or plan a physical recovery here.
+    """
+    q=np.asarray(q,dtype=float)
+    lower=np.asarray(model.lower,dtype=float)
+    upper=np.asarray(model.upper,dtype=float)
+    shape=(len(JOINTS),)
+    if (q.shape!=shape or lower.shape!=shape or upper.shape!=shape
+            or not np.isfinite(q).all() or not np.isfinite(lower).all()
+            or not np.isfinite(upper).all() or np.any(lower>upper)):
+        raise PlanRejected(f"Real preflight: invalid position bounds or state for {label}")
+    outside=np.flatnonzero((q<lower)|(q>upper))
+    if len(outside):
+        detail="; ".join(f"{JOINTS[i]} position={q[i]:+.9f} rad, "
+                         f"allowed=[{lower[i]:+.9f}, {upper[i]:+.9f}] rad, "
+                         f"outside by {max(lower[i]-q[i],q[i]-upper[i]):.9f} rad"
+                         for i in outside)
+        raise PlanRejected(f"Real preflight: {label} outside joint position limits: {detail}. "
+                           "No approach planning attempted from an invalid state.")
+
+
 def same(a,b):
     return np.max(np.abs(np.asarray(a)-np.asarray(b)))<=START_TOL
 
@@ -904,6 +928,7 @@ class Runtime:
             if time.monotonic()-received>1. or not 0<stamp or not -.1<=now-stamp<=1.:
                 raise PlanRejected("Real preflight: stale or invalid joint-state timestamp")
             p,v=feedback_arrays(msg)
+            assert_real_position_bounds(self.model,p,"Measured joint feedback")
             if samples and (stamp<=samples[-1][0] or stamp-samples[-1][0]>READONLY_FEEDBACK_MAX_GAP):
                 raise PlanRejected("Real preflight: discontinuous joint-state timestamps")
             samples.append((stamp,p,v))
@@ -1221,7 +1246,10 @@ class Runtime:
         scene=self.scene()
         assert_scene_unchanged(self.initial_scene_signature,self.scene_signature(scene),
                                "since preflight")
-        if not same(self.joint_state(scene),expected):
+        scene_q=self.joint_state(scene)
+        if getattr(self,"real_preflight",False):
+            assert_real_position_bounds(self.model,scene_q,"Rechecked planning-scene state")
+        if not same(scene_q,expected):
             raise PlanRejected("Measured joint state differs from preflight start")
         from rcl_interfaces.msg import ParameterType as PT
         values=self.parameters(["robot_description",*self.parameter_names])
@@ -1291,6 +1319,8 @@ class Runtime:
         start=self.joint_state(scene)
         first_target=clean_positions(job["sections"][0]["segments"][-1]["positions"])[0]
         if real_preflight:
+            assert_real_position_bounds(self.model,start,"Initial planning-scene state")
+            assert_real_position_bounds(self.model,first_target,"First painting joint state")
             self.verify_measured_stationary(start)
         self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")

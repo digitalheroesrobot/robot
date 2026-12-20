@@ -453,6 +453,42 @@ class RealPreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(PlanRejected,"ambiguous"):
                 control.Runtime.verify_trajectory_controller(runtime)
 
+    def test_real_start_bound_rejects_reported_joint4_offset_without_clipping(self):
+        model=LinearModel()
+        model.lower=model.lower.copy()
+        model.lower[3]=0.
+        q=np.zeros(7)
+        q[3]=-.00019180589879397303
+        original=q.copy()
+        with self.assertRaisesRegex(PlanRejected,
+                r"joint4 position=-0.000191806 rad, allowed=\[\+0.000000000"):
+            control.assert_real_position_bounds(model,q,"Initial planning-scene state")
+        np.testing.assert_array_equal(q,original)
+        q[3]=0.
+        control.assert_real_position_bounds(model,q,"Initial planning-scene state")
+        q[3]=.00019180589879397303
+        control.assert_real_position_bounds(model,q,"Measured joint feedback")
+
+    def test_real_run_rejects_outside_start_before_any_approach(self):
+        from unittest.mock import Mock,patch
+        q=np.zeros(7)
+        q[3]=-.00019180589879397303
+        model=LinearModel()
+        model.lower=model.lower.copy()
+        model.lower[3]=0.
+        job={"painting_speed_mm_s":150,"sections":[{"segments":[{"positions":[np.zeros(7),np.zeros(7)]}]}]}
+        runtime=SimpleNamespace(real_preflight=True,model=model,
+            verify_real_preflight=Mock(),load_model=Mock(),
+            verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
+            scene_signature=Mock(),joint_state=Mock(return_value=q),
+            verify_measured_stationary=Mock(),validity=Mock(),approach=Mock())
+        with patch.object(control,"make_queue") as queue:
+            with self.assertRaisesRegex(PlanRejected,"Initial planning-scene state outside"):
+                control.Runtime.run(runtime,job)
+            queue.assert_not_called()
+        runtime.approach.assert_not_called()
+        runtime.verify_measured_stationary.assert_not_called()
+
     def test_real_execution_guard_is_independent_of_ros(self):
         with self.assertRaisesRegex(PlanRejected,"cannot execute"):
             control.Runtime.execute(SimpleNamespace(real_preflight=True),None)
@@ -461,7 +497,7 @@ class RealPreflightTests(unittest.TestCase):
         from unittest.mock import Mock,patch
         q=np.zeros(7)
         job={"painting_speed_mm_s":150,"sections":[{"segments":[{"positions":[q,q]}]}]}
-        runtime=SimpleNamespace(real_preflight=True,args=SimpleNamespace(execute_simulation=True),
+        runtime=SimpleNamespace(real_preflight=True,model=LinearModel(),args=SimpleNamespace(execute_simulation=True),
             verify_real_preflight=Mock(),verify_simulation=Mock(),load_model=Mock(),
             verify_product_mesh=Mock(return_value=SimpleNamespace(robot_state=None)),
             scene_signature=Mock(),joint_state=Mock(return_value=q),

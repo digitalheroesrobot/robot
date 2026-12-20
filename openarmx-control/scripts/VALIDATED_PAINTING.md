@@ -102,6 +102,18 @@ for physical stationary monitoring, or an altered hardware limit. Physical
 execution remains disabled. Resolve the velocity sensor/driver discrepancy
 and perform qualified on-site commissioning before enabling real motion.
 
+### Initial state outside configured joint position limits
+
+The real preflight rejects an out-of-bounds current planning-scene position
+or measured feedback before approach planning rather than repeatedly trying
+new spray-off paths. Start-state agreement tolerance is not permission to
+exceed a joint limit. For example, the repository's Joint 4 lower bound is
+zero, so a measured negative position is reported with its exact value and
+the live limit, even if the error is small. The controller does not clamp the
+reading, change the joint limit, or command a recovery. A qualified operator
+must investigate zero calibration and sensor feedback and establish an
+approved, in-bounds starting pose using the site's normal procedure.
+
 ## Analyse Trajectory 2 acceleration-aware preflight
 
 The dedicated hardware-free `robot1_reachability.launch.py` supplies the
