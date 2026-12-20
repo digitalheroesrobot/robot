@@ -851,7 +851,7 @@ class OpenArmXSprayPaintIK(OpenArmXCSVCircle):
         q_path = [start_q.copy()]
         roll_path = [previous_roll]
         ik_failures = []
-        roll_step = math.radians(10.0)
+        roll_step = min(math.radians(5.0), self.max_orientation_step)
         roll_span = max(self.roll_max - self.roll_min, math.radians(1.0))
         roll_offsets = (0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0)
 
