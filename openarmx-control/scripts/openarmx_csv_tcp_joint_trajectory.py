@@ -1304,24 +1304,35 @@ class OpenArmXCSVCircle(Node):
             cost += weight*d*d
         return cost
 
-    def _joint_continuity_penalty(self, previous, current, candidate, tcp_distance):
-        """Penalize joint steps that exceed TCP-speed-derived motion or break local trends."""
-        if previous is None:
-            return 0.0
+    def _joint_continuity_penalty(self, history, current, candidate, tcp_distance):
+        """Use an adaptive multi-waypoint window to score continuous IK branches."""
+        if len(history) < 2:
+            return 0.0, 1
         cost = 0.0
         dt = max(float(tcp_distance) / max(self.tcp_speed, 1e-6), 1e-4)
+        max_window = 1
         for name in self.expected_joint_names:
             velocity_limit = max(
                 float(self._joint_velocity_limits[name]) * self.velocity_scale, 1e-6
             )
             allowed_delta = max(velocity_limit * dt, 1e-4)
-            previous_delta = current[name] - previous[name]
             next_delta = candidate[name] - current[name]
             ratio = abs(next_delta) / allowed_delta
+            # Larger discontinuities expand the comparison window up to eight
+            # preceding waypoint intervals instead of adjusting one point only.
+            window = min(8, max(2, int(math.ceil(2.0 + max(0.0, ratio - 1.0) * 0.5))))
+            max_window = max(max_window, window)
             cost += 8.0 * max(0.0, ratio - 1.0) ** 2
-            trend_error = (next_delta - previous_delta) / allowed_delta
-            cost += 1.5 * trend_error * trend_error
-        return cost
+            prior = history[-(window + 1):]
+            prior_deltas = [
+                prior[index][name] - prior[index - 1][name]
+                for index in range(1, len(prior))
+            ]
+            if prior_deltas:
+                reference_delta = sum(prior_deltas) / len(prior_deltas)
+                trend_error = (next_delta - reference_delta) / allowed_delta
+                cost += 1.5 * trend_error * trend_error
+        return cost, max_window
 
     @staticmethod
     def _tcp_translation_distance(first, second):
@@ -1336,7 +1347,7 @@ class OpenArmXCSVCircle(Node):
         start_q = {n: full_state[n] for n in self.expected_joint_names}
         start_pose = self._get_tcp_fk(start_state or RobotState(), f"{label} continuity start FK")
         previous_pose = start_pose
-        parents = [{"q": start_q, "prev_q": None, "cost": 0.0, "parent": -1}]
+        parents = [{"q": start_q, "history": [start_q], "cost": 0.0, "parent": -1}]
         layers = []
         rng = random.Random(20261216 + len(waypoints))
         for wi, pose in enumerate(waypoints):
@@ -1389,12 +1400,13 @@ class OpenArmXCSVCircle(Node):
             for solution in solutions:
                 for parent_index, parent in enumerate(parents):
                     transition = self._joint_transition_cost(parent["q"], solution)
-                    continuity = self._joint_continuity_penalty(
-                        parent.get("prev_q"), parent["q"], solution, tcp_distance
+                    continuity, repair_window = self._joint_continuity_penalty(
+                        parent["history"], parent["q"], solution, tcp_distance
                     )
                     candidates.append({
                         "q": solution,
-                        "prev_q": parent["q"],
+                        "history": (parent["history"] + [solution])[-9:],
+                        "repair_window": repair_window,
                         "cost": parent["cost"] + transition + continuity,
                         "parent": parent_index,
                     })
@@ -1405,6 +1417,7 @@ class OpenArmXCSVCircle(Node):
             self.get_logger().info(
                 f"{label}: IK waypoint {wi+1}/{len(waypoints)}; "
                 f"{len(solutions)} distinct IK solutions, {len(parents)} path branches retained; "
+                f"adaptive_continuity_window={candidates[0]['repair_window']} preceding intervals; "
                 f"continuity-aware best cumulative cost={candidates[0]['cost']:.6f}."
             )
 
