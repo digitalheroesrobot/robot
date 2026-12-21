@@ -40,7 +40,7 @@ class AnnularTests(unittest.TestCase):
         result=self.evaluate(v,f,labels,np.ones(len(f),bool),
             {22:"planar_circle",23:"planar_circle"},(22,23),surface_groups={22:1,23:1})
         self.assertEqual(result["baseline_geometry_area_mm2"],0.)
-        self.assertEqual(result["coverage_version"],"V5")
+        self.assertEqual(result["coverage_version"],"V6")
         for s in result["surface_coverage"]:
             self.assertTrue(s["protected_recovery"])
             self.assertTrue(s["annular_recovery_eligible"])

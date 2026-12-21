@@ -256,3 +256,42 @@ by phase. Area percentages remain unique sampled surface area, not waypoint
 retention or coating-thickness certification. This is a bounded preview;
 an uncovered surface is not proof of impossibility. AT2/AT3/AT4 and
 controller certification are not changed.
+
+## V6 — adaptive IK continuation and global coverage scheduling (Robot 1)
+
+The same moving-conveyor button uses V6; no controller or AT2/AT3/AT4
+changes. The V5 annular geometry pass is retained. V6 gives small entirely
+uncovered exterior patches their own fine-cell proposal pass (up to 4 s),
+includes shorter tracks and limits per-target search time. All original
+pose, spray footprint, collision and clearance admission still applies.
+
+Numerical IK continuation now retains independently checked forward and
+reverse frontiers. They can join only at a continuous edge and every
+joint state must pass the original CPU FK, spray axis, bounds and 15-degree
+knot-jump gate. A budget-exhausted zero-progress branch rotates to a
+different endpoint/seed before attempting it again; productive exact-X
+checkpoints can receive up to five slices. Short failed exterior strokes
+can be subdivided again down to at least three knots per child; every
+child gets independent geometry and IK checks. Bore/whole-circle
+restrictions are unchanged.
+
+When CUDA is available, sampled knots receive up to three diverse batched
+seed proposals. A proposal can avoid a redundant CPU solve only if the
+original CPU FK/bounds/axis/continuity gates already pass. Otherwise CPU
+polishing and original branch recovery remain available. CPU-only operation
+works without CUDA. Results remain numerical axial-IK previews, not
+collision-checked executable joint trajectories.
+
+Global scheduling still maximizes unique sampled coverage. Gap refinement
+intersects estimated transfer bounds from both preceding and following
+strokes; it prioritizes known feasible candidate shapes, but every new time
+is screened independently. Adjacent same-patch exterior strokes in the
+incumbent can be proposed as short merged paths if their endpoints and axes
+are close; the merged stroke must independently pass full dense admission,
+IK and global scheduling. No existing joint paths are stitched and no
+transfer gap is certified. Logs and dialog expose bidirectional passes,
+direct CPU-checked GPU knots, merge attempts and gap placements passed.
+
+All search remains bounded by configured time and candidate budgets. An
+unfinished placement is not an unreachable placement; no untested or
+partially solved stroke is credited as IK-feasible.

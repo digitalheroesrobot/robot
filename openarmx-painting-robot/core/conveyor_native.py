@@ -507,7 +507,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     annular_targets=CoverageTargets(points,labels[ids],labels[ids],weights,
         np.isin(labels[ids],list(annular_centers)),max(pitch,resolution)*2)
     eligible=~np.isin(labels[ids],list(protected))
-    targets=CoverageTargets(points,labels[ids],sample_groups,weights,eligible,max(pitch,resolution)*2)
+    targets=CoverageTargets(points,labels[ids],labels[ids],weights,eligible,max(pitch,resolution)*2)
     coverage_stats=Counter()
     fingerprints=set()
     catalogue_limit=max_candidates
@@ -545,13 +545,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         progress_callback(f"[NATIVE ANNULAR V5] {phase}: {coverage_stats[tag+'_targets']} targets; "
                           f"{coverage_stats[tag+'_admitted']} admitted alternatives")
 
-    def coverage_repair(covered,deadline,phase):
+    def coverage_repair(covered,deadline,phase,selector=None):
         coverage_stats[phase+"_rounds"]+=1
-        for ind in targets.targets(covered,phase,20):
+        for ind in (targets if selector is None else selector).targets(covered,phase,20):
             if time.monotonic()>=deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit:
                 break
             if covered[ind]: continue
             coverage_stats[phase+"_targets"]+=1
+            target_deadline=min(deadline,time.monotonic()+.65)
             # Try the deficit itself and nearby same-group exterior anchors;
             # an alternate center may safely reach a recessed target.
             nearby=tree.query_ball_point(points[ind],footprint/2)
@@ -560,13 +561,17 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             anchors=[ind]+nearby[:2]
             streams=[iter(variants(points[a],ids[a],normals,labels,target,surface,axis,pitch,resolution,
                                     profile,tilt,conveyor,paint,cancel)) for a in anchors]
+            # Small regions and narrow trimmed boundaries also get short,
+            # finer proposal tracks. All original admission rules still apply.
+            streams.append(iter(variants(points[ind],ids[ind],normals,labels,target,surface,axis,
+                max(resolution,pitch*.5),min(resolution,1.),profile,tilt,conveyor,paint,cancel)))
             admitted=0
             # Surface-first placement hypotheses: prioritize plausible poses and
             # X before a stroke is admitted; no heuristic removes candidates.
             if inverse_map is not None:
                 pool=[]
                 for _ in range(24):
-                    if not streams or time.monotonic()>=deadline: break
+                    if not streams or time.monotonic()>=target_deadline: break
                     stream=streams.pop(0); item=next(stream,None)
                     if item is None: continue
                     streams.append(stream)
@@ -582,7 +587,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                 coverage_stats[phase+"_map_ranked"]+=len(pool)
             # Round robin anchors, including opposing sides of a boundary.
             for _ in range(48):
-                if time.monotonic()>=deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: break
+                if time.monotonic()>=target_deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: break
                 if not streams: break
                 stream=streams.pop(0)
                 item=next(stream,None)
@@ -615,6 +620,17 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         catalogue_limit=min(full_limit,len(candidates)+max(1,min(64,max_candidates//20)))
         annular_repair(potential,time.monotonic()+12.,"geometry")
         catalogue_limit=full_limit
+    # Prioritize completely uncovered small patches before the larger
+    # area-driven catalogue consumes the remaining optional budget.
+    micro_patches={p for p in selected-protected
+        if areas[target&(labels==p)].sum()<=4*footprint**2
+        and not np.any(potential&(labels[ids]==p))}
+    if micro_patches:
+        micro=CoverageTargets(points,labels[ids],labels[ids],weights,
+            np.isin(labels[ids],list(micro_patches)),max(resolution,pitch))
+        # Keep the original recovery stage for every patch, even if this
+        # smaller cell / shorter path pass does not find an alternative.
+        coverage_repair(potential,time.monotonic()+4.,"geometry",selector=micro)
     if inverse_map is not None:
         # Separate phase: even a full geometric union needs IK-friendly short
         # alternatives. One bounded fair round over all eligible surface regions.
@@ -653,11 +669,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         proposal=materialize([(s,start,0.,0.)])[0]
         detail={}
         # Bound expensive branch recovery per placement, including long paths.
-        budget=max(2.,min(10.,len(s.local)*.06))
+        budget=max(2.,min(10.,len(s.local)*.09))
         resume=isinstance(seed_hint,dict) and "resume" in seed_hint
         if resume:
-            remaining=max(1,len(s.local)-len(seed_hint["resume"]["path"]))
-            budget=max(4.,min(20.,remaining*.12+3.))
+            progress=len(seed_hint["resume"]["path"])
+            remaining=max(1,len(s.local)-progress)
+            budget=max(4.,min(20.,remaining*.12+3.)) if progress else max(3.,min(8.,remaining*.12+2.))
         status,count=screen_proposal(proposal,model,wr,worker_backend,cancel,
             min(deadline,time.monotonic()+budget),details=detail,seed_hint=seed_hint)
         progress_callback(f"[NATIVE IK] Group {s.group} X={x0+conveyor*start/1000.:.5f}: "
@@ -712,13 +729,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         # Never split internal entry/bore strokes or special circular paths.
         # A split has its own exact time/X interval and independently checked
         # spray footprint; it cannot inherit parents' credited area or IK.
-        if s.internal or s.circular or s.strategy=="IK_SPLIT_TRACKING" or len(s.local)<12:
+        if s.internal or s.circular or len(s.local)<6:
             return
-        if split_attempts>=24 or time.monotonic()+.5>=deadline: return
+        if split_attempts>=40 or time.monotonic()+.5>=deadline: return
         split_attempts+=1
-        cut=max(3,min(len(s.local)-4,int(failed)))
-        if cut<max(4,len(s.local)//10) or cut>len(s.local)-max(4,len(s.local)//10):
-            cut=len(s.local)//2
+        cut=max(2,min(len(s.local)-3,int(failed)))
         intervals=((0,cut+1),(cut,len(s.local)))
         for a,b in intervals:
             cancel()
@@ -727,6 +742,41 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             admit(s.local[a:b].copy(),s.quat[a:b].copy(),s.group,mode,
                   s.relative_speed,s.standoff,maximum_gap=s.maximum_gap,
                   primary_patch=s.primary_patch,exact_gap=s.exact_gap,coverage_phase=s.coverage_phase)
+
+    merge_attempts=0
+    merged_pairs=set()
+    def merge(route,deadline):
+        """Propose adjoining exterior strokes; never stitch joint plans."""
+        nonlocal merge_attempts
+        # Consider nearby endpoints in the incumbent; no bridge over a void
+        # or cross-patch connector. Full dense admission precedes fresh IK.
+        for (a,*_),(b,*_) in zip(route,route[1:]):
+            if time.monotonic()+.3>=deadline or merge_attempts>=12: break
+            if (a is b or a.group!=b.group or a.primary_patch is None or
+                    a.primary_patch!=b.primary_patch or a.circular or b.circular or
+                    a.internal or b.internal or "STATIONARY_TCP" in (a.strategy,b.strategy) or
+                    "IK_MERGED_TRACKING" in (a.strategy,b.strategy) or
+                    a.relative_speed!=b.relative_speed or a.standoff!=b.standoff or
+                    a.exact_gap!=b.exact_gap or a.maximum_gap!=b.maximum_gap or
+                    len(a.local)+len(b.local)>128):
+                continue
+            key=(id(a),id(b))
+            if key in merged_pairs: continue
+            merged_pairs.add(key)
+            gap=np.linalg.norm(a.local[-1]-b.local[0])
+            angle=(Rotation.from_quat(a.quat[-1]).inv()*Rotation.from_quat(b.quat[0])).magnitude()
+            if gap>resolution or angle>math.radians(5.): continue
+            # An identical joint-independent endpoint can be deduplicated;
+            # a zero-length rotation is not a paint stroke.
+            if gap<1e-8 and angle>1e-8: continue
+            start=1 if gap<1e-8 else 0
+            merge_attempts+=1
+            p,q=_dense(np.vstack((a.local,b.local[start:])),np.vstack((a.quat,b.quat[start:])),resolution)
+            candidate=admit(p,q,a.group,"IK_MERGED_TRACKING",a.relative_speed,a.standoff,
+                maximum_gap=a.maximum_gap,primary_patch=a.primary_patch,exact_gap=a.exact_gap,
+                coverage_phase="merge")
+            if candidate is not None:
+                coverage_stats["merge_admitted"]+=1
 
     diagnostics=[]; search={}; workspace_records=[]
     feasible_union=np.zeros(len(weights),bool)
@@ -750,7 +800,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             ps=[]; rs=[]; qs=[]; keys=[]; merged={}
             for i,t in tasks:
                 s=candidates[i]; p=materialize([(s,t,0.,0.)])[0]
-                ix=np.unique(np.linspace(0,len(s.local)-1,min(16 if len(s.local)>=64 else 8,len(s.local)),dtype=int))
+                ix=np.unique(np.linspace(0,len(s.local)-1,min(16,len(s.local)),dtype=int))
                 xyz=p["world_tcp_m"][ix]@inverse[:3,:3].T+inverse[:3,3]
                 rot=inverse[:3,:3]@Rotation.from_quat(p["world_quat_xyzw"][ix]).as_matrix()
                 hint=hints.get((i,t))
@@ -761,20 +811,40 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                     for k,choices in zip(ix,inverse_map.seeds(xyz,rot[:,:,2])):
                         alternatives[int(k)]=choices
                         if len(choices): knots.setdefault(int(k),choices[0])
-                merged[(i,t)]={"knots":knots,"workspace_knots":alternatives,"gpu_knots":{},
+                merged[(i,t)]={"knots":knots,"workspace_knots":alternatives,"gpu_knots":{},"gpu_alternatives":{},
                                   "first":knots.get(0),"last":knots.get(len(s.local)-1)}
-                ps.extend(xyz); rs.extend(rot)
-                qs.extend(knots.get(int(k),model.center) for k in ix)
-                keys.extend(((i,t),int(k)) for k in ix)
-            if use_gpu and time.monotonic()<deadline:
-                batch=axial_gpu_seed_batch(model,np.asarray(ps),np.asarray(rs),np.asarray(qs),worker_backend,cancel)
-                if len(batch)==len(ps):
-                    for (key,k),seed in zip(keys,batch):
-                        merged[key]["gpu_knots"][k]=seed
-                        merged[key]["knots"].setdefault(k,seed)
-                    for key,value in merged.items():
-                        value["first"]=value["knots"].get(0)
-                        value["last"]=value["knots"].get(len(candidates[key[0]].local)-1)
+                # Up to three diverse seed branches per sampled knot.
+                # Bounded GPU batches run only until the shared deadline.
+                if use_gpu:
+                    for k,p,r in zip(ix,xyz,rot):
+                        k=int(k)
+                        choices=[knots.get(k,model.center)]
+                        choices.extend(alternatives.get(k,())[:3])
+                        choices.append(model.center)
+                        if len(choices)<4 and hasattr(model,"seeds"):
+                            choices.extend(model.seeds(model.center,4))
+                        unique=[]
+                        for q in choices:
+                            if not any(np.linalg.norm(q-old)<.05 for old in unique):
+                                unique.append(q)
+                        for q in unique[:3]:
+                            ps.append(p); rs.append(r); qs.append(q); keys.append(((i,t),k))
+            if use_gpu and ps:
+                # Bound work by 128 proposals per kernel batch, rather
+                # than one giant launch. Retain every completed batch.
+                for begin in range(0,len(ps),128):
+                    if time.monotonic()>=deadline: break
+                    sl=slice(begin,begin+128)
+                    batch=axial_gpu_seed_batch(model,np.asarray(ps[sl]),np.asarray(rs[sl]),np.asarray(qs[sl]),worker_backend,cancel)
+                    if len(batch)!=len(ps[sl]): break
+                    for (key,k),seed in zip(keys[sl],batch):
+                        entry=merged[key]
+                        entry["gpu_alternatives"].setdefault(k,[]).append(seed)
+                        entry["gpu_knots"].setdefault(k,seed)
+                        entry["knots"].setdefault(k,seed)
+                for key,value in merged.items():
+                    value["first"]=value["knots"].get(0)
+                    value["last"]=value["knots"].get(len(candidates[key[0]].local)-1)
             return merged
         def rank_starts(s,first,last,starts):
             return guided_starts(s.local,s.quat,s.offsets,first,last,starts)
@@ -783,7 +853,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         ordered,diagnostics,search,workspace_records,feasible_union=map_workspace(
             candidates,weights,wp,conveyor,paint,t0,t1,xstep,screen,cancel,
             search_start+ik_search_seconds,recover=recover,preseed=preseed,split=split,
-            workers=ik_workers,progress=progress_callback,coverage_repair=feedback,
+            workers=ik_workers,progress=progress_callback,coverage_repair=feedback,merge=merge,
             rank_starts=rank_starts if inverse_map is not None else None)
         search["elapsed_s"]=time.monotonic()-search_start
         proposals=materialize([p[:4] for p in ordered])
@@ -820,7 +890,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
-        coverage_version="V5",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        coverage_version="V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
         protected_target_samples=int(np.sum(~eligible)),
         surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False),
             generation_method=base["patch_summary"].get(p,{}).get("method","unknown"),
@@ -833,7 +903,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             group_geometry_rejections="; ".join(f"{k}:{n}" for k,n in group_rejections.get(groups[p],{}).most_common())
                 if groups[p] in group_rejections else "") for p in sorted(selected)],
         schedule_kind="IK_SCREENED" if model is not None else "GEOMETRY_ONLY",
-        ik_search=search,ik_diagnostics=diagnostics,workspace_records=workspace_records,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,ik_split_attempts=split_attempts,
+        ik_search=search,ik_diagnostics=diagnostics,workspace_records=workspace_records,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,ik_split_attempts=split_attempts,ik_merge_attempts=merge_attempts,
         paint_time_s=sum(p["end_s"]-p["start_s"] for p in proposals),
         transfer_gap_s=sum(p["duration_s"] for p in transfers),
         groups=[

@@ -53,10 +53,11 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
     repeated=(np.max(np.abs(np.diff(positions,axis=0)),axis=1)<1e-10)&(
               np.max(np.abs(np.diff(orientations,axis=0)),axis=(1,2))<1e-10)
     if details is not None: details.clear()
-    knot_hints={}; gpu_hints={}; map_hints={}
+    knot_hints={}; gpu_hints={}; map_hints={}; gpu_alternatives={}
     if isinstance(seed_hint,dict):
         knot_hints=seed_hint.get("knots",{})
         gpu_hints=seed_hint.get("gpu_knots",{})
+        gpu_alternatives=seed_hint.get("gpu_alternatives",{})
         map_hints=seed_hint.get("workspace_knots",{})
     elif seed_hint is not None:
         values=np.asarray(seed_hint,float)
@@ -100,6 +101,18 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
                 if repeated[i if order.step<0 else i-1]:
                     candidate,failure=valid((previous,),p,r,previous)
             if candidate is None:
+                # GPU proposals may already satisfy the exact existing CPU
+                # FK/axis/limit/continuity gate. Avoid a redundant SciPy solve
+                # only when that very same gate passes; otherwise polish.
+                raw=list(gpu_alternatives.get(i,()))
+                if i in gpu_hints: raw.append(gpu_hints[i])
+                if raw:
+                    for seed in sorted(raw,key=lambda v:np.linalg.norm(v-q)):
+                        candidate,failure=valid((seed,),p,r,previous)
+                        if candidate is not None:
+                            if details is not None: details["gpu_direct_knots"]=details.get("gpu_direct_knots",0)+1
+                            break
+            if candidate is None:
                 candidate,failure=valid(model.solve(p,r,q),p,r,previous)
             if candidate is None:
                 hinted=knot_hints.get(i)
@@ -117,6 +130,13 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
                         cancel()
                         if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
                         if np.array_equal(seed,q): continue
+                        candidate,status=valid(model.solve(p,r,seed),p,r,previous)
+                        if status=="IK_DISCONTINUITY": failure=status
+                        if candidate is not None: break
+                if candidate is None:
+                    for seed in sorted(gpu_alternatives.get(i,()),key=lambda v:np.linalg.norm(v-q)):
+                        cancel()
+                        if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
                         candidate,status=valid(model.solve(p,r,seed),p,r,previous)
                         if status=="IK_DISCONTINUITY": failure=status
                         if candidate is not None: break
@@ -216,13 +236,14 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
         seeds=list(model.seeds(model.center,6))
         attempts.extend((False,seed) for seed in seeds if not np.array_equal(seed,model.center))
     resume=seed_hint.get("resume") if isinstance(seed_hint,dict) else None
-    attempt_index=0; saved=()
+    attempt_index=0; saved=(); frontiers={}
     if resume is not None:
         # Only same-position retries supply this state; neighbour placements
         # receive ordinary seeds. A stale checkpoint cannot bypass valid().
         attempts=resume["attempts"]
         attempt_index=resume["attempt_index"]
         saved=resume["path"]
+        frontiers=dict(resume.get("frontiers",{}))
         best_count=resume["best_count"]
         reason=resume["reason"]
         if details is not None:
@@ -236,6 +257,30 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             if details is not None:
                 details.update(failed_knot=failed,trace_direction="reverse" if reverse else "forward",
                     partial_knots={i:q.copy() for i,q in zip(order,path)})
+        if path and len(path)>len(frontiers.get(reverse,())):
+            frontiers[reverse]=np.asarray(path)
+        # Join independent exact forward and reverse traces only across a
+        # validated continuous edge, including revalidation of every knot.
+        if status!="IK_KNOTS_PASSED" and False in frontiers and True in frontiers:
+            forward,backward=frontiers[False],frontiers[True][::-1]
+            if len(forward)+len(backward)>=n and time.monotonic()<deadline:
+                for cut in range(max(1,n-len(backward)),min(n-1,len(forward))+1):
+                    if time.monotonic()>deadline: break
+                    tail=backward[cut-(n-len(backward)):]
+                    joined=np.vstack((forward[:cut],tail))
+                    if np.max(np.abs(joined[cut]-joined[cut-1]))>np.deg2rad(15): continue
+                    checked=[]
+                    for j,q in enumerate(joined):
+                        cancel()
+                        if time.monotonic()>deadline: break
+                        accepted,_=valid((q,),positions[j],orientations[j],checked[-1] if checked else None)
+                        if accepted is None: break
+                        checked.append(accepted)
+                    if len(checked)==n:
+                        path=checked[::-1] if reverse else checked
+                        status,failed="IK_KNOTS_PASSED",None
+                        if details is not None: details["bidirectional_joined"]=True
+                        break
         if (index==0 and not reverse and status not in ("IK_KNOTS_PASSED","UNTESTED_BUDGET")
                 and resume is None and map_hints and n<=16):
             # A local dead end may need an alternative branch early in the
@@ -260,7 +305,14 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             return status,n
         if status=="UNTESTED_BUDGET":
             if details is not None:
-                details["resume"]=dict(attempts=attempts,attempt_index=index,path=np.asarray(path),
-                    best_count=best_count,reason=reason,best_detail=dict(details))
+                # Rotate a zero-progress branch behind the other endpoint
+                # attempts, retaining it as a later fallback rather than
+                # repeatedly spending the entire slice at the same knot.
+                resume_attempts=attempts
+                resume_index=index
+                if not path and index+1<len(attempts):
+                    resume_attempts=attempts[:index]+attempts[index+1:]+[attempts[index]]
+                details["resume"]=dict(attempts=resume_attempts,attempt_index=resume_index,path=np.asarray(path),
+                    best_count=best_count,reason=reason,best_detail=dict(details),frontiers=frontiers)
             return status,best_count
     return ("IK_UNRESOLVED" if reason=="UNTESTED_BUDGET" else reason),best_count

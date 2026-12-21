@@ -126,7 +126,7 @@ class WorkspaceV4Tests(unittest.TestCase):
                  patch("core.conveyor_native_model.screen_proposal",side_effect=screen):
                 r=test_conveyor_native.NativeTests().case(model_loader=lambda:m,reach=(np.zeros(3),2.,0.),
                     ik_search_seconds=8.,ik_workers=1,workspace_samples=2048)
-            self.assertEqual(r["coverage_version"],"V5")
+            self.assertEqual(r["coverage_version"],"V6")
             self.assertEqual(r["inverse_workspace"]["samples"],2048)
             self.assertGreater(r["coverage_repair"]["workspace_map_ranked"],0)
             self.assertGreater(r["ik_search"]["workspace_ranked_candidates"],0)

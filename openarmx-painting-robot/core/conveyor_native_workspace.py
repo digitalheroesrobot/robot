@@ -6,7 +6,7 @@ never a certified robot trajectory. No access to ROS or controller commands.
 """
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import heapq
 import math
 import os
@@ -99,6 +99,21 @@ def _compatibility(placements, product, conveyor, speed):
     gap=starts[None,:]-ends[:,None]
     need=np.linalg.norm(xyz0[None,:,:]-xyz1[:,None,:],axis=2)/speed
     return np.triu((gap>=0.) & (gap+1e-8>=need),1)
+
+
+def _insertion_interval(s, now, prev, limit, following, product, conveyor, speed):
+    """Intersect exact forward and backward straight-distance transfer proxies."""
+    from core.conveyor_native import _placement_window
+    interval=_placement_window(s,now,prev,product,conveyor,speed)
+    if interval is None: return None
+    a,b=interval; b=min(b,limit-s.duration)
+    if following is not None:
+        backward=replace(s,local=s.local[::-1],earliest=-s.latest-s.duration,
+                         latest=-s.earliest-s.duration)
+        back=_placement_window(backward,-limit,following,product,-conveyor,speed)
+        if back is None: return None
+        a=max(a,-back[1]-s.duration); b=min(b,-back[0]-s.duration)
+    return (a,b) if a<=b else None
 
 
 def _beam(placements, area, hits, compat, first_time, cancel, width=6):
@@ -274,7 +289,7 @@ def optimize(placements, weights, product, conveyor, speed, first_time, last_tim
 
 def map_workspace(candidates, weights, product, conveyor, speed, first_time, last_time,
                   xstep, screen, cancel, deadline, *, recover=None, preseed=None, split=None,
-                  coverage_repair=None, rank_starts=None, workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
+                  coverage_repair=None, rank_starts=None, merge=None, workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
                   clock=time.monotonic):
     """Fair round-robin group mapping before any final schedule is committed.
 
@@ -364,40 +379,44 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
             priority,i,t=item
             s=candidates[i]; area=float(weights[s.hits].sum())
             novel=float(weights[s.hits[~feasible_union[s.hits]]].sum())
-            return priority-2.*novel/max(area,1e-30)+min(6.,1.5*candidate_trials[i]),i,t
+            return priority-2.*novel/max(area,1e-30)+min(12.,3.*candidate_trials[i]),i,t
         best=min(pool,key=key); pool.remove(best)
         for item in pool: heapq.heappush(queues[g],item)
         return best
 
+    slot_trials=set()
     def refine_slots(route):
-        # Propose exact moving times just after already-screened predecessors
-        # or near the start of unused schedule windows. Re-screen at the new
-        # time; never translate a joint sequence to a different X.
-        from core.conveyor_native import _placement_window
+        """Try insertions fitting both estimated transfer gaps at exact X."""
         covered=np.zeros(len(weights),bool)
         for s,*_ in route: covered[s.hits]=True
         boundaries=[(first_time,None)]+[(t+s.duration,_world(s.local[-1],t+s.duration,product,conveyor))
                                        for s,t,*_ in route]
-        limits=[t for _,t,*_ in route]+[last_time]
+        endings=[(t,_world(s.local[0],t,product,conveyor)) for s,t,*_ in route]+[(last_time,None)]
+        gaps=sorted(zip(boundaries,endings),key=lambda gap: -(gap[1][0]-gap[0][0]))[:32]
+        successful=defaultdict(list)
+        for p in placements: successful[p.candidate_id].append(p.start)
         for g in group_ids:
-            ranked=sorted(ranked_groups[g],key=lambda i:-float(weights[candidates[i].hits[~covered[candidates[i].hits]]].sum()))
-            for i in ranked[:3]:
+            def gain(i): return float(weights[candidates[i].hits[~covered[candidates[i].hits]]].sum())
+            ranked=sorted(ranked_groups[g],key=lambda i:(-gain(i),i))
+            proven=[i for i in ranked if i in successful and gain(i)>0][:4]
+            choices=list(dict.fromkeys(proven+ranked[:3]))
+            for i in choices:
                 s=candidates[i]
-                if not np.any(~covered[s.hits]): continue
-                # Explore gaps across the entire route, not just its beginning.
-                # Prefer longer windows; cap optional refinements per candidate.
-                gaps=sorted(zip(boundaries,limits),key=lambda gap: -(gap[1]-gap[0][0]))
-                for (now,prev),limit in gaps[:32]:
-                    interval=_placement_window(s,now,prev,product,conveyor,speed)
+                if gain(i)<=0: continue
+                for (now,prev),(limit,following) in gaps:
+                    if clock()>=deadline: return
+                    interval=_insertion_interval(s,now,prev,limit,following,product,conveyor,speed)
                     if interval is None: continue
-                    a,b=interval; b=min(b,limit-s.duration)
-                    if a<=b:
-                        enqueue(i,a,-2)
-                        # A slightly delayed exact time can help continuity.
-                        if a+step<=b: enqueue(i,a+step,-1)
-                        # Try the far end of the gap too; a later feasible
-                        # start can reduce waiting before the next stroke.
-                        enqueue(i,b,-1)
+                    a,b=interval
+                    # Retest near already successful X before distant guesses.
+                    times=[a,b,(a+b)/2]
+                    if successful[i]:
+                        nearest=min(successful[i],key=lambda t:abs(t-np.clip(t,a,b)))
+                        times.insert(0,float(np.clip(nearest,a,b)))
+                    for t in times:
+                        before=len(queued)
+                        enqueue(i,t,-5 if successful[i] else -1)
+                        if len(queued)>before: slot_trials.add((i,float(t)))
 
     cursor=0; wave=0; last_optimized=0; feedback_calls=0
     with ThreadPoolExecutor(max_workers=workers,thread_name_prefix="native-ik") as pool:
@@ -452,7 +471,9 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                 turn=group_trials[g]+pending[g]
                 # V4 spends more turns on fresh X/pose hypotheses when
                 # the map is available; exact retries are still retained.
-                retry_period=3 if rank_starts is not None else 2
+                # Unserved groups and useful partial traces deserve a
+                # continuation before consuming more fresh X slots.
+                retry_period=2 if group_pass[g]==0 else (3 if rank_starts is not None else 2)
                 if retries[g] and (not queues[g] or (turn>=2 and turn%retry_period==0)):
                     _,i,t=heapq.heappop(retries[g])
                 else:
@@ -509,19 +530,20 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                     if knots:
                         partial_hints[i].append((t,knots))
                         if len(partial_hints[i])>4: partial_hints[i].pop(0)
-                    if status=="UNTESTED_BUDGET" and "resume" in detail and attempts[key]<3:
+                    if status=="UNTESTED_BUDGET" and "resume" in detail and attempts[key]<(5 if count>0 else 3):
                         prior=seeds.get(key)
                         saved_hints=dict(prior.get("knots",{})) if isinstance(prior,dict) else {}
                         saved_hints.update(knots)
                         checkpoints[key]=dict(resume=detail["resume"],knots=saved_hints,
                             gpu_knots=prior.get("gpu_knots",{}) if isinstance(prior,dict) else {},
+                            gpu_alternatives=prior.get("gpu_alternatives",{}) if isinstance(prior,dict) else {},
                             workspace_knots=prior.get("workspace_knots",{}) if isinstance(prior,dict) else {},
                             first=saved_hints.get(0),last=saved_hints.get(len(s.local)-1))
                         heapq.heappush(retries[s.group],(retry_priority(i,count),i,t))
                     if status!="UNTESTED_BUDGET" and i not in recovered and i not in recovered_sources:
                         recovered_sources.append(i)
                     failed=detail.get("failed_knot")
-                    if (split is not None and len(s.local)>=12 and failed is not None
+                    if (split is not None and len(s.local)>=6 and failed is not None
                         and i not in split_done and not any(j==i for j,_,_ in split_sources)
                         and (status!="UNTESTED_BUDGET" or count>=len(s.local)//2 or attempts[key]>=3)):
                         split_sources.append((i,failed,t))
@@ -529,7 +551,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                         # groups their independent normal/retry turns.
                         split_sources.sort(key=lambda a:retry_priority(a[0],len(candidates[a[0]].local)))
             wave+=1
-            progress(f"[NATIVE WORKSPACE V2] {len(records)} unique placements; {total_attempts} attempts; "
+            progress(f"[NATIVE WORKSPACE V6] {len(records)} unique placements; {total_attempts} attempts; "
                      f"{len(placements)} passed; {resumed} resumed ({resumed_passed} passed); "
                      f"{len(group_trials)}/{len(group_ids)} groups explored")
             # Broad noncommitting mapping first; periodic global incumbents
@@ -545,6 +567,10 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                     old=len(candidates)
                     coverage_repair(seen,deadline,"schedule")
                     register_new(old,0); feedback_calls+=1
+                if merge is not None:
+                    old=len(candidates)
+                    merge(trial,deadline)
+                    register_new(old,0)
                 refine_slots(trial)
     result,method=optimize(placements,weights,product,conveyor,speed,first_time,last_time,cancel)
     selected={(id(s),t) for s,t,*_ in result}
@@ -557,6 +583,9 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     stats=dict(placements_tested=len(records),placements_passed=len(placements),
                catalogue_candidates=len(candidates),distinct_candidates_tested=len({r["candidate_id"] for r in records}),
                total_attempts=total_attempts,resumed_attempts=resumed,resumed_passed=resumed_passed,
+               bidirectional_passes=sum(bool(p.detail.get("bidirectional_joined")) for p in placements),
+               gpu_direct_knots=sum(p.detail.get("gpu_direct_knots",0) for p in placements),
+               slot_candidates=len(slot_trials),slot_placements_passed=sum((p.candidate_id,p.start) in slot_trials for p in placements),
                split_sources=len(split_done),coverage_feedback_calls=feedback_calls,workspace_ranked_candidates=guided,
                workspace_graph_passes=sum(bool(p.detail.get("workspace_graph_recovered")) for p in placements),
                deadline_reached=clock()>=deadline,optimizer=method,workers=workers,

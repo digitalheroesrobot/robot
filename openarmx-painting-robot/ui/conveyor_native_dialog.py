@@ -14,7 +14,7 @@ class ConveyorNativeReport(QDialog):
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Adaptive Annular and Surface Coverage Recovery V5")
+        self.setWindowTitle("Robot 1 — Adaptive IK Continuation and Global Coverage Scheduling V6")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
         note=QLabel("TIMED GEOMETRY PROPOSAL ONLY — not an executable painting plan. "
@@ -118,7 +118,9 @@ class ConveyorNativeReport(QDialog):
                f"Attempts: {search.get('total_attempts',search['placements_tested'])}; distinct candidates {search.get('distinct_candidates_tested',0)}/{search.get('catalogue_candidates',0)}; "
                f"Map-ranked {search.get('workspace_ranked_candidates',0)} candidates; graph passes {search.get('workspace_graph_passes',0)}; "
                f"resumed {search.get('resumed_attempts',0)} ({search.get('resumed_passed',0)} passed); "
-               f"split recovery {self.result.get('ik_split_attempts',0)}. "
+               f"split recovery {self.result.get('ik_split_attempts',0)}; merged attempts {self.result.get('ik_merge_attempts',0)}; "
+               f"bidirectional joins {search.get('bidirectional_passes',0)}; GPU direct-checked knots {search.get('gpu_direct_knots',0)}; "
+               f"gap placements passed {search.get('slot_placements_passed',0)}. "
                + (f"Selected group: {group_search['passed']}/{group_search['tested']} passed at "
                   f"{group_search['distinct_x']} tested X points. " if group_search else "")
                + (" Time/trial budget reached." if any(search.get(k) for k in
@@ -128,7 +130,7 @@ class ConveyorNativeReport(QDialog):
         geo_percent=coverage_text(100*potential/total,data["no_candidate_samples"]==0)
         ik_percent=(coverage_text(100*data["workspace_ik_area_mm2"]/total,data["ik_uncovered_samples"]==0)
                     if kind=="IK_SCREENED" else "not checked")
-        self.summary.setText(f"V5 repairs ({repair_text}). {mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
+        self.summary.setText(f"V6 repairs ({repair_text}). {mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
             f"Geometry union: {geo_percent} ({potential:.1f} mm²) · Workspace IK union: {ik_percent} · "
             f"Scheduled IK area: {data['ik_area_mm2']:.1f} mm² · "
             f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "
