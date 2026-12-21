@@ -4,7 +4,7 @@
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
+from PySide6.QtCore import Qt, QEvent, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -242,7 +242,7 @@ class ObjectSelectDialog(QDialog):
             listing.setStyleSheet("QFrame{background:#07121A;border-right:2px solid #286071;}")
             col=QVBoxLayout(listing); col.setContentsMargins(0,0,0,0)
             for name in self.products:
-                b=QPushButton(name); b.setCheckable(True); b.setMinimumHeight(48)
+                b=QPushButton(name); b.setCheckable(True); b.setAutoExclusive(True); b.setMinimumHeight(48)
                 b.setStyleSheet("text-align:left;padding-left:12px;")
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 col.addWidget(b); self.buttons[name]=b
@@ -260,6 +260,8 @@ class ObjectSelectDialog(QDialog):
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;} QScrollArea>QWidget>QWidget{background:#07121A;} QScrollBar:vertical{background:#0B1C26;width:11px;margin:0;} QScrollBar::handle:vertical{background:#397080;min-height:28px;border-radius:4px;}")
             scroll.viewport().setStyleSheet("background:#07121A;")
+            area=QFrame(); area.setObjectName("ProductGridArea")
+            area.setStyleSheet("QFrame#ProductGridArea{background:#07121A;border:2px solid #35515D;}")
             body=QWidget(); body.setStyleSheet("background:#07121A;")
             grid=QGridLayout(body); grid.setSpacing(8)
             grid.setContentsMargins(8,8,8,8)
@@ -276,6 +278,7 @@ class ObjectSelectDialog(QDialog):
                 layout.setContentsMargins(5,5,5,5)
                 layout.setSpacing(4)
                 preview=STLPreview(str(paths["mesh"]), interactive=False)
+                preview.installEventFilter(self)
                 preview.setMinimumHeight(0)
                 preview.setMaximumHeight(132)
                 layout.addWidget(preview,1)
@@ -284,6 +287,7 @@ class ObjectSelectDialog(QDialog):
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 layout.addWidget(b); self.buttons[name]=b
                 self.cards[name]=card
+                card.installEventFilter(self)
                 grid.addWidget(card,index//3,index%3)
                 if self.selected_product == name:
                     b.setProperty("selected", True)
@@ -294,7 +298,19 @@ class ObjectSelectDialog(QDialog):
             body.setMinimumHeight(rows*180+16)
             for column in range(3):
                 grid.setColumnStretch(column,1)
-            scroll.setWidget(body); self.content_layout.addWidget(scroll)
+            area_layout=QVBoxLayout(area)
+            area_layout.setContentsMargins(5,5,5,5)
+            area_layout.addWidget(body)
+            scroll.setWidget(area); self.content_layout.addWidget(scroll)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress and self.view_mode == "grid":
+            for name, card in self.cards.items():
+                preview = card.findChild(STLPreview)
+                if watched is card or watched is preview:
+                    self._choose(name)
+                    return False
+        return super().eventFilter(watched, event)
 
     def _choose(self,name):
         self.selected_product=name
