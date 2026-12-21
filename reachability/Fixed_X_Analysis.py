@@ -11,6 +11,10 @@ from World_X_Search import hand_reach_bound
 GEOMETRY_STATUS = "FIXED_X_OUTSIDE_GEOMETRIC_ENVELOPE"
 UNSOLVED_STATUS = "FIXED_X_PATH_NOT_SOLVED"
 ISOLATED_STATUS = "FIXED_X_ISOLATED_POINT"
+class AT3CandidateRejected(Exception):
+    """An AT3 candidate cannot satisfy the existing complete-stroke contract."""
+
+
 MARGIN_M = .001  # conservative allowance for numerical/pose tolerances
 
 
@@ -165,9 +169,23 @@ def run_fixed_x(node, strokes, stopped_error):
     cache=read_cache(cache_path)
     configured_speed=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)
     adaptive=configured_speed==150.
+    complete_only=getattr(getattr(node,"args",None),"at3_complete_only",False)
+    def reject_candidate(targets,reason):
+        # AT3 is a complete-source-stroke search, not AT2's partial recovery.
+        # No failed candidate is eligible for export or certification.
+        node.check_stop()
+        ids=[int(t.row_index) for t in targets]
+        path=Path(str(node.args.report_csv)+".at3-rejection.json")
+        path.write_text(json.dumps(dict(reason=str(reason),failed_indices=[i-1 for i in ids],
+            input_count=sum(map(len,strokes)),pass_count=sum(len(s["source_rows"]) for s in plan_sections if max(s["source_rows"])<min(ids))),
+            allow_nan=False),encoding="utf-8")
+        raise AT3CandidateRejected(str(reason))
+
     def record(targets, result, method, *, prevalidated=False,dynamic_error=None,selected_speed=None):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
+        if complete_only and (not result or [t.row_index for t in targets]!=[t.row_index for t in stroke]):
+            reject_candidate(targets,"Original continuous stroke cannot be preserved: "+str(method))
         next_id += 1
         # Dynamics failure never turns a geometrically solvable row into a
         # rejected waypoint. It only withholds the validated joint companion.
@@ -185,6 +203,8 @@ def run_fixed_x(node, strokes, stopped_error):
                 method=method,reason=dynamic_error,painting_speed_mm_s=(selected_speed if internal else configured_speed),
                 timing=getattr(node,"_fixed_x_timing_profile",None)))
             if dynamic_error:
+                if complete_only:
+                    reject_candidate(targets,dynamic_error)
                 plan_capture_error = dynamic_error
                 node.get_logger().info(f"[FIXED X DYNAMICS] Geometry retained; joint export blocked: {dynamic_error}")
         trajectory_start = len(node.trajectory_rows)
@@ -207,6 +227,8 @@ def run_fixed_x(node, strokes, stopped_error):
                     if adaptive and cache_path and dynamic_error is None:
                         remember(node,targets,captured,cache)
                 except (ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
+                    if complete_only:
+                        reject_candidate(targets,str(exc))
                     plan_capture_error = str(exc)
             current = result[0]
         else:
@@ -217,6 +239,8 @@ def run_fixed_x(node, strokes, stopped_error):
         node.save_checkpoint()
 
     def subdivide(targets, depth, failure_method):
+        if complete_only:
+            reject_candidate(targets,"Full-stroke search exhausted; subdivision cannot satisfy AT3: "+str(failure_method))
         if len(targets) > 16:
             # Every window gets its own recovery opportunity. Do not repeat
             # the same full-stroke hierarchy before splitting it again.
@@ -371,11 +395,20 @@ def run_fixed_x(node, strokes, stopped_error):
                     geometric_rejects[t.row_index]=diagnostic
                     node.get_logger().info(format_geometry_rejection(diagnostic))
                 return diagnostic["outside"]
-            for failed, section in split_geometry(stroke, reject):
+            sections=split_geometry(stroke,reject)
+            if complete_only:
+                sections=list(sections)
+                rejected=[t for failed,section in sections if failed for t in section]
+                if rejected:
+                    reject_candidate(rejected,GEOMETRY_STATUS)
+            for failed, section in sections:
                 if failed:
                     record(section, None, GEOMETRY_STATUS)
                 else:
                     plan(section)
+    except AT3CandidateRejected as exc:
+        node.get_logger().info(f"[AT3 EARLY REJECTION] {exc}")
+        return False
     except stopped_error:
         node.get_logger().info("[FIXED X] Stopped; original route will not be modified.")
         return False

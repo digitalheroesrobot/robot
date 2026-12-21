@@ -94,7 +94,7 @@ def archive_positions(key, rows, *, world_product, world_robot, cad_sha256,
 
 def complete_result(result, n, x, source_rows=None):
     """PASS markers alone do not prove full dynamics or a complete joint plan."""
-    if (result.get("stopped") or result.get("input_count")!=n or result.get("pass_count")!=n
+    if (result.get("at3_rejected") or result.get("stopped") or result.get("input_count")!=n or result.get("pass_count")!=n
             or result.get("fail_count")!=0 or result.get("unprocessed_count")!=0
             or result.get("painting_plan_error")):
         return False
@@ -143,6 +143,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     claim of a moving-conveyor schedule or inter-group transfer across X.
     """
     from core.trajectory_reachability import analyze_interactive_trajectory
+    production=analyse is None
     analyse=analyse or analyze_interactive_trajectory
     scene_factory=scene_factory or SceneSession
     if kwargs.get("robot_name")!="robot1" or not kwargs.get("fixed_x_filter"):
@@ -162,6 +163,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             or not np.allclose(context["world_robot"][:3,:3].T@np.array([1.,0.,0.]),axis,atol=1e-8,rtol=0)):
         raise ValueError("Inconsistent World X/Robot 1 transform")
     reports=[]
+    search_started=time.perf_counter()
     # Scene is opened only for the search and restored even on cancellation/error.
     if stopped():
         return {"trajectory_x_search":True,"stopped":True,"groups":[],"product_world_x_m":current}
@@ -178,26 +180,63 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if len(rows)<2:
                 report["note"]+=" Fewer than two source waypoints."
                 continue
-            for x in candidates:
+            remaining=list(candidates)
+            while remaining:
+                x=remaining.pop(0)
                 if stopped(): break
                 target=base.copy(); target[:3,3]+=axis*(x-current)
                 log(f"[AT3] {label}: full AT2 at World X={x:.6f} m")
+                attempt_started=time.perf_counter()
                 scene.place(target)
+                placed=time.perf_counter()
                 result=analyse(copy.deepcopy(rows),product_transform,source_unit,reachability_dir,
                     robot_product_transform=target,product_world_x_m=x,
                     world_x_robot_direction=axis,progress_callback=progress_callback,
-                    stop_event=stop_event,**kwargs)
+                    stop_event=stop_event,**kwargs,
+                    **({"at3_complete_only":True} if production else {}))
+                analysed=time.perf_counter()
                 scene.verify()
+                verified=time.perf_counter()
                 if stopped() or result.get("stopped"): break
                 passed=complete_result(result,len(rows),x,rows)
                 attempt=dict(x_m=x,passed=passed,pass_count=int(result.get("pass_count",0)),
+                             elapsed_s=verified-attempt_started,analysis_s=analysed-placed,
+                             scene_s=(placed-attempt_started)+(verified-analysed),
+                             early_rejected=bool(result.get("at3_rejected")),
                              reason=result.get("painting_plan_error") or
                              (None if passed else "Not all original continuous strokes passed full joint preflight"))
                 report["attempts"].append(attempt)
                 log(f"[AT3] {label}: {x:.6f} m: {'FULL PREFLIGHT PASSED' if passed else attempt['reason']}")
+                log(f"[AT3 TIMING] total={attempt['elapsed_s']:.3f}s; "
+                    f"AT2={attempt['analysis_s']:.3f}s; scene={attempt['scene_s']:.3f}s")
                 if passed:
                     report["selected_x_m"]=x
                     break
+                if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
+                    # Read the verified model in the helper. Scene verification
+                    # errors must propagate, not be mistaken for ranking errors.
+                    model_context=scene.ranking_context()
+                    try:
+                        from core.compute_backend import get_backend
+                        from AT3_Ranking import rank_positions
+                        from Axial_IK import AxialIK
+                        from scipy.spatial.transform import Rotation
+                        from core.trajectory_reachability import _unit_scale_to_meters, _normalized_quaternion
+                        model=AxialIK(model_context["robot_description"],"openarmx_body_link0",
+                                      "openarmx_left_hand_tcp",[f"openarmx_left_joint{i}" for i in range(1,8)])
+                        p=np.asarray([r["nozzle_point_product"] for r in rows],float)*_unit_scale_to_meters(source_unit)
+                        p=p@base[:3,:3].T+base[:3,3]
+                        orientations=base[:3,:3]@Rotation.from_quat(
+                            [_normalized_quaternion(r["quaternion_product_xyzw"]) for r in rows]).as_matrix()
+                        failed=result.get("failed_indices") or [r["index"] for r in result.get("results",[])
+                                                             if r.get("status")!="PASS"]
+                        remaining,report["ranking"]=rank_positions(model,model_context["joints"],p,orientations,
+                            remaining,current,axis,get_backend(),failed=failed,stopped=stopped,log=log)
+                    except (ValueError,TypeError,KeyError,ImportError,RuntimeError,ArithmeticError) as exc:
+                        log(f"[AT3 RANK] Optional ranking unavailable: {exc}; original X order retained.")
+            log(f"[AT3 TIMING] {label}: {len(report['attempts'])}/{len(candidates)} full analysis attempts; "
+                f"{sum(a['elapsed_s'] for a in report['attempts']):.3f}s in scene/AT2")
+    log(f"[AT3 TIMING] Search including scene restoration: {time.perf_counter()-search_started:.3f}s")
     return {"trajectory_x_search":True,"stopped":stopped(),"groups":reports,
             "product_world_x_m":current}
 
@@ -251,7 +290,10 @@ class SceneSession:
     def _send(self, data):
         self.process.stdin.write(json.dumps(data,allow_nan=False)+"\n")
         self.process.stdin.flush()
-        self._response()
+        return self._response()
+
+    def ranking_context(self):
+        return self._send({"action":"ranking_context"})
 
     def place(self, matrix):
         self._send({"action":"place","matrix":matrix.tolist()})

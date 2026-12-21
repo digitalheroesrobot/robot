@@ -966,6 +966,7 @@ def main():
     from Standoff_Search import distance_bounds
     from World_X_Search import context_from_rows
     args = analysis_args()
+    args.at3_complete_only = args.fixed_x_filter and os.environ.get("OPENARMX_AT3_COMPLETE_ONLY") == "1"
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
     targets = load_targets(args.input_csv)

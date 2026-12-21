@@ -365,8 +365,8 @@ class Session:
         self.check_background(live)
 
 
-def respond(ok,error=None,mode=None):
-    print("AT3_SCENE_JSON="+json.dumps(dict(ok=ok,error=error,mode=mode)),flush=True)
+def respond(ok,error=None,mode=None,**extra):
+    print("AT3_SCENE_JSON="+json.dumps(dict(ok=ok,error=error,mode=mode,**extra)),flush=True)
 
 
 def main():
@@ -384,6 +384,10 @@ def main():
             try:
                 if action=="place": session.place(request["matrix"])
                 elif action=="verify": session.verify()
+                elif action=="ranking_context":
+                    session.verify()
+                    respond(True,robot_description=session.read_description("move_group"),joints=session.arm.tolist())
+                    continue
                 elif action=="restore":
                     session.restore(); respond(True); break
                 else: raise ValueError("Invalid scene operation")

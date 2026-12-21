@@ -84,6 +84,26 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.records,saved)
         self.assertTrue(self.scene.restored)
         self.assertNotIn("painting_plan",report)
+    def test_production_dispatch_ranks_only_after_current_failure(self):
+        from test_axial_ik import make_model
+        for row in self.records:
+            row["quaternion_product_xyzw"]=[0,0,0,1]
+        self.scene.ranking_context=lambda:{"robot_description":"fixture","joints":[0]*7}
+        calls=[]
+        def analyse(rows,*args,**kw):
+            self.assertTrue(kw["at3_complete_only"])
+            x=kw["product_world_x_m"]; g=rows[0]["group_id"]
+            calls.append((g,x))
+            return result(len(rows),x,g==1 or x==.8)
+        def rank(model,joints,p,r,xs,current,axis,backend,**kw):
+            self.assertEqual(xs,[.6,.5,.8])
+            return [.8,.5,.6],{"ranked":3}
+        with patch("core.trajectory_reachability.analyze_interactive_trajectory",side_effect=analyse),              patch("Axial_IK.AxialIK",return_value=make_model()),              patch("AT3_Ranking.rank_positions",side_effect=rank):
+            report=self.run_search(None)
+        self.assertEqual(calls,[(1,.59),(2,.59),(2,.8)])
+        self.assertEqual(report["groups"][1]["ranking"]["ranked"],3)
+        self.assertTrue(self.scene.restored)
+
     def test_all_candidates_exhausted(self):
         report=self.run_search(lambda rows,*a,**k:result(len(rows),k["product_world_x_m"],False))
         self.assertTrue(all(len(g["attempts"])==4 and g["selected_x_m"] is None for g in report["groups"]))
@@ -117,6 +137,7 @@ class SearchTest(unittest.TestCase):
             lambda v:v["painting_plan"]["sections"][0].update(source_rows=[1,3]),
             lambda v:v["results"][1].update(status="FAIL"),
             lambda v:v.update(stopped=True),
+            lambda v:v.update(at3_rejected=True),
         ):
             bad=copy.deepcopy(r); edit(bad); self.assertFalse(complete_result(bad,3,.59))
 

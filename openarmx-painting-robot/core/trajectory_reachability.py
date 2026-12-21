@@ -210,8 +210,11 @@ def analyze_interactive_trajectory(
     fixed_x_velocity_scale=1.,
     fixed_x_acceleration_scale=.8,
     fixed_x_candidate_cache=None,
+    at3_complete_only=False,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
+    if at3_complete_only and (robot_name!="robot1" or not fixed_x_filter):
+        raise ValueError("AT3 early rejection requires stationary Robot 1 analysis.")
     records = [dict(record) for record in records]
     if len(records) < 2:
         raise ValueError("At least two recorded trajectory points are required.")
@@ -453,7 +456,8 @@ def analyze_interactive_trajectory(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env={**os.environ, "PYTHONUNBUFFERED": "1",
+                 "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0"},
         )
         output_text = ""
         from collections import deque
@@ -511,6 +515,18 @@ def analyze_interactive_trajectory(
                 f"{robot_name.upper()} reachability process failed "
                 f"(exit code {return_code}).\n{output_text[-12000:]}"
             )
+        rejection_path=Path(str(report_csv)+".at3-rejection.json")
+        if at3_complete_only and rejection_path.is_file():
+            data=json.loads(rejection_path.read_text(encoding="utf-8"))
+            passed=data["pass_count"]
+            indices=data["failed_indices"]
+            if (return_code!=2 or data["input_count"]!=len(records)
+                    or type(passed) is not int or not 0<=passed<len(records)
+                    or not indices or any(type(i) is not int or not 0<=i<len(records) for i in indices)):
+                raise RuntimeError("Invalid AT3 early rejection report")
+            return dict(at3_rejected=True,stopped=stopped,input_count=len(records),pass_count=passed,
+                fail_count=0,unprocessed_count=len(records)-passed,failed_indices=indices,
+                painting_plan_error=str(data["reason"]),results=[])
         if not report_csv.is_file():
             raise RuntimeError(
                 "Reachability finished without producing a report.\n"

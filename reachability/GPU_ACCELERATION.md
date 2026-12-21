@@ -97,3 +97,39 @@ chain rule. CUDA measurements are included only on a functioning CUDA
 installation. These are kernel measurements, not complete Analyse Trajectory 2
 cycle times. Use the same input and settings in fake-hardware MoveIt to
 measure complete workflow time and confirm final validation results.
+
+### AT3 candidate search optimization
+
+Analyse Trajectory 3 (Robot 1, stationary) still runs the original full AT2
+validation at the current World X first. If that fails, it ranks archived X
+positions with a bounded, batched axial IK estimate using the verified live
+robot model and a mixture of evenly spaced and failed-row probes. Neighboring
+X batches share numerical joint seeds. CPU-only machines use the same NumPy
+kernel; CUDA-capable machines use the configured optional CuPy backend.
+Ranking is only a priority hint, not a reachability or collision certificate.
+No archived candidate is removed by the ranking, even if the ranking budget
+expires or the GPU is unavailable.
+
+AT3 requires complete original continuous strokes. Its private complete-only
+mode stops a candidate once the existing full-stroke search would commit an
+irreversible split, failed row, or failed dynamics/plan capture. AT2 itself
+continues to use its existing partial-route recovery. Every accepted AT3
+candidate still requires the full AT2 joint, Cartesian, collision, approach,
+transfer and timing certification. AT3 remains analysis-only.
+
+The live log prints `[AT3 RANK]`, `[AT3 EARLY REJECTION]`, and
+`[AT3 TIMING]` (separate analysis and scene timings). Full MoveIt calls remain
+serial because they own one verified mutable planning scene. Do not start
+multiple AT2 clients against different product placements in that scene.
+Independent parallel full-planner workers require separately verified
+hardware-free runtime and collision-scene isolation.
+
+Headless regression:
+```bash
+cd ~/openarmx_ws/reachability
+python3 -m unittest test_at3_optimizer test_trajectory_x_search test_compute_backend test_axial_ik
+```
+
+The CUDA dispatch test uses an emulated device; an actual GPU/ROS benchmark
+must be run on the target Ubuntu workstation. The numerical ranking is not a
+measurement of end-to-end AT3 or physical robot performance.
