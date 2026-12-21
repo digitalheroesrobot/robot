@@ -162,9 +162,22 @@ def axial_gpu_seeds(model, position, orientation, seeds, backend, stop=lambda:No
     The original CPU search always runs first. This optional recovery pass
     cannot remove any of its candidates or change its validation.
     """
+    seeds=np.asarray(seeds,dtype=np.float64)
+    if seeds.ndim!=2 or len(seeds)==0:
+        return []
+    return axial_gpu_seed_batch(model,np.broadcast_to(position,(len(seeds),3)),
+        np.broadcast_to(orientation,(len(seeds),3,3)),seeds,backend,stop)
+
+
+def axial_gpu_seed_batch(model, positions, orientations, seeds, backend, stop=lambda:None):
+    """GPU seed proposals for independent targets; CPU validation is mandatory."""
     if backend.cp is None:
         return []
     seeds=np.asarray(seeds,dtype=np.float64)
+    positions=np.asarray(positions,dtype=np.float64)
+    orientations=np.asarray(orientations,dtype=np.float64)
+    if positions.shape!=(len(seeds),3) or orientations.shape!=(len(seeds),3,3):
+        raise ValueError("Invalid batched IK target shapes")
     if seeds.ndim!=2 or len(seeds)==0:
         return []
     # Short bounded batches, cancellation between batches.
@@ -175,7 +188,7 @@ def axial_gpu_seeds(model, position, orientation, seeds, backend, stop=lambda:No
         def gpu(cp):
             q=cp.asarray(batch)
             lo=cp.asarray(model.lower); hi=cp.asarray(model.upper)
-            goal=cp.asarray(position); axis=cp.asarray(orientation[:,2])
+            goal=cp.asarray(positions[begin:begin+len(batch)]); axis=cp.asarray(orientations[begin:begin+len(batch),:,2])
             damping=1e-4*cp.eye(6,dtype=q.dtype)
             for _ in range(64):
                 p,r,jp,ja=_batch_fk(cp,model.chain,q)
@@ -188,5 +201,7 @@ def axial_gpu_seeds(model, position, orientation, seeds, backend, stop=lambda:No
         values=backend.run("batched axial IK seeds",lambda:np.empty((0,batch.shape[1])),
                            gpu,size=len(batch),threshold=1,
                            check=lambda x:x.shape==batch.shape and np.isfinite(x).all())
+        if len(values)!=len(batch):
+            return []
         out.extend(values)
     return out

@@ -443,7 +443,7 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None,geometry_tilt_deg=45.):
+                        methods=None,geometry_tilt_deg=45.,automatic_conveyor=None):
     """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
     # Keep all installations configured elsewhere; this workflow is Robot 1 only.
     if "robot1" not in world_robots:
@@ -494,9 +494,12 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     for stroke in result["strokes"]:
         stroke["control_indices"]=control_indices(stroke["points"],spacing,result["footprint_mm"])
     result["screen"]=None
+    if automatic_conveyor is not None:
+        result["automatic_conveyor"]=None
     if not result["strokes"]:
         return result
-    progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
+    progress_event(progress_callback,"screen","Preparing Robot 1 automatic conveyor X search" if automatic_conveyor is not None
+                   else "Preparing Robot 1 numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     root=Path(reachability_dir)
     def encode(value):
@@ -504,8 +507,11 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         raise TypeError(type(value).__name__)
     with tempfile.TemporaryDirectory(prefix="standard_waypoints_") as tmp:
         src,dst,log=[Path(tmp)/name for name in ("request.json","result.json","screen.log")]
-        src.write_text(json.dumps(dict(strokes=result["strokes"],world_product=world_product,
-                                    world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg)),default=encode))
+        request=dict(strokes=result["strokes"],world_product=world_product,
+                     world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg))
+        if automatic_conveyor is not None:
+            request["automatic_conveyor"]=dict(automatic_conveyor)
+        src.write_text(json.dumps(request,default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
         try:
@@ -532,7 +538,14 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                     drain(final=True)
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
-                    result["screen"]=json.loads(dst.read_text())
+                    response=json.loads(dst.read_text())
+                    if automatic_conveyor is None:
+                        result["screen"]=response
+                    else:
+                        if (response.get("robot")!="robot1" or response.get("analysis_only") is not True
+                                or response.get("status")!="MOVING_NUMERICAL_PREVIEW_ONLY"):
+                            raise RuntimeError("Invalid automatic conveyor preview response")
+                        result["automatic_conveyor"]=response
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -542,6 +555,37 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             cancel()
             result["screen_error"]=str(exc)
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
+    if automatic_conveyor is not None:
+        # No stationary-X rejection is allowed to remove moving-product
+        # candidates. Recompute geometric coverage for the scheduled subset.
+        # This is NOT motion-validated coating coverage.
+        preview=result["automatic_conveyor"]
+        if preview is not None:
+            selected_strokes=[]
+            for group in preview["groups"]:
+                stroke=result["strokes"][group["stroke_index"]]
+                first,last=group["first"],group["last"]
+                if not 0<=first<last<len(stroke["points"]):
+                    raise ValueError("Invalid candidate source range")
+                selected_strokes.append(dict(stroke,points=stroke["points"][first:last+1]))
+            _,planned_coverage=optimize_coverage(vertices,faces,labels,allowed,selected,selected_strokes,
+                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance)
+            blocked=set(planned_coverage["blocked_stroke_indices"])
+            if blocked:
+                # A blocked geometry recheck cannot leave a complete schedule.
+                preview["complete_numerical_schedule"]=False
+                for i in sorted(blocked):
+                    group=preview["groups"][i]
+                    preview["unresolved"].append({**group,"reason":"POST_SEARCH_GEOMETRY_RECHECK_REJECTED"})
+                preview["groups"]=[g for i,g in enumerate(preview["groups"]) if i not in blocked]
+                preview["scheduled_source_waypoints"]=len({(g["stroke_index"],j) for g in preview["groups"]
+                    for j in range(g["first"],g["last"]+1)})
+                preview["planned_edges"]=sum(g["last"]-g["first"] for g in preview["groups"])
+            preview["geometric_candidate_coverage_percent"]=float(planned_coverage["after_percent"])
+            preview["geometric_candidate_all_samples_covered"]=bool(planned_coverage["all_samples_covered"])
+            preview["geometric_candidate_uncovered_area_mm2"]=float(planned_coverage["uncovered_area_mm2"])
+        progress_event(progress_callback,"complete","Automatic conveyor numerical preview finished",done=1,total=1,remaining_s=0.)
+        return result
     groups=(result["screen"] or {}).get("robot1")
     if groups is not None:
         kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing,result["footprint_mm"])

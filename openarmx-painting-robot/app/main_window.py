@@ -2042,6 +2042,12 @@ class MainWindow(QMainWindow):
         self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
+        self.automatic_conveyor_button = QPushButton("GENERATE CONVEYOR WAYPOINTS (ROBOT 1)")
+        self.automatic_conveyor_button.setObjectName("SecondaryButton")
+        self.automatic_conveyor_button.setToolTip("Find continuous groups and moving World X windows. Read-only numerical preview; not an executable plan.")
+        self.automatic_conveyor_button.clicked.connect(lambda:self._generate_standard_waypoints(True))
+        self.automatic_conveyor_button.hide()
+        action_layout.addWidget(self.automatic_conveyor_button)
         self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
         self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
         self.stop_standard_waypoints_button.hide()
@@ -3747,6 +3753,9 @@ class MainWindow(QMainWindow):
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
+        self.automatic_conveyor_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.automatic_conveyor_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.import_route_csv_button.setEnabled(
@@ -5656,8 +5665,8 @@ class MainWindow(QMainWindow):
             error_message,
         )
 
-    def _generate_standard_waypoints(self):
-        """Select approved patches, generate ideal strokes, then screen fixed-X IK."""
+    def _generate_standard_waypoints(self,automatic_conveyor=False):
+        """Select approved patches; fixed-X workflow or read-only moving group search."""
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
@@ -5700,6 +5709,19 @@ class MainWindow(QMainWindow):
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            conveyor_options=None
+            if automatic_conveyor:
+                from ui.world_robot_settings import workspace_motion_settings
+                motion=workspace_motion_settings(self.world_robot_settings)
+                scales=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+                conveyor_options=dict(
+                    velocity_scale=float(scales.value("painting_motion/velocity_scale",1.)),
+                    acceleration_scale=float(scales.value("painting_motion/acceleration_scale",.8)),
+                    conveyor_speed_mm_s=float(motion["workspace_conveyor_speed_mm_s"]),
+                    painting_speed_mm_s=float(self.robot_settings["painting_speed_mm_s"]),
+                    spacing_mm=float(self.robot_settings["waypoint_spacing_mm"]),
+                    x_min_m=float(motion["workspace_x_min_m"]),x_max_m=float(motion["workspace_x_max_m"]),
+                    resolution_mm=float(motion["workspace_x_resolution_mm"]))
             self._standard_snapshot=(self.current_mesh,self.selected_robot,factor,
                 actor,product,float(self.robot_settings["painting_speed_mm_s"]),camera,robots)
             self._standard_cancel_event=threading.Event()
@@ -5714,7 +5736,8 @@ class MainWindow(QMainWindow):
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
                 progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
-                geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings))
+                geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                automatic_conveyor=conveyor_options)
             self._worker.progress.connect(self._standard_progress_dialog.update_progress)
             self._worker.succeeded.connect(self._standard_waypoints_completed)
             self._worker.failed.connect(self._standard_waypoints_failed)
@@ -5775,6 +5798,18 @@ class MainWindow(QMainWindow):
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
                     +" · Geometric filter: "+str(result.get("geometry_filter",{}))
                     +("\n"+"\n".join(internal_reasons) if internal_reasons else ""))
+            if "automatic_conveyor" in result:
+                preview=result["automatic_conveyor"]
+                if preview is None:
+                    raise ValueError("Automatic conveyor preview unavailable: "+result.get("screen_error","no result"))
+                from ui.standard_waypoints_dialog import ConveyorWaypointReport
+                dialog=ConveyorWaypointReport(np.asarray(mesh.vertices)*factor,np.asarray(mesh.faces),
+                    result,self,world_product=product,camera=camera,robot_bases=robots,
+                    progress_log=getattr(self,"_standard_progress_log",""))
+                dialog.exec()
+                # Never append numerical moving candidates to the stationary route
+                # or mark an executable plan as validated.
+                return
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
