@@ -987,11 +987,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         self._planned_group_waypoints = OrderedDict()
         for group_id, waypoints in csv_items:
             joint_data = json_groups[group_id]
-            if len(waypoints) != len(joint_data['joints']):
-                raise RuntimeError(
-                    f'Group {group_id}: CSV has {len(waypoints)} TCP waypoints but '
-                    f'JSON has {len(joint_data["joints"])} joint rows.'
-                )
             self._planned_group_waypoints[group_id] = {
                 'csv_waypoints': waypoints,
                 'timestamps': [row['t'] for row in metadata_by_group[group_id]],
