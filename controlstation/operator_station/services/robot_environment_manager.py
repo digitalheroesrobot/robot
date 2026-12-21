@@ -11,6 +11,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 class RobotEnvironmentManager(QObject):
     state_changed = Signal(str, str, bool, bool)
+    shutdown_progress = Signal(str)
+    shutdown_complete = Signal()
 
     MOVEIT_DIR = (
         Path.home() / "openarmx_ws" / "openarmx_ros2"
@@ -29,6 +31,8 @@ class RobotEnvironmentManager(QObject):
         self._last_mode = None
         self._pending_mode = None
         self._stopping = False
+        self._shutdown_requested = False
+        self._last_shutdown_status = None
         self._stop_started = 0.0
         self._stop_stage = 0
         self._launch_timer = QTimer(self)
@@ -324,6 +328,14 @@ class RobotEnvironmentManager(QObject):
                 pass
 
         rviz_alive = self.rviz.is_running
+        if self._shutdown_requested:
+            status = (
+                f"RViz: {'STOPPING' if rviz_alive else 'STOPPED'}\n"
+                f"MoveIt: {'STOPPING' if alive else 'STOPPED'}"
+            )
+            if status != self._last_shutdown_status:
+                self._last_shutdown_status = status
+                self.shutdown_progress.emit(status)
         if alive or rviz_alive:
             return
         self._poll_timer.stop()
@@ -338,8 +350,26 @@ class RobotEnvironmentManager(QObject):
             self._log_file = None
         pending = self._pending_mode
         self._pending_mode = None
+        if self._shutdown_requested:
+            self._shutdown_requested = False
+            self.shutdown_progress.emit("RViz: STOPPED\nMoveIt: STOPPED\nCleanup complete.")
+            self.shutdown_complete.emit()
+            return
         if pending:
             self._launch(pending)
+
+    def shutdown_async(self):
+        self._diag("SHUTDOWN_REQUEST", mode=self._mode)
+        self._pending_mode = None
+        self._shutdown_requested = True
+        self._last_shutdown_status = None
+        self._launch_timer.stop()
+        self._rviz_restart_timer.stop()
+        self.shutdown_progress.emit(
+            f"RViz: {'STOPPING' if self.rviz.is_running else 'STOPPED'}\n"
+            f"MoveIt: {'STOPPING' if self._process is not None else 'STOPPED'}"
+        )
+        self._begin_stop()
 
     def shutdown(self):
         self._diag("SHUTDOWN_REQUEST", mode=self._mode)
