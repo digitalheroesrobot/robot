@@ -404,9 +404,12 @@ class OperatorHMI(QMainWindow):
         self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
-        if page == "REAL":
+        if page in ("REAL", "SIMULATION"):
             if hasattr(self, "other_page"):
                 self.other_page.hide()
+            self.trajectory_pane.layout().itemAt(0).widget().setText(
+                f"{page} PAINTING TRAJECTORY"
+            )
             self.workspace_row.show()
             self.bottom_line.show()
             for button in self.control_buttons:
