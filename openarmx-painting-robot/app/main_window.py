@@ -2124,6 +2124,13 @@ class MainWindow(QMainWindow):
         self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
+        self.conveyor_assisted_button = QPushButton("CONVEYOR-ASSISTED WAYPOINTS")
+        self.conveyor_assisted_button.setObjectName("SecondaryButton")
+        self.conveyor_assisted_button.setToolTip(
+            "Robot 1 experimental fixed-TCP sweep proposals and geometric coverage heatmap; no route edits.")
+        self.conveyor_assisted_button.clicked.connect(self._generate_conveyor_assisted_waypoints)
+        self.conveyor_assisted_button.hide()
+        action_layout.addWidget(self.conveyor_assisted_button)
         self.standard_waypoint_report_button = QPushButton("WAYPOINT GENERATION REPORT")
         self.standard_waypoint_report_button.setObjectName("SecondaryButton")
         self.standard_waypoint_report_button.setToolTip("Reopen the latest completed generation results, progress log and X coverage graph.")
@@ -3835,6 +3842,9 @@ class MainWindow(QMainWindow):
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
+        self.conveyor_assisted_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.conveyor_assisted_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self._refresh_standard_waypoint_report_button()
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
@@ -6090,6 +6100,97 @@ class MainWindow(QMainWindow):
             f"{self.selected_robot.upper()} reachability analysis failed",
             error_message,
         )
+
+    def _generate_conveyor_assisted_waypoints(self):
+        """Experimental preview, never replacing or appending to an existing route."""
+        if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                or self.selected_robot!="robot1" or self.current_mesh is None
+                or not self._source_unit_ready()):
+            return
+        try:
+            from core.conveyor_assisted import generate
+            from core.standard_waypoints import preview_world_camera
+            from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
+            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product World pose in World Robot Settings first.")
+            motion=workspace_motion_settings(self.world_robot_settings)
+            if motion["workspace_conveyor_speed_mm_s"]<=0:
+                raise ValueError("Conveyor is stopped. Use Generate Standard Waypoints for stationary painting.")
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
+            faces=np.asarray(self.current_mesh.faces,int).copy()
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            actor=self.viewer.get_product_transform().copy()
+            product=self._product_world_transform_m(actor)
+            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            main_camera=self.viewer.plotter.camera
+            camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
+                up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
+                parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
+            dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
+                world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
+            dialog.setWindowTitle("Conveyor-assisted waypoints — select surfaces and groups")
+            if dialog.exec()!=QDialog.Accepted:
+                return
+            selected=dialog.selected()
+            if not selected:
+                return
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            self._conveyor_assisted_snapshot=(self.current_mesh,vertices,faces,product,camera)
+            self._conveyor_assisted_stop=threading.Event()
+            self._start_operation_ui("CONVEYOR-ASSISTED WAYPOINT GENERATION")
+            self._conveyor_assisted_progress=StandardProgressDialog(self._conveyor_assisted_stop.set,self)
+            self._conveyor_assisted_progress.setWindowTitle("Conveyor-assisted waypoints — Robot 1")
+            self._conveyor_assisted_progress.stage.setText("Preparing conveyor sweep proposals…")
+            self._conveyor_assisted_progress.show()
+            self._worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
+                float(self.robot_settings["painting_speed_mm_s"]),self._conveyor_assisted_stop,
+                surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
+                tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                progress_callback=lambda line:self._worker.progress.emit(line))
+            self._worker.progress.connect(self._conveyor_assisted_progress.update_progress)
+            self._worker.succeeded.connect(self._conveyor_assisted_completed)
+            self._worker.failed.connect(self._conveyor_assisted_failed)
+            self._worker.finished.connect(self._on_worker_thread_finished)
+            self._worker.start()
+        except Exception as exc:
+            self._conveyor_assisted_failed(str(exc))
+
+    def _conveyor_assisted_failed(self,message):
+        event=getattr(self,"_conveyor_assisted_stop",None)
+        progress=getattr(self,"_conveyor_assisted_progress",None)
+        if progress is not None:
+            progress.finish()
+            self._conveyor_assisted_progress=None
+        self._conveyor_assisted_stop=None
+        if self._operation_running:
+            self._finish_operation_ui(False)
+        if event is None or not event.is_set():
+            QMessageBox.warning(self,"Conveyor-assisted waypoints",message)
+
+    def _conveyor_assisted_completed(self,result):
+        event=self._conveyor_assisted_stop
+        self._conveyor_assisted_progress.finish()
+        self._conveyor_assisted_progress=None
+        self._conveyor_assisted_stop=None
+        self._finish_operation_ui(True)
+        if event.is_set():
+            return
+        mesh,vertices,faces,product,camera=self._conveyor_assisted_snapshot
+        if (mesh is not self.current_mesh or self.selected_robot!="robot1"
+                or not np.allclose(product,self._product_world_transform_m())):
+            QMessageBox.warning(self,"Conveyor-assisted waypoints","Product or robot changed; run again.")
+            return
+        try:
+            from ui.conveyor_assisted_dialog import ConveyorAssistedReport
+            ConveyorAssistedReport(vertices,faces,product,camera,result,self).exec()
+        except Exception as exc:
+            QMessageBox.warning(self,"Conveyor-assisted waypoints",str(exc))
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
