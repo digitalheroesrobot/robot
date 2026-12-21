@@ -21,8 +21,8 @@ class _SplashArtwork(QLabel):
         self._source = QPixmap(str(image_path))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(250)
-        self.setMaximumHeight(300)
+        self.setMinimumHeight(240)
+        self.setMaximumHeight(570)
         self.setStyleSheet("background:#071018;")
         if not self._source.isNull():
             self._refresh_pixmap()
@@ -33,16 +33,12 @@ class _SplashArtwork(QLabel):
 
     def _refresh_pixmap(self):
         if not self._source.isNull() and self.width() > 0 and self.height() > 0:
-            # Fill the artwork area and crop excess edges rather than leaving
-            # empty margins around the original image.
-            scaled = self._source.scaled(
+            # Preserve the complete original artwork without cropping.
+            self.setPixmap(self._source.scaled(
                 self.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
-            )
-            x = max(0, (scaled.width() - self.width()) // 2)
-            y = max(0, (scaled.height() - self.height()) // 2)
-            self.setPixmap(scaled.copy(x, y, self.width(), self.height()))
+            ))
 
 
 class StartupSplash(QDialog):
@@ -59,9 +55,10 @@ class StartupSplash(QDialog):
             QDialog#StartupSplash { background:#071018; }
             QLabel { color:#D8E7ED; font-family:'DejaVu Sans'; }
             QLabel#Sub { color:#8FA8B5; font-size:11px; }
-            QLabel#Item { color:#DCEAF0; font-size:15px; font-weight:800; }
-            QLabel#State { color:#8FA8B5; font-size:11px; font-weight:800; }
-            QFrame#Step { background:#0C202A; border:1px solid #284754; border-radius:5px; }
+            QLabel#FlowName { color:#DCEAF0; font-size:11px; font-weight:900; }
+            QLabel#FlowState { color:#8FA8B5; font-size:10px; font-weight:800; }
+            QFrame#FlowNode { background:#0C202A; border:1px solid #284754; border-radius:5px; }
+            QLabel#FlowArrow { color:#59717D; font-size:22px; font-weight:700; }
             QProgressBar { background:#15232D; border:0; min-height:7px; max-height:7px; }
             QProgressBar::chunk { background:#36D9D0; }
             QPushButton { min-height:44px; min-width:150px; border-radius:4px; font-size:14px; font-weight:900; }
@@ -80,32 +77,45 @@ class StartupSplash(QDialog):
         )
         self.artwork = _SplashArtwork(artwork_path)
         self.artwork.setObjectName("SplashArtwork")
-        root.addWidget(self.artwork, 0)
+        root.addWidget(self.artwork, 1)
         subtitle = QLabel("Preparing the painting cell. Please wait.")
         subtitle.setObjectName("Sub")
         root.addWidget(subtitle)
 
         self.rows = {}
-        for key, label in (
+        flow_row = QHBoxLayout()
+        flow_row.setContentsMargins(0, 2, 0, 2)
+        flow_row.setSpacing(5)
+        for index, (key, label) in enumerate((
             ("cleanup", "SYSTEM CLEANUP"),
-            ("adapter", "USB-CAN ADAPTER"),
+            ("adapter", "USB-CAN"),
             ("robot1", "ROBOT 1"),
             ("robot2", "ROBOT 2"),
             ("robot3", "ROBOT 3"),
-        ):
+        )):
             frame = QFrame()
-            frame.setObjectName("Step")
-            row = QHBoxLayout(frame)
-            row.setContentsMargins(14, 7, 14, 7)
+            frame.setObjectName("FlowNode")
+            frame.setMinimumHeight(58)
+            frame.setMaximumHeight(64)
+            node_layout = QVBoxLayout(frame)
+            node_layout.setContentsMargins(7, 6, 7, 6)
+            node_layout.setSpacing(2)
             name = QLabel(label)
-            name.setObjectName("Item")
+            name.setObjectName("FlowName")
+            name.setAlignment(Qt.AlignmentFlag.AlignCenter)
             state = QLabel("WAITING")
-            state.setObjectName("State")
-            state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(name, 1)
-            row.addWidget(state)
-            root.addWidget(frame)
+            state.setObjectName("FlowState")
+            state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            node_layout.addWidget(name)
+            node_layout.addWidget(state)
+            flow_row.addWidget(frame, 1)
             self.rows[key] = state
+            if index < 4:
+                arrow = QLabel("›")
+                arrow.setObjectName("FlowArrow")
+                arrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                flow_row.addWidget(arrow)
+        root.addLayout(flow_row)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 5)
@@ -135,10 +145,13 @@ class StartupSplash(QDialog):
     def _start_worker(self):
         self.retry_button.hide()
         self.exit_button.hide()
-        for key, label in (("cleanup", "SYSTEM CLEANUP"), ("adapter", "USB-CAN ADAPTER"),
+        for key, label in (("cleanup", "SYSTEM CLEANUP"), ("adapter", "USB-CAN"),
                            ("robot1", "ROBOT 1"), ("robot2", "ROBOT 2"), ("robot3", "ROBOT 3")):
             self.rows[key].setText("WAITING")
             self.rows[key].setStyleSheet("color:#8FA8B5;")
+            self.rows[key].parentWidget().setStyleSheet(
+                "QFrame#FlowNode { background:#0C202A; border:1px solid #284754; border-radius:5px; }"
+            )
         self.progress.setValue(0)
         self.message.setText("Preparing hardware...")
         self.worker = HardwareInitializationWorker(self.workspace, self)
@@ -151,10 +164,16 @@ class StartupSplash(QDialog):
         if state == "running":
             label.setText("IN PROGRESS")
             label.setStyleSheet("color:#56D9F2;")
+            label.parentWidget().setStyleSheet(
+                "QFrame#FlowNode { background:#10313B; border:1px solid #36D9D0; border-radius:5px; }"
+            )
             self.message.setText("Initializing " + key.replace("robot", "Robot ").upper() + "...")
         elif state == "complete":
             label.setText("COMPLETED")
             label.setStyleSheet("color:#55E6A5;")
+            label.parentWidget().setStyleSheet(
+                "QFrame#FlowNode { background:#10352D; border:1px solid #35B982; border-radius:5px; }"
+            )
             self.progress.setValue(self.progress.value() + 1)
 
     def _on_completed(self, success, message):
@@ -168,6 +187,9 @@ class StartupSplash(QDialog):
                 if state.text() == "IN PROGRESS":
                     state.setText("FAILED")
                     state.setStyleSheet("color:#FF7B83;")
+                    state.parentWidget().setStyleSheet(
+                        "QFrame#FlowNode { background:#351D25; border:1px solid #D84C62; border-radius:5px; }"
+                    )
             self.message.setText("INITIALIZATION FAILED — SEE TERMINAL OUTPUT")
             self.retry_button.show()
             self.exit_button.show()
