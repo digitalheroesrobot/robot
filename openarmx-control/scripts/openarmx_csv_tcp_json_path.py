@@ -569,7 +569,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 f'(limit {math.degrees(self.verify_orientation_tolerance):.2f}).'
             )
 
-    def _group_joint_profiles(self, group_id, rows, poses, requested_speed):
+    def _group_joint_profiles(self, group_id, rows, poses, requested_speed, start_at_rest=True, end_at_rest=True):
         self._load_joint_velocity_limits()
         count = len(rows)
         if count < 2:
@@ -602,9 +602,11 @@ class OpenArmXCSVTcpJsonPath(Node):
             worst_a={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
             for i in range(count):
                 if i==0:
-                    vals=[2.0*v/dts[0] for v in segv[0]]
+                    start_v=[0.0]*7 if start_at_rest else segv[0]
+                    vals=[2.0*(segv[0][j]-start_v[j])/dts[0] for j in range(7)]
                 elif i==count-1:
-                    vals=[-2.0*v/dts[-1] for v in segv[-1]]
+                    end_v=[0.0]*7 if end_at_rest else segv[-1]
+                    vals=[2.0*(end_v[j]-segv[-1][j])/dts[-1] for j in range(7)]
                 else:
                     vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
                 acc.append(vals)
@@ -632,13 +634,20 @@ class OpenArmXCSVTcpJsonPath(Node):
         segv=[[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
         acc=[]
         for i in range(count):
-            if i==0: vals=[2.0*v/dts[0] for v in segv[0]]
-            elif i==count-1: vals=[-2.0*v/dts[-1] for v in segv[-1]]
+            if i==0:
+                start_v=[0.0]*7 if start_at_rest else segv[0]
+                vals=[2.0*(segv[0][j]-start_v[j])/dts[0] for j in range(7)]
+            elif i==count-1:
+                end_v=[0.0]*7 if end_at_rest else segv[-1]
+                vals=[2.0*(end_v[j]-segv[-1][j])/dts[-1] for j in range(7)]
             else: vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
             acc.append(vals)
         vel=[]
         for i in range(count):
-            if i in (0,count-1): vel.append([0.0]*7)
+            if i==0:
+                vel.append([0.0]*7 if start_at_rest else list(segv[0]))
+            elif i==count-1:
+                vel.append([0.0]*7 if end_at_rest else list(segv[-1]))
             else:
                 vel.append([
                     (segv[i-1][j]*dts[i]+segv[i][j]*dts[i-1])/(dts[i-1]+dts[i])
@@ -679,7 +688,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
         return trajectory
 
-    def _build_json_group_trajectory(self, group_id, group_data, csv_waypoints):
+    def _build_json_group_trajectory(self, group_id, group_data, csv_waypoints, start_at_rest=True, end_at_rest=True):
         rows=group_data['joint_waypoints']
         poses=[
             self._get_tcp_fk(row,f'JSON group {group_id} FK {i+1}/{len(rows)}')
@@ -687,7 +696,10 @@ class OpenArmXCSVTcpJsonPath(Node):
         ]
         self._pose_matches_csv_endpoint(poses[0],csv_waypoints[0],f'Group {group_id} first JSON row')
         self._pose_matches_csv_endpoint(poses[-1],csv_waypoints[-1],f'Group {group_id} last JSON row')
-        return self._group_joint_profiles(group_id,rows,poses,group_data['velocity'])
+        return self._group_joint_profiles(
+            group_id,rows,poses,group_data['velocity'],
+            start_at_rest=start_at_rest,end_at_rest=end_at_rest
+        )
 
     def compute_joint_goal_plan(self,target_positions,label,start_state,max_duration=None):
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
@@ -792,13 +804,25 @@ class OpenArmXCSVTcpJsonPath(Node):
             dt=times[i+1]-times[i]
             if dt<=0: raise RuntimeError(f'{label}: non-increasing time at point {i+1}.')
             segv.append([(q[i+1][j]-q[i][j])/dt for j in range(7)])
+        point_vel=[]
+        for i,p in enumerate(points):
+            if len(p.velocities)==7:
+                point_vel.append([float(v) for v in p.velocities])
+            elif i in (0,len(points)-1):
+                point_vel.append([0.0]*7)
+            else:
+                point_vel.append([0.5*(segv[i-1][j]+segv[i][j]) for j in range(7)])
         acc=[]
         for i in range(len(points)):
-            if i==0: vals=[2*v/(times[1]-times[0]) for v in segv[0]]
-            elif i==len(points)-1: vals=[-2*v/(times[-1]-times[-2]) for v in segv[-1]]
+            if i==0:
+                dt=times[1]-times[0]
+                vals=[2.0*(segv[0][j]-point_vel[0][j])/dt for j in range(7)]
+            elif i==len(points)-1:
+                dt=times[-1]-times[-2]
+                vals=[2.0*(point_vel[-1][j]-segv[-1][j])/dt for j in range(7)]
             else:
                 dl=times[i]-times[i-1]; dr=times[i+1]-times[i]
-                vals=[2*(segv[i][j]-segv[i-1][j])/(dl+dr) for j in range(7)]
+                vals=[2.0*(segv[i][j]-segv[i-1][j])/(dl+dr) for j in range(7)]
             acc.append(vals)
         worstv={'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
         worsta={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
@@ -806,18 +830,19 @@ class OpenArmXCSVTcpJsonPath(Node):
             for j,name in enumerate(self.expected_joint_names):
                 limit=self._joint_velocity_limits[name]*self.velocity_scale
                 ratio=abs(values[j])/limit
-                if ratio>worstv['ratio']: worstv={'ratio':ratio,'joint':name,'segment':i,'value':abs(values[j]),'limit':limit}
+                if ratio>worstv['ratio']:
+                    worstv={'ratio':ratio,'joint':name,'segment':i,'value':abs(values[j]),'limit':limit}
         for i,values in enumerate(acc,1):
             for j,name in enumerate(self.expected_joint_names):
                 limit=self.joint_acceleration_limits[name]*self.acceleration_scale
                 ratio=abs(values[j])/limit
-                if ratio>worsta['ratio']: worsta={'ratio':ratio,'joint':name,'waypoint':i,'value':abs(values[j]),'limit':limit}
+                if ratio>worsta['ratio']:
+                    worsta={'ratio':ratio,'joint':name,'waypoint':i,'value':abs(values[j]),'limit':limit}
         if worstv['ratio']>1.0+1e-6 or worsta['ratio']>1.0+1e-6:
             raise RuntimeError(
-                f'{label}: MoveGroup path exceeds limits: velocity '
-                f'{worstv["value"]:.5f}/{worstv["limit"]:.5f} rad/s at '
-                f'{worstv["joint"]} segment {worstv["segment"]}; acceleration '
-                f'{worsta["value"]:.5f}/{worsta["limit"]:.5f} rad/s^2 at '
+                f'{label}: joint limits exceeded: velocity {worstv["value"]:.5f}/'
+                f'{worstv["limit"]:.5f} rad/s at {worstv["joint"]} segment {worstv["segment"]}; '
+                f'acceleration {worsta["value"]:.5f}/{worsta["limit"]:.5f} rad/s^2 at '
                 f'{worsta["joint"]} waypoint {worsta["waypoint"]}.'
             )
         worstj={'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
@@ -826,7 +851,8 @@ class OpenArmXCSVTcpJsonPath(Node):
             for j,name in enumerate(self.expected_joint_names):
                 value=abs(acc[i+1][j]-acc[i][j])/dt
                 limit=self.joint_jerk_limits[name]
-                if value/limit>worstj['ratio']: worstj={'ratio':value/limit,'joint':name,'segment':i+1,'value':value,'limit':limit}
+                if value/limit>worstj['ratio']:
+                    worstj={'ratio':value/limit,'joint':name,'segment':i+1,'value':value,'limit':limit}
         if worstj['ratio']>1.0+1e-6:
             self.get_logger().warning(
                 f'{label}: JERK_WARNING joint={worstj["joint"]}, segment={worstj["segment"]}, '
@@ -1427,8 +1453,11 @@ class OpenArmXCSVTcpJsonPath(Node):
                 f'Preparing JSON group {group_id}: {len(data["joints"])} joint rows, '
                 f'TCP speed={data["velocity"]:.5f} m/s.'
             )
+            group_index=len(self._planned_group_trajectories)
             self._planned_group_trajectories[group_id]=self._build_json_group_trajectory(
-                group_id,group_data,waypoints
+                group_id,group_data,waypoints,
+                start_at_rest=(group_index==0),
+                end_at_rest=(group_index==len(csv_items)-1),
             )
 
         current_state=self.build_measured_start_state()
@@ -1475,6 +1504,17 @@ class OpenArmXCSVTcpJsonPath(Node):
                         f'{label}: no MoveGroup joint-goal plan fits the required '
                         f'{interval:.4f}s CSV interval. The time constraint will not be ignored.'
                     )
+            previous_group=self._planned_group_trajectories[group_id]
+            next_group=self._planned_group_trajectories[next_id]
+            transition_points=transition.joint_trajectory.points
+            transition_points[0].velocities=list(
+                previous_group.joint_trajectory.points[-1].velocities
+            )
+            transition_points[-1].velocities=list(
+                next_group.joint_trajectory.points[0].velocities
+            )
+            transition_points[0].accelerations=[0.0]*7
+            transition_points[-1].accelerations=[0.0]*7
             self._validate_joint_trajectory_limits(transition,label)
             transitions.append({
                 'from_group':group_id,'to_group':next_id,
