@@ -322,6 +322,21 @@ class RobotEnvironmentManager(QObject):
             except ProcessLookupError:
                 pass
 
+        # Do not let stale process-group entries (for example, unreaped zombies)
+        # keep the operator station open after SIGKILL has been delivered.
+        force_shutdown_complete = (
+            self._shutdown_requested
+            and self._stop_stage >= 1
+            and elapsed >= 2.5
+        )
+        if force_shutdown_complete:
+            alive = False
+            self._diag(
+                "FORCE_SHUTDOWN_COMPLETE",
+                pid=process.pid if process is not None else None,
+                process_group_still_reported=self._group_exists(process.pid) if process is not None else False,
+            )
+
         rviz_alive = self.rviz.is_running
         if self._shutdown_requested:
             status = (
