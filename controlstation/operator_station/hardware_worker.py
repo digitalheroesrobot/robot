@@ -123,8 +123,12 @@ def configure_can_interfaces():
         if "UP" not in item.get("flags", []):
             raise RuntimeError(f"{interface}: interface is not UP")
         info = item.get("linkinfo", {}).get("info_data", {})
-        if int(info.get("bitrate", -1)) != BITRATE:
-            raise RuntimeError(f"{interface}: bitrate is not {BITRATE}")
+        # iproute2 reports CAN nominal bitrate under info_data.bittiming.bitrate.
+        bitrate = info.get("bittiming", {}).get("bitrate", -1)
+        if int(bitrate) != BITRATE:
+            raise RuntimeError(
+                f"{interface}: bitrate is {bitrate}, expected {BITRATE}"
+            )
     return True
 
 
