@@ -615,9 +615,13 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Conveyor preview", str(exc))
 
     def _conveyor_motion_settings_snapshot(self):
-        return (str(self.coordinate_unit), float(self.sprayer_profile["standoff_mm"]),
+        base = (str(self.coordinate_unit), float(self.sprayer_profile["standoff_mm"]),
                 float(self.robot_settings["painting_speed_mm_s"]),
                 float(self.robot_settings["waypoint_spacing_mm"]))
+        if getattr(self, "_conveyor_export_requested", False):
+            from ui.world_robot_settings import workspace_motion_settings
+            return base + tuple(sorted(workspace_motion_settings(self.world_robot_settings).items()))
+        return base
 
     def _export_analysis_route_csv(self, *, offer_revalidation=True):
         """Export the current route even when analysis is unavailable or incomplete."""
@@ -748,7 +752,7 @@ class MainWindow(QMainWindow):
         entry_text=(f"Entry World X: {float(preview['entry_world_x_m']):.6f} m | "
                     if preview and preview.get("entry_world_x_m") is not None else "")
         heading=QLabel(f"{'COMPLETE KINEMATIC PREVIEW' if complete else 'INCOMPLETE MOVING SCHEDULE'}  |  "
-                       f"{entry_text}+World X 30 mm/s  |  Planned: {planned}/{total}  |  Corrected: {corrected}")
+                       f"{entry_text}+World X {float(preview.get('conveyor_speed_mm_s', self.world_robot_settings['workspace_conveyor_speed_mm_s'])) if preview else float(self.world_robot_settings['workspace_conveyor_speed_mm_s']):g} mm/s  |  Planned: {planned}/{total}  |  Corrected: {corrected}")
         heading.setWordWrap(True)
         heading.setStyleSheet("font-weight: 800;")
         layout.addWidget(heading)
@@ -5078,7 +5082,8 @@ class MainWindow(QMainWindow):
             product_transform = self.viewer.get_product_transform().copy()
             robot_product_transform = self._get_selected_robot_product_transform()
             robot_name = self.selected_robot
-            from ui.world_robot_settings import _pose_matrix
+            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+            conveyor_settings = workspace_motion_settings(self.world_robot_settings)
             world_robot = _pose_matrix(self.world_robot_settings["robots"][robot_name])
             world_product = world_robot @ robot_product_transform
             world_x_robot_direction = world_robot[:3, :3].T @ np.array([1., 0., 0.])
@@ -5094,8 +5099,8 @@ class MainWindow(QMainWindow):
 
         conveyor_mode = not fixed_x and QMessageBox.question(
             self, "Conveyor-aware painting waypoints",
-            "Also generate timed painting waypoints for a valve moving continuously "
-            "in +World X at 30 mm/s? The original static analysis remains unchanged. "
+            f"Also generate timed painting waypoints at the configured conveyor speed of {conveyor_settings['workspace_conveyor_speed_mm_s']:g} mm/s? "
+            "At zero speed the product stays at its configured X. The original static analysis remains unchanged. "
             "If the current X fails, an earlier entry is searched for a future valve only. "
             "Failed groups may try surface-preserving replacement poses with up to 10° spray-axis tilt. "
             "The moving CSV is a planning preview, not an execution file.",
@@ -5247,6 +5252,10 @@ class MainWindow(QMainWindow):
                                         if conveyor_mode else None),
             conveyor_spacing_mm=(float(self.robot_settings["waypoint_spacing_mm"])
                                  if conveyor_mode else None),
+            conveyor_speed_mm_s=conveyor_settings["workspace_conveyor_speed_mm_s"] if conveyor_mode else None,
+            conveyor_x_min_m=conveyor_settings["workspace_x_min_m"] if conveyor_mode else None,
+            conveyor_x_max_m=conveyor_settings["workspace_x_max_m"] if conveyor_mode else None,
+            conveyor_resolution_mm=conveyor_settings["workspace_x_resolution_mm"] if conveyor_mode else None,
             progress_callback=lambda message: self._worker.progress.emit(message),
             stop_event=self._reachability_stop_event,
             fixed_x_filter=fixed_x,

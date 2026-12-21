@@ -683,7 +683,7 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return None
         settings = getattr(self,"conveyor_settings",None) or (.15,.005)
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        times = relative_times(targets,*settings)
+        times = relative_times(targets,*settings[:2])
         seed = left_positions(start)
         try:
             candidate = alternative_candidate(self.axial_model, targets,
@@ -794,12 +794,12 @@ class CartesianAnalysis(SequentialPathBuilder):
         from dataclasses import asdict
         settings = self.conveyor_settings
         self.get_logger().info(
-            "Continuous conveyor preview: +World X 30mm/s; complete groups, "
+            f"Conveyor preview: +World X {settings[2]*1000:g} mm/s; complete groups, "
             "original spray positions; existing static analysis remains separate."
         )
         payload = dict(status="UNPLANNED", analysis_only=True,
                        collision_status="MOVING_SCENE_NOT_VALIDATED",
-                       conveyor_speed_mm_s=30., painting_speed_mm_s=settings[0]*1000.,
+                       conveyor_speed_mm_s=settings[2]*1000., painting_speed_mm_s=settings[0]*1000.,
                        waypoint_spacing_mm=settings[1]*1000., input_count=sum(map(len, strokes)),
                        groups=[], failures=[])
         try:
@@ -809,7 +809,8 @@ class CartesianAnalysis(SequentialPathBuilder):
                         for name in LEFT_JOINTS]
             groups, failures, entry_x, mode = plan_next_valve(
                 self.axial_model, strokes, self.world_x_context,
-                left_positions(initial_state), *settings, velocity,
+                left_positions(initial_state), *settings[:2], velocity,
+                speed_m_s=settings[2], x_limits=settings[3:5], step_m=settings[5],
                 roll_limit=self.args.orientation_limit_deg,
                 jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
                 alternative_constraints=getattr(self,"alternative_constraints",None),

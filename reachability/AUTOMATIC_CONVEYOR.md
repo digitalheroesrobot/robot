@@ -16,6 +16,12 @@ paths remain unchanged.
 - Treat configured minimum X as the entry of a hypothetical future product.
   Never schedule backward conveyor travel; configured maximum X is the exit.
   Product-local geometry is not changed. This is not a conveyor control command.
+  At 0 mm/s the product stays at its configured World X; groups are scheduled
+  in time, including transfer lower bounds, rather than by conveyor displacement.
+  The same World Robot Settings apply to the legacy Analyse Trajectory
+  conveyor preview and Analyse Painting Workspace. Use **Set 0 (stationary)**
+  in World Robot Settings to select zero without incrementing/decrementing
+  the speed. Negative or nonfinite speed is rejected.
 - Keep each independently generated continuous stroke intact. Do not join
   disconnected strokes or cut a circular/internal-bore pass. If a complete
   open exterior stroke has no nominal window or numerical candidate, a bounded

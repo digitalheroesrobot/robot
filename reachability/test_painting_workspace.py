@@ -34,6 +34,15 @@ class WorkspaceTests(unittest.TestCase):
         r=scan_group(self.model,self.targets,[.2],[1.],[1.],**{**self.kw,"speed":.06})
         self.assertAlmostEqual(r["conveyor_travel_m"],.006)
         self.assertAlmostEqual(r["numerical_intervals"][0]["start_x_max"],.605)
+    def test_stationary_scan_only_uses_reference_x(self):
+        r=scan_group(self.model,self.targets,[.2],[1.],[1.],**(self.kw|{"speed":0.}))
+        self.assertEqual(r["conveyor_travel_m"],0.)
+        self.assertEqual(r["scan_start_bounds_m"],[.59,.59])
+        self.assertEqual([p["x"] for p in r["samples"]],[.59])
+        self.assertEqual(r["scene_validated_intervals"],[])
+        r=scan_group(self.model,self.targets,[.2],[1.],[1.],**(self.kw|{"speed":0.,"x_limits":(.60,.65)}))
+        self.assertEqual(r["status"],"NO_START_IN_SEARCH_RANGE")
+
     def test_disjoint_intervals_do_not_bridge_failure(self):
         samples=[dict(x=.1,status="KINEMATIC_ONLY",margin=.1),
                  dict(x=.105,status="TIMEOUT"),
@@ -291,17 +300,19 @@ class WorkspaceSettingsTests(unittest.TestCase):
             self.assertEqual(m.workspace_motion_settings(cfg),dict(
                 workspace_conveyor_speed_mm_s=30.,workspace_x_resolution_mm=5.,
                 workspace_x_min_m=0.,workspace_x_max_m=5.1))
-            cfg.update(workspace_conveyor_speed_mm_s=42.5,workspace_x_resolution_mm=2.)
+            cfg.update(workspace_conveyor_speed_mm_s=0.,workspace_x_resolution_mm=2.)
             m.save_world_robot_settings(path,cfg)
             self.assertEqual(m.load_world_robot_settings(path),cfg)
 
     def test_reject_inverted_bounds_and_nonfinite_speed(self):
         m=self.load_module()
         for settings in (dict(workspace_x_min_m=5.1,workspace_x_max_m=0),
-                         dict(workspace_conveyor_speed_mm_s=float("nan"))):
+                         dict(workspace_conveyor_speed_mm_s=float("nan")),
+                         dict(workspace_conveyor_speed_mm_s=-1.)):
             with self.assertRaises(ValueError):
                 m.workspace_motion_settings(settings)
 
 
 if __name__=="__main__":
     unittest.main()
+

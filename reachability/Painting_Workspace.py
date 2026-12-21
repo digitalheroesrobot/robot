@@ -252,7 +252,8 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
     acceleration = np.asarray(acceleration,dtype=float)
     seed = np.asarray(seed,dtype=float)
     if (direction.shape != (3,) or not np.isclose(np.linalg.norm(direction),1.,atol=1e-8)
-            or any(not math.isfinite(v) or v<=0 for v in (speed,paint_speed,spacing,step,budget_s,candidate_budget_s))
+            or any(not math.isfinite(v) or v<=0 for v in (paint_speed,spacing,step,budget_s,candidate_budget_s)
+            or not math.isfinite(speed) or speed < 0)
             or not math.isfinite(reference_x)
             or velocity.shape != seed.shape or acceleration.shape != seed.shape
             or not all(np.all(np.isfinite(v)) for v in (velocity,acceleration,seed))
@@ -278,6 +279,11 @@ def scan_group(model, targets, seed, velocity, acceleration, *, reference_x,
     if hi < lo:
         report["status"]="NO_START_IN_SEARCH_RANGE"
         return report
+    if speed == 0:
+        if not lo <= reference_x <= hi:
+            report["status"]="NO_START_IN_SEARCH_RANGE"
+            return report
+        lo=hi=reference_x
     points=grid(lo,hi,step,reference_x)
     report["scan_start_bounds_m"]=[lo,hi]
     if not points:
@@ -588,3 +594,4 @@ def main():
 
 if __name__=="__main__":
     main()
+

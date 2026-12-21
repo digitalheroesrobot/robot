@@ -131,6 +131,23 @@ class ConveyorPreviewTests(unittest.TestCase):
         self.assertEqual(len(preview.groups),2)
         self.assertAlmostEqual(preview.sample(preview.groups[1].times[0]).product_x_m,1.045)
 
+    def test_export_load_configured_and_zero_speed(self):
+        from core.trajectory_reachability import write_conveyor_preview_csv
+        from core.conveyor_group_report import ordered_preview_groups
+        for speed in (0., 12.5, 45.):
+            self.payload["conveyor_speed_mm_s"]=speed
+            for group in self.payload["groups"]:
+                group["world_x_m"]=[.59+t*speed/1000. for t in group["times_s"]]
+                for t,target in zip(group["times_s"],group["targets"]):
+                    target["x"]=.295923154712-t*speed/1000.
+            groups=ordered_preview_groups(self.payload)
+            self.assertEqual(len(groups),2)
+            path=Path(self.tmp.name)/"exported.csv"
+            write_conveyor_preview_csv(path,self.payload,"robot1")
+            preview=load_preview(path)
+            self.assertAlmostEqual(preview.speed_m_s,speed/1000.)
+            self.assertAlmostEqual(preview.sample(preview.end_s).product_x_m,.59+preview.end_s*speed/1000.)
+
     def test_invalid_frame_and_time_rejected(self):
         self.payload["frame_context"]["world_robot"][0][0]=2.
         self.write()
@@ -142,3 +159,4 @@ class ConveyorPreviewTests(unittest.TestCase):
         for value in (float("nan"),-1,preview.end_s+1):
             with self.assertRaises(ValueError):
                 preview.sample(value)
+

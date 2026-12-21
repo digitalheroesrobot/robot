@@ -35,7 +35,7 @@ def workspace_motion_settings(settings):
     """Validate settings used by the independent painting workspace scan."""
     values = {}
     for key, low, high in (
-        ("workspace_conveyor_speed_mm_s", 0.1, 5000.0),
+        ("workspace_conveyor_speed_mm_s", 0.0, 5000.0),
         ("workspace_x_resolution_mm", 0.1, 100.0),
         ("workspace_x_min_m", -10000.0, 10000.0),
         ("workspace_x_max_m", -10000.0, 10000.0),
@@ -250,7 +250,7 @@ class WorldRobotSettingsDialog(QDialog):
         conveyor_form = QFormLayout(conveyor_group)
         self._workspace_motion_fields = {}
         for key, label, unit, low, high in (
-            ("workspace_conveyor_speed_mm_s", "Conveyor speed (+World X)", " mm/s", 0.1, 5000.0),
+            ("workspace_conveyor_speed_mm_s", "Conveyor speed (+World X)", " mm/s", 0.0, 5000.0),
             ("workspace_x_resolution_mm", "World X search step", " mm", 0.1, 100.0),
             ("workspace_x_min_m", "Minimum product World X", " m", -10000.0, 10000.0),
             ("workspace_x_max_m", "Maximum product World X", " m", -10000.0, 10000.0),
@@ -261,9 +261,19 @@ class WorldRobotSettingsDialog(QDialog):
             spin.setSuffix(unit)
             spin.setValue(workspace_motion_settings(self.settings)[key])
             self._workspace_motion_fields[key] = spin
-            conveyor_form.addRow(label, spin)
-        workspace_note = QLabel("These settings apply to the independent workspace scan. "
-                                "The existing Analyse Trajectory conveyor logic is unchanged.")
+            if key == "workspace_conveyor_speed_mm_s":
+                spin.setSingleStep(1.0)
+                spin.setKeyboardTracking(False)
+                row = QHBoxLayout()
+                row.addWidget(spin)
+                zero = QPushButton("Set 0 (stationary)")
+                zero.clicked.connect(lambda checked=False, field=spin: field.setValue(0.0))
+                row.addWidget(zero)
+                conveyor_form.addRow(label, row)
+            else:
+                conveyor_form.addRow(label, spin)
+        workspace_note = QLabel("These settings apply to all conveyor previews and workspace scans. "
+                                "Set 0 mm/s to keep the product at its configured position.")
         workspace_note.setWordWrap(True)
         workspace_note.setObjectName("UnitNote")
         conveyor_form.addRow(workspace_note)
@@ -392,3 +402,4 @@ class WorldRobotSettingsDialog(QDialog):
             event.accept()
             return
         super().keyPressEvent(event)
+

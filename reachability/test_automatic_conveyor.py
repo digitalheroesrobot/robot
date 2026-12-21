@@ -88,6 +88,20 @@ class AutoConveyorTests(unittest.TestCase):
             prev=g["end_x"]
         self.assertLessEqual(prev,.7)
 
+    def test_zero_speed_at_configured_pose_and_sequential_clock(self):
+        result=self.run_plan([linear_stroke(20),linear_stroke(30,10)],conveyor_speed_mm_s=0.)
+        self.assertTrue(result["complete_numerical_schedule"],result)
+        self.assertEqual(result["entry_x_m"],.35)
+        previous=0.
+        for group in result["groups"]:
+            self.assertEqual(group["start_x"],.35)
+            self.assertEqual(group["end_x"],.35)
+            self.assertGreaterEqual(group["start_s"]+1e-9,previous+group["transfer_lower_bound_s"])
+            self.assertAlmostEqual(group["end_s"]-group["start_s"],group["duration_s"])
+            previous=group["end_s"]
+        result=self.run_plan([linear_stroke()],conveyor_speed_mm_s=0.,x_min_m=.4)
+        self.assertFalse(result["complete_numerical_schedule"])
+
     def test_rotated_robot_preserves_world_x_direction(self):
         self.robot[:3,:3]=Rotation.from_euler("z",180,degrees=True).as_matrix()
         groups,ref,direction=source_groups([linear_stroke()],self.product,self.robot)

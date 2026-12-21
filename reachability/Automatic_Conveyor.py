@@ -100,7 +100,9 @@ def search_windows(model,group,seed,velocity,acceleration,*,reference,direction,
     if hi<lo:
         return [],"NO_NOMINAL_WINDOW_IN_CONFIGURED_RANGE"
     deadline=time.monotonic()+budget
-    points=_candidate_samples(lo,hi,step,reference)
+    if speed == 0 and not lo <= reference <= hi:
+        return [],"NO_NOMINAL_WINDOW_IN_CONFIGURED_RANGE"
+    points=[reference] if speed == 0 else _candidate_samples(lo,hi,step,reference)
     order=_sample_order(points,reference,step)
     candidates=[]; tested=set(); timed_out=False; warm=None; gpu_seeds={}
     # Reuse existing optional CUDA numerical proposal machinery for a batch
@@ -175,7 +177,7 @@ def schedule(groups, *, seed, velocity, speed, entry_x, stop=lambda:None, beam_w
     Preserve original stroke order on a patch, but allow inter-patch ordering.
     """
     n=len(groups)
-    states=[((),frozenset(),float(entry_x),np.asarray(seed),0.,1.)]
+    states=[((),frozenset(),(float(entry_x) if speed else 0.),np.asarray(seed),0.,1.)]
     best=states[0]
     def key(state):
         sequence,done,end,q,_,margin=state
@@ -201,9 +203,16 @@ def schedule(groups, *, seed, velocity, speed, entry_x, stop=lambda:None, beam_w
                     continue
                 for candidate in g["candidates"]:
                     transfer=float(np.max(np.abs(candidate["start_q"]-q)/velocity))
-                    if candidate["start_x"]+1e-9 < end+speed*transfer:
-                        continue
-                    expanded.append((seq+((i,candidate,transfer),),done|{i},candidate["end_x"],
+                    if speed == 0:
+                        if not np.isclose(candidate["start_x"],entry_x,atol=1e-9,rtol=0):
+                            continue
+                        candidate=dict(candidate,start_s=end+transfer,end_s=end+transfer+candidate["duration_s"])
+                        finish=candidate["end_s"]
+                    else:
+                        if candidate["start_x"]+1e-9 < end+speed*transfer:
+                            continue
+                        finish=candidate["end_x"]
+                    expanded.append((seq+((i,candidate,transfer),),done|{i},finish,
                                      candidate["end_q"],transfer,min(margin,candidate["margin"])))
             if len(expanded)>beam_width*10:
                 expanded.sort(key=key)
@@ -223,7 +232,7 @@ def plan(model,strokes,product,robot,seed,velocity,acceleration,*,conveyor_speed
     groups,reference,direction=source_groups(strokes,product,robot)
     seed=np.asarray(seed,float); velocity=np.asarray(velocity,float); acceleration=np.asarray(acceleration,float)
     settings=np.array([conveyor_speed_mm_s,painting_speed_mm_s,spacing_mm,resolution_mm,budget_s],float)
-    if (not np.isfinite(settings).all() or np.any(settings<=0) or
+    if (not np.isfinite(settings).all() or settings[0]<0 or np.any(settings[1:]<=0) or
             not np.isfinite([x_min_m,x_max_m]).all() or x_min_m>=x_max_m or
             seed.shape!=(7,) or velocity.shape!=seed.shape or acceleration.shape!=seed.shape or
             not all(np.isfinite(v).all() for v in (seed,velocity,acceleration)) or
@@ -264,15 +273,16 @@ def plan(model,strokes,product,robot,seed,velocity,acceleration,*,conveyor_speed
             if children and split_count<2*len(groups):
                 split_count+=1; queue=children+queue; continue
         evaluated.append(dict(group,candidates=candidates,reason=reason))
-    sequence,done=schedule(evaluated,seed=seed,velocity=velocity,speed=speed,entry_x=x_min_m,stop=stop)
+    sequence,done=schedule(evaluated,seed=seed,velocity=velocity,speed=speed,entry_x=x_min_m if speed else reference,stop=stop)
     def public(g):
         return {k:g[k] for k in ("stroke_index","patch_id","pattern","first","last")}
     planned=[]
     for i,c,transfer in sequence:
         g=evaluated[i]
-        planned.append(dict(public(g),**{k:float(v) for k,v in c.items() if k not in ("start_q","end_q")},
+        planned.append(dict(public(g),**{k:float(v) for k,v in c.items() if k not in ("start_q","end_q","start_s","end_s")},
             waypoint_count=g["last"]-g["first"]+1,transfer_lower_bound_s=transfer,
-            start_s=(c["start_x"]-x_min_m)/speed,end_s=(c["end_x"]-x_min_m)/speed,
+            start_s=(c["start_x"]-x_min_m)/speed if speed else c["start_s"],
+            end_s=(c["end_x"]-x_min_m)/speed if speed else c["end_s"],
             candidate_count=len(g["candidates"])))
     unresolved=[dict(public(g),reason=g["reason"] if not g["candidates"] else "NO_COMPLETE_FORWARD_SCHEDULE_FOUND",
                      candidate_count=len(g["candidates"])) for i,g in enumerate(evaluated) if i not in done]
@@ -284,7 +294,7 @@ def plan(model,strokes,product,robot,seed,velocity,acceleration,*,conveyor_speed
         certification_status="ANALYSE_TRAJECTORY_2_MOVING_VALIDATION_REQUIRED",
         dynamics_status="NUMERICAL_POLYNOMIAL_LIMIT_SCREEN_ONLY",
         complete_numerical_schedule=bool(planned) and not unresolved,
-        reference_x_m=reference,entry_x_m=float(x_min_m),exit_x_m=float(x_max_m),
+        reference_x_m=reference,entry_x_m=float(x_min_m if speed else reference),exit_x_m=float(x_max_m if speed else reference),
         conveyor_speed_mm_s=float(conveyor_speed_mm_s),painting_speed_mm_s=float(painting_speed_mm_s),
         search_budget_s=float(budget_s),elapsed_s=float(budget_s-(deadline-time.monotonic())),
         backend=backend.name,gpu_calls=backend.gpu_calls-gpu_before,groups=planned,unresolved=unresolved,

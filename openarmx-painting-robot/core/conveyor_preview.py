@@ -129,8 +129,8 @@ def load_preview(path):
         raise ValueError("Unknown preview robot.")
     entry, reference, speed = (float(audit[k]) for k in
         ("entry_world_x_m","reference_world_x_m","conveyor_speed_mm_s"))
-    if not np.all(np.isfinite([entry,reference,speed])) or speed != 30.:
-        raise ValueError("Invalid 30 mm/s preview parameters.")
+    if not np.all(np.isfinite([entry,reference,speed])) or speed < 0.:
+        raise ValueError("Invalid conveyor preview parameters.")
     with path.open(newline="",encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         if tuple(reader.fieldnames or ()) != FIELDS:
@@ -171,3 +171,4 @@ def load_preview(path):
         if not np.isclose(wp[0,3],reference,atol=1e-8,rtol=0):
             raise ValueError("Saved reference transform disagrees with reference World X.")
     return ConveyorPreview(robot,entry,reference,speed/1000.,tuple(groups),context)
+

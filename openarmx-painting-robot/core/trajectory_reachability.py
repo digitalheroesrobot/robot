@@ -200,6 +200,10 @@ def analyze_interactive_trajectory(
     world_x_robot_direction=None,
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
+    conveyor_speed_mm_s=None,
+    conveyor_x_min_m=None,
+    conveyor_x_max_m=None,
+    conveyor_resolution_mm=None,
     fixed_x_filter=False,
     fixed_x_max_tilt_deg=10.,
     fixed_x_paint_speed_mm_s=None,
@@ -225,22 +229,24 @@ def analyze_interactive_trajectory(
             f"{float(product_world_x_m):.12f}", *(f"{v:.12f}" for v in axis)
         )))
 
-    if fixed_x_filter and (not world_x_metadata or conveyor_paint_speed_mm_s is not None
-                           or conveyor_spacing_mm is not None):
+    conveyor_values = (conveyor_paint_speed_mm_s, conveyor_spacing_mm, conveyor_speed_mm_s,
+                       conveyor_x_min_m, conveyor_x_max_m, conveyor_resolution_mm)
+    if fixed_x_filter and (not world_x_metadata or any(v is not None for v in conveyor_values)):
         raise ValueError("Fixed-X analysis requires stationary World X and no conveyor timing.")
 
     if (not np.isfinite(fixed_x_max_tilt_deg) or not 10. <= fixed_x_max_tilt_deg <= 45.
             or (not fixed_x_filter and fixed_x_max_tilt_deg != 10.)):
         raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only.")
 
-    timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m")
+    timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m", "conveyor_speed_m_s",
+                     "conveyor_x_min_m", "conveyor_x_max_m", "conveyor_step_m")
     timing_metadata = {}
-    if conveyor_paint_speed_mm_s is not None or conveyor_spacing_mm is not None:
-        values = (conveyor_paint_speed_mm_s, conveyor_spacing_mm)
-        if (not world_x_metadata or any(v is None or not np.isfinite(v) or v <= 0
-                                         for v in values)):
+    if any(v is not None for v in conveyor_values):
+        values = conveyor_values
+        if (not world_x_metadata or any(v is None or not np.isfinite(v) for v in values)
+                or min(values[:2]) <= 0 or values[2] < 0 or values[3] >= values[4] or values[5] <= 0):
             raise ValueError("Conveyor preview requires valid speed, spacing and World X.")
-        timing_metadata = dict(zip(timing_fields, (f"{v/1000.:.12f}" for v in values)))
+        timing_metadata = dict(zip(timing_fields, (f"{v/(1. if i in (3,4) else 1000.):.12f}" for i,v in enumerate(values))))
 
     scale_to_m = _unit_scale_to_meters(source_unit)
     if working_distance_mm is not None:
@@ -720,16 +726,16 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
     fields = ["t","x","y","z","qx","qy","qz","qw","group_id"]
     entry_x = float(preview["entry_world_x_m"])
     speed = float(preview["conveyor_speed_mm_s"])
-    if not np.isfinite(entry_x) or speed != 30.:
+    if not np.isfinite(entry_x) or not np.isfinite(speed) or speed < 0.:
         raise ValueError("Invalid conveyor preview entry or speed")
     rows = []
     previous_time = -1.
     seen = set()
     # Groups have already been scheduled at physical conveyor positions.
-    # Sort by their planned World X (equivalently time), never retime samples.
-    if any(not group.get("world_x_m") for group in preview["groups"]):
+    # Sort by time (equivalent to X for positive speed), never retime samples.
+    if any(not group.get("world_x_m") or not group.get("times_s") for group in preview["groups"]):
         raise ValueError("Empty conveyor group window")
-    groups = sorted(preview["groups"], key=lambda group: float(group["world_x_m"][0]))
+    groups = sorted(preview["groups"], key=lambda group: float(group["times_s"][0]))
     for group in groups:
         n = len(group["row_indices"])
         if not n or any(len(group[key]) != n for key in ("times_s","world_x_m","targets")):

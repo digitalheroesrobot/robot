@@ -142,7 +142,7 @@ class ConveyorPreviewDialog(QDialog):
             self.tcp_actor.SetVisibility(False)
             self.axis_actor.SetVisibility(False)
             group=pose=""
-        self.status.setText(f"Entry clock {t:.4f} / {self.preview.end_s:.4f} s | Product World X {frame.product_x_m*1000:.3f} mm | +30 mm/s | {frame.phase}{group}{pose}")
+        self.status.setText(f"Entry clock {t:.4f} / {self.preview.end_s:.4f} s | Product World X {frame.product_x_m*1000:.3f} mm | {self.preview.speed_m_s*1000:g} mm/s | {frame.phase}{group}{pose}")
         self.slider.blockSignals(True)
         self.slider.setValue(round(t*1000))
         self.slider.blockSignals(False)
@@ -196,3 +196,4 @@ class ConveyorPreviewDialog(QDialog):
             self._closed=True
             self.plotter.close()
         super().done(result)
+
