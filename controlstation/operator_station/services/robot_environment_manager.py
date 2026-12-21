@@ -314,16 +314,11 @@ class RobotEnvironmentManager(QObject):
         process = self._process
         alive = process is not None and self._group_exists(process.pid)
         elapsed = time.monotonic() - self._stop_started
-        if alive and elapsed >= 6.0 and self._stop_stage < 2:
-            self._stop_stage = 2
+        if alive and elapsed >= 2.0 and self._stop_stage < 1:
+            self._stop_stage = 1
+            self._diag("FORCE_STOP_MOVEIT", pid=process.pid, elapsed=elapsed)
             try:
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        elif alive and elapsed >= 4.0 and self._stop_stage < 1:
-            self._stop_stage = 1
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
 
