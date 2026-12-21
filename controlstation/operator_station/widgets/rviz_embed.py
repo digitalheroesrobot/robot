@@ -156,7 +156,7 @@ class RvizRenderPanelWidget(QWidget):
 
     def _window_info(self, window_id):
         result = self._run_x11_command(
-            ["xwininfo", "-id", hex(window_id)]
+            ["xwininfo", "-tree", "-id", hex(window_id)]
         )
         if result is None or result.returncode != 0:
             return None
