@@ -65,3 +65,7 @@ Trajectory planning: Use Cartesian Path within the same group_id and OMPL when m
 
 
 Validation: First verify planning and trajectories with Fake Hardware and RViz.
+
+## Optional AT3 GPU acceleration (Python 3.10)
+
+For Robot 1 cuRobo V2 installation, follow the [workspace README: Python 3.10 cuRobo setup](../README.md#optional-curobo-v2-gpu-acceleration-for-at3-python-310). This installs a separate environment and preserves the existing ROS and CUDA 11.x CuPy setup. CPU-only systems do not require cuRobo.

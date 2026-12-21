@@ -232,3 +232,84 @@ does not bypass collision, joint-limit or trajectory validation checks.
 See [GPU acceleration details](reachability/GPU_ACCELERATION.md),
 [NVIDIA CUDA 11.8 installation guide](https://docs.nvidia.com/cuda/archive/11.8.0/cuda-installation-guide-linux/index.html),
 and [CuPy 13 installation guide](https://docs.cupy.dev/en/v13.6.0/install.html).
+
+## Optional cuRobo V2 GPU acceleration for AT3 (Python 3.10)
+
+For Robot 1 Analyse Trajectory 3, cuRobo v0.9.0 is optional. It uses a
+**separate Python 3.10 environment with CUDA 12.8/PyTorch**, not the existing
+CUDA 11.x CuPy installation. Keep ROS 2 Humble, the painting application's
+virtual environment, and their existing dependencies unchanged. CPU-only
+computers can skip all these steps.
+
+### 1. Check the driver and install uv
+
+With the robot and application safely idle, check that the NVIDIA driver
+meets the [cuRobo installation requirements](https://nvlabs.github.io/curobo/latest/getting-started/installation.html)
+(driver 580.65.06 or newer) and supports the CUDA 12.8 runtime.
+
+```bash
+nvidia-smi
+/usr/bin/python3 --version
+python3 -m pip install --user uv
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+### 2. Clone the pinned cuRobo release
+
+Run the clone before attempting to install. If the directory already exists,
+skip the clone and verify it is the v0.9.0 checkout; do not overwrite local
+changes or use an unpinned version.
+
+```bash
+cd ~
+git clone --branch v0.9.0 --depth 1 \
+  https://github.com/NVlabs/curobo.git curobo-v0.9.0
+git -C "$HOME/curobo-v0.9.0" describe --tags --exact-match
+```
+
+### 3. Install into a dedicated Python 3.10 environment
+
+```bash
+cd ~/curobo-v0.9.0 && \
+UV_PROJECT_ENVIRONMENT="$HOME/openarmx_ws/.venv-curobo" \
+  uv sync --python 3.10 --extra cu12-torch
+```
+
+The `&&` prevents installation from running in the wrong directory if
+`cd` fails. If `uv` reports no `pyproject.toml`, complete the clone step
+first; do not run `uv init` in the robot workspace.
+
+### 4. Verify the isolated environment
+
+```bash
+cd ~/openarmx_ws
+.venv-curobo/bin/python --version
+.venv-curobo/bin/python -c 'import curobo, torch; print(curobo.__version__); print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0))'
+```
+
+Expect Python 3.10.x, cuRobo 0.9.0, `True`, and your NVIDIA GPU name.
+Stop and resolve any import or CUDA error before proceeding.
+
+### 5. Benchmark CPU and GPU
+
+```bash
+cd ~/openarmx_ws
+OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 \
+  reachability/benchmark_at3_curobo.py \
+  --backend both --repeat 5 --candidates 101
+```
+
+Restart the painting program with the computation backend set to Automatic
+or NVIDIA GPU. AT3 discovers `.venv-curobo/bin/python` automatically. If
+the benchmark reports `CUDA environment is not configured or CPU forced`,
+verify the interpreter exists and that `OPENARMX_CUROBO` is not set to
+`0`. For a nonstandard installation, set `OPENARMX_CUROBO_PYTHON` to the
+absolute path of the dedicated interpreter.
+
+The synthetic benchmark measures numerical ranking only, not full AT3
+performance or motion feasibility. Validate the same route in Robot 1
+fake-hardware simulation before considering production use. AT2, the real
+robot controller and all existing validation checks remain unchanged.
+
+See [AT3 cuRoboV2-Fast technical details](reachability/GPU_ACCELERATION.md#at3-curobov2-fast-robot-1-only).

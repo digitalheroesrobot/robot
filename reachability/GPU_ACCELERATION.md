@@ -201,14 +201,27 @@ a modern driver compatible with CUDA 12.8 is required (see NVIDIA's upstream
 installation guide). A CUDA 11 toolkit can coexist with the newer runtime.
 On a CPU-only workstation skip these steps entirely.
 
-With `uv` installed, from the repository root:
+Use Python 3.10 for the dedicated cuRobo environment. Follow the complete
+[workspace README installation guide](../README.md#optional-curobo-v2-gpu-acceleration-for-at3-python-310),
+including the initial `uv` installation and clone. From a fresh setup:
 
-    WS="$PWD"
-    git clone --branch v0.9.0 --depth 1 https://github.com/NVlabs/curobo.git "$HOME/curobo-v0.9.0"
-    cd "$HOME/curobo-v0.9.0"
-    UV_PROJECT_ENVIRONMENT="$WS/.venv-curobo" uv sync --python 3.11 --extra cu12-torch
-    cd "$WS"
-    .venv-curobo/bin/python -c 'import curobo, torch; print(curobo.__version__, torch.cuda.is_available()); print(torch.cuda.get_device_name(0))'
+```bash
+python3 -m pip install --user uv
+export PATH="$HOME/.local/bin:$PATH"
+cd ~
+git clone --branch v0.9.0 --depth 1 https://github.com/NVlabs/curobo.git curobo-v0.9.0
+git -C "$HOME/curobo-v0.9.0" describe --tags --exact-match
+cd ~/curobo-v0.9.0 && \
+UV_PROJECT_ENVIRONMENT="$HOME/openarmx_ws/.venv-curobo" \
+  uv sync --python 3.10 --extra cu12-torch
+cd ~/openarmx_ws
+.venv-curobo/bin/python --version
+.venv-curobo/bin/python -c 'import curobo, torch; print(curobo.__version__, torch.cuda.is_available()); print(torch.cuda.get_device_name(0))'
+```
+
+If the checkout already exists, skip cloning only after confirming it is
+v0.9.0. If `cd` fails or `uv` reports a missing `pyproject.toml`, clone
+the repository first instead of initializing a new project.
 
 Upstream: https://github.com/NVlabs/curobo/tree/v0.9.0 and
 https://nvlabs.github.io/curobo/ .
@@ -229,7 +242,8 @@ matrix. Never change real robot limits to fit the GPU proposal model.
 
 ### Benchmark and qualification
 
-    OPENBLAS_NUM_THREADS=1 python3 reachability/benchmark_at3_curobo.py --backend both --repeat 5 --candidates 101
+    cd ~/openarmx_ws
+    OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 reachability/benchmark_at3_curobo.py --backend both --repeat 5 --candidates 101
     cd reachability
     python3 -m unittest test_at3_curobo test_at3_optimizer test_trajectory_x_search test_at3_parallel -v
 
