@@ -69,6 +69,38 @@ class SearchTest(unittest.TestCase):
             robot_product_transform=self.base,product_world_x_m=.59,world_x_robot_direction=self.axis,
             search_context=self.context,robot_name="robot1",fixed_x_filter=True,
             fixed_x_paint_speed_mm_s=150.,analyse=analyse,scene_factory=lambda *a:self.scene,stop_event=event)
+    def test_confirmed_x_at2_and_at3_independent_scene(self):
+        from core.confirmed_world_x import FIELD
+        for row in self.records:
+            row[FIELD]=.5 if row["group_id"]==1 else .8
+        calls=[]
+        def analyse(rows,*args,**kw):
+            x=kw["product_world_x_m"]; g=rows[0]["group_id"]
+            calls.append((g,x))
+            expected=self.product.copy(); expected[0,3]=x
+            np.testing.assert_allclose(self.robot@kw["robot_product_transform"],expected,atol=1e-12)
+            return result(len(rows),x,g==1 or x==.6)
+        kwargs=dict(robot_product_transform=self.base,product_world_x_m=.59,
+                    world_x_robot_direction=self.axis,search_context=self.context,
+                    robot_name="robot1",fixed_x_filter=True,analyse=analyse,
+                    scene_factory=lambda *a:self.scene)
+        r=search(self.records,np.eye(4),"mm",ROOT/"reachability",confirmed_only=True,**kwargs)
+        self.assertEqual(calls,[(1,.5),(2,.8)])
+        self.assertEqual([g["selected_x_m"] for g in r["groups"]],[.5,None])
+        self.assertTrue(self.scene.restored)
+        calls.clear()
+        r=search(self.records,np.eye(4),"mm",ROOT/"reachability",**kwargs)
+        self.assertEqual(calls,[(1,.5),(2,.8),(2,.6)])
+        self.assertEqual([g["selected_x_m"] for g in r["groups"]],[.5,.6])
+        self.assertTrue(self.scene.restored)
+
+    def test_inconsistent_confirmed_x_blocks_before_analysis(self):
+        from core.confirmed_world_x import FIELD
+        self.records[0][FIELD]=.5
+        with self.assertRaisesRegex(ValueError,"Only some rows"):
+            self.run_search(lambda *a,**k:self.fail("unexpected analysis"))
+        self.assertTrue(self.scene.restored)
+
     def test_current_first_then_alternative_independent_group(self):
         calls=[]
         saved=copy.deepcopy(self.records)

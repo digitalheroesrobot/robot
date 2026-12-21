@@ -448,6 +448,9 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                 out[-1]["surface_id"]=int(stroke["patch_id"])
             if "recommended_world_x_m" in stroke:
                 out[-1]["_standard_recommended_world_x_m"]=float(stroke["recommended_world_x_m"])
+            if "confirmed_world_x_m" in stroke:
+                out[-1]["_standard_confirmed_world_x_m"]=float(stroke["confirmed_world_x_m"])
+                out[-1]["_standard_confirmed_x_batch_id"]=stroke["confirmed_x_batch_id"]
             if "world_x_candidate_archive_id" in stroke:
                 out[-1]["_standard_world_x_candidate_archive_id"]=stroke["world_x_candidate_archive_id"]
             previous=p

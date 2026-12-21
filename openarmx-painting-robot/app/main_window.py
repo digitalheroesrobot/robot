@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QToolButton,
     QComboBox,
     QFileDialog,
+    QInputDialog,
     QMessageBox,
     QVBoxLayout,
     QHBoxLayout,
@@ -642,13 +643,56 @@ class MainWindow(QMainWindow):
             return base + tuple(sorted(workspace_motion_settings(self.world_robot_settings).items()))
         return base
 
+    def _confirmed_x_snapshot(self):
+        from core.confirmed_world_x import FIELD,BATCH
+        from core.conveyor_group_report import route_signature
+        records=self.viewer._interactive_spray_records
+        motion=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+        return (route_signature(records),
+            tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
+                   r.get("surface_group_id")) for r in records),
+            (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"])),fixed_x_tilt_limit(self.robot_settings),
+            json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),
+            float(motion.value("painting_motion/velocity_scale",1.)),
+            float(motion.value("painting_motion/acceleration_scale",.8)),
+            self.selected_robot,tuple(self._get_selected_robot_product_transform().ravel()),
+            tuple(self.viewer.get_product_transform().ravel()))
+
+    def _export_confirmed_x_jobs(self, *, offer_revalidation=True):
+        from core.confirmed_world_x import export_group_jobs
+        state=getattr(self,"_confirmed_x_export_state",None)
+        if not (state and state["mesh"] is self.current_mesh and
+                state["snapshot"]==self._confirmed_x_snapshot()):
+            if offer_revalidation and QMessageBox.question(self,"Confirmed World X export",
+                    "A current complete per-group preflight is required. Run Analyse Trajectory 2 now?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)==QMessageBox.Yes:
+                return self._analyse_fixed_x_trajectory(export_after=True)
+            return False
+        directory=QFileDialog.getExistingDirectory(self,"Export separate stationary World X jobs")
+        if not directory: return False
+        try:
+            path=export_group_jobs(directory,state["report"],self.coordinate_unit,
+                                   float(self.robot_settings["painting_speed_mm_s"]))
+            QMessageBox.information(self,"Stationary group export",
+                f"Saved separate CSV and joint-plan files in {path}. No combined conveyor plan. "
+                "Live controller preflight remains required for every job.")
+            return True
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            QMessageBox.critical(self,"Confirmed World X export",str(exc))
+            return False
+
     def _export_analysis_route_csv(self, *, offer_revalidation=True):
         """Export the current route even when analysis is unavailable or incomplete."""
         from core.standard_drafts import has_standard_drafts
         if has_standard_drafts(getattr(self.viewer,"_interactive_spray_records",[])):
             return self._export_current_route_csv("Standard control-point preview only. Finish Spray Path to materialize the full trajectory.")
-        # During analysis, export a snapshot of the currently visible records,
-        # not a schedule that may be replaced when the worker completes.
+        from core.confirmed_world_x import FIELD
+        if any(FIELD in r for r in getattr(self.viewer,"_interactive_spray_records",[])):
+            if self._operation_running:
+                QMessageBox.warning(self,"Confirmed World X export","Wait for stationary group analysis to finish.")
+                return False
+            return self._export_confirmed_x_jobs(offer_revalidation=offer_revalidation)
+        # During legacy analysis, export only an unvalidated snapshot.
         if self._operation_running:
             return self._export_current_route_csv("Analysis is in progress.")
         if getattr(self, "_fixed_x_export_requested", False):
@@ -5147,17 +5191,35 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Analyse trajectory", str(exc))
             return
 
+        from core.confirmed_world_x import FIELD,confirmed_x
+        from core.trajectory_x_search import ordered_groups
+        has_confirmed=any(FIELD in r for r in records)
+        if has_confirmed and not fixed_x:
+            QMessageBox.warning(self,"Confirmed World X",
+                "This route has confirmed group positions. Use Analyse Trajectory 2 or 3. "
+                "The legacy single-pose/conveyor analysis does not certify independent X positions.")
+            return
+        grouped_x=bool(fixed_x and has_confirmed)
+        if grouped_x:
+            try:
+                for key,rows in ordered_groups(records).items():
+                    if key[0]=="surface" and any("_standard_recommended_world_x_m" in r for r in rows) and not all(FIELD in r for r in rows):
+                        raise ValueError("A standard surface group has no confirmed X. Regenerate it and confirm the position.")
+                    confirmed_x(rows,product_world_x_m)
+            except ValueError as exc:
+                QMessageBox.warning(self,"Confirmed World X",str(exc)); return
+            if not search_x and QMessageBox.question(self,"Analyse Trajectory 2 — confirmed group X",
+                    "Validate each group independently at its confirmed X in the dedicated Robot 1 simulation. "
+                    "The collision object is temporarily repositioned, then restored. No robot or conveyor motion. Continue?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                return
+        grouped_analysis=search_x or grouped_x
         recommendations=sorted({float(r["_standard_recommended_world_x_m"]) for r in records
                                 if r.get("_standard_recommended_world_x_m") is not None})
-        if fixed_x and not search_x and any(abs(x-product_world_x_m)>1e-6 for x in recommendations):
-            choice=QMessageBox.question(self,"Standard waypoint X recommendations",
-                "The selected route has recommended product World X positions: "
-                +", ".join(f"{x:.4f} m" for x in recommendations)
-                +f". Analyse Trajectory 2 still validates the entire route at the configured {product_world_x_m:.4f} m. "
-                 "This does not validate the recommended positions or moving conveyor. Continue at the configured pose?",
-                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
-            if choice!=QMessageBox.Yes:
-                return
+        if fixed_x and not grouped_x and recommendations:
+            QMessageBox.warning(self,"Confirm group positions",
+                "This route was generated before per-group confirmation. Regenerate Standard Waypoints, confirm each group X, and Finish Spray Path.")
+            return
 
         conveyor_mode = not fixed_x and QMessageBox.question(
             self, "Conveyor-aware painting waypoints",
@@ -5230,7 +5292,7 @@ class MainWindow(QMainWindow):
                 fixed_x_max_tilt_deg = configured_tilt
         search_kwargs={}
         analysis_function=analyze_interactive_trajectory
-        if search_x:
+        if grouped_analysis:
             try:
                 from core.trajectory_x_search import search, cad_signature
                 factor=float(MM_PER_UNIT[self.coordinate_unit])
@@ -5249,9 +5311,14 @@ class MainWindow(QMainWindow):
                     profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
                     tilt=configured_tilt,motion=conveyor_settings)
                 analysis_function=search
+                search_kwargs.update(confirmed_only=not search_x,retain_jobs=grouped_x)
             except Exception as exc:
                 QMessageBox.warning(self,"Analyse Trajectory 3",str(exc))
                 return
+        self._confirmed_x_export_state=None
+        self._confirmed_x_grouped_running=grouped_x
+        self._confirmed_x_search_running=search_x
+        self._confirmed_x_run_snapshot=self._confirmed_x_snapshot() if grouped_x else None
         self._reachability_fixed_x_tilt_setting = configured_tilt
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
@@ -5285,7 +5352,7 @@ class MainWindow(QMainWindow):
         self._reachability_robot_name_snapshot = robot_name
 
         self._export_after_fixed_x_analysis = bool(fixed_x and export_after)
-        self._trajectory_3_running=search_x
+        self._trajectory_3_running=grouped_analysis
         self._reachability_stop_event = threading.Event()
         self.analyse_trajectory_button.hide()
         self.analyse_trajectory_2_button.hide()
@@ -5357,13 +5424,103 @@ class MainWindow(QMainWindow):
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
-            self._on_trajectory_3_complete if search_x else self._on_interactive_reachability_complete
+            self._on_confirmed_x_complete if grouped_x else self._on_trajectory_3_complete if search_x else self._on_interactive_reachability_complete
         )
         self._worker.failed.connect(
             self._on_interactive_reachability_failed
         )
         self._worker.finished.connect(self._on_worker_thread_finished)
         self._worker.start()
+
+    def _on_confirmed_x_complete(self,result):
+        from core.confirmed_world_x import FIELD
+        from core.trajectory_x_search import ordered_groups
+        try:
+            if (self.current_mesh is not self._reachability_mesh_snapshot or
+                    self._confirmed_x_snapshot()!=self._confirmed_x_run_snapshot):
+                raise ValueError("Route, confirmed X, pose or settings changed; results discarded.")
+            groups=result["groups"]
+            records=copy.deepcopy(self.viewer._interactive_spray_records)
+            source_groups=ordered_groups(records)
+            live_groups={}
+            for r in records:
+                key=next(iter(ordered_groups([r])))
+                live_groups.setdefault(key,[]).append(r)
+            lines=["Independent stationary group preflights; no combined conveyor schedule."]
+            for g in groups:
+                chosen=g["selected_x_m"]
+                lines.append(f"Group {g['group_id']}: confirmed X={g['confirmed_x_m']:.6f} m; "
+                    +(f"FULL PREFLIGHT PASSED at {chosen:.6f} m" if chosen is not None else
+                      "NOT FULLY VALIDATED — retained for AT3/reanalysis"))
+                for a in g["attempts"]:
+                    lines.append(f"  X={a['x_m']:.6f} m: {a['pass_count']}/{g['waypoints']} planned; "
+                        +("PASS" if a["passed"] else str(a["reason"])))
+            complete=not result.get("stopped") and len(groups)==len(source_groups) and all(g.get("validated_job") for g in groups)
+            # Preserve user route and its repeat metadata. Accepted alternatives
+            # become the next confirmed X, not a silent change of product pose.
+            if not result.get("stopped"):
+                alternatives=[g for g in groups if g.get("validated_job") and
+                    abs(g["selected_x_m"]-g["confirmed_x_m"])>1e-9]
+                accepted=not alternatives or QMessageBox.question(self,"Confirm AT3 alternative positions",
+                    "\n".join(f"Group {g['group_id']}: {g['confirmed_x_m']:.6f} → {g['selected_x_m']:.6f} m"
+                              for g in alternatives)+"\nUse these fully validated alternatives?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
+                if not accepted: complete=False
+                if accepted:
+                    # Apply successful product-local corrections without
+                    # renumbering source strokes or connecting independent Xs.
+                    actor=self.viewer.get_product_transform()
+                    rotation=self.viewer._interactive_product_rotation_matrix(actor[:3,:3])
+                    for g in groups:
+                        key=(g["kind"],g["archive_id"],g["group_id"])
+                        job=g.get("validated_job")
+                        if not job:
+                            for r in live_groups[key]:
+                                r["_reachability_status"]="UNRESOLVED"
+                                r.pop("_fixed_x_dynamic_status",None)
+                            continue
+                        for original,corrected,r in zip(source_groups[key],job["records"],live_groups[key]):
+                            corrected["_repeat_count"]=original.get("_repeat_count",1)
+                            r["_reachability_original_nozzle_point_world"]=np.asarray(r["nozzle_point_world"]).copy()
+                            r["_reachability_original_quaternion_product_xyzw"]=np.asarray(r["quaternion_product_xyzw"]).copy()
+                            for name in ("nozzle_point_product","quaternion_product_xyzw","spray_direction_product",
+                                         "_reachability_status","_fixed_x_dynamic_status","surface_point_source","_hole_route"):
+                                if name in corrected: r[name]=copy.deepcopy(corrected[name])
+                            r["nozzle_quaternion_product_xyzw"]=r["quaternion_product_xyzw"].copy()
+                            r["nozzle_point_world"]=actor[:3,:3]@r["nozzle_point_product"]+actor[:3,3]
+                            r["spray_direction_world"]=rotation@r["spray_direction_product"]
+                            if FIELD in r or abs(g["selected_x_m"]-g["confirmed_x_m"])>1e-9:
+                                r[FIELD]=g["selected_x_m"]
+                    self.viewer._interactive_spray_records=records
+                    self.viewer._interactive_recorded_replay_timing=None
+                    self.viewer.clear_transfer_previews(render=False)
+                    self.viewer._refresh_interactive_recorded_path_actor()
+                    self._refresh_recorded_spray_path_panel()
+                if complete:
+                    self._confirmed_x_export_state=dict(mesh=self.current_mesh,
+                        snapshot=self._confirmed_x_snapshot(),report=result)
+                    lines.append("All source strokes passed full preflight. Export uses the corrected poses and separate confirmed-X plans.")
+                else:
+                    lines.append("No complete job set export; failed groups retained for reanalysis.")
+            self._last_trajectory_3_report=result
+            export_after=self._export_after_fixed_x_analysis
+            self._export_after_fixed_x_analysis=False
+            self._reachability_input_snapshot=None
+            self._reachability_transform_snapshot=None
+            self._reachability_robot_transform_snapshot=None
+            self._reachability_robot_name_snapshot=None
+            self._finish_operation_ui(not result.get("stopped"))
+            self._append_reachability_log("\n".join(lines))
+            dialog=QDialog(self); dialog.setWindowTitle("Robot 1 — Confirmed World X results")
+            dialog.resize(850,550); layout=QVBoxLayout(dialog)
+            report=QPlainTextEdit(); report.setReadOnly(True); report.setPlainText("\n".join(lines)); layout.addWidget(report)
+            close=QPushButton("CLOSE"); close.clicked.connect(dialog.accept); layout.addWidget(close)
+            dialog.exec()
+            if export_after and complete:
+                self._export_confirmed_x_jobs(offer_revalidation=False)
+        except Exception as exc:
+            self._confirmed_x_export_state=None
+            self._on_interactive_reachability_failed(str(exc))
 
     def _on_trajectory_3_complete(self, result):
         """Display independent X results without applying poses or exporting a plan."""
@@ -5803,6 +5960,7 @@ class MainWindow(QMainWindow):
             scrollbar.setValue(scrollbar.maximum())
 
     def _on_interactive_reachability_failed(self, error_message):
+        self._confirmed_x_export_state=None
         self._export_after_fixed_x_analysis = False
         self._fixed_x_export_state = None
         self._append_reachability_log("[FAILED] " + str(error_message))
@@ -6039,7 +6197,7 @@ class MainWindow(QMainWindow):
             for gid in sorted(absent):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
             report.append("World X recommendations are static planning hypotheses, not a conveyor schedule. "
-                          "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
+                          "Confirm each group X when appending; AT2 validates the confirmed positions in simulation.")
             geometry=result.get("geometry_filter")
             if geometry is None:
                 report.append("Robot 1 geometric filtering unavailable; ideal geometry is unverified.")
@@ -6103,6 +6261,18 @@ class MainWindow(QMainWindow):
                 strokes=[strokes[i] for i in full]
             elif dialog.choice!="all":
                 return
+            if robot=="robot1" and result.get("world_x_groups"):
+                from core.confirmed_world_x import confirmed_choices,confirm_strokes
+                choices={}
+                for gid,positions in confirmed_choices(result,strokes).items():
+                    labels=[f"{x:.9f} m"+(" (recommended)" if i==0 else "")
+                            for i,x in enumerate(positions)]
+                    selected,ok=QInputDialog.getItem(self,"Confirm group World X",
+                        f"Surface group {gid}: select its stationary planning X. "
+                        "Alternatives require fresh full validation.",labels,0,False)
+                    if not ok: return
+                    choices[gid]=positions[labels.index(selected)]
+                confirm_strokes(strokes,choices)
             if not self.viewer._interactive_spray_active:
                 self._start_interactive_spray_path(resume_existing=True)
             if not self.viewer._interactive_spray_active:

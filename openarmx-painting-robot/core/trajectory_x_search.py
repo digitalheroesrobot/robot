@@ -31,8 +31,9 @@ def ordered_groups(records):
     for row in records:
         archive=row.get("_standard_world_x_candidate_archive_id")
         surface=row.get("surface_group_id")
-        if archive and surface is not None:
-            key=("surface",str(archive),int(surface))
+        batch=row.get("_standard_confirmed_x_batch_id")
+        if (archive or batch) and surface is not None:
+            key=("surface",str(archive or batch),int(surface))
         else:
             key=("route","",int(row.get("group_id",int(row.get("stroke_id",0))+1)))
         groups.setdefault(key,[]).append(copy.deepcopy(row))
@@ -167,7 +168,7 @@ def _rank_alternatives(scene, rows, source_unit, base, remaining, current, axis,
 def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
-           analyse=None, **kwargs):
+           analyse=None, confirmed_only=False, retain_jobs=False, **kwargs):
     """Try original AT2 at current X, then isolated workers for saved Xs.
 
     Independent group diagnostics only. No edits, no execution sidecar, and no
@@ -205,11 +206,21 @@ def search(records, product_transform, source_unit, reachability_dir, *,
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
         for key,rows in ordered_groups(records).items():
             if stopped(): break
-            candidates,note=archive_positions(key,rows,**context)
+            from core.confirmed_world_x import confirmed_x
+            start_x=confirmed_x(rows,current)
+            if confirmed_only:
+                candidates,note=[start_x],"Confirmed X only; no alternative search."
+            else:
+                candidates,note=archive_positions(key,rows,**context)
+                if any("_standard_confirmed_world_x_m" in r for r in rows):
+                    displaced=dict(context,world_product=context["world_product"].copy())
+                    displaced["world_product"][0,3]=start_x
+                    candidates,note=archive_positions(key,rows,**displaced)
+                    note="Confirmed X first. "+note
             label=f"{key[0]} group {key[2]}"
             log(f"[AT3] {label}: {len(rows)} waypoints; {note}")
             report=dict(group_id=key[2],kind=key[0],archive_id=key[1],waypoints=len(rows),
-                        candidate_count=len(candidates),note=note,attempts=[],selected_x_m=None)
+                        candidate_count=len(candidates),note=note,attempts=[],selected_x_m=None,confirmed_x_m=start_x)
             reports.append(report)
             if len(rows)<2:
                 report["note"]+=" Fewer than two source waypoints."
@@ -227,7 +238,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     robot_product_transform=target,product_world_x_m=x,
                     world_x_robot_direction=axis,progress_callback=progress_callback,
                     stop_event=stop_event,**kwargs,
-                    **({"at3_complete_only":True} if production else {}))
+                    **({"at3_complete_only":True} if production and not confirmed_only else {}))
                 analysed=time.perf_counter()
                 scene.verify()
                 verified=time.perf_counter()
@@ -245,6 +256,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     f"AT2={attempt['analysis_s']:.3f}s; scene={attempt['scene_s']:.3f}s")
                 if passed:
                     report["selected_x_m"]=x
+                    if retain_jobs:
+                        from core.confirmed_world_x import group_records
+                        report["validated_job"]=dict(records=group_records(rows,result),
+                            plan=result["painting_plan"],robot_product_transform=target.tolist())
                     break
                 if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
                     remaining = _rank_alternatives(
