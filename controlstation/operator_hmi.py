@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QListWidget, QMainWindow, QMessageBox, QPushButton, QVBoxLayout,
+    QListWidget, QLineEdit, QMainWindow, QMessageBox, QPushButton, QVBoxLayout,
     QWidget,
 )
 
@@ -38,14 +38,20 @@ class ObjectSelectDialog(QDialog):
         self.products = QListWidget()
         self.products.setObjectName("ProductList")
         root.addWidget(self.products, 1)
-        note = QLabel("Product catalogue connection will be added in the next stage.")
+        self.product_number = QLineEdit()
+        self.product_number.setPlaceholderText("Enter product number (temporary)")
+        root.addWidget(self.product_number)
+        note = QLabel("Manual entry is temporary; product catalogue will be connected later.")
         note.setObjectName("Muted")
         root.addWidget(note)
         actions = QHBoxLayout()
         actions.addStretch()
-        close = QPushButton("CLOSE")
-        close.clicked.connect(self.reject)
-        actions.addWidget(close)
+        cancel = QPushButton("CANCEL")
+        cancel.clicked.connect(self.reject)
+        select = QPushButton("SELECT")
+        select.clicked.connect(self.accept)
+        actions.addWidget(cancel)
+        actions.addWidget(select)
         root.addLayout(actions)
 
 
@@ -216,8 +222,9 @@ class OperatorHMI(QMainWindow):
         dialog = ObjectSelectDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             selected = dialog.products.currentItem()
-            if selected:
-                self.selected_product = selected.text()
+            product_number = selected.text() if selected else dialog.product_number.text().strip()
+            if product_number:
+                self.selected_product = product_number
                 self.object_button.setText(self.selected_product)
 
     def _select_page(self, page):
