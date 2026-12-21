@@ -1,5 +1,6 @@
 """Robot 1 stationary candidate search; never combines independent X plans."""
 from collections import OrderedDict
+from contextlib import ExitStack
 import copy
 import json
 import os
@@ -137,7 +138,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
            analyse=None, **kwargs):
-    """Try original AT2 serially at current and saved X, with exact scene placement.
+    """Try original AT2 at current X, then isolated workers for saved Xs.
 
     Independent group diagnostics only. No edits, no execution sidecar, and no
     claim of a moving-conveyor schedule or inter-group transfer across X.
@@ -167,7 +168,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     # Scene is opened only for the search and restored even on cancellation/error.
     if stopped():
         return {"trajectory_x_search":True,"stopped":True,"groups":[],"product_world_x_m":current}
-    with scene_factory(reachability_dir,vertices,faces,base) as scene:
+    with ExitStack() as stack:
+        scene=stack.enter_context(scene_factory(reachability_dir,vertices,faces,base))
+        pool=None
+        parallel_attempted=False
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
         for key,rows in ordered_groups(records).items():
             if stopped(): break
@@ -234,6 +238,41 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             remaining,current,axis,get_backend(),failed=failed,stopped=stopped,log=log)
                     except (ValueError,TypeError,KeyError,ImportError,RuntimeError,ArithmeticError) as exc:
                         log(f"[AT3 RANK] Optional ranking unavailable: {exc}; original X order retained.")
+                    # Only the dedicated hardware-free runtime can be cloned.
+                    # Fake-hardware or custom injected scenes stay sequential.
+                    if (len(remaining)>1 and getattr(scene,"runtime_mode",None)=="hardware_free"
+                            and isinstance(scene,SceneSession) and not stopped()):
+                        from core.at3_parallel import Pool, same_context, worker_count
+                        if worker_count()>=2:
+                            try:
+                                worker_context=scene.parallel_context()
+                                if not parallel_attempted:
+                                    parallel_attempted=True
+                                    pool=Pool(reachability_dir,vertices,faces,base,worker_context,log,stopped)
+                                    stack.callback(pool.close)
+                                if pool is not None and len(pool.workers)>=2 and not stopped():
+                                    request=dict(records=rows,product_transform=product_transform,
+                                        source_unit=source_unit,axis=axis,current=current,
+                                        kwargs=kwargs,context=worker_context)
+                                    winner,untested,attempts=pool.scan(remaining,request)
+                                    report["parallel_attempts"]=attempts
+                                    if stopped():break
+                                    # Recheck the authoritative scene/model before
+                                    # counting any isolated result (including failures).
+                                    if not same_context(scene.parallel_context(),worker_context):
+                                        log("[AT3 PARALLEL] Primary context changed; retry candidates sequentially.")
+                                    elif winner is not None:
+                                        log(f"[AT3 PARALLEL] Confirming provisional X={winner:.6f} m in original MoveIt.")
+                                        # Never accept a worker-only PASS. If primary
+                                        # confirmation fails, all other Xs are still available.
+                                        remaining=[winner,*[x for x in remaining if x!=winner]]
+                                    else:
+                                        report["attempts"].extend(attempts)
+                                        remaining=untested
+                            except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+                                log(f"[AT3 PARALLEL] Unavailable: {exc}; original sequential analysis retained.")
+                        else:
+                            log("[AT3 PARALLEL] Worker count below 2; sequential analysis.")
             log(f"[AT3 TIMING] {label}: {len(report['attempts'])}/{len(candidates)} full analysis attempts; "
                 f"{sum(a['elapsed_s'] for a in report['attempts']):.3f}s in scene/AT2")
     log(f"[AT3 TIMING] Search including scene restoration: {time.perf_counter()-search_started:.3f}s")
@@ -291,6 +330,9 @@ class SceneSession:
         self.process.stdin.write(json.dumps(data,allow_nan=False)+"\n")
         self.process.stdin.flush()
         return self._response()
+
+    def parallel_context(self):
+        return self._send({"action":"parallel_context"})["context"]
 
     def ranking_context(self):
         return self._send({"action":"ranking_context"})

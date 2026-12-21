@@ -6,6 +6,7 @@ is allowed. No action clients, robot motion,
 controller writes, ACM changes or non-product object edits are used.
 """
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -18,7 +19,7 @@ from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
-    scene_fingerprints, verify_fake_hardware_components)
+    scene_fingerprints, verify_fake_hardware_components, _scene_fields)
 
 
 
@@ -250,6 +251,41 @@ class Session:
     def check_product(self,obj,matrix):
         check_product(obj,self.vertices,self.faces,matrix,getattr(self,"identity_frames",(FRAME,)))
 
+    def parallel_context(self):
+        """Read-only fingerprint of the current planning model and scene.
+        
+        Workers may not substitute a default scene for the original. They
+        must independently match parameters, background, and all joint state.
+        """
+        from rcl_interfaces.srv import ListParameters, GetParameters
+        self.verify()
+        if self.runtime_mode!="hardware_free":
+            raise RuntimeError("Parallel AT3 requires dedicated hardware-free planning")
+        client=self.node.create_client(ListParameters,"/move_group/list_parameters")
+        try:
+            req=ListParameters.Request(); req.depth=0
+            names=sorted(self.call(client,req).result.names)
+        finally:
+            self.node.destroy_client(client)
+        if not names or len(names)!=len(set(names)) or "robot_description" not in names:
+            raise RuntimeError("Cannot fingerprint MoveIt parameters")
+        client=self.node.create_client(GetParameters,"/move_group/get_parameters")
+        try:
+            values=[]
+            for start in range(0,len(names),128):
+                req=GetParameters.Request(); req.names=names[start:start+128]
+                response=self.call(client,req).values
+                if len(response)!=len(req.names):
+                    raise RuntimeError("Incomplete MoveIt parameter fingerprint")
+                values.extend(_scene_fields(value) for value in response)
+        finally:
+            self.node.destroy_client(client)
+        payload=json.dumps(list(zip(names,values)),sort_keys=True,separators=(",",":"),allow_nan=False)
+        self.verify()
+        return dict(model_sha256=hashlib.sha256(payload.encode()).hexdigest(),
+                    background=self.background, joints=self.arm.tolist(),
+                    mode=self.runtime_mode)
+
     def read(self):
         from moveit_msgs.msg import PlanningSceneComponents as C
         from moveit_msgs.srv import GetPlanningScene
@@ -384,6 +420,9 @@ def main():
             try:
                 if action=="place": session.place(request["matrix"])
                 elif action=="verify": session.verify()
+                elif action=="parallel_context":
+                    respond(True,context=session.parallel_context())
+                    continue
                 elif action=="ranking_context":
                     session.verify()
                     respond(True,robot_description=session.read_description("move_group"),joints=session.arm.tolist())

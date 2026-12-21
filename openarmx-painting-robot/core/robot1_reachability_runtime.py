@@ -37,11 +37,16 @@ class Robot1ReachabilityRuntime:
         domain = os.environ.get("ROS_DOMAIN_ID")
         domain_export = (f"export ROS_DOMAIN_ID={shlex.quote(domain)}; "
                          if domain is not None else "")
+        # Preserve localhost isolation across setup hooks for private AT3
+        # workers (and any existing explicitly localhost-only runtime).
+        localhost=os.environ.get("ROS_LOCALHOST_ONLY")
+        localhost_export=(f"export ROS_LOCALHOST_ONLY={shlex.quote(localhost)}; "
+                          if localhost is not None else "")
         return (
             "set -e; "
             f"source {shlex.quote(str(self.ros_setup))}; "
             f"source {shlex.quote(str(self.install_setup))}; "
-            + domain_export
+            + domain_export + localhost_export
         )
 
     def sourced_command(self, command):
@@ -394,3 +399,4 @@ class Robot1ReachabilityRuntime:
                 "[REACHABILITY] Robot1 MoveIt runtime stopped.",
                 flush=True,
             )
+

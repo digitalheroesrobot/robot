@@ -104,6 +104,37 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(report["groups"][1]["ranking"]["ranked"],3)
         self.assertTrue(self.scene.restored)
 
+    def test_parallel_winner_requires_primary_confirmation_and_reuses_pool(self):
+        from test_axial_ik import make_model
+        from test_at3_parallel import context
+        from unittest.mock import Mock
+        for row in self.records: row["quaternion_product_xyzw"]=[0,0,0,1]
+        self.scene.runtime_mode="hardware_free"
+        self.scene.ranking_context=lambda:{"robot_description":"fixture","joints":[0]*7}
+        self.scene.parallel_context=context
+        calls=[]
+        def analyse(rows,*args,**kw):
+            x=kw["product_world_x_m"];g=rows[0]["group_id"]
+            calls.append((g,x))
+            return result(len(rows),x,(g==1 and x==.8) or (g==2 and x==.5))
+        pool=Mock()
+        pool.workers=[object(),object()]
+        pool.scan.side_effect=[(.8,[.6,.5],[{"x_m":.8,"passed":True}]),
+                               (.8,[.6,.5],[{"x_m":.8,"passed":True}])]
+        with patch("core.trajectory_x_search.SceneSession",Scene), \
+             patch("core.trajectory_reachability.analyze_interactive_trajectory",side_effect=analyse), \
+             patch("Axial_IK.AxialIK",return_value=make_model()), \
+             patch("AT3_Ranking.rank_positions",side_effect=lambda *a,**k:(a[4],{})), \
+             patch("core.at3_parallel.worker_count",return_value=2), \
+             patch("core.at3_parallel.Pool",return_value=pool) as factory:
+            report=self.run_search(None)
+        self.assertEqual(factory.call_count,1)
+        self.assertEqual(pool.scan.call_count,2)
+        self.assertEqual(calls,[(1,.59),(1,.8),(2,.59),(2,.8),(2,.6),(2,.5)])
+        self.assertEqual([g["selected_x_m"] for g in report["groups"]],[.8,.5])
+        pool.close.assert_called_once()
+        self.assertTrue(self.scene.restored)
+
     def test_all_candidates_exhausted(self):
         report=self.run_search(lambda rows,*a,**k:result(len(rows),k["product_world_x_m"],False))
         self.assertTrue(all(len(g["attempts"])==4 and g["selected_x_m"] is None for g in report["groups"]))

@@ -118,16 +118,54 @@ candidate still requires the full AT2 joint, Cartesian, collision, approach,
 transfer and timing certification. AT3 remains analysis-only.
 
 The live log prints `[AT3 RANK]`, `[AT3 EARLY REJECTION]`, and
-`[AT3 TIMING]` (separate analysis and scene timings). Full MoveIt calls remain
-serial because they own one verified mutable planning scene. Do not start
-multiple AT2 clients against different product placements in that scene.
-Independent parallel full-planner workers require separately verified
-hardware-free runtime and collision-scene isolation.
+`[AT3 TIMING]` (separate analysis and scene timings). Full MoveIt candidate analysis can also run in independent Linux workers.
+Never run multiple AT2 clients against different product placements in one
+mutable scene.
+
+### Independent AT3 MoveIt workers (Robot 1)
+
+After the current X fails and candidate ranking completes, AT3 launches up to
+two isolated hardware-free MoveIt runtimes by default. The workers test
+different archived X positions **within the same group**, dynamically take
+new candidates, and are reused for the following group. A passing worker is
+only a provisional result: the original MoveIt instance performs the full
+AT2 validation again at that X before AT3 reports success. If confirmation
+fails, the original sequential candidate list remains available.
+
+Each worker must have private Linux user, network, mount, IPC and PID
+namespaces, loopback-only networking and a private /dev/shm. Before candidate
+analysis the worker verifies an independently launched hardware-free runtime,
+and matches the original MoveIt parameter fingerprint, collision background,
+and stationary robot joint state. Checks are repeated around each candidate.
+A worker crash, timeout, context mismatch, missing utility or disabled Linux
+user namespace causes a sequential fallback for unresolved candidates. No
+controller or motion commands are added. No shared scene is written by the
+workers; the primary scene is restored normally.
+
+The existing CPU/GPU setting applies to each worker's suitable numerical
+kernels; MoveIt itself continues to use its normal CPU planners. To limit
+concurrent memory/CPU use, two workers are the default (at least four logical
+CPUs required). Optional environment override, capped at four:
+
+```bash
+# Existing painting-app launch command, with 4 workers:
+OPENARMX_AT3_WORKERS=4 bash run.sh
+# Disable parallel workers and use original sequential AT2 search:
+OPENARMX_AT3_WORKERS=0 bash run.sh
+```
+
+Requires Linux `unshare` (util-linux), `mount`, `ip` (iproute2), and permitted
+unprivileged user/network/mount/IPC/PID namespaces. Do not disable OS security
+restrictions or run the painting program as root to make workers start.
+AT3 automatically falls back when isolation is not available. Worker log lines
+show `[AT3 WORKER n]` and `[AT3 PARALLEL]`; full start/stop overhead is included
+in the overall `[AT3 TIMING]` line. A worker-only PASS never exports a plan
+or authorizes physical execution.
 
 Headless regression:
 ```bash
 cd ~/openarmx_ws/reachability
-python3 -m unittest test_at3_optimizer test_trajectory_x_search test_compute_backend test_axial_ik
+python3 -m unittest test_at3_parallel test_at3_optimizer test_trajectory_x_search test_compute_backend test_axial_ik
 ```
 
 The CUDA dispatch test uses an emulated device; an actual GPU/ROS benchmark
