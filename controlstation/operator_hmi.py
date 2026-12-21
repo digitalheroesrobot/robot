@@ -112,7 +112,7 @@ class OperatorHMI(QMainWindow):
         body.setSpacing(0)
         self.menu_widget = QWidget()
         self.menu_widget.setObjectName("Menu")
-        self.menu_widget.setFixedWidth(126)
+        self.menu_widget.setFixedWidth(144)
         menu_layout = QVBoxLayout(self.menu_widget)
         menu_layout.setContentsMargins(6, 8, 6, 0)
         menu_layout.setSpacing(0)
@@ -408,7 +408,7 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
-        #Root { background:#0B1118; }
+        #Root { background:#0B1118; border:1px solid #24404C; }
         #Brand { color:#F0F6FA; font-size:23px; font-weight:800; letter-spacing:1.2px; }
         #Clock { color:#56D9F2; font-family:monospace; font-size:34px; font-weight:800; padding:0 14px; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
