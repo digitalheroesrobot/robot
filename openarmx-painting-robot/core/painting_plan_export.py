@@ -4,8 +4,58 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from decimal import Decimal
 
 import numpy as np
+
+
+def invalidate_companions(csv_path):
+    """Remove stale sidecars before overwriting a Cartesian CSV."""
+    for suffix in (".plan.json", ".joints.json"):
+        Path(str(csv_path)+suffix).unlink(missing_ok=True)
+
+
+def spray_joint_groups(payload):
+    """Export the selected painting knots only, with nominal TCP speed in m/s.
+
+    This is a convenience copy of the joint geometry, not an independently
+    executable or time-parameterized plan. Preserve every knot and its order.
+    """
+    expected_names=[f"openarmx_left_joint{i}" for i in range(1,8)]
+    if payload.get("joint_names")!=expected_names:
+        raise ValueError("Joint export requires Joint 1 through Joint 7 in order")
+    groups=[]
+    for section in payload["sections"]:
+        paint=section["segments"][-1]
+        if paint["kind"]!="paint":
+            raise ValueError("Missing spray-on painting segment")
+        points=paint["positions"]
+        q=np.asarray(points,dtype=float)
+        if q.ndim!=2 or q.shape[1]!=7 or len(q)<2 or not np.isfinite(q).all():
+            raise ValueError(f"Group {section['group_id']}: invalid seven-joint painting path")
+        # Reject booleans and string values rather than silently coercing them.
+        if any(isinstance(value,bool) or not isinstance(value,(int,float))
+               for row in points for value in row):
+            raise ValueError(f"Group {section['group_id']}: non-numeric joint position")
+        speed=section.get("painting_speed_mm_s",payload["painting_speed_mm_s"])
+        velocity=format((Decimal(str(speed))/Decimal(1000)).normalize(),"f")
+        groups.append({"group_id":section["group_id"],"velocity":velocity,"joints":points})
+    if not groups:
+        raise ValueError("No spray-on groups to export")
+    return groups
+
+
+def _stage_json(path, payload, *, compact):
+    """Write a complete temporary sidecar on the destination filesystem."""
+    with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,delete=False,encoding="utf-8") as f:
+        tmp=Path(f.name)
+        try:
+            json.dump(payload,f,allow_nan=False,**({"separators":(",",":")} if compact else {"indent":2}))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    return tmp
+
 
 def write_plan(csv_path, output_rows, candidate, records, transform, speed):
     if candidate.get("status") != "JOINT_GEOMETRY_ONLY":
@@ -72,16 +122,25 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
                    robot_product_transform=matrix.tolist(),
                    collision_source="control_station_stl")
     path = Path(str(csv_path)+".plan.json")
-    # Write atomically, never leave a truncated plan next to a valid CSV.
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as f:
-        tmp = Path(f.name)
-        try:
-            json.dump(payload,f,allow_nan=False,separators=(",",":"))
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+    joint_path = Path(str(csv_path)+".joints.json")
+    joint_payload = spray_joint_groups(payload)
+    # Stage both files before publishing either. Preserve the existing plan
+    # format and return value. If publication fails, remove the new sidecars.
+    plan_tmp = joint_tmp = None
+    published = []
     try:
-        tmp.replace(path)
+        plan_tmp = _stage_json(path,payload,compact=True)
+        joint_tmp = _stage_json(joint_path,joint_payload,compact=False)
+        joint_tmp.replace(joint_path)
+        published.append(joint_path)
+        plan_tmp.replace(path)
+        published.append(path)
+    except BaseException:
+        for sidecar in published:
+            sidecar.unlink(missing_ok=True)
+        raise
     finally:
-        tmp.unlink(missing_ok=True)
+        for tmp in (plan_tmp,joint_tmp):
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
     return path
