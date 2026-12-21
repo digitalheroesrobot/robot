@@ -302,16 +302,10 @@ class RvizRenderPanelWidget(QWidget):
             return
 
         elapsed = time.monotonic() - self._async_stop_started
-        if elapsed >= 6.0 and self._async_stop_stage < 2:
-            self._async_stop_stage = 2
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        elif elapsed >= 4.0 and self._async_stop_stage < 1:
+        if elapsed >= 2.0 and self._async_stop_stage < 1:
             self._async_stop_stage = 1
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
