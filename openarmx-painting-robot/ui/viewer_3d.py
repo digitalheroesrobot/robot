@@ -507,6 +507,8 @@ class ProductViewer(QWidget):
         }
         self._interactive_spray_path_actor = None
         self._interactive_spray_route_actors = []
+        self._recorded_group_highlight_id = None
+        self._recorded_group_highlight_actor = None
         self._interactive_spray_points_actor = None
         self._interactive_spray_point_picker = vtkPointPicker()
         # VTK tolerance is a fraction of the viewport diagonal; keep the
@@ -2460,6 +2462,35 @@ class ProductViewer(QWidget):
         })
         return ranges
 
+    def set_recorded_group_highlight(self,group_id):
+        """Display-only group selection; never changes the editable point selection."""
+        self._recorded_group_highlight_id=None if group_id is None else int(group_id)
+        self._draw_recorded_group_highlight()
+
+    def _draw_recorded_group_highlight(self,*,render=True):
+        actor=getattr(self,"_recorded_group_highlight_actor",None)
+        if actor is not None:
+            self.plotter.remove_actor(actor,render=False)
+        self._recorded_group_highlight_actor=None
+        gid=getattr(self,"_recorded_group_highlight_id",None)
+        if gid is not None:
+            points=np.asarray([record["nozzle_point_world"]
+                for record in self._interactive_spray_records
+                if bool(record.get("spray_on",True))
+                and int(record.get("group_id",int(record.get("stroke_id",0))+1))==gid],dtype=float).reshape(-1,3)
+            if len(points):
+                # One non-pickable point cloud; no per-waypoint actors,
+                # no editing indices, no geometry or analysis changes.
+                self._recorded_group_highlight_actor=self.plotter.add_mesh(
+                    pv.PolyData(points),color="#00E5FF",point_size=24.,
+                    style="points",render_points_as_spheres=True,opacity=.55,
+                    lighting=False,pickable=False,reset_camera=False,render=False,
+                    name="recorded_group_highlight")
+            else:
+                self._recorded_group_highlight_id=None
+        if render:
+            self.plotter.render()
+
     def _refresh_interactive_recorded_path_actor(self, *, invalidate_coverage=True):
         if invalidate_coverage and (
             getattr(self, "_fast_coverage_actor", None) is not None
@@ -2489,6 +2520,7 @@ class ProductViewer(QWidget):
         records = self._interactive_spray_records
         if not records:
             self.clear_transfer_previews(render=False)
+            self._draw_recorded_group_highlight(render=False)
             return
 
         segment_ids = np.asarray(
@@ -2648,6 +2680,7 @@ class ProductViewer(QWidget):
 
         self._draw_transfer_previews()
         self._schedule_automatic_transfers()
+        self._draw_recorded_group_highlight(render=False)
         self.plotter.render()
 
     def set_transfer_sprayer_profile(self, profile):

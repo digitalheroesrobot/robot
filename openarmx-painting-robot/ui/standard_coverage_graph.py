@@ -2,7 +2,8 @@
 import numpy as np
 from PySide6.QtCore import Qt,QPointF,QRectF,QAbstractTableModel,QModelIndex
 from PySide6.QtGui import QColor,QPainter,QPainterPath,QPen
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QLabel,QTableView,QHeaderView,QToolTip
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QLabel,QTableView,QHeaderView,QToolTip,
+    QDialog,QTabWidget,QComboBox,QPlainTextEdit,QPushButton)
 from core.standard_x_coverage import coverage_text
 
 
@@ -128,3 +129,37 @@ class StandardCoverageGraph(QWidget):
            f"{info['search_min_x_m']:.4f} to {info['search_max_x_m']:.4f} m · step {info['search_step_mm']:g} mm\n"
            f"Best X {info['world_x_m']:.4f} m: {best} predicted · {final} retained after checks\n"
            f"Generated-stroke coverage ceiling: {ceiling}")
+
+class StandardWaypointHistoryDialog(QDialog):
+    """Read-only snapshot of the last completed auto-generation report."""
+    def __init__(self,snapshot,parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Standard waypoint generation — last report")
+        self.resize(900,700)
+        layout=QVBoxLayout(self)
+        note=QLabel("Last completed generation · saved results, not a live analysis of the edited route.")
+        note.setWordWrap(True); layout.addWidget(note)
+        tabs=QTabWidget(); layout.addWidget(tabs,1)
+        results=QPlainTextEdit(); results.setReadOnly(True)
+        results.setPlainText("\n".join(snapshot["report"]))
+        tabs.addTab(results,"Results")
+        log=QPlainTextEdit(); log.setReadOnly(True)
+        log.setPlainText(snapshot["progress_log"])
+        tabs.addTab(log,"Progress log")
+        chart_page=QWidget(); chart_layout=QVBoxLayout(chart_page)
+        self.groups=QComboBox()
+        info=snapshot["world_x_groups"]
+        gids=sorted(set(info)|set(snapshot["group_ids"]),key=int)
+        for gid in gids: self.groups.addItem(f"Group {gid}",gid)
+        if not gids: self.groups.addItem("No evaluated groups",None)
+        chart_layout.addWidget(self.groups)
+        self.graph=StandardCoverageGraph(self); chart_layout.addWidget(self.graph,1)
+        tabs.addTab(chart_page,"Coverage graph")
+        def refresh(*_):
+            gid=self.groups.currentData()
+            self.graph.set_group(gid,info.get(gid))
+        self.groups.currentIndexChanged.connect(refresh)
+        refresh()
+        if info: tabs.setCurrentWidget(chart_page)
+        close=QPushButton("Close"); close.clicked.connect(self.accept)
+        layout.addWidget(close)

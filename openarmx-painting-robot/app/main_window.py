@@ -8,7 +8,7 @@ import threading
 import numpy as np
 
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer, QEvent
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -108,6 +108,25 @@ class ReorderableSprayGroupList(QListWidget):
             " outline: none;"
             "}"
         )
+
+    def watch_group_row(self,row,group_id):
+        # Clicks on a custom item widget/its labels can otherwise bypass
+        # QListWidget selection; don't consume events needed for dragging.
+        row.setProperty("sprayGroupId",int(group_id))
+        row.installEventFilter(self)
+        for label in row.findChildren(QLabel):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents,True)
+
+    def eventFilter(self,watched,event):
+        if event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton:
+            gid=watched.property("sprayGroupId")
+            if gid is not None:
+                for i in range(self.count()):
+                    item=self.item(i)
+                    if item.data(Qt.UserRole)==gid:
+                        self.setCurrentItem(item)
+                        break
+        return super().eventFilter(watched,event)
 
     def dropEvent(self, event):
         super().dropEvent(event)
@@ -1615,8 +1634,10 @@ class MainWindow(QMainWindow):
         self.recorded_spray_group_list = ReorderableSprayGroupList()
         self.recorded_spray_group_list.setToolTip(
             "Drag a spray group up or down to change the execution order. "
-            "The path shape and direction inside each group remain unchanged."
+            "The path shape and direction inside each group remain unchanged. "
+            "Click a row to highlight its waypoints in cyan (display only)."
         )
+        self.recorded_spray_group_list.currentItemChanged.connect(self._on_recorded_spray_group_selected)
         self.recorded_spray_group_list.setHorizontalScrollBarPolicy(
             Qt.ScrollBarAlwaysOff
         )
@@ -2052,6 +2073,12 @@ class MainWindow(QMainWindow):
         self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
+        self.standard_waypoint_report_button = QPushButton("WAYPOINT GENERATION REPORT")
+        self.standard_waypoint_report_button.setObjectName("SecondaryButton")
+        self.standard_waypoint_report_button.setToolTip("Reopen the latest completed generation results, progress log and X coverage graph.")
+        self.standard_waypoint_report_button.clicked.connect(self._open_standard_waypoint_report)
+        self.standard_waypoint_report_button.hide()
+        action_layout.addWidget(self.standard_waypoint_report_button)
         self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
         self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
         self.stop_standard_waypoints_button.hide()
@@ -3757,6 +3784,7 @@ class MainWindow(QMainWindow):
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
+        self._refresh_standard_waypoint_report_button()
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.import_route_csv_button.setEnabled(
@@ -4319,6 +4347,9 @@ class MainWindow(QMainWindow):
             )
             return
 
+        self._last_standard_waypoint_report=None
+        self._standard_report_mesh=None
+        self._clear_recorded_spray_group_selection()
         self.current_mesh = mesh
         self.current_stl_path = selected_path
         self.product_file_settings.setValue(
@@ -5433,6 +5464,7 @@ class MainWindow(QMainWindow):
             if int(record["group_id"]) in bore_speeds and not unresolved:
                 record["_analysed_bore_speed_mm_s"]=bore_speeds[int(record["group_id"])]
                 record["_analysed_bore_configured_mm_s"]=requested
+        self._clear_recorded_spray_group_selection()
         self.viewer._interactive_spray_records = filtered
         self.viewer._interactive_route_control_groups = {}
         self.viewer._interactive_pending_control_group_ids = set()
@@ -5879,6 +5911,36 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar.showMessage("STANDARD WAYPOINT GENERATION CANCELLED")
 
+    def _refresh_standard_waypoint_report_button(self):
+        button=getattr(self,"standard_waypoint_report_button",None)
+        if button is None:
+            return
+        available=(getattr(self,"_last_standard_waypoint_report",None) is not None
+                   and getattr(self,"_standard_report_mesh",None) is self.current_mesh)
+        button.setVisible(self.active_stage in (STAGE_SPRAY_TRAJECTORY,STAGE_SPRAY_SIMULATION))
+        button.setEnabled(available and not self._operation_running)
+
+    def _remember_standard_waypoint_report(self,mesh,result,report):
+        # Keep only the lightweight report/curve data, not the full CAD,
+        # generated guide geometry or mutable append dialog.
+        self._last_standard_waypoint_report=dict(
+            report=tuple(str(line) for line in report),
+            progress_log=str(getattr(self,"_standard_progress_log","")),
+            world_x_groups=copy.deepcopy({str(g):info for g,info in result.get("world_x_groups",{}).items()}),
+            group_ids=tuple(sorted({str(g) for g in result.get("surface_groups",{}).values()}
+                                   |{str(g) for g in result.get("group_coverage",{})},key=int)),
+        )
+        self._standard_report_mesh=mesh
+        self._refresh_standard_waypoint_report_button()
+
+    def _open_standard_waypoint_report(self):
+        snapshot=getattr(self,"_last_standard_waypoint_report",None)
+        if (snapshot is None or getattr(self,"_standard_report_mesh",None) is not self.current_mesh
+                or self._operation_running):
+            return
+        from ui.standard_coverage_graph import StandardWaypointHistoryDialog
+        StandardWaypointHistoryDialog(snapshot,self).exec()
+
     def _standard_waypoints_completed(self,result):
         from core.standard_drafts import draft_route_records
         from core.trajectory_csv_import import append_route_records
@@ -5914,10 +5976,12 @@ class MainWindow(QMainWindow):
                     f"neighboring-surface gap: {summary['internal'].get('neighbor_standoff_mm', 'unavailable')} mm; "
                     f"rejections: {summary['internal'].get('rejections', {})}"
                     for patch,summary in result["patch_summary"].items() if summary.get("internal")]
-                raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
+                message=("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
                     +" · Geometric filter: "+str(result.get("geometry_filter",{}))
                     +("\n"+"\n".join(internal_reasons) if internal_reasons else "")
                     +(f"\nWorld X candidate archive: {archive_path}" if archive_path else ""))
+                self._remember_standard_waypoint_report(mesh,result,[message])
+                raise ValueError(message)
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
@@ -6024,6 +6088,7 @@ class MainWindow(QMainWindow):
             else:
                 report.append("Numerical screening unavailable: "+result.get("screen_error","not attempted"))
             report.append("Sample counts are not coating coverage. Unresolved samples are not proven unreachable.")
+            self._remember_standard_waypoint_report(mesh,result,report)
             from ui.standard_waypoints_dialog import StandardWaypointReport
             dialog=StandardWaypointReport(np.asarray(mesh.vertices)*factor,np.asarray(mesh.faces),
                 result,robot,report,self,world_product=product,camera=camera,robot_bases=robots,
@@ -6276,6 +6341,30 @@ class MainWindow(QMainWindow):
             })
         return result
 
+    def _on_recorded_spray_group_selected(self,current,previous=None):
+        if getattr(self,"_recorded_spray_list_updating",False):
+            return
+        list_widget=self.recorded_spray_group_list
+        selected_id=int(current.data(Qt.UserRole)) if current is not None else None
+        for i in range(list_widget.count()):
+            item=list_widget.item(i)
+            row=list_widget.itemWidget(item)
+            if row is None:
+                continue
+            active=selected_id is not None and item.data(Qt.UserRole)==selected_id
+            if row.property("groupSelected")!=active:
+                row.setProperty("groupSelected",active)
+                row.style().unpolish(row); row.style().polish(row)
+                row.update()
+        self.viewer.set_recorded_group_highlight(selected_id)
+
+    def _clear_recorded_spray_group_selection(self):
+        if hasattr(self,"recorded_spray_group_list"):
+            self.recorded_spray_group_list.setCurrentRow(-1)
+            self.recorded_spray_group_list.clearSelection()
+        if hasattr(self,"viewer"):
+            self.viewer.set_recorded_group_highlight(None)
+
     def _refresh_recorded_spray_path_panel(self):
         """Refresh both route-generation and simulation views of spray group order."""
         if not hasattr(self, "recorded_spray_group_list"):
@@ -6301,6 +6390,8 @@ class MainWindow(QMainWindow):
                         for m in metrics)
         if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
             return
+        selected_item=list_widget.currentItem()
+        selected_id=selected_item.data(Qt.UserRole) if selected_item is not None else None
         self._recorded_spray_list_updating=True
         updates=list_widget.updatesEnabled()
         list_widget.setUpdatesEnabled(False)
@@ -6321,6 +6412,10 @@ class MainWindow(QMainWindow):
                     " background-color: rgba(31, 42, 54, 185);"
                     " border: none;"
                     " border-bottom: 1px solid #3A4A5A;"
+                    "}"
+                    "QWidget#SprayGroupHudRow[groupSelected=true] {"
+                    " background-color: #214555;"
+                    " border-left: 3px solid #00E5FF;"
                     "}"
                     "QLabel#SprayGroupName {"
                     " color: #E6EDF4;"
@@ -6421,10 +6516,17 @@ class MainWindow(QMainWindow):
                 )
 
                 list_widget.setItemWidget(item, row)
+                list_widget.watch_group_row(row,metric["group_id"])
+                if selected_id==metric["group_id"]:
+                    list_widget.setCurrentItem(item)
+            if selected_id is None or not any(m["group_id"]==selected_id for m in metrics):
+                list_widget.setCurrentRow(-1)
+                list_widget.clearSelection()
             self._recorded_spray_panel_signature=signature
         finally:
             list_widget.setUpdatesEnabled(updates)
             self._recorded_spray_list_updating=False
+        self._on_recorded_spray_group_selected(list_widget.currentItem())
 
     def _set_recorded_spray_group_repeat_count(self, group_id, repeat_count):
         """Store a per-group CSV repeat count without duplicating editor records."""
@@ -6597,6 +6699,7 @@ class MainWindow(QMainWindow):
                 )
                 reordered_records.append(updated)
 
+        self._clear_recorded_spray_group_selection()
         self.viewer._interactive_spray_records = reordered_records
         self.viewer._optimize_interactive_recorded_path()
         self.viewer._interactive_spray_route_optimization["stroke_order"] = (

@@ -95,7 +95,7 @@ def build_surface_selection_layout(dialog, plot, methods):
     group_id.setRange(0,2147483647); group_id.setSpecialValueText("—")
     group_id.setValue(0); group_id.setEnabled(False); group_id.setMinimumWidth(90)
     group_id.setKeyboardTracking(False)
-    group_id.setToolTip("Check a surface, highlight it, and enter its Group ID. Enter saves the value without closing this dialog.")
+    group_id.setToolTip("Newly checked surfaces receive the next unused Group ID. Set the same ID to merge surfaces. Enter saves without closing.")
     group_row.addWidget(group_id,1)
     group_layout.addLayout(group_row)
     group_hint=QLabel("Highlight a checked surface to edit its Group ID.")

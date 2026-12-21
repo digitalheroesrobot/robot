@@ -172,18 +172,24 @@ class StandardTests(unittest.TestCase):
         self.assertEqual({r["group_id"] for r in expanded},set(range(1,7)))
         self.assertEqual({r["surface_group_id"] for r in expanded},{7,9})
 
-    def test_checked_surface_groups_default_to_one_and_clear_on_uncheck(self):
+    def test_checked_surface_groups_increment_reuse_merge_and_clear(self):
         from core.standard_waypoints import sync_surface_groups,validate_surface_groups
         assignments=sync_surface_groups([], {})
         self.assertEqual(assignments,{})
+        # Selection order, not numerical surface ID, determines interactive IDs.
+        assignments=sync_surface_groups([11],assignments)
+        self.assertEqual(assignments,{11:1})
         assignments=sync_surface_groups([4,11],assignments)
-        self.assertEqual(assignments,{4:1,11:1})
-        assignments[11]=8
-        self.assertEqual(sync_surface_groups([4,11,20],assignments),{4:1,11:8,20:1})
-        assignments=sync_surface_groups([4],assignments)
-        self.assertEqual(assignments,{4:1})
-        self.assertEqual(sync_surface_groups([4,11],assignments),{4:1,11:1})
+        self.assertEqual(assignments,{11:1,4:2})
+        assignments[4]=1
+        assignments=sync_surface_groups([4,11,20],assignments)
+        self.assertEqual(assignments,{4:1,11:1,20:2})
+        assignments=sync_surface_groups([4,11,20,5],assignments)
+        self.assertEqual(assignments,{4:1,11:1,20:2,5:3})
+        assignments=sync_surface_groups([4,11,5],assignments)
+        self.assertEqual(sync_surface_groups([4,11,5,20],assignments),{4:1,11:1,5:3,20:2})
         self.assertEqual(sync_surface_groups([],assignments),{})
+        # Non-UI callers without explicit assignments keep existing default.
         self.assertEqual(validate_surface_groups([4,11]),{4:1,11:1})
 
     def test_group_id_enter_commits_without_accepting_dialog(self):
