@@ -70,9 +70,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.csv_file = os.path.expanduser(csv_file or default_csv)
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
-        # Keep the legacy GUI constructor arguments for caller compatibility.
-        self.executed_csv_file = executed_csv_file
-        self.require_complete_preflight = bool(require_complete_preflight)
+        # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
             raise ValueError(
                 'This controller always uses collision-checked MoveGroup planning.'
@@ -90,10 +88,6 @@ class OpenArmXCSVTcpJsonPath(Node):
 
         self.approach_position_tolerance = 0.005
         self.approach_orientation_tolerance = 0.02
-        self.verify_position_tolerance = float(verify_position_tolerance_mm) / 1000.0
-        self.verify_orientation_tolerance = math.radians(
-            float(verify_orientation_tolerance_degrees)
-        )
         self.tf_timeout = 10.0
         self.stable_samples_required = 4
         self.stable_position_tolerance = 0.0005
@@ -1137,20 +1131,11 @@ def main(args=None):
         description='Prepare OpenArmX CSV/JSON waypoints with MoveGroup-only planning.'
     )
     parser.add_argument('--csv', '--csv-file', dest='csv_file', default=None)
-    parser.add_argument('--executed-csv', default=None)
-    parser.add_argument('--ready-file', default=None)
-    parser.add_argument('--trigger-file', default=None)
     parser.add_argument('--velocity-scale', type=float, default=0.20)
     parser.add_argument('--tcp-speed', type=float, default=0.25)
     parser.add_argument('--acceleration-scale', type=float, default=0.40)
-    parser.add_argument('--disable-collision-checking', action='store_true')
-    parser.add_argument('--require-complete-preflight', action='store_true')
-    parser.add_argument('--verify-position-tolerance-mm', type=float, default=10.0)
-    parser.add_argument('--verify-orientation-tolerance-deg', type=float, default=3.0)
     options, ros_args = parser.parse_known_args(args)
 
-    if options.disable_collision_checking:
-        parser.error('Collision checking cannot be disabled in this controller.')
     if not 0.0 < options.velocity_scale <= 1.0:
         parser.error('--velocity-scale must be in (0, 1].')
     if not 0.0 < options.acceleration_scale <= 1.0:
@@ -1166,13 +1151,7 @@ def main(args=None):
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
             tcp_speed=options.tcp_speed,
-            verify_position_tolerance_mm=options.verify_position_tolerance_mm,
-            verify_orientation_tolerance_degrees=options.verify_orientation_tolerance_deg,
-            executed_csv_file=options.executed_csv,
-            ready_file=options.ready_file,
-            trigger_file=options.trigger_file,
             collision_checking=True,
-            require_complete_preflight=options.require_complete_preflight,
         )
         return 0 if node.run() else 1
     except KeyboardInterrupt:
