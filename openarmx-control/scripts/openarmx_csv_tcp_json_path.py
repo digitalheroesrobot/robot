@@ -1088,19 +1088,29 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def execute_remaining_trajectory(self, trajectory=None):
-        trajectory = (
-            trajectory if trajectory is not None
-            else self._planned_remaining_trajectory
-        )
-        if trajectory is None:
-            self.get_logger().error(
-                'Remaining trajectory is unavailable: group-internal waypoint '
-                'planning has intentionally been deferred.'
+        if trajectory is not None:
+            return self.execute_trajectory(
+                trajectory, 'Remaining CSV/JSON trajectory', retime=False
             )
-            return False
-        return self.execute_trajectory(
-            trajectory, 'Remaining CSV/JSON trajectory', retime=False
-        )
+
+        if not self._planned_transitions:
+            self.get_logger().info(
+                'No remaining MoveGroup transition trajectory is required.'
+            )
+            return True
+
+        for transition in self._planned_transitions:
+            from_group = transition['from_group']
+            to_group = transition['to_group']
+            label = f'MoveGroup transition {from_group} -> {to_group}'
+            if not self.execute_trajectory(
+                transition['trajectory'], label, retime=False
+            ):
+                self.get_logger().error(
+                    f'{label}: stopping the remaining execution sequence.'
+                )
+                return False
+        return True
 
     def run(self):
         self._emit_status('PROGRAM_START', 'MoveGroup-only CSV/JSON planner started.')
@@ -1112,16 +1122,34 @@ class OpenArmXCSVTcpJsonPath(Node):
             return False
 
         self._emit_status(
-            'WAYPOINT_PLANNER_PENDING',
-            'CSV/JSON waypoints and MoveGroup transitions are prepared. '
-            'Group-internal waypoint trajectory generation is intentionally pending; '
-            'no robot motion will be executed by run().',
+            'PLAN_COMPLETED',
+            'Initial approach and remaining MoveGroup transition path(s) are planned. '
+            'Starting sequential execution.'
+        )
+
+        if not self.execute_initial_approach():
+            self._emit_status(
+                'JOB_EXECUTION_FAILED',
+                'Initial approach execution failed; remaining path(s) were not started.'
+            )
+            return False
+
+        if not self.execute_remaining_trajectory():
+            self._emit_status(
+                'JOB_EXECUTION_FAILED',
+                'Remaining MoveGroup transition execution failed.'
+            )
+            return False
+
+        self._emit_status(
+            'JOB_EXECUTION_COMPLETED',
+            'All planned MoveGroup trajectories were executed in sequence.',
             extra=json.dumps({
-                'approach_planned': self._planned_approach_trajectory is not None,
+                'approach_executed': True,
                 'transition_count': len(self._planned_transitions),
                 'group_count': len(self._planned_group_waypoints),
                 'group_internal_planner_implemented': False,
-                'motion_executed': False,
+                'motion_executed': True,
             }),
         )
         return True
