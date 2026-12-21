@@ -28,7 +28,7 @@ def main():
         #ViewPane { background:#050A10; border:1px solid #00AFC8; }
         #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
         #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
-        #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
+        #ViewPlaceholder { color:#A7BBC6; background:#050A10; font-size:14px; font-weight:500; padding:22px; }
         #RightRail { background:#0B1118; border:0; }
         #RightSection { background:#07121A; border:1px solid #24404C; }
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
