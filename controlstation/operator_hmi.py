@@ -56,7 +56,7 @@ class ViewPane(QFrame):
         bar.addStretch()
         self.expand_button = QPushButton("EXPAND")
         self.expand_button.setObjectName("ExpandButton")
-        self.expand_button.setFixedSize(100, 34)
+        self.expand_button.setFixedSize(118, 40)
         bar.addWidget(self.expand_button)
         layout.addLayout(bar)
         self.view = QLabel(placeholder)
@@ -288,7 +288,14 @@ class OperatorHMI(QMainWindow):
             tile_layout.setSpacing(8)
             name = QLabel(caption)
             name.setObjectName("MetricName")
-            val = QLabel(value)
+            if key in ("paint_speed", "object_speed"):
+                val = QLabel(
+                    '<span style="font-size:27px; font-weight:900;">---</span> '
+                    '<span style="font-size:16px; font-weight:700;">mm/s</span>'
+                )
+                val.setTextFormat(Qt.TextFormat.RichText)
+            else:
+                val = QLabel(value)
             val.setObjectName("MetricValue")
             val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             tile_layout.addWidget(name, 1)
@@ -394,7 +401,7 @@ def main():
         #Boundary { background:#24404C; border:0; }
         #ViewPane { background:#050A10; border:1px solid #00AFC8; }
         #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
-        #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:3px; font-size:11px; font-weight:700; }
+        #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
         #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
         #RightRail { background:#0B1118; border:0; }
         #RightSection { background:#07121A; border:1px solid #24404C; }
