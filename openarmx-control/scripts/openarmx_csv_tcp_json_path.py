@@ -11,6 +11,9 @@ import time
 import traceback
 from collections import OrderedDict
 
+import yaml
+from ament_index_python.packages import get_package_share_directory
+
 import rclpy
 import tf2_ros
 
@@ -20,6 +23,7 @@ from moveit_msgs.msg import (
     BoundingVolume,
     Constraints,
     OrientationConstraint,
+    JointConstraint,
     PositionConstraint,
     RobotState,
     RobotTrajectory,
@@ -31,12 +35,14 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
+from moveit_msgs.srv import GetPositionFK
+from trajectory_msgs.msg import JointTrajectoryPoint
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 
 
 class OpenArmXCSVTcpJsonPath(Node):
-    """MoveGroup approach/transitions plus deferred CSV/JSON waypoint planning."""
+    """Separate MoveGroup approach plus one integrated JSON/MoveGroup Remaining trajectory."""
 
     def __init__(
         self, csv_file=None, velocity_scale=0.20, acceleration_scale=0.40,
@@ -104,6 +110,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
+        self.fk_client = self.create_client(GetPositionFK, '/compute_fk')
         self.execute_client = ActionClient(
             self, ExecuteTrajectory, '/execute_trajectory'
         )
@@ -127,7 +134,23 @@ class OpenArmXCSVTcpJsonPath(Node):
         self._planned_approach_trajectory = None
         self._planned_remaining_trajectory = None
         self._planned_group_waypoints = OrderedDict()
+        self._planned_group_trajectories = OrderedDict()
         self._planned_transitions = []
+        self.verify_position_tolerance = float(verify_position_tolerance_mm) / 1000.0
+        self.verify_orientation_tolerance = math.radians(float(verify_orientation_tolerance_degrees))
+        self._joint_velocity_limits = None
+        self.joint_acceleration_limits = {
+            'openarmx_left_joint1': 50.0, 'openarmx_left_joint2': 50.0,
+            'openarmx_left_joint3': 20.0, 'openarmx_left_joint4': 20.0,
+            'openarmx_left_joint5': 60.0, 'openarmx_left_joint6': 60.0,
+            'openarmx_left_joint7': 60.0,
+        }
+        self.joint_jerk_limits = {
+            'openarmx_left_joint1': 100.0, 'openarmx_left_joint2': 100.0,
+            'openarmx_left_joint3': 40.0, 'openarmx_left_joint4': 40.0,
+            'openarmx_left_joint5': 120.0, 'openarmx_left_joint6': 120.0,
+            'openarmx_left_joint7': 120.0,
+        }
 
         self.get_logger().info(
             f'Initialized MoveGroup-only controller. TCP link: {self.tcp_link}'
@@ -459,6 +482,407 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'({len(jt.points)} points).'
         )
         return True
+
+    def _get_tcp_fk(self, joint_positions, label):
+        if not self.fk_client.wait_for_service(timeout_sec=5.0):
+            raise RuntimeError(f'{label}: /compute_fk service unavailable.')
+        message = self._joint_state
+        if (
+            message is None or self._joint_state_received_at is None
+            or time.monotonic() - self._joint_state_received_at > 0.5
+        ):
+            raise RuntimeError(f'{label}: fresh joint feedback is unavailable for FK.')
+        merged = {
+            name: float(value) for name, value in zip(message.name, message.position)
+            if math.isfinite(float(value))
+        }
+        merged.update(dict(zip(self.expected_joint_names, map(float, joint_positions))))
+        state = RobotState()
+        state.joint_state.name = list(merged)
+        state.joint_state.position = [merged[name] for name in state.joint_state.name]
+        state.is_diff = True
+        request = GetPositionFK.Request()
+        request.header.frame_id = self.base_frame
+        request.header.stamp = self.get_clock().now().to_msg()
+        request.fk_link_names = [self.tcp_link]
+        request.robot_state = state
+        future = self.fk_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
+        if not future.done():
+            raise RuntimeError(f'{label}: FK request timed out.')
+        response = future.result()
+        if response is None or response.error_code.val != 1 or not response.pose_stamped:
+            code = int(response.error_code.val) if response is not None else None
+            raise RuntimeError(f'{label}: FK failed; error_code={code}.')
+        return response.pose_stamped[0].pose
+
+    def _load_joint_velocity_limits(self):
+        if self._joint_velocity_limits is not None:
+            return
+        try:
+            moveit_share = get_package_share_directory('openarmx_bimanual_moveit_config')
+            description_share = get_package_share_directory('openarmx_description')
+            with open(os.path.join(moveit_share, 'config', 'joint_limits.yaml'), encoding='utf-8') as stream:
+                moveit_data = yaml.safe_load(stream) or {}
+            with open(os.path.join(description_share, 'config', 'arm', 'v10', 'joint_limits.yaml'), encoding='utf-8') as stream:
+                description_data = yaml.safe_load(stream) or {}
+        except Exception as error:
+            raise RuntimeError(f'Could not load MoveIt/actuator joint velocity limits: {error}')
+        moveit_joints = moveit_data.get('joint_limits', {})
+        limits = {}
+        for index, name in enumerate(self.expected_joint_names, 1):
+            actuator = description_data.get('joint' + str(index), {}).get('limit', {})
+            configured = moveit_joints.get(name, {})
+            if not configured.get('has_velocity_limits', False):
+                raise RuntimeError(f'{name}: MoveIt velocity limit is missing.')
+            av = float(actuator['velocity'])
+            mv = float(configured['max_velocity'])
+            if not math.isfinite(av) or not math.isfinite(mv) or av <= 0.0 or mv <= 0.0:
+                raise RuntimeError(f'{name}: invalid velocity limit.')
+            limits[name] = min(av, mv)
+        self._joint_velocity_limits = limits
+        self.get_logger().info(
+            'Joint velocity limits loaded: ' + '; '.join(
+                f'{name}={limits[name]:.5f} rad/s' for name in self.expected_joint_names
+            )
+        )
+
+    def _pose_matches_csv_endpoint(self, actual, expected, label):
+        a, b = actual.position, expected.position
+        distance = math.sqrt((a.x-b.x)**2 + (a.y-b.y)**2 + (a.z-b.z)**2)
+        angle = self.quaternion_difference(actual.orientation, expected.orientation)
+        if distance > self.verify_position_tolerance or angle > self.verify_orientation_tolerance:
+            raise RuntimeError(
+                f'{label}: JSON FK and CSV endpoint mismatch: '
+                f'{distance*1000.0:.2f} mm (limit {self.verify_position_tolerance*1000.0:.2f}), '
+                f'{math.degrees(angle):.2f} deg '
+                f'(limit {math.degrees(self.verify_orientation_tolerance):.2f}).'
+            )
+
+    def _group_joint_profiles(self, group_id, rows, poses, requested_speed):
+        self._load_joint_velocity_limits()
+        count = len(rows)
+        if count < 2:
+            raise RuntimeError(f'Group {group_id}: JSON needs at least two joint rows.')
+        base_durations = []
+        distances = []
+        for i in range(count-1):
+            a, b = poses[i].position, poses[i+1].position
+            distance = math.sqrt((b.x-a.x)**2 + (b.y-a.y)**2 + (b.z-a.z)**2)
+            distances.append(distance)
+            base_durations.append(max(distance/requested_speed, 1e-4))
+            if distance <= 1e-9 and any(abs(rows[i+1][j]-rows[i][j]) > 1e-6 for j in range(7)):
+                self.get_logger().warning(
+                    f'Group {group_id}, segment {i+1}: joints move with zero TCP translation; '
+                    'positive constant translational TCP speed is impossible on this segment.'
+                )
+        vmax = {n:self._joint_velocity_limits[n]*self.velocity_scale for n in self.expected_joint_names}
+        amax = {n:self.joint_acceleration_limits[n]*self.acceleration_scale for n in self.expected_joint_names}
+        scale = 1.0
+        for iteration in range(1,65):
+            dts = [dt*scale for dt in base_durations]
+            segv = [[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
+            worst_v = {'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
+            for i, values in enumerate(segv):
+                for j,name in enumerate(self.expected_joint_names):
+                    ratio=abs(values[j])/vmax[name]
+                    if ratio>worst_v['ratio']:
+                        worst_v={'ratio':ratio,'joint':name,'segment':i+1,'value':abs(values[j]),'limit':vmax[name]}
+            acc=[]
+            worst_a={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
+            for i in range(count):
+                if i==0:
+                    vals=[2.0*v/dts[0] for v in segv[0]]
+                elif i==count-1:
+                    vals=[-2.0*v/dts[-1] for v in segv[-1]]
+                else:
+                    vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
+                acc.append(vals)
+                for j,name in enumerate(self.expected_joint_names):
+                    ratio=abs(vals[j])/amax[name]
+                    if ratio>worst_a['ratio']:
+                        worst_a={'ratio':ratio,'joint':name,'waypoint':i+1,'value':abs(vals[j]),'limit':amax[name]}
+            factor=max(1.0,worst_v['ratio'],math.sqrt(worst_a['ratio']))
+            if factor<=1.0+1e-7:
+                break
+            next_scale=scale*factor*1.01
+            self.get_logger().warning(
+                f'GROUP_LIMIT_SCALE group={group_id}: '
+                f'velocity limit joint={worst_v["joint"]}, segment={worst_v["segment"]}, '
+                f'required/current={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s; '
+                f'acceleration limit joint={worst_a["joint"]}, waypoint={worst_a["waypoint"]}, '
+                f'required/current={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2; '
+                f'TCP speed {requested_speed/scale:.5f} -> {requested_speed/next_scale:.5f} m/s.'
+            )
+            scale=next_scale
+        else:
+            raise RuntimeError(f'Group {group_id}: limits not satisfied after 64 uniform speed reductions.')
+
+        dts=[dt*scale for dt in base_durations]
+        segv=[[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
+        acc=[]
+        for i in range(count):
+            if i==0: vals=[2.0*v/dts[0] for v in segv[0]]
+            elif i==count-1: vals=[-2.0*v/dts[-1] for v in segv[-1]]
+            else: vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
+            acc.append(vals)
+        vel=[]
+        for i in range(count):
+            if i in (0,count-1): vel.append([0.0]*7)
+            else:
+                vel.append([
+                    (segv[i-1][j]*dts[i]+segv[i][j]*dts[i-1])/(dts[i-1]+dts[i])
+                    for j in range(7)
+                ])
+        worst_jerk={'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
+        for i in range(count-1):
+            for j,name in enumerate(self.expected_joint_names):
+                value=abs(acc[i+1][j]-acc[i][j])/dts[i]
+                limit=self.joint_jerk_limits[name]
+                if value/limit>worst_jerk['ratio']:
+                    worst_jerk={'ratio':value/limit,'joint':name,'segment':i+1,'value':value,'limit':limit}
+        if worst_jerk['ratio']>1.0+1e-6:
+            self.get_logger().warning(
+                f'GROUP_JERK_WARNING group={group_id}: joint={worst_jerk["joint"]}, '
+                f'segment={worst_jerk["segment"]}, measured/limit='
+                f'{worst_jerk["value"]:.5f}/{worst_jerk["limit"]:.5f} rad/s^3; '
+                'warning only; no jerk retiming.'
+            )
+        trajectory=RobotTrajectory()
+        trajectory.joint_trajectory.joint_names=list(self.expected_joint_names)
+        elapsed=0.0
+        for i,q in enumerate(rows):
+            point=JointTrajectoryPoint()
+            point.positions=list(q)
+            point.velocities=vel[i]
+            point.accelerations=acc[i]
+            self._set_point_time(point,elapsed)
+            trajectory.joint_trajectory.points.append(point)
+            if i<len(dts): elapsed+=dts[i]
+        self.get_logger().info(
+            f'JSON_GROUP_READY group={group_id}: points={count}, FK_distance={sum(distances):.5f} m, '
+            f'requested_tcp_speed={requested_speed:.5f} m/s, '
+            f'applied_tcp_speed={requested_speed/scale:.5f} m/s, '
+            f'uniform_speed_scale={1.0/scale:.4f}, duration={elapsed:.4f}s, '
+            f'max_joint_velocity={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s, '
+            f'max_joint_acceleration={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2.'
+        )
+        return trajectory
+
+    def _build_json_group_trajectory(self, group_id, group_data, csv_waypoints):
+        rows=group_data['joint_waypoints']
+        poses=[
+            self._get_tcp_fk(row,f'JSON group {group_id} FK {i+1}/{len(rows)}')
+            for i,row in enumerate(rows)
+        ]
+        self._pose_matches_csv_endpoint(poses[0],csv_waypoints[0],f'Group {group_id} first JSON row')
+        self._pose_matches_csv_endpoint(poses[-1],csv_waypoints[-1],f'Group {group_id} last JSON row')
+        return self._group_joint_profiles(group_id,rows,poses,group_data['velocity'])
+
+    def compute_joint_goal_plan(self,target_positions,label,start_state,max_duration=None):
+        if not self.move_group_client.wait_for_server(timeout_sec=10.0):
+            self._emit_status('PLAN_FAIL',f'{label}: /move_action unavailable.')
+            return None
+        profiles=[
+            ('RRTConnectkConfigDefault',5,5.0,1.0,1.0),
+            ('RRTConnectkConfigDefault',15,10.0,0.8,0.8),
+            ('RRTkConfigDefault',10,12.0,0.8,0.8),
+            ('PRMkConfigDefault',12,15.0,0.7,0.7),
+            ('',20,20.0,0.6,0.6),
+        ]
+        last_reason='no_plan_returned'
+        for attempt,(planner,attempts,allowed,velocity_factor,acceleration_factor) in enumerate(profiles,1):
+            goal=MoveGroup.Goal()
+            request=goal.request
+            request.group_name=self.group_name
+            request.planner_id=planner
+            request.num_planning_attempts=attempts
+            request.allowed_planning_time=allowed
+            request.max_velocity_scaling_factor=max(0.01,min(1.0,self.velocity_scale*velocity_factor))
+            request.max_acceleration_scaling_factor=max(0.01,min(1.0,self.acceleration_scale*acceleration_factor))
+            request.start_state=copy.deepcopy(start_state)
+            constraints=Constraints()
+            for name,target in zip(self.expected_joint_names,target_positions):
+                jc=JointConstraint()
+                jc.joint_name=name
+                jc.position=float(target)
+                jc.tolerance_above=0.001
+                jc.tolerance_below=0.001
+                jc.weight=1.0
+                constraints.joint_constraints.append(jc)
+            request.goal_constraints.append(constraints)
+            goal.planning_options.plan_only=True
+            goal.planning_options.look_around=False
+            goal.planning_options.replan=False
+            self.get_logger().info(
+                f'{label}: joint-goal MoveGroup profile {attempt}/{len(profiles)} '
+                f'planner={planner or "pipeline default"}, attempts={attempts}, '
+                f'velocity_scale={request.max_velocity_scaling_factor:.3f}, '
+                f'acceleration_scale={request.max_acceleration_scaling_factor:.3f}.'
+            )
+            send=self.move_group_client.send_goal_async(goal)
+            rclpy.spin_until_future_complete(self,send,timeout_sec=35.0)
+            if not send.done():
+                last_reason='goal_submission_timeout'
+                continue
+            handle=send.result()
+            if handle is None or not handle.accepted:
+                last_reason='goal_rejected'
+                continue
+            result_future=handle.get_result_async()
+            rclpy.spin_until_future_complete(self,result_future,timeout_sec=max(allowed+10.0,15.0))
+            if not result_future.done():
+                last_reason='planning_result_timeout'
+                cancel=handle.cancel_goal_async()
+                rclpy.spin_until_future_complete(self,cancel,timeout_sec=3.0)
+                continue
+            result=result_future.result().result
+            if result.error_code.val!=1:
+                last_reason=self._moveit_error_name(result.error_code.val)
+                self.get_logger().warning(f'{label}: profile {attempt} failed: {last_reason}.')
+                continue
+            trajectory=result.planned_trajectory
+            if not self.validate_trajectory(trajectory,label):
+                last_reason='trajectory_validation_failed'
+                continue
+            endpoint=list(trajectory.joint_trajectory.points[-1].positions)
+            if len(endpoint)!=7:
+                last_reason='invalid_endpoint_joint_count'
+                continue
+            gap=max(abs(float(endpoint[i])-float(target_positions[i])) for i in range(7))
+            if gap>0.005:
+                last_reason=f'joint_goal_endpoint_gap_{gap:.6f}'
+                continue
+            duration=self._trajectory_duration(trajectory)
+            if max_duration is not None and duration>max_duration+1e-6:
+                last_reason=f'planned_duration_{duration:.4f}s_exceeds_csv_interval_{max_duration:.4f}s'
+                self.get_logger().warning(
+                    f'{label}: planned duration {duration:.4f}s exceeds CSV interval '
+                    f'{max_duration:.4f}s; trying another planning profile.'
+                )
+                continue
+            if max_duration is not None:
+                self._stretch_trajectory_to_duration(trajectory,max_duration,label)
+            trajectory.joint_trajectory.points[-1].positions=list(map(float,target_positions))
+            trajectory.joint_trajectory.points[0].velocities=[0.0]*7
+            trajectory.joint_trajectory.points[-1].velocities=[0.0]*7
+            return trajectory
+        self._emit_status('PLAN_FAIL',f'{label}: all MoveGroup joint-goal profiles failed; last_reason={last_reason}.')
+        return None
+
+    def _validate_joint_trajectory_limits(self,trajectory,label):
+        self._load_joint_velocity_limits()
+        points=trajectory.joint_trajectory.points
+        if len(points)<2:
+            raise RuntimeError(f'{label}: trajectory needs at least two points.')
+        times=[p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in points]
+        q=[[float(v) for v in p.positions] for p in points]
+        segv=[]
+        for i in range(len(points)-1):
+            dt=times[i+1]-times[i]
+            if dt<=0: raise RuntimeError(f'{label}: non-increasing time at point {i+1}.')
+            segv.append([(q[i+1][j]-q[i][j])/dt for j in range(7)])
+        acc=[]
+        for i in range(len(points)):
+            if i==0: vals=[2*v/(times[1]-times[0]) for v in segv[0]]
+            elif i==len(points)-1: vals=[-2*v/(times[-1]-times[-2]) for v in segv[-1]]
+            else:
+                dl=times[i]-times[i-1]; dr=times[i+1]-times[i]
+                vals=[2*(segv[i][j]-segv[i-1][j])/(dl+dr) for j in range(7)]
+            acc.append(vals)
+        worstv={'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
+        worsta={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
+        for i,values in enumerate(segv,1):
+            for j,name in enumerate(self.expected_joint_names):
+                limit=self._joint_velocity_limits[name]*self.velocity_scale
+                ratio=abs(values[j])/limit
+                if ratio>worstv['ratio']: worstv={'ratio':ratio,'joint':name,'segment':i,'value':abs(values[j]),'limit':limit}
+        for i,values in enumerate(acc,1):
+            for j,name in enumerate(self.expected_joint_names):
+                limit=self.joint_acceleration_limits[name]*self.acceleration_scale
+                ratio=abs(values[j])/limit
+                if ratio>worsta['ratio']: worsta={'ratio':ratio,'joint':name,'waypoint':i,'value':abs(values[j]),'limit':limit}
+        if worstv['ratio']>1.0+1e-6 or worsta['ratio']>1.0+1e-6:
+            raise RuntimeError(
+                f'{label}: MoveGroup path exceeds limits: velocity '
+                f'{worstv["value"]:.5f}/{worstv["limit"]:.5f} rad/s at '
+                f'{worstv["joint"]} segment {worstv["segment"]}; acceleration '
+                f'{worsta["value"]:.5f}/{worsta["limit"]:.5f} rad/s^2 at '
+                f'{worsta["joint"]} waypoint {worsta["waypoint"]}.'
+            )
+        worstj={'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
+        for i in range(len(points)-1):
+            dt=times[i+1]-times[i]
+            for j,name in enumerate(self.expected_joint_names):
+                value=abs(acc[i+1][j]-acc[i][j])/dt
+                limit=self.joint_jerk_limits[name]
+                if value/limit>worstj['ratio']: worstj={'ratio':value/limit,'joint':name,'segment':i+1,'value':value,'limit':limit}
+        if worstj['ratio']>1.0+1e-6:
+            self.get_logger().warning(
+                f'{label}: JERK_WARNING joint={worstj["joint"]}, segment={worstj["segment"]}, '
+                f'measured/limit={worstj["value"]:.5f}/{worstj["limit"]:.5f} rad/s^3; warning only.'
+            )
+
+    def _make_hold_transition(self,positions,duration):
+        trajectory=RobotTrajectory()
+        trajectory.joint_trajectory.joint_names=list(self.expected_joint_names)
+        for elapsed in (0.0,float(duration)):
+            point=JointTrajectoryPoint()
+            point.positions=list(positions)
+            point.velocities=[0.0]*7
+            point.accelerations=[0.0]*7
+            self._set_point_time(point,elapsed)
+            trajectory.joint_trajectory.points.append(point)
+        return trajectory
+
+    def _combine_remaining_trajectory(self,group_trajectories,transitions):
+        combined=RobotTrajectory()
+        combined.joint_trajectory.joint_names=list(self.expected_joint_names)
+        elapsed=0.0
+        group_items=list(group_trajectories.items())
+        for index,(group_id,group_trajectory) in enumerate(group_items):
+            points=group_trajectory.joint_trajectory.points
+            if not points: raise RuntimeError(f'Group {group_id}: empty JSON trajectory.')
+            if index==0:
+                for source in points:
+                    point=copy.deepcopy(source)
+                    local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
+                    self._set_point_time(point,elapsed+local)
+                    combined.joint_trajectory.points.append(point)
+            else:
+                current=combined.joint_trajectory.points[-1].positions
+                if max(abs(float(current[j])-float(points[0].positions[j])) for j in range(7))>0.005:
+                    raise RuntimeError(f'Group {group_id}: start joints do not match previous transition endpoint.')
+                for source in points[1:]:
+                    point=copy.deepcopy(source)
+                    local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
+                    self._set_point_time(point,elapsed+local)
+                    combined.joint_trajectory.points.append(point)
+            elapsed+=self._trajectory_duration(group_trajectory)
+            if index<len(group_items)-1:
+                transition=transitions[index]['trajectory']
+                tpoints=transition.joint_trajectory.points
+                current=combined.joint_trajectory.points[-1].positions
+                if max(abs(float(current[j])-float(tpoints[0].positions[j])) for j in range(7))>0.005:
+                    raise RuntimeError(f'Transition {group_id}: start joints do not match JSON group endpoint.')
+                for source in tpoints[1:]:
+                    point=copy.deepcopy(source)
+                    local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
+                    self._set_point_time(point,elapsed+local)
+                    combined.joint_trajectory.points.append(point)
+                elapsed+=self._trajectory_duration(transition)
+        if len(combined.joint_trajectory.points)<2:
+            raise RuntimeError('Remaining trajectory has fewer than two points.')
+        if not self.validate_trajectory(combined,'Integrated Remaining trajectory'):
+            raise RuntimeError('Integrated Remaining trajectory validation failed.')
+        self._validate_joint_trajectory_limits(combined,'Integrated Remaining trajectory')
+        self.get_logger().info(
+            f'REMAINING_TRAJECTORY_INTEGRATED: {len(group_items)} JSON group(s), '
+            f'{len(transitions)} MoveGroup transition(s), '
+            f'{len(combined.joint_trajectory.points)} points, '
+            f'{self._trajectory_duration(combined):.4f}s; one execute call.'
+        )
+        return combined
 
     # ------------------------------------------------------------------
     # MoveGroup pose-goal planning
@@ -965,11 +1389,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def plan_trajectories(self):
-        """Load all waypoint data and preplan only MoveGroup approach/transitions.
-
-        Group-internal waypoint trajectory generation is intentionally deferred.
-        The parsed per-group CSV/JSON data is retained for the later planner.
-        """
         csv_groups, metadata = self.load_csv_groups(self.csv_file)
         json_groups, json_path = self.load_json_joint_groups()
         csv_items = list(csv_groups.items())
@@ -979,100 +1398,91 @@ class OpenArmXCSVTcpJsonPath(Node):
                 'CSV and JSON group_id/order mismatch: '
                 f'CSV={list(csv_groups.keys())}, JSON={list(json_groups.keys())}.'
             )
-
-        metadata_by_group = OrderedDict()
+        metadata_by_group=OrderedDict()
         for row in metadata:
-            metadata_by_group.setdefault(row['group_id'], []).append(row)
+            metadata_by_group.setdefault(row['group_id'],[]).append(row)
 
-        self._planned_group_waypoints = OrderedDict()
-        for group_id, waypoints in csv_items:
-            joint_data = json_groups[group_id]
-            self._planned_group_waypoints[group_id] = {
-                'csv_waypoints': waypoints,
-                'timestamps': [row['t'] for row in metadata_by_group[group_id]],
-                'velocity': joint_data['velocity'],
-                'joint_waypoints': joint_data['joints'],
+        self._planned_group_waypoints=OrderedDict()
+        self._planned_group_trajectories=OrderedDict()
+        for group_id,waypoints in csv_items:
+            data=json_groups[group_id]
+            group_data={
+                'csv_waypoints':waypoints,
+                'timestamps':[r['t'] for r in metadata_by_group[group_id]],
+                'velocity':data['velocity'],
+                'joint_waypoints':data['joints'],
             }
+            self._planned_group_waypoints[group_id]=group_data
+            self.get_logger().info(
+                f'Preparing JSON group {group_id}: {len(data["joints"])} joint rows, '
+                f'TCP speed={data["velocity"]:.5f} m/s.'
+            )
+            self._planned_group_trajectories[group_id]=self._build_json_group_trajectory(
+                group_id,group_data,waypoints
+            )
 
-        current_pose = self.get_current_tcp_pose()
-        if current_pose is None:
-            raise RuntimeError('Could not obtain a stable current TCP pose.')
-        current_state = self.build_measured_start_state()
+        current_state=self.build_measured_start_state()
         if current_state is None:
             raise RuntimeError('Fresh measured seven-joint start state is unavailable.')
-
-        first_group_id, first_waypoints = csv_items[0]
-        approach = None
-        if not self.tcp_poses_match(current_pose, first_waypoints[0]):
-            approach = self.compute_pose_goal_plan(
-                first_waypoints[0], f'Initial approach to group {first_group_id}',
-                start_state=current_state,
+        current_q=list(current_state.joint_state.position)
+        first_id,_=csv_items[0]
+        first_q=self._planned_group_waypoints[first_id]['joint_waypoints'][0]
+        approach=None
+        if max(abs(current_q[i]-first_q[i]) for i in range(7))>1e-4:
+            approach=self.compute_joint_goal_plan(
+                first_q,f'Initial approach to group {first_id}',current_state
             )
             if approach is None:
-                raise RuntimeError('Initial approach could not be planned by MoveGroup.')
-            if self.trajectory_end_state(approach, 'Initial approach') is None:
-                raise RuntimeError('Initial approach returned an invalid endpoint.')
+                raise RuntimeError('Initial approach to first JSON joint row could not be planned.')
 
-        transitions = []
-        for index, (group_id, _waypoints) in enumerate(csv_items[:-1]):
-            next_group_id, next_waypoints = csv_items[index + 1]
-            group_data = json_groups[group_id]
-            predicted_end_state = RobotState()
-            predicted_end_state.joint_state.name = list(self.expected_joint_names)
-            predicted_end_state.joint_state.position = [
-                float(value) for value in group_data['joints'][-1]
-            ]
-            predicted_end_state.is_diff = True
-
-            current_times = metadata_by_group[group_id]
-            next_times = metadata_by_group[next_group_id]
-            allowed_duration = next_times[0]['t'] - current_times[-1]['t']
-            if not math.isfinite(allowed_duration) or allowed_duration <= 0.0:
-                raise RuntimeError(
-                    f'Group transition {group_id} -> {next_group_id}: '
-                    'CSV time interval must be positive.'
+        transitions=[]
+        for index,(group_id,_waypoints) in enumerate(csv_items[:-1]):
+            next_id,_=csv_items[index+1]
+            from_q=self._planned_group_waypoints[group_id]['joint_waypoints'][-1]
+            to_q=self._planned_group_waypoints[next_id]['joint_waypoints'][0]
+            current_times=metadata_by_group[group_id]
+            next_times=metadata_by_group[next_id]
+            interval=next_times[0]['t']-current_times[-1]['t']
+            if not math.isfinite(interval) or interval<=0.0:
+                raise RuntimeError(f'{group_id}->{next_id}: CSV boundary time interval must be positive.')
+            start_state=RobotState()
+            start_state.joint_state.name=list(self.expected_joint_names)
+            start_state.joint_state.position=list(map(float,from_q))
+            start_state.is_diff=True
+            label=f'MoveGroup transition {group_id} -> {next_id}'
+            if max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6:
+                transition=self._make_hold_transition(from_q,interval)
+                self.get_logger().info(
+                    f'{label}: joint endpoints match; retaining CSV interval as a hold '
+                    f'({interval:.4f}s).'
                 )
-
-            label = f'MoveGroup transition {group_id} -> {next_group_id}'
-            transition = self.compute_pose_goal_plan(
-                next_waypoints[0], label,
-                start_state=predicted_end_state,
-            )
-            if transition is None:
-                raise RuntimeError(
-                    f'{label}: MoveGroup could not produce a valid transition plan.'
+            else:
+                transition=self.compute_joint_goal_plan(
+                    to_q,label,start_state,max_duration=interval
                 )
-
-            planned_duration = self._trajectory_duration(transition)
-            if planned_duration > allowed_duration + 1e-6:
-                self.get_logger().warning(
-                    f'{label}: planned duration {planned_duration:.4f}s '
-                    f'exceeds CSV boundary interval {allowed_duration:.4f}s; '
-                    'keeping the valid MoveGroup trajectory.'
-                )
-
+                if transition is None:
+                    raise RuntimeError(
+                        f'{label}: no MoveGroup joint-goal plan fits the required '
+                        f'{interval:.4f}s CSV interval. The time constraint will not be ignored.'
+                    )
+            self._validate_joint_trajectory_limits(transition,label)
             transitions.append({
-                'from_group': group_id,
-                'to_group': next_group_id,
-                'duration_limit': allowed_duration,
-                'trajectory': transition,
+                'from_group':group_id,'to_group':next_id,
+                'duration_limit':interval,'trajectory':transition,
             })
-            if self.trajectory_end_state(transition, label) is None:
-                raise RuntimeError(f'{label}: invalid trajectory endpoint.')
 
-        self._planned_approach_trajectory = approach
-        self._planned_transitions = transitions
-        self._planned_remaining_trajectory = None
+        self._planned_approach_trajectory=approach
+        self._planned_transitions=transitions
+        self._planned_remaining_trajectory=self._combine_remaining_trajectory(
+            self._planned_group_trajectories,transitions
+        )
         self.get_logger().info(
-            f'Loaded {len(csv_items)} groups from CSV and {json_path}. '
-            f'Prepared {len(transitions)} MoveGroup transition(s). '
-            'Group-internal waypoint trajectory generation is not implemented yet.'
+            f'Loaded {len(csv_items)} CSV/JSON groups from {json_path}; '
+            'initial approach is separate and Remaining is one integrated trajectory.'
         )
         return {
-            'approach': approach,
-            'groups': self._planned_group_waypoints,
-            'transitions': transitions,
-            'remaining_trajectory': None,
+            'approach':approach,'groups':self._planned_group_waypoints,
+            'transitions':transitions,'remaining_trajectory':self._planned_remaining_trajectory,
         }
 
     def execute_initial_approach(self, trajectory=None):
@@ -1088,68 +1498,40 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def execute_remaining_trajectory(self, trajectory=None):
-        if trajectory is not None:
-            return self.execute_trajectory(
-                trajectory, 'Remaining CSV/JSON trajectory', retime=False
-            )
-
-        if not self._planned_transitions:
-            self.get_logger().info(
-                'No remaining MoveGroup transition trajectory is required.'
-            )
+        remaining=trajectory if trajectory is not None else self._planned_remaining_trajectory
+        if remaining is None:
+            self.get_logger().info('Remaining trajectory is empty; no execution is required.')
             return True
-
-        for transition in self._planned_transitions:
-            from_group = transition['from_group']
-            to_group = transition['to_group']
-            label = f'MoveGroup transition {from_group} -> {to_group}'
-            if not self.execute_trajectory(
-                transition['trajectory'], label, retime=False
-            ):
-                self.get_logger().error(
-                    f'{label}: stopping the remaining execution sequence.'
-                )
-                return False
-        return True
+        return self.execute_trajectory(
+            remaining,'Integrated Remaining trajectory',retime=False
+        )
 
     def run(self):
-        self._emit_status('PROGRAM_START', 'MoveGroup-only CSV/JSON planner started.')
+        self._emit_status('PROGRAM_START','OpenArmX CSV/JSON joint trajectory planner started.')
         try:
             self.plan_trajectories()
         except Exception as error:
             self.get_logger().error(f'Planning failed: {error}')
-            self._emit_status('JOB_PREFLIGHT_FAILED', str(error))
+            self._emit_status('JOB_PREFLIGHT_FAILED',str(error))
             return False
-
         self._emit_status(
             'PLAN_COMPLETED',
-            'Initial approach and remaining MoveGroup transition path(s) are planned. '
-            'Starting sequential execution.'
+            'Initial approach and one integrated Remaining trajectory are ready.'
         )
-
         if not self.execute_initial_approach():
-            self._emit_status(
-                'JOB_EXECUTION_FAILED',
-                'Initial approach execution failed; remaining path(s) were not started.'
-            )
+            self._emit_status('JOB_EXECUTION_FAILED','Initial approach failed; Remaining was not started.')
             return False
-
         if not self.execute_remaining_trajectory():
-            self._emit_status(
-                'JOB_EXECUTION_FAILED',
-                'Remaining MoveGroup transition execution failed.'
-            )
+            self._emit_status('JOB_EXECUTION_FAILED','Integrated Remaining execution failed.')
             return False
-
         self._emit_status(
             'JOB_EXECUTION_COMPLETED',
-            'All planned MoveGroup trajectories were executed in sequence.',
+            'Initial approach and one integrated Remaining trajectory completed.',
             extra=json.dumps({
-                'approach_executed': True,
-                'transition_count': len(self._planned_transitions),
-                'group_count': len(self._planned_group_waypoints),
-                'group_internal_planner_implemented': False,
-                'motion_executed': True,
+                'approach_executed':True,'remaining_execute_calls':1,
+                'transition_count':len(self._planned_transitions),
+                'group_count':len(self._planned_group_waypoints),
+                'group_internal_source':'JSON joint waypoints','motion_executed':True,
             }),
         )
         return True
