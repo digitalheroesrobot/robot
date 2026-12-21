@@ -78,8 +78,8 @@ class StartupSplash(QDialog):
 
         # Reuse the original Control Station splash image without modifying its files.
         artwork_path = (
-            Path(__file__).resolve().parent.parent.parent
-            / "control_station" / "assets" / "splash_screen.webp"
+            Path(__file__).resolve().parent.parent
+            / "assets" / "splash_screen.webp"
         )
         self.artwork = _SplashArtwork(artwork_path)
         self.artwork.setObjectName("SplashArtwork")

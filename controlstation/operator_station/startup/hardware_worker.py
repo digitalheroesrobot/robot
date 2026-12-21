@@ -31,7 +31,7 @@ def configure_can_interfaces():
     if not os.path.isfile(helper):
         raise RuntimeError(
             "CAN setup helper is not installed. Run: sudo bash "
-            "~/openarmx_ws/controlstation/operator_station/scripts/install_can_helper.sh"
+            "~/openarmx_ws/controlstation/operator_station/install_can_helper.sh"
         )
     result = subprocess.run(["sudo", "-n", helper], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
