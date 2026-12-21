@@ -26,6 +26,7 @@ class RobotEnvironmentManager(QObject):
         self.rviz = rviz_widget
         self._process = None
         self._mode = None
+        self._last_mode = None
         self._pending_mode = None
         self._stopping = False
         self._stop_started = 0.0
@@ -71,8 +72,9 @@ class RobotEnvironmentManager(QObject):
         self._launch(mode)
 
     def retry(self):
-        if self._mode:
-            self.activate(self._mode)
+        mode = self._mode or self._last_mode
+        if mode:
+            self.activate(mode)
 
     def deactivate(self):
         self._pending_mode = None
@@ -82,6 +84,7 @@ class RobotEnvironmentManager(QObject):
             self._mode = None
 
     def _launch(self, mode):
+        self._last_mode = mode
         script = self.MOVEIT_DIR / self.SCRIPTS[mode]
         if not self.MOVEIT_DIR.is_dir() or not script.is_file():
             self._mode = mode
