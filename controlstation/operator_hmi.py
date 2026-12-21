@@ -64,8 +64,8 @@ class ViewPane(QFrame):
 
 
 class OperatorHMI(QMainWindow):
-    MENU = (("REAL", "◉"), ("SIMULATION", "▣"), ("ANALYSIS", "▥"),
-            ("ADMIN", "⚙"), ("GUIDE", "?"))
+    MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
+            ("ADMIN", "🛠️"), ("GUIDE", "📘"))
 
     def __init__(self):
         super().__init__()
@@ -152,6 +152,13 @@ class OperatorHMI(QMainWindow):
         work.addWidget(self.camera_pane, 1)
         work.addWidget(self._vline())
         work.addWidget(self.trajectory_pane, 1)
+
+        self.center_column = QWidget()
+        center_layout = QVBoxLayout(self.center_column)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        center_layout.setSpacing(0)
+        center_layout.addWidget(self.work_area, 1)
+        center_layout.addWidget(self._line())
         controls = QHBoxLayout()
         controls.setContentsMargins(22, 10, 22, 10)
         controls.setSpacing(20)
@@ -166,13 +173,13 @@ class OperatorHMI(QMainWindow):
             controls.addWidget(button)
             self.control_buttons.append(button)
         controls.addStretch()
-        self.page_layout.addLayout(controls)
+        center_layout.addLayout(controls)
 
         self.right_rail = QWidget()
         self.right_rail.setObjectName("RightRail")
         self.right_rail.setFixedWidth(340)
         rail = QVBoxLayout(self.right_rail)
-        rail.setContentsMargins(10, 0, 0, 0)
+        rail.setContentsMargins(0, 0, 0, 0)
         rail.setSpacing(0)
 
         self.megapose_frame = QFrame()
@@ -180,15 +187,11 @@ class OperatorHMI(QMainWindow):
         mp = QVBoxLayout(self.megapose_frame)
         mp.setContentsMargins(0, 0, 0, 0)
         mp.setSpacing(0)
-        mp_title = QLabel("MEGAPOSE SCREEN")
-        mp_title.setObjectName("SectionHeader")
-        mp_title.setContentsMargins(10, 8, 10, 8)
-        mp.addWidget(mp_title)
-        self.megapose_view = QLabel("MEGAPOSE CAMERA VIEW")
+        self.megapose_view = QLabel("MEGAPOSE SCREEN\nCAMERA VIEW")
         self.megapose_view.setObjectName("MegaPoseView")
         self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.megapose_view.setMinimumHeight(145)
-        mp.addWidget(self.megapose_view, 1)
+        self.megapose_view.setFixedHeight(255)
+        mp.addWidget(self.megapose_view, 0)
         rail.addWidget(self.megapose_frame, 3)
 
         self.robot_frame = QFrame()
@@ -262,7 +265,7 @@ class OperatorHMI(QMainWindow):
         workspace_layout = QHBoxLayout(self.workspace_row)
         workspace_layout.setContentsMargins(0, 0, 0, 0)
         workspace_layout.setSpacing(0)
-        workspace_layout.addWidget(self.work_area, 1)
+        workspace_layout.addWidget(self.center_column, 1)
         workspace_layout.addWidget(self._vline())
         workspace_layout.addWidget(self.right_rail)
         self.page_layout.addWidget(self.workspace_row, 1)
@@ -347,18 +350,18 @@ def main():
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
         #Menu { background:#0B1118; }
-        #MenuButton { color:#AAB4BE; background:#0B1117; border:1px solid #34424F; border-radius:4px; font-size:13px; font-weight:700; padding:9px 3px; }
-        #MenuButton:checked { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; }
+        #MenuButton { color:#D2E0E8; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:32px; font-weight:800; padding:5px 1px; }
+        #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
         #PageHost { background:#0B1118; }
         #Boundary { background:#24404C; border:0; }
         #ViewPane { background:#050A10; border:1px solid #00AFC8; }
         #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
         #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:3px; font-size:11px; font-weight:700; }
         #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
-        #RightRail { background:#0B1118; border:1px solid #24404C; }
+        #RightRail { background:#0B1118; border:0; }
         #RightSection { background:#07121A; border:1px solid #24404C; }
         #SectionHeader { color:#55E6D2; background:#0B1C26; border-bottom:1px solid #24404C; font-size:13px; font-weight:700; letter-spacing:1px; }
-        #MegaPoseView { color:#8199A5; background:#050A10; font-size:14px; }
+        #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
         #RobotLabel { color:#E5F7FA; font-size:12px; font-weight:700; }
         #RobotState { color:#8199A5; font-size:9px; font-weight:600; }
