@@ -14,7 +14,7 @@ class ConveyorNativeReport(QDialog):
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Conveyor-Native Surface Coverage Planner")
+        self.setWindowTitle("Robot 1 — Coverage-First Adaptive Waypoint Generation V3")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
         note=QLabel("TIMED GEOMETRY PROPOSAL ONLY — not an executable painting plan. "
@@ -43,7 +43,14 @@ class ConveyorNativeReport(QDialog):
         row=QHBoxLayout()
         self.groups=QComboBox(); self.groups.addItem("All selected groups",None)
         for g in result["groups"]: self.groups.addItem(f"Group {g['group_id']}",g["group_id"])
-        row.addWidget(self.groups); row.addWidget(QLabel("Scheduled sampled coverage: green / partial: yellow / uncovered: red / other: grey"))
+        row.addWidget(self.groups)
+        self.heatmap=QComboBox()
+        self.heatmap.addItem("Scheduled sampled coverage","face_fraction")
+        self.heatmap.addItem("Geometry candidate union","geometry_face_fraction")
+        if result["schedule_kind"]=="IK_SCREENED":
+            self.heatmap.addItem("Workspace IK union","workspace_ik_face_fraction")
+        row.addWidget(self.heatmap)
+        row.addWidget(QLabel("Green: covered / yellow: partial / red: uncovered / grey: other"))
         layout.addLayout(row)
         self.plot=QtInteractor(self); layout.addWidget(self.plot.interactor,1)
         self.reference=preview_world_points(vertices,product)
@@ -75,13 +82,17 @@ class ConveyorNativeReport(QDialog):
         workspace.clicked.connect(self.export_workspace)
         workspace.setEnabled(bool(result.get("workspace_records")))
         buttons.addButton(workspace,QDialogButtonBox.ActionRole)
+        coverage=QPushButton("Export surface coverage CSV")
+        coverage.clicked.connect(self.export_coverage)
+        buttons.addButton(coverage,QDialogButtonBox.ActionRole)
         layout.addWidget(buttons)
+        self.heatmap.currentIndexChanged.connect(self.refresh)
         self.groups.currentIndexChanged.connect(self.refresh); self.refresh()
 
     def refresh(self,*_):
         gid=self.groups.currentData()
         data=self.result if gid is None else next(g for g in self.result["groups"] if g["group_id"]==gid)
-        mask=np.asarray(data["target_mask"]); frac=np.asarray(data["face_fraction"])
+        mask=np.asarray(data["target_mask"]); frac=np.asarray(data[self.heatmap.currentData()])
         colors=np.tile(np.array([95,105,115],np.uint8),(len(mask),1))
         colors[mask,0]=np.minimum(255,510*(1-frac[mask])).astype(np.uint8)
         colors[mask,1]=np.minimum(220,440*frac[mask]).astype(np.uint8); colors[mask,2]=55
@@ -105,8 +116,13 @@ class ConveyorNativeReport(QDialog):
                   f"{group_search['distinct_x']} tested X points. " if group_search else "")
                + (" Time/trial budget reached." if any(search.get(k) for k in
                   ("deadline_reached","trial_budget_reached","placement_budget_reached")) else "")) if search else ""
-        self.summary.setText(f"{mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
-            f"Geometry union: {potential:.1f} mm² · Workspace IK union: {data.get('workspace_ik_area_mm2',0):.1f} mm² · "
+        repairs=self.result.get("coverage_repair",{})
+        repair_text=", ".join(f"{p}: {repairs.get(p+'_admitted',0)} new candidates" for p in ("geometry","ik","schedule"))
+        geo_percent=coverage_text(100*potential/total,data["no_candidate_samples"]==0)
+        ik_percent=(coverage_text(100*data["workspace_ik_area_mm2"]/total,data["ik_uncovered_samples"]==0)
+                    if kind=="IK_SCREENED" else "not checked")
+        self.summary.setText(f"V3 repairs ({repair_text}). {mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
+            f"Geometry union: {geo_percent} ({potential:.1f} mm²) · Workspace IK union: {ik_percent} · "
             f"Scheduled IK area: {data['ik_area_mm2']:.1f} mm² · "
             f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "
             f"{data['uncovered_samples']-data['no_candidate_samples']} not scheduled. "
@@ -171,6 +187,15 @@ class ConveyorNativeReport(QDialog):
         if not path.lower().endswith(".csv"): path+=".csv"
         try: save_workspace_csv(path,self.result)
         except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export workspace",str(exc))
+
+    def export_coverage(self):
+        from core.conveyor_native import save_surface_coverage_csv
+        path,_=QFileDialog.getSaveFileName(self,"Save per-surface sampled area",
+            "robot1_conveyor_native_surface_coverage.csv","CSV (*.csv)")
+        if not path: return
+        if not path.lower().endswith(".csv"): path+=".csv"
+        try: save_surface_coverage_csv(path,self.result)
+        except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export surface coverage",str(exc))
 
     def done(self,value):
         self.plot.close(); super().done(value)

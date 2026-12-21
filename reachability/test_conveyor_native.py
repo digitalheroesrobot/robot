@@ -578,6 +578,61 @@ class NativeTests(unittest.TestCase):
             times=[float(r["native_preview_time_s"]) for r in rows]
             self.assertEqual(times,sorted(times))
 
+    def test_v3_area_target_round_robin_and_protected_surfaces(self):
+        from core.conveyor_native_coverage import CoverageTargets
+        pts=np.array([[0.,0,0],[1.,0,0],[20.,0,0],[40.,0,0],[60.,0,0]])
+        targets=CoverageTargets(pts,np.array([1,1,2,3,4]),np.array([1,1,1,2,2]),
+            np.array([1.,4.,2.,3.,100.]),np.array([1,1,1,1,0],bool),10.)
+        seen=np.zeros(5,bool)
+        self.assertEqual(list(targets.targets(seen,"geometry",3)),[1,3,2])
+        self.assertEqual(list(targets.targets(seen,"geometry",3)),[])
+        seen[1]=True
+        self.assertEqual(list(targets.targets(seen,"ik",2)),[2,3])
+
+    @unittest.skipUnless(HAS_VTK,"VTK required")
+    def test_v3_geometry_recovers_missing_baseline_and_exports_unique_area(self):
+        from unittest.mock import patch
+        from core.conveyor_native import save_surface_coverage_csv
+        # Isolate the targeted algorithm from all existing stroke generators.
+        base=dict(strokes=[],patch_summary={1:{"method":"raster"}},pitch_mm=10.,rejected={})
+        with patch("core.conveyor_native.standard_generate",return_value=base), \
+             patch("core.conveyor_native.optimize_group_coverage",return_value=([],{"blocked_stroke_indices":[]})):
+            r=self.case(paint_speed=20.)  # no fixed-TCP baseline (conveyor > paint)
+            self.assertEqual(r["baseline_geometry_area_mm2"],0.)
+            self.assertGreater(r["potential_area_mm2"],0.)
+            self.assertGreater(r["coverage_repair"]["geometry_admitted"],0)
+            self.assertTrue(all(p["coverage_phase"]=="geometry" for p in r["proposals"]))
+            self.assertLessEqual(r["covered_area_mm2"],r["target_area_mm2"]+1e-8)
+            v,f=plate(); v=np.vstack([v,v+[0,0,20]]); f=np.vstack([f,f+4])
+            blocked=self.case(v,f,labels=[1,1,2,2],allowed=[True,True,False,False],paint_speed=20.)
+            self.assertEqual(blocked["potential_area_mm2"],0.)
+        with tempfile.TemporaryDirectory() as td:
+            out=Path(td)/"area.csv"; save_surface_coverage_csv(out,r)
+            with out.open() as stream: rows=list(csv.DictReader(stream))
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]["workspace_ik_percent"],"")
+            self.assertEqual(float(rows[0]["covered_area_mm2"]),r["covered_area_mm2"])
+
+    def test_v3_workspace_feedback_new_group_is_screened_at_exact_x(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3))
+        def stroke(g,i):
+            return Stroke(g,"repair",p,q,np.array([0.,.1]),np.array([i]),0.,1.,100.)
+        candidates=[stroke(1,0)]
+        calls=[]
+        def repair(seen,deadline,phase):
+            if len(candidates)==1:
+                candidates.append(stroke(2,1))
+        def screen(s,t,deadline,*,seed_hint=None):
+            calls.append((s.group,t))
+            return "IK_KNOTS_PASSED",len(s.local),{}
+        result,_,stats,_,union=map_workspace(candidates,np.ones(2),np.eye(4),30.,150.,0.,2.,
+            10.,screen,lambda:None,time.monotonic()+2.,workers=1,coverage_repair=repair,max_trials=30)
+        self.assertIn(2,stats["groups"])
+        self.assertTrue(any(g==2 for g,t in calls))
+        self.assertTrue(union.all())
+        self.assertEqual({s.group for s,*_ in result},{1,2})
+
     def test_invalid_settings_cancel_and_isolated_button(self):
         for motion in (dict(MOTION,workspace_conveyor_speed_mm_s=0.),dict(MOTION,workspace_x_max_m=-.1)):
             with self.assertRaises(ValueError): self.case(motion=motion)

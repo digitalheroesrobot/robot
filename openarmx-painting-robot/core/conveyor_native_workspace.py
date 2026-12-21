@@ -274,7 +274,7 @@ def optimize(placements, weights, product, conveyor, speed, first_time, last_tim
 
 def map_workspace(candidates, weights, product, conveyor, speed, first_time, last_time,
                   xstep, screen, cancel, deadline, *, recover=None, preseed=None, split=None,
-                  workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
+                  coverage_repair=None, workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
                   clock=time.monotonic):
     """Fair round-robin group mapping before any final schedule is committed.
 
@@ -317,6 +317,15 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
         cancel()
         ranked_groups[g]=_rank_group([i for i,s in enumerate(candidates) if s.group==g],candidates,weights)
         for rank,i in enumerate(ranked_groups[g]): add(i,rank)
+    def register_new(old,rank):
+        for j in range(old,len(candidates)):
+            g=candidates[j].group
+            if g not in queues:
+                group_ids.append(g); group_ids.sort()
+                queues[g]=[]; retries[g]=[]; ranked_groups[g]=[]
+                group_samples[g]=np.empty(0,dtype=int)
+            add(j,rank); ranked_groups[g].append(j)
+            group_samples[g]=np.union1d(group_samples[g],candidates[j].hits)
     def retry_priority(i,count):
         s=candidates[i]
         gain=float(weights[s.hits[~feasible_union[s.hits]]].sum())
@@ -364,7 +373,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                         # start can reduce waiting before the next stroke.
                         enqueue(i,b,-1)
 
-    cursor=0; wave=0; last_optimized=0
+    cursor=0; wave=0; last_optimized=0; feedback_calls=0
     with ThreadPoolExecutor(max_workers=workers,thread_name_prefix="native-ik") as pool:
         while total_attempts<max_trials and len(placements)<max_passed and clock()<deadline:
             cancel()
@@ -390,6 +399,10 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                         add(j,1); g=candidates[j].group; ranked_groups[g].append(j)
                         group_samples[g]=np.union1d(group_samples[g],candidates[j].hits)
                         enqueue(j,max(candidates[j].earliest,min(t,candidates[j].latest)),-3)
+            if coverage_repair is not None and (wave%4==3 or not any(queues.values())):
+                old=len(candidates)
+                coverage_repair(feasible_union,deadline,"ik")
+                register_new(old,0); feedback_calls+=1
             tasks=[]
             # After two fair explorations of each group, give under-covered
             # groups more turns (at most 2x the normal share).
@@ -498,6 +511,10 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                 seen=np.zeros(len(weights),bool)
                 for s,*_ in trial: seen[s.hits]=True
                 if seen.all(): break
+                if coverage_repair is not None and wave%8==0:
+                    old=len(candidates)
+                    coverage_repair(seen,deadline,"schedule")
+                    register_new(old,0); feedback_calls+=1
                 refine_slots(trial)
     result,method=optimize(placements,weights,product,conveyor,speed,first_time,last_time,cancel)
     selected={(id(s),t) for s,t,*_ in result}
@@ -509,7 +526,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     rejected=[{k:r[k] for k in diag_fields} for r in records if r["ik_status"]!="IK_KNOTS_PASSED"]
     stats=dict(placements_tested=len(records),placements_passed=len(placements),
                total_attempts=total_attempts,resumed_attempts=resumed,resumed_passed=resumed_passed,
-               split_sources=len(split_done),
+               split_sources=len(split_done),coverage_feedback_calls=feedback_calls,
                deadline_reached=clock()>=deadline,optimizer=method,workers=workers,
                trial_budget_reached=total_attempts>=max_trials,
                placement_budget_reached=len(placements)>=max_passed,

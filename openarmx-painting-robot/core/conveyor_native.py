@@ -38,6 +38,9 @@ class Stroke:
     circular: bool = False
     standoff: float = 0.
     maximum_gap: float | None = None
+    primary_patch: int | None = None
+    exact_gap: float | None = None
+    coverage_phase: str = ""
 
     @property
     def duration(self):
@@ -280,11 +283,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     rejected=Counter()
     candidates=[]; potential=np.zeros(len(weights),bool)
     sampled_poses=0
+    catalogue_limit=max_candidates-min(96,max_candidates//10)
+    pose_limit=145_000
 
-    def admit(local,quat,gid,strategy,speed,actual_d,*,internal=False,circular=False,maximum_gap=None):
+    def admit(local,quat,gid,strategy,speed,actual_d,*,internal=False,circular=False,maximum_gap=None,
+              primary_patch=None,exact_gap=None,required_sample=None,coverage_phase=""):
         nonlocal sampled_poses
         cancel()
-        if len(candidates)>=max_candidates:
+        if len(candidates)>=catalogue_limit:
             rejected["candidate_budget"]+=1; return
         if len(local)<2: return
         offsets=_offsets(local,speed)
@@ -300,7 +306,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         for p,direction in zip(local,axes):
             cancel()
             sampled_poses+=1
-            if sampled_poses>150_000:
+            if sampled_poses>pose_limit:
                 rejected["pose_budget"]+=1; return
             # Existing standard checks are retained for baseline / recovery
             # strokes. Independently screen every sampled pose of every mode.
@@ -315,9 +321,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             center,face=hit
             if not 0<=face<len(f) or not target[face] or groups[int(labels[face])]!=gid:
                 rejected["center_ray"]+=1; return
+            if primary_patch is not None and labels[face]!=primary_patch:
+                rejected["coverage_wrong_patch"]+=1; return
             center_gap=np.linalg.norm(center-p)
             if (center_gap<d-1e-6 or center_gap>actual_d*1.15+.25
                     or (maximum_gap is not None and center_gap>maximum_gap+1e-6)
+                    or (exact_gap is not None and abs(center_gap-exact_gap)>.25)
                     or normals[face]@-direction<cosine-1e-10):
                 rejected["spray_distance_or_tilt"]+=1; return
             minimum=internal_neighbor_standoff(profile) if internal else d
@@ -335,10 +344,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             dist=np.linalg.norm(delta,axis=1)
             near=near[mask&(dist>=d-1e-6)&(normals[ids[near]]@-direction>=cosine-1e-10)]
             if len(near): seen[near[surface.visible(p,points[near])]]=True
+        if required_sample is not None and not seen[required_sample]:
+            rejected["coverage_target_not_hit"]+=1; return
         if seen.any():
             potential[:] |= seen
             candidates.append(Stroke(gid,strategy,local,quat,offsets,np.flatnonzero(seen),first,last,speed,
-                tuple(sorted(set(map(int,labels[ids[seen]])))),internal,circular,actual_d,maximum_gap))
+                tuple(sorted(set(map(int,labels[ids[seen]])))),internal,circular,actual_d,maximum_gap,
+                primary_patch,exact_gap,coverage_phase))
+            return candidates[-1]
 
     # Reuse complete standard patterns + its boundary and approved exterior
     # offset repairs. No changes to the existing generator or rejection rules.
@@ -358,7 +371,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     quarter_paths=[]
     for i,s in enumerate(strokes):
         cancel()
-        if len(candidates)>=max_candidates or sampled_poses>150_000:
+        if len(candidates)>=catalogue_limit or sampled_poses>pose_limit:
             rejected["catalogue_budget"]+=1; break
         local,quat=_dense([p["nozzle"] for p in s["points"]],[p["quat"] for p in s["points"]],resolution)
         internal=s["patch_id"] in internal_patches
@@ -405,7 +418,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             if total>anchor_budget: rejected["anchor_budget"]+=total-anchor_budget
             for j,ind in enumerate(indices[anchors]):
                 cancel()
-                if len(candidates)>=max_candidates or sampled_poses>150_000:
+                if len(candidates)>=catalogue_limit or sampled_poses>pose_limit:
                     rejected["catalogue_budget"]+=1; break
                 n=normals[ids[ind]]
                 p=points[ind]+d*n
@@ -445,14 +458,81 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
 
     # Quarter strokes are optional recovery candidates; don't spend the
     # geometry catalogue budget on them before all normal modes have run.
+    # Reserve a small portion of optional catalogue capacity for area deficits.
+    reserve=min(96,max_candidates//10)
+    catalogue_limit=max(len(candidates),max_candidates-reserve)
     for s,local,quat,segments in quarter_paths:
         cancel()
-        if len(candidates)>=max_candidates or sampled_poses>150_000: break
+        if len(candidates)>=catalogue_limit or sampled_poses>pose_limit: break
         for a,b in segments:
             a,b=int(a),int(b)+1
             for p,q in ((local[a:b],quat[a:b]),(local[a:b][::-1],quat[a:b][::-1])):
                 admit(p,q,groups[int(s["patch_id"])],"PARTIAL_TRACKING",paint,stroke_distance(s,profile),
                       circular=s["pattern"]=="planar_circle")
+    # V3: geometric deficits and later numerical/scheduling deficits use
+    # the same physical surface sampling, never a retained-waypoint count.
+    from core.conveyor_native_coverage import CoverageTargets, variants
+    protected=bore_patches|{p for p,s in base["patch_summary"].items()
+                            if s["method"]=="planar_circle"}
+    eligible=~np.isin(labels[ids],list(protected))
+    targets=CoverageTargets(points,labels[ids],sample_groups,weights,eligible,max(pitch,resolution)*2)
+    coverage_stats=Counter()
+    fingerprints=set()
+    catalogue_limit=max_candidates
+    pose_limit=150_000
+    def coverage_repair(covered,deadline,phase):
+        coverage_stats[phase+"_rounds"]+=1
+        for ind in targets.targets(covered,phase,20):
+            if time.monotonic()>=deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit:
+                break
+            if covered[ind]: continue
+            coverage_stats[phase+"_targets"]+=1
+            # Try the deficit itself and nearby same-group exterior anchors;
+            # an alternate center may safely reach a recessed target.
+            nearby=tree.query_ball_point(points[ind],footprint/2)
+            nearby=[i for i in nearby if eligible[i] and sample_groups[i]==sample_groups[ind] and i!=ind]
+            nearby.sort(key=lambda i: (labels[ids[i]]==labels[ids[ind]],np.linalg.norm(points[i]-points[ind]),i))
+            anchors=[ind]+nearby[:2]
+            streams=[iter(variants(points[a],ids[a],normals,labels,target,surface,axis,pitch,resolution,
+                                    profile,tilt,conveyor,paint,cancel)) for a in anchors]
+            admitted=0
+            # Round robin anchors, including opposing sides of a boundary.
+            for _ in range(48):
+                if time.monotonic()>=deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: break
+                if not streams: break
+                stream=streams.pop(0)
+                item=next(stream,None)
+                if item is None: continue
+                streams.append(stream)
+                p,q,mode,speed,gap,patch=item
+                # Center patch follows projected anchor, not the target
+                # sample: the target itself must be visibly hit.
+                hit=surface.first_hit(p[0],p[0]+Rotation.from_quat(q[0]).apply([0.,0.,1.])*(gap+.25))
+                if hit is None or not 0<=hit[1]<len(f) or not target[hit[1]] or labels[hit[1]]!=patch: continue
+                key=(mode,tuple(np.round(p,5).ravel()),tuple(np.round(q,7).ravel()))
+                if key in fingerprints: continue
+                fingerprints.add(key)
+                coverage_stats[phase+"_attempts"]+=1
+                candidate=admit(p,q,int(sample_groups[ind]),mode,speed,gap,
+                    maximum_gap=exterior_repair_limit(profile),primary_patch=int(patch),
+                    exact_gap=gap,required_sample=ind,coverage_phase=phase)
+                if candidate is not None:
+                    admitted+=1; coverage_stats[phase+"_admitted"]+=1
+                    if admitted>=2: break
+        progress_callback(f"[NATIVE COVERAGE V3] {phase}: {coverage_stats[phase+'_targets']} targets; "
+                          f"{coverage_stats[phase+'_admitted']} admitted alternatives")
+    catalogue_limit=max(len(candidates),max_candidates-min(48,max_candidates//20)) if model is not None else max_candidates
+    coverage_stats["baseline_candidates"]=len(candidates)
+    baseline_area=float(weights[potential].sum())
+    coverage_repair(potential,time.monotonic()+8.,"geometry")
+    catalogue_limit=max_candidates
+    feedback_remaining=min(12.,ik_search_seconds*.10)
+    def feedback(covered,deadline,phase):
+        nonlocal feedback_remaining
+        if feedback_remaining<=0 or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: return
+        before=time.monotonic()
+        coverage_repair(covered,min(deadline,before+min(2.,feedback_remaining)),phase)
+        feedback_remaining-=time.monotonic()-before
     progress_callback(f"[NATIVE] Scheduling {len(candidates)} continuous candidates over {t1-t0:.3f}s")
     def materialize(ordered):
         proposals=[]
@@ -464,7 +544,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             proposals.append(dict(group_id=s.group,strategy=s.strategy,start_s=start,end_s=float(ts[-1]),
                 start_x_m=float(x0+conveyor*start/1000.),end_x_m=float(x0+conveyor*ts[-1]/1000.),
                 earliest_start_s=s.earliest,latest_start_s=s.latest,reserved_before_s=reserve,
-                relative_speed_mm_s=s.relative_speed,newly_covered_mm2=gain,world_tcp_m=world,
+                relative_speed_mm_s=s.relative_speed,newly_covered_mm2=gain,coverage_phase=s.coverage_phase,world_tcp_m=world,
                 world_quat_xyzw=world_q,times_s=ts,ik_status="NOT_CHECKED",ik_knots_checked=0))
         return proposals
 
@@ -525,7 +605,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             local=centers-gap[:,None]*r.apply([0.,0.,1.])
             p,q=_dense(local,r.as_quat(),resolution)
             admit(p,q,s.group,"IK_POSE_ALTERNATIVE",s.relative_speed,s.standoff+extra,
-                  maximum_gap=exterior_repair_limit(profile) if extra else None)
+                  maximum_gap=exterior_repair_limit(profile) if extra else s.maximum_gap,
+                  primary_patch=s.primary_patch,exact_gap=None if s.exact_gap is None else s.exact_gap+extra,
+                  coverage_phase=s.coverage_phase)
     split_attempts=0
     def split(s,failed,deadline):
         nonlocal split_attempts
@@ -545,7 +627,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             if time.monotonic()+.5>=deadline: break
             mode="STATIONARY_TCP" if s.strategy=="STATIONARY_TCP" else "IK_SPLIT_TRACKING"
             admit(s.local[a:b].copy(),s.quat[a:b].copy(),s.group,mode,
-                  s.relative_speed,s.standoff,maximum_gap=s.maximum_gap)
+                  s.relative_speed,s.standoff,maximum_gap=s.maximum_gap,
+                  primary_patch=s.primary_patch,exact_gap=s.exact_gap,coverage_phase=s.coverage_phase)
 
     diagnostics=[]; search={}; workspace_records=[]
     feasible_union=np.zeros(len(weights),bool)
@@ -601,7 +684,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         ordered,diagnostics,search,workspace_records,feasible_union=map_workspace(
             candidates,weights,wp,conveyor,paint,t0,t1,xstep,screen,cancel,
             search_start+ik_search_seconds,recover=recover,preseed=preseed,split=split,
-            workers=ik_workers,progress=progress_callback)
+            workers=ik_workers,progress=progress_callback,coverage_repair=feedback)
         search["elapsed_s"]=time.monotonic()-search_start
         proposals=materialize([p[:4] for p in ordered])
         for proposal,placement in zip(proposals,ordered):
@@ -621,18 +704,25 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         transfers.append(dict(from_stroke=a["stroke_id"],to_stroke=b["stroke_id"],
             start_s=a["end_s"],end_s=b["start_s"],duration_s=b["start_s"]-a["end_s"],
             status="UNPLANNED_TRANSFER_GAP"))
-    def stats(mask):
+    def stats(mask,*,fractions=True):
         subset=mask[ids]
         full=covered&subset; possible=potential&subset
-        frac=np.divide(np.bincount(ids[full],weights=weights[full],minlength=len(f)),areas,
-            out=np.zeros(len(f)),where=areas>0)
-        return dict(target_mask=mask,face_fraction=np.clip(frac,0,1),
+        def fraction(m):
+            return np.clip(np.divide(np.bincount(ids[m],weights=weights[m],minlength=len(f)),areas,
+                out=np.zeros(len(f)),where=areas>0),0,1)
+        heatmaps=dict(target_mask=mask,face_fraction=fraction(full),geometry_face_fraction=fraction(possible),
+            workspace_ik_face_fraction=fraction(feasible_union&subset)) if fractions else {}
+        return dict(**heatmaps,
+            ik_uncovered_samples=int(np.sum(subset&~feasible_union)) if model is not None else None,
             target_area_mm2=float(weights[subset].sum()),covered_area_mm2=float(weights[full].sum()),
             potential_area_mm2=float(weights[possible].sum()),workspace_ik_area_mm2=float(weights[feasible_union&subset].sum()),ik_area_mm2=float(weights[ik_covered&subset].sum()),all_samples_covered=bool(np.all(covered[subset])),
             uncovered_samples=int(np.sum(subset&~covered)),
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
+        coverage_version="V3",coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        protected_target_samples=int(np.sum(~eligible)),
+        surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False)) for p in sorted(selected)],
         schedule_kind="IK_SCREENED" if model is not None else "GEOMETRY_ONLY",
         ik_search=search,ik_diagnostics=diagnostics,workspace_records=workspace_records,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,ik_split_attempts=split_attempts,
         paint_time_s=sum(p["end_s"]-p["start_s"] for p in proposals),
@@ -687,7 +777,7 @@ def save_preview_csv(path,result):
                 "ik_fk_world_tcp_x_m","ik_fk_world_tcp_y_m","ik_fk_world_tcp_z_m",
                 "ik_fk_world_qx","ik_fk_world_qy","ik_fk_world_qz","ik_fk_world_qw"]
             joint_names=[f"openarmx_left_joint{i}" for i in range(1,8)]
-            writer=csv.DictWriter(stream,fieldnames=fields+[name+"_rad" for name in joint_names]+list(_TIME_REFERENCE_FIELDS))
+            writer=csv.DictWriter(stream,fieldnames=fields+[name+"_rad" for name in joint_names]+list(_TIME_REFERENCE_FIELDS)+["coverage_phase"])
             writer.writeheader()
             transfers={t["to_stroke"]:t for t in result.get("transfers",[])}
             for index,p in enumerate(result["proposals"],1):
@@ -706,7 +796,7 @@ def save_preview_csv(path,result):
                     row=dict(zip(fields[:14],[t,result["status"],p["group_id"],p["strategy"],
                         result["start_x_m"]+t*result["speed_mm_s"]/1000.,
                         p["relative_speed_mm_s"],p["ik_status"],*xyz,*q]))
-                    row.update(stroke_id=stroke_id,surface_ids=";".join(map(str,p.get("surface_ids",[]))),
+                    row.update(coverage_phase=p.get("coverage_phase",""),stroke_id=stroke_id,surface_ids=";".join(map(str,p.get("surface_ids",[]))),
                         row_kind="STROKE_KNOT",preview_spray_intent="ON_PROPOSAL",
                         interval_start_s=p["start_s"],interval_end_s=p["end_s"],
                         ik_knots_checked=p["ik_knots_checked"],ik_knots_total=len(p["times_s"]),
@@ -756,3 +846,32 @@ def save_workspace_csv(path,result):
                 product_world_x_m=result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.,
                 product_end_x_m=result["start_x_m"]+d["end_s"]*result["speed_mm_s"]/1000.,
                 **_time_reference_metadata(result,result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.)))
+
+
+def save_surface_coverage_csv(path,result):
+    """Unique area per selected patch, not a sum of overlapping strokes."""
+    import csv
+    from pathlib import Path
+    from core.standard_x_coverage import coverage_text
+    path=Path(path)
+    if any(Path(str(path)+suffix).exists() for suffix in (".plan.json",".joints.json")):
+        raise ValueError("Choose a new filename with no controller companion")
+    fields=["status","surface_id","group_id","schedule_kind","target_area_mm2",
+            "potential_area_mm2","workspace_ik_area_mm2","covered_area_mm2","ik_area_mm2",
+            "geometry_percent","workspace_ik_percent","scheduled_percent",
+            "no_candidate_samples","ik_uncovered_samples","uncovered_samples","all_samples_covered"]
+    checked=result["schedule_kind"]=="IK_SCREENED"
+    with path.open("w",encoding="utf-8",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=fields)
+        writer.writeheader()
+        for s in result["surface_coverage"]:
+            area=s["target_area_mm2"]
+            def percent(key,complete):
+                return coverage_text(100*s[key]/area,complete)
+            row=dict(s,status="SAMPLED_COVERAGE_ONLY_NOT_EXECUTABLE",schedule_kind=result["schedule_kind"],
+                     geometry_percent=percent("potential_area_mm2",s["no_candidate_samples"]==0),
+                     workspace_ik_percent=percent("workspace_ik_area_mm2",s["ik_uncovered_samples"]==0) if checked else "",
+                     scheduled_percent=percent("covered_area_mm2",s["all_samples_covered"]))
+            if not checked:
+                row["workspace_ik_area_mm2"]=row["ik_area_mm2"]=""
+            writer.writerow(row)
