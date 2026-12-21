@@ -106,25 +106,15 @@ def split_geometry(targets, reject):
 def local_candidates(node, current, targets):
     """Same existing collision-aware fast path and pose correction hierarchy."""
     found_geometry=False
-    methods=(
+    for name, method in (
         ("fast_stroke", "CARTESIAN_COMPLETE"),
         ("constant_roll_stroke", "CARTESIAN_CONSTANT_ROLL_COMPLETE"),
         ("axial_stroke", "AXIAL_IK_CARTESIAN_COMPLETE"),
         ("standoff_stroke", "STANDOFF_CARTESIAN_COMPLETE"),
         ("graph_stroke", "DESCARTES_LADDER_COMPLETE"),
         ("surface_alternative_stroke", "SURFACE_ALTERNATIVE_COMPLETE"),
-    )
-    static=getattr(getattr(node,"args",None),"static_geometry_only",False)
-    if static:
-        from Compute_Backend import get_backend
-        if get_backend().cp is not None:
-            # Try batched redundant IK before the expensive discrete roll
-            # ladder. All original methods remain fallback options.
-            methods=(methods[0],methods[2],methods[1],*methods[3:])
-    for name, method in methods:
+    ):
         node.check_stop()
-        if static:
-            node.get_logger().info(f"[STATIC X] Starting {name} for rows {targets[0].row_index}-{targets[-1].row_index}")
         started = time.perf_counter()
         result = getattr(node, name)(current, targets)
         node.get_logger().info(

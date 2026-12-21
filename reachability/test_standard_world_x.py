@@ -128,6 +128,14 @@ class TestStandardWorldX(unittest.TestCase):
                         np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),
                         surface_groups={1:9},world_x_search=settings())
         self.assertEqual(blocked["strokes"],[])
+        self.assertEqual(blocked["screen"],{"robot1":[]})
+        self.assertTrue(blocked["recovery_strokes"])
+        recovery=draft_route_records(blocked["recovery_strokes"],1.,np.eye(4),150.,20.)
+        recovery_dense=expand_standard_drafts(recovery,1.,np.eye(4),20.)
+        self.assertEqual(len(recovery_dense),sum(len(s["points"]) for s in blocked["recovery_strokes"]))
+        self.assertTrue(all("recommended_world_x_m" not in s and "static_path_method" not in s
+                            for s in blocked["recovery_strokes"]))
+        self.assertTrue(all("_standard_recommended_world_x_m" not in r for r in recovery_dense))
         self.assertIsNone(blocked["world_x_groups"]["9"]["world_x_m"])
         self.assertEqual(blocked["static_error"],"Mock MoveIt unavailable")
         self.assertEqual(blocked["world_x_groups"]["9"]["coverage_percent"],0.)

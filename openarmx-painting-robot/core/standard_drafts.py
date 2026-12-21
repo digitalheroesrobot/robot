@@ -45,6 +45,12 @@ def control_indices(points,spacing,footprint=None):
 def draft_route_records(strokes,mm_per_unit,actor_transform,speed,spacing):
     """Keep only control records in the visible route, with a private guide."""
     from core.standard_waypoints import route_records
+    # A static witness is advisory. Restore the original nominal CAD pose
+    # before the unchanged full analyser searches its permitted alternatives.
+    # Never use an already corrected pose as the new correction reference.
+    strokes=[dict(stroke,points=stroke["_analysis_nominal_points"],
+                  control_indices=stroke["_analysis_nominal_control_indices"])
+             if "_analysis_nominal_points" in stroke else stroke for stroke in strokes]
     dense=route_records(strokes,mm_per_unit,actor_transform,speed)
     drafts=[]
     for stroke,(_,group) in zip(strokes,groupby(dense,key=lambda r:r["stroke_id"])):

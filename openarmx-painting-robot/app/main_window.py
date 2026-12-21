@@ -5839,6 +5839,9 @@ class MainWindow(QMainWindow):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
             report.append("World X recommendations are kinematic candidates, not collision-free trajectories or a conveyor schedule. "
                           "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
+            if result.get("recovery_strokes"):
+                report.append("Feasible-stroke drafts retain original nominal CAD poses; corrected preview poses are numerical witnesses only. "
+                              "Alternatively, prepare the full original CAD-checked route as an unvalidated draft so Analyse Trajectory 2 can attempt its existing recovery methods on withheld strokes.")
             geometry=result.get("geometry_filter")
             if geometry is None:
                 report.append("Robot 1 geometric filtering unavailable; ideal geometry is unverified.")
@@ -5899,6 +5902,17 @@ class MainWindow(QMainWindow):
                 return
             if dialog.choice=="candidates":
                 strokes=[strokes[i] for i in full]
+            elif dialog.choice=="recovery":
+                if not result.get("recovery_strokes"):
+                    return
+                if QMessageBox.question(self,"Prepare unvalidated recovery route",
+                        "Append the full original CAD-checked route, including strokes without a kinematic recommendation? "
+                        "This is an alternative draft, not an approved trajectory or an X recommendation. "
+                        "Finish Spray and run Analyse Trajectory 2 at the configured pose before validated export. "
+                        "Do not append both alternatives for the same surfaces.",
+                        QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                    return
+                strokes=result["recovery_strokes"]
             elif dialog.choice!="all" or result.get("world_x_groups"):
                 return
             if not strokes:

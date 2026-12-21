@@ -40,6 +40,10 @@ def corrected_strokes(original, trial, gid, spacing, footprint):
                 p["nozzle"]=pose[:3].copy()
                 p["normal"]=axis
             p["quat"]=rot.as_quat()
+        # Keep the original CAD nominal reference: the full analyser must not
+        # apply another correction relative to an already tilted candidate.
+        stroke["_analysis_nominal_points"]=copy.deepcopy(original[i]["points"][start:end])
+        stroke["_analysis_nominal_control_indices"]=control_indices(stroke["_analysis_nominal_points"],spacing,footprint)
         stroke["control_indices"]=control_indices(stroke["points"],spacing,footprint)
         stroke["recommended_world_x_m"]=float(trial["x"])
         stroke["static_path_method"]=record["method"]
@@ -83,7 +87,7 @@ def review_trials(original, groups, trial_groups, *, spacing, footprint, evaluat
 
 
 def select_static_routes(groups, chosen, traces):
-    """No geometry-only recommendation or append path, even on total failure."""
+    """No geometry-only recommendation or accepted candidate, even on total failure."""
     strokes=[]; statuses=[]
     for gid,info in groups.items():
         info["geometric_world_x_m"]=info["world_x_m"]

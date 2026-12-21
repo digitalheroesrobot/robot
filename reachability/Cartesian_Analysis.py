@@ -264,7 +264,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             raise ValueError("move_group robot_description unavailable")
         return AxialIK(response.values[0].string_value, self.args.frame, TCP_LINK, LEFT_JOINTS)
 
-    def axial_stroke(self, start, targets, *, _gpu_first=None):
+    def axial_stroke(self, start, targets):
         """Find continuous roll and redundant joint configurations locally.
         The result is only a hypothesis until MoveIt validates the full path.
         """
@@ -279,17 +279,12 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.check_stop()
             good, _ = self.state_valid(set_left_positions(start, [float(x) for x in q]))
             return good
-        gpu_first=False
-        if getattr(self.args,"static_geometry_only",False) and _gpu_first is not False:
-            from Compute_Backend import get_backend
-            gpu_first=get_backend().cp is not None
         paths = self.axial_model.candidates(
             targets, left_positions(start),
             count=max(2, min(24, self.args.max_candidates)),
             roll_limit=self.args.orientation_limit_deg,
             jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
             valid=valid, log=self.get_logger().info,
-            **({"gpu_first":True} if gpu_first else {}),
         )
         self.get_logger().info(f"Axial IK search: {len(paths)} complete collision-checked "
                                f"hypotheses in {time.perf_counter()-began:.3f}s")
@@ -313,9 +308,6 @@ class CartesianAnalysis(SequentialPathBuilder):
             if result is not None:
                 self.get_logger().info(f"Axial hypothesis {i}: sampled graph path complete (analysis only)")
                 return result
-        if gpu_first and paths:
-            self.get_logger().info("GPU-seeded path rejected by final checks; trying original CPU search")
-            return self.axial_stroke(start,targets,_gpu_first=False)
         self.note_failure("NO_VALIDATED_AXIAL_PATH")
         return None
 
@@ -691,34 +683,20 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return None
         settings = getattr(self,"conveyor_settings",None) or (.15,.005)
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        if getattr(self.args,"static_geometry_only",False):
-            # Geometry-only candidates retain the absolute jump check. There
-            # is no assigned duration or TCP speed until Analyse Trajectory 2.
-            times = list(range(len(targets)))
-            # Synthetic unit intervals, not seconds: cap each edge by the
-            # same existing absolute jump bound, without dynamic rejection.
-            limits = [self.MAX_CARTESIAN_JUMP_RAD]*len(LEFT_JOINTS)
-        else:
-            times = relative_times(targets,*settings[:2])
+        times = relative_times(targets,*settings[:2])
         seed = left_positions(start)
-        prefer_gpu=False
-        if getattr(self.args,"static_geometry_only",False):
-            from Compute_Backend import get_backend
-            prefer_gpu=get_backend().cp is not None
-        for gpu_first in ((True,False) if prefer_gpu else (False,)):
-            try:
-                candidate = alternative_candidate(self.axial_model, targets,
-                    times, seed, limits,
-                    constraints, self.args.orientation_limit_deg,
-                    self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, time.monotonic()+30.,
-                    **({"gpu_first":True} if gpu_first else {}))
-            except TimeoutError:
-                candidate = None
-            if candidate is not None:
-                selected, audit = candidate
-                result = self.validate_fixed_x_recovery_run(start, selected)
-                if result is not None:
-                    return result
+        try:
+            candidate = alternative_candidate(self.axial_model, targets,
+                times, seed, limits,
+                constraints, self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, time.monotonic()+30.)
+        except TimeoutError:
+            candidate = None
+        if candidate is not None:
+            selected, audit = candidate
+            result = self.validate_fixed_x_recovery_run(start, selected)
+            if result is not None:
+                return result
         if getattr(self.args, "fixed_x_filter", False):
             from Fixed_X_Rescue import fixed_x_candidates
             candidates = fixed_x_candidates(self.axial_model, targets,

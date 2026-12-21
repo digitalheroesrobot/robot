@@ -94,6 +94,28 @@ class TestStaticX(unittest.TestCase):
         data=trial(0.,[0]); data["strokes"][0].update(point_start=0,point_end=2)
         with self.assertRaises(ValueError):
             corrected_strokes([s],data,"1",10,20)
+    def test_corrected_candidate_retains_original_analysis_reference(self):
+        from scipy.spatial.transform import Rotation
+        from core.standard_drafts import draft_route_records,expand_standard_drafts
+        original=stroke(1)
+        data=trial(.0,[0])
+        tilted=Rotation.from_euler("y",10,degrees=True).as_quat()
+        for pose in data["strokes"][0]["poses"]:
+            pose[0]+=2.
+            pose[3:]=tilted.tolist()
+        candidate=corrected_strokes([original],data,"1",10,20)[0]
+        self.assertFalse(np.allclose(candidate["points"][0]["quat"],original["points"][0]["quat"]))
+        self.assertFalse(np.allclose(candidate["points"][0]["nozzle"],original["points"][0]["nozzle"]))
+        rows=draft_route_records([candidate],1.,np.eye(4),150.,10.)
+        dense=expand_standard_drafts(rows,1.,np.eye(4),10.)
+        self.assertEqual(len(dense),len(original["points"]))
+        for row,point in zip(dense,original["points"]):
+            np.testing.assert_array_equal(row["nozzle_point_product"],point["nozzle"])
+            np.testing.assert_array_equal(row["quaternion_product_xyzw"],point["quat"])
+            np.testing.assert_array_equal(row["spray_direction_product"],-point["normal"])
+            self.assertEqual(row["_standard_recommended_world_x_m"],0.)
+            self.assertNotIn("static_path_method",row)
+
     def test_total_static_failure_cannot_enable_any_stroke(self):
         groups={"1":group()}
         chosen,traces=review_trials([stroke(1)],groups,{},spacing=10,footprint=20,

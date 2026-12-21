@@ -622,6 +622,10 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         new,statuses=select_static_routes(recommendations,chosen,traces)
                         for info in recommendations.values():
                             info["static_error"]=result["static_error"]
+                        # Full original CAD-checked route is an explicit recovery
+                        # draft, never a kinematic recommendation. The final
+                        # analyser can try its original recovery methods on it.
+                        result["recovery_strokes"]=result["strokes"]
                         result["strokes"]=new; result["screen"]=statuses
                         _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,new,
                             profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,

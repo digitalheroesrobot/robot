@@ -499,10 +499,15 @@ class StandardWaypointReport(QDialog):
             all_button=QPushButton("Append all ideal strokes"); sidebar.addWidget(all_button)
             all_button.setEnabled(bool(result["strokes"]))
             all_button.clicked.connect(lambda:self.choose("all"))
-        candidate=QPushButton("Append kinematically feasible strokes"); sidebar.addWidget(candidate)
+        candidate=QPushButton("Append nominal route for feasible strokes"); sidebar.addWidget(candidate)
         groups=(result["screen"] or {}).get(robot,[])
         candidate.setEnabled(any(g and all(x=="STATIC_PATH_VALIDATED" for x in g) for g in groups))
         candidate.clicked.connect(lambda:self.choose("candidates"))
+        if result.get("recovery_strokes"):
+            recovery=QPushButton("Prepare full original route (unvalidated)")
+            recovery.setToolTip("Retain all original CAD-checked strokes for the original Analyse Trajectory 2 recovery methods. This does not indicate kinematic or execution approval.")
+            sidebar.addWidget(recovery)
+            recovery.clicked.connect(lambda:self.choose("recovery"))
         cancel=QPushButton("Cancel"); sidebar.addWidget(cancel); cancel.clicked.connect(self.reject)
         self.actors=[]
         self.robot.currentTextChanged.connect(self.refresh)
