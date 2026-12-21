@@ -60,6 +60,8 @@ class OperatorHMI(QMainWindow):
         self.selected_product = ""
         self.active_page = "REAL"
         self.expanded_view = None
+        self._shutdown_callback = None
+        self._shutdown_started = False
         self._build_ui()
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._update_clock)
@@ -418,3 +420,21 @@ class OperatorHMI(QMainWindow):
 
     def _update_clock(self):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
+
+    def set_shutdown_callback(self, callback):
+        self._shutdown_callback = callback
+
+    def closeEvent(self, event):
+        if self._shutdown_started:
+            event.ignore()
+            return
+        self._shutdown_started = True
+        try:
+            if self._shutdown_callback is not None:
+                self._shutdown_callback()
+        except Exception as exc:
+            self._shutdown_started = False
+            print(f"Operator HMI shutdown failed: {exc}", file=sys.stderr, flush=True)
+            event.ignore()
+            return
+        event.accept()
