@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
     QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea,
 )
 
