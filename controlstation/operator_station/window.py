@@ -15,9 +15,10 @@ from PySide6.QtWidgets import (
 
 class STLPreview(QWidget):
     """Interactive shaded STL preview with rotation, zoom, and visible mesh edges."""
-    def __init__(self, path=None, parent=None):
+    def __init__(self, path=None, parent=None, interactive=True):
         super().__init__(parent)
         self.path = None
+        self.interactive = interactive
         self.triangles = []
         self.yaw = -0.65
         self.pitch = 0.48
@@ -59,7 +60,7 @@ class STLPreview(QWidget):
         self.update()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if self.interactive and event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -67,7 +68,7 @@ class STLPreview(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._drag_pos is not None:
+        if self.interactive and self._drag_pos is not None:
             pos = event.position().toPoint()
             delta = pos - self._drag_pos
             self._drag_pos = pos
@@ -79,7 +80,7 @@ class STLPreview(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if self.interactive and event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = None
             self.setCursor(Qt.CursorShape.ArrowCursor)
             event.accept()
@@ -87,6 +88,9 @@ class STLPreview(QWidget):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):
+        if not self.interactive:
+            event.ignore()
+            return
         factor = 1.12 if event.angleDelta().y() > 0 else 1 / 1.12
         self.zoom = max(0.25, min(3.5, self.zoom * factor))
         self.update()
@@ -134,17 +138,16 @@ class STLPreview(QWidget):
         cx, cy2 = (xmin+xmax)/2, (ymin+ymax)/2
         for depth, tri, intensity in sorted(projected, key=lambda item:item[0]):
             poly = QPolygonF([QPointF((x-cx)*scale+self.width()/2, (y-cy2)*scale+self.height()/2) for x,y,_ in tri])
-            r = int(42 + 105*intensity)
-            g = int(105 + 115*intensity)
-            b = int(125 + 115*intensity)
-            painter.setBrush(QBrush(QColor(min(r,255), min(g,255), min(b,255))))
-            painter.setPen(QPen(QColor("#07121A"), 1.15))
+            shade = int(142 + 42 * intensity)
+            painter.setBrush(QBrush(QColor(shade, shade, shade + 2)))
+            painter.setPen(QPen(QColor("#64717A"), 0.55))
             painter.drawPolygon(poly)
         painter.setPen(QPen(QColor("#294B59"), 0.7))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(self.rect().adjusted(0,0,-1,-1))
-        painter.setPen(QColor("#8199A5"))
-        painter.drawText(10, self.height()-10, "Drag: rotate    Wheel: zoom")
+        if self.interactive:
+            painter.setPen(QColor("#8199A5"))
+            painter.drawText(10, self.height()-10, "Drag: rotate    Wheel: zoom")
         painter.end()
 
 
@@ -156,6 +159,7 @@ class ObjectSelectDialog(QDialog):
         self.selected_product=None
         self.view_mode="column"
         self.buttons={}
+        self.cards={}
         self.setWindowTitle("PRODUCT SELECT")
         self.setMinimumSize(900,600)
         self.resize(1080,700)
@@ -225,10 +229,14 @@ class ObjectSelectDialog(QDialog):
             listing_scroll=QScrollArea()
             listing_scroll.setFixedWidth(180)
             listing_scroll.setWidgetResizable(True)
+            listing_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            listing_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            listing_scroll.setStyleSheet(listing_scroll.styleSheet() + " QScrollBar:vertical{background:#0B1C26;width:10px;margin:0;} QScrollBar::handle:vertical{background:#397080;min-height:24px;border-radius:4px;}")
             listing_scroll.setFrameShape(QFrame.Shape.NoFrame)
             listing_scroll.setStyleSheet("QScrollArea{background:#07121A;border:0;} QScrollArea>QWidget>QWidget{background:#07121A;}")
-            listing=QWidget()
-            listing.setStyleSheet("background:#07121A;")
+            listing=QFrame()
+            listing.setFrameShape(QFrame.Shape.NoFrame)
+            listing.setStyleSheet("QFrame{background:#07121A;border-right:2px solid #286071;}")
             col=QVBoxLayout(listing); col.setContentsMargins(0,0,0,0)
             for name in self.products:
                 b=QPushButton(name); b.setCheckable(True); b.setMinimumHeight(48)
@@ -240,31 +248,47 @@ class ObjectSelectDialog(QDialog):
             self.content_layout.addWidget(listing_scroll)
             self.preview=STLPreview()
             self.content_layout.addWidget(self.preview,1)
-            if not self.products: self.preview.setText("No STL products in products/meshes")
+            if not self.products: self.preview.update()
             elif self.selected_product: self._choose(self.selected_product)
         else:
             scroll=QScrollArea(); scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;} QScrollArea>QWidget>QWidget{background:#07121A;}")
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;} QScrollArea>QWidget>QWidget{background:#07121A;} QScrollBar:vertical{background:#0B1C26;width:11px;margin:0;} QScrollBar::handle:vertical{background:#397080;min-height:28px;border-radius:4px;}")
             scroll.viewport().setStyleSheet("background:#07121A;")
             body=QWidget(); body.setStyleSheet("background:#07121A;")
             grid=QGridLayout(body); grid.setSpacing(12)
+            grid.setContentsMargins(10,10,10,10)
+            self.cards={}
             for index,(name,paths) in enumerate(self.products.items()):
-                card=QWidget(); card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-                card.setStyleSheet("QWidget{background-color:#0B1C26;border:1px solid #24404C;border-radius:5px;}")
+                card=QFrame()
+                card.setObjectName("ProductCard")
+                card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                card.setStyleSheet("QFrame#ProductCard{background-color:#0B1C26;border:1px solid #35515D;border-radius:6px;}")
                 layout=QVBoxLayout(card)
-                preview=STLPreview(str(paths["mesh"]))
+                preview=STLPreview(str(paths["mesh"]), interactive=False)
                 layout.addWidget(preview,1)
                 b=QPushButton(name); b.setCheckable(True)
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 layout.addWidget(b); self.buttons[name]=b
+                self.cards[name]=card
                 grid.addWidget(card,index//3,index%3)
+            rows=max(1,(len(self.products)+2)//3)
+            body.setMinimumHeight(rows*270+20)
             scroll.setWidget(body); self.content_layout.addWidget(scroll)
 
     def _choose(self,name):
         self.selected_product=name
-        for key,b in self.buttons.items(): b.setChecked(key==name)
-        if self.view_mode=="column": self.preview.set_path(str(self.products[name]["mesh"]))
+        for key,b in self.buttons.items():
+            b.setChecked(key==name)
+        for key,card in self.cards.items():
+            if key == name:
+                card.setStyleSheet("QFrame#ProductCard{background-color:#12313A;border:3px solid #55E6D2;border-radius:6px;}")
+            else:
+                card.setStyleSheet("QFrame#ProductCard{background-color:#0B1C26;border:1px solid #35515D;border-radius:6px;}")
+        if self.view_mode=="column":
+            self.preview.set_path(str(self.products[name]["mesh"]))
 
     def _accept_selection(self):
         from PySide6.QtWidgets import QMessageBox
