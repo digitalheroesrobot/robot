@@ -409,7 +409,7 @@ class OperatorHMI(QMainWindow):
 
     def set_environment_state(self, state, message, retry=False, show_rviz=False):
         self.trajectory_pane.view.setText(message)
-        self.trajectory_pane.retry_button.setVisible(bool(retry))
+        self.trajectory_pane.retry_button.setVisible(bool(retry) and not show_rviz)
         widget = getattr(self, "_environment_widget", None)
         if widget is not None:
             widget.setVisible(bool(show_rviz))
