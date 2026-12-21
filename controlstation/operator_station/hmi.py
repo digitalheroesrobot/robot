@@ -406,7 +406,7 @@ class OperatorHMI(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
