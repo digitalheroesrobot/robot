@@ -34,11 +34,17 @@ class _SplashArtwork(QLabel):
     def _refresh_pixmap(self):
         if not self._source.isNull() and self.width() > 0 and self.height() > 0:
             # Preserve the complete original artwork without cropping.
-            self.setPixmap(self._source.scaled(
-                self.size(),
+            # Slightly enlarge the artwork to reduce the narrow side margins.
+            target = self.size()
+            zoomed_size = target * 1.035
+            scaled = self._source.scaled(
+                zoomed_size,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
-            ))
+            )
+            x = max(0, (scaled.width() - target.width()) // 2)
+            y = max(0, (scaled.height() - target.height()) // 2)
+            self.setPixmap(scaled.copy(x, y, target.width(), target.height()))
 
 
 class StartupSplash(QDialog):
