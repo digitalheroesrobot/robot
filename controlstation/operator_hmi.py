@@ -4,8 +4,9 @@
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer, QSize, QPoint
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QBrush, QPainterPath
+from PySide6.QtCore import Qt, QTimer, QSize, QByteArray
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
@@ -90,19 +91,23 @@ class OperatorHMI(QMainWindow):
         root.setSpacing(0)
 
         header = QHBoxLayout()
-        header.setContentsMargins(20, 8, 20, 8)
+        header.setContentsMargins(20, 14, 20, 14)
         brand = QLabel("PAINTING ROBOT CONTROL SYSTEM")
         brand.setObjectName("Brand")
+        brand.setMinimumHeight(66)
         header.addWidget(brand)
         header.addStretch()
         self.clock_label = QLabel("--:--:--")
         self.clock_label.setObjectName("Clock")
+        self.clock_label.setMinimumHeight(66)
         header.addWidget(self.clock_label)
         language = QLabel("EN (US)")
         language.setObjectName("Language")
+        language.setMinimumHeight(60)
         header.addWidget(language)
         self.object_button = QPushButton("OBJECT SELECT")
         self.object_button.setObjectName("ObjectSelect")
+        self.object_button.setMinimumHeight(56)
         self.object_button.clicked.connect(self._select_object)
         header.addWidget(self.object_button)
         root.addLayout(header)
@@ -149,95 +154,24 @@ class OperatorHMI(QMainWindow):
         self._select_page("REAL")
 
     def _draw_menu_icon(self, name):
+        # Render consistent, scalable HUD icons from SVG line artwork.
+        icons = {
+            "REAL": '<rect x="13" y="21" width="70" height="52" rx="10"/><path d="M28 21l6-9h22l6 9"/><circle cx="48" cy="47" r="17"/><circle cx="48" cy="47" r="7"/><path d="M70 31h3"/>',
+            "SIMULATION": '<path d="M48 9 83 28 48 47 13 28 48 9Z"/><path d="M13 28v39l35 20 35-20V28M48 47v40"/><path d="m39 35 20 12-20 12V35Z" fill="#55E6D2" stroke="none"/><path d="m24 34 15 9M72 34 57 43" opacity=".65"/>',
+            "ANALYSIS": '<rect x="15" y="13" width="66" height="70" rx="8"/><path d="M25 70V55h12v15M45 70V39h12v31M65 70V25h7v45"/><path d="m24 46 17-12 13 5 18-18M65 21h7v7" stroke="#D8F8F4"/>',
+            "ADMIN": '<path d="M48 9 76 20v22c0 19-12 31-28 40C32 73 20 61 20 42V20L48 9Z"/><path d="m35 47 9 9 19-21"/><path d="M48 9v12" opacity=".65"/>',
+            "GUIDE": '<path d="M48 23c-10-9-22-10-34-7v55c13-3 25-2 34 7 9-9 21-10 34-7V16c-12-3-24-2-34 7Z"/><path d="M48 23v55M24 32c7-1 13 0 18 4M24 45c7-1 13 0 18 4M72 32c-7-1-13 0-18 4M72 45c-7-1-13 0-18 4"/>',
+        }
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+               '<g fill="none" stroke="#55E6D2" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'
+               + icons.get(name, icons["GUIDE"]) + '</g></svg>')
         pixmap = QPixmap(96, 96)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        cyan = QColor("#55E6D2")
-        blue = QColor("#42C7F5")
-        pale = QColor("#D8F8F4")
-        dark = QColor("#12313D")
-        painter.setPen(QPen(cyan, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        if name == "REAL":
-            painter.setBrush(QBrush(dark))
-            painter.drawRoundedRect(13, 25, 70, 49, 12, 12)
-            painter.setBrush(QBrush(blue))
-            painter.drawEllipse(32, 34, 32, 32)
-            painter.setBrush(QBrush(dark))
-            painter.drawEllipse(40, 42, 16, 16)
-            painter.setBrush(QBrush(pale))
-            painter.drawEllipse(45, 45, 6, 6)
-            painter.drawRoundedRect(27, 16, 22, 9, 3, 3)
-
-        elif name == "SIMULATION":
-            # Isometric virtual cell with a clear play symbol.
-            top = QPainterPath()
-            top.moveTo(48, 12); top.lineTo(82, 30); top.lineTo(48, 48); top.lineTo(14, 30); top.closeSubpath()
-            left = QPainterPath()
-            left.moveTo(14, 30); left.lineTo(48, 48); left.lineTo(48, 84); left.lineTo(14, 65); left.closeSubpath()
-            right = QPainterPath()
-            right.moveTo(82, 30); right.lineTo(48, 48); right.lineTo(48, 84); right.lineTo(82, 65); right.closeSubpath()
-            painter.setPen(QPen(blue, 2))
-            painter.setBrush(QBrush(QColor("#102B39")))
-            painter.drawPath(left)
-            painter.setBrush(QBrush(QColor("#164454")))
-            painter.drawPath(right)
-            painter.setBrush(QBrush(QColor("#1C5962")))
-            painter.drawPath(top)
-            play = QPainterPath()
-            play.moveTo(41, 55); play.lineTo(61, 66); play.lineTo(41, 77); play.closeSubpath()
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(pale))
-            painter.drawPath(play)
-
-        elif name == "ANALYSIS":
-            painter.setPen(QPen(blue, 3))
-            painter.drawRoundedRect(12, 12, 72, 72, 10, 10)
-            painter.setPen(QPen(cyan, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            painter.drawLine(24, 70, 24, 54)
-            painter.drawLine(42, 70, 42, 40)
-            painter.drawLine(60, 70, 60, 25)
-            painter.drawLine(21, 72, 72, 72)
-            painter.setPen(QPen(pale, 3))
-            painter.drawPolyline([QPoint(20, 48),
-                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(39, 34),
-                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(56, 43),
-                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(75, 20)])
-
-        elif name == "ADMIN":
-            # Precision gear surrounding a protected control core.
-            painter.setBrush(QBrush(dark))
-            painter.drawEllipse(24, 24, 48, 48)
-            painter.setBrush(QBrush(cyan))
-            painter.drawEllipse(37, 37, 22, 22)
-            painter.setBrush(QBrush(dark))
-            painter.drawEllipse(43, 43, 10, 10)
-            painter.setPen(QPen(blue, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            for x1, y1, x2, y2 in ((48, 8, 48, 20), (48, 76, 48, 88),
-                                  (8, 48, 20, 48), (76, 48, 88, 48),
-                                  (19, 19, 27, 27), (69, 69, 77, 77),
-                                  (69, 27, 77, 19), (19, 77, 27, 69)):
-                painter.drawLine(x1, y1, x2, y2)
-
-        else:
-            # Open manual with a highlighted information mark.
-            painter.setBrush(QBrush(dark))
-            painter.drawRoundedRect(12, 15, 72, 68, 8, 8)
-            painter.drawLine(48, 18, 48, 80)
-            painter.setPen(QPen(blue, 3))
-            painter.drawLine(23, 30, 39, 30)
-            painter.drawLine(23, 42, 39, 42)
-            painter.drawLine(57, 30, 73, 30)
-            painter.drawLine(57, 42, 73, 42)
-            painter.setPen(QPen(cyan, 4))
-            painter.drawEllipse(62, 55, 12, 12)
-            painter.drawPoint(68, 61)
-
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        renderer.render(painter)
         painter.end()
         return QIcon(pixmap)
-
     def _build_real_page(self):
         self.work_area = QWidget()
         work = QHBoxLayout(self.work_area)
@@ -447,8 +381,8 @@ def main():
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
         #Root { background:#0B1118; border:1px solid #24404C; }
-        #Brand { color:#F0F6FA; font-size:23px; font-weight:800; letter-spacing:1.2px; }
-        #Clock { color:#56D9F2; font-family:monospace; font-size:34px; font-weight:800; padding:0 14px; }
+        #Brand { color:#F0F6FA; font-size:25px; font-weight:800; letter-spacing:1.2px; }
+        #Clock { color:#56D9F2; font-family:monospace; font-size:36px; font-weight:800; padding:0 14px; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
         #Menu { background:#0B1118; }
