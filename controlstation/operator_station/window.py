@@ -195,7 +195,8 @@ class OperatorHMI(QMainWindow):
         self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
         self.trajectory_pane.expand_button.clicked.connect(lambda: self._toggle_expand("trajectory"))
         work.addWidget(self.camera_pane, 1)
-        work.addWidget(self._vline())
+        self.work_divider = self._vline()
+        work.addWidget(self.work_divider)
         work.addWidget(self.trajectory_pane, 1)
 
         self.center_column = QWidget()
@@ -371,12 +372,14 @@ class OperatorHMI(QMainWindow):
 
         if self.expanded_view == "camera":
             self.trajectory_pane.hide()
+            self.work_divider.hide()
             self.camera_pane.show()
             self.work_layout.setStretch(0, 1)
             self.camera_pane.expand_button.setText("RESTORE BOTH")
             self.trajectory_pane.expand_button.setText("EXPAND")
         elif self.expanded_view == "trajectory":
             self.camera_pane.hide()
+            self.work_divider.hide()
             self.trajectory_pane.show()
             self.work_layout.setStretch(2, 1)
             self.trajectory_pane.expand_button.setText("RESTORE BOTH")
@@ -384,6 +387,7 @@ class OperatorHMI(QMainWindow):
         else:
             self.camera_pane.show()
             self.trajectory_pane.show()
+            self.work_divider.show()
             self.work_layout.setStretch(0, 1)
             self.work_layout.setStretch(2, 1)
             self.camera_pane.expand_button.setText("EXPAND")
