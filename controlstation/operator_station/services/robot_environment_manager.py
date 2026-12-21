@@ -45,6 +45,20 @@ class RobotEnvironmentManager(QObject):
         self.rviz.failed.connect(self._on_rviz_failed)
 
     @staticmethod
+    def _diag(event, **details):
+        """Write environment-state diagnostics without cluttering the operator UI."""
+        try:
+            timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            detail_text = " ".join(
+                f"{key}={value!r}" for key, value in details.items()
+            )
+            with open("/tmp/operator_station_hmi_diagnostics.log", "a", encoding="utf-8") as stream:
+                stream.write(f"{timestamp} {event} {detail_text}\\n")
+                stream.flush()
+        except OSError:
+            pass
+
+    @staticmethod
     def _group_exists(pid):
         if not pid or pid <= 1:
             return False
@@ -94,6 +108,7 @@ class RobotEnvironmentManager(QObject):
         self.activate(mode)
 
     def deactivate(self):
+        self._diag("DEACTIVATE_REQUEST", mode=self._mode)
         self._pending_mode = None
         if self._process is not None or self.rviz.is_running:
             self._begin_stop()
@@ -101,6 +116,7 @@ class RobotEnvironmentManager(QObject):
             self._mode = None
 
     def _launch(self, mode):
+        self._diag("LAUNCH_REQUEST", mode=mode)
         self._last_mode = mode
         script = self.MOVEIT_DIR / self.SCRIPTS[mode]
         if not self.MOVEIT_DIR.is_dir() or not script.is_file():
@@ -148,6 +164,7 @@ class RobotEnvironmentManager(QObject):
 
         self._mode = mode
         self._stopping = False
+        self._diag("LAUNCH_STARTED", mode=mode, pid=self._process.pid)
         self.state_changed.emit(
             "STARTING", f"STARTING {mode} ENVIRONMENT...\nMoveIt is initializing.", False, False
         )
@@ -155,6 +172,12 @@ class RobotEnvironmentManager(QObject):
         self._launch_timer.start(1200)
 
     def _start_rviz_if_alive(self):
+        self._diag(
+            "RVIZ_START_TIMER",
+            mode=self._mode,
+            pid=self._process.pid if self._process else None,
+            returncode=self._process.poll() if self._process else None,
+        )
         if self._process is None or self._process.poll() is not None:
             self._fail("The robot environment launch exited before RViz started.")
             return
@@ -169,6 +192,14 @@ class RobotEnvironmentManager(QObject):
             return
         if self._process is not None and self._process.poll() is not None:
             code = self._process.returncode
+            self._diag(
+                "ENVIRONMENT_PROCESS_EXITED",
+                mode=self._mode,
+                pid=self._process.pid,
+                returncode=code,
+                rviz_running=self.rviz.is_running,
+                rviz_embedded=self.rviz.is_embedded,
+            )
             if self._mode is not None:
                 log_path = f"/tmp/operator_station_{self._mode.lower()}.log"
                 self._fail(
@@ -177,6 +208,13 @@ class RobotEnvironmentManager(QObject):
             return
 
     def _on_rviz_embedded(self):
+        self._diag(
+            "RVIZ_EMBEDDED_SIGNAL",
+            mode=self._mode,
+            stopping=self._stopping,
+            process_pid=self._process.pid if self._process else None,
+            process_returncode=self._process.poll() if self._process else None,
+        )
         if self._stopping or self._mode is None:
             return
         self._rviz_restart_timer.stop()
@@ -186,6 +224,14 @@ class RobotEnvironmentManager(QObject):
         )
 
     def _on_rviz_failed(self, message):
+        self._diag(
+            "RVIZ_FAILED_SIGNAL",
+            mode=self._mode,
+            message=message,
+            stopping=self._stopping,
+            process_pid=self._process.pid if self._process else None,
+            process_returncode=self._process.poll() if self._process else None,
+        )
         if self._stopping or self._mode is None:
             return
         if self._process is None or self._process.poll() is not None:
@@ -219,6 +265,15 @@ class RobotEnvironmentManager(QObject):
 
     def _fail(self, message):
         mode = self._mode or "ROBOT"
+        self._diag(
+            "FAIL_TRIGGERED",
+            mode=mode,
+            message=message,
+            process_pid=self._process.pid if self._process else None,
+            process_returncode=self._process.poll() if self._process else None,
+            rviz_running=self.rviz.is_running,
+            rviz_embedded=self.rviz.is_embedded,
+        )
         self.state_changed.emit(
             "FAILED", f"{mode} ENVIRONMENT FAILED\n{message}", True, False
         )
@@ -226,6 +281,14 @@ class RobotEnvironmentManager(QObject):
         self._begin_stop()
 
     def _begin_stop(self):
+        self._diag(
+            "BEGIN_STOP",
+            mode=self._mode,
+            stopping=self._stopping,
+            process_pid=self._process.pid if self._process else None,
+            process_returncode=self._process.poll() if self._process else None,
+            rviz_running=self.rviz.is_running,
+        )
         if self._stopping:
             return
         self._stopping = True
@@ -279,6 +342,7 @@ class RobotEnvironmentManager(QObject):
             self._launch(pending)
 
     def shutdown(self):
+        self._diag("SHUTDOWN_REQUEST", mode=self._mode)
         self._pending_mode = None
         self._launch_timer.stop()
         self._rviz_restart_timer.stop()
