@@ -302,6 +302,8 @@ class ObjectSelectDialog(QDialog):
             area_layout.setContentsMargins(5,5,5,5)
             area_layout.addWidget(body)
             scroll.setWidget(area); self.content_layout.addWidget(scroll)
+            if self.selected_product in self.products:
+                self._choose(self.selected_product)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.MouseButtonPress and self.view_mode == "grid":
@@ -315,6 +317,8 @@ class ObjectSelectDialog(QDialog):
     def _choose(self,name):
         self.selected_product=name
         for key,b in self.buttons.items():
+            if self.view_mode == "column" and b.isCheckable():
+                b.setChecked(key == name)
             b.setProperty("selected", key == name)
             b.style().unpolish(b)
             b.style().polish(b)
