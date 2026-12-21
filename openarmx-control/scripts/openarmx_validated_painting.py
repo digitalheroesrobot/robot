@@ -457,10 +457,121 @@ def painting_passes(section):
                        "segments":[{"kind":"paint","positions":points.tolist()}]})
     return passes
 
-def execution_painting_passes(section):
+def repair_overlapping_circle(section, passes, model):
+    """Simulation candidate for a tiny overlapping seam, not a new IK search.
+
+    Only overlapping endpoint knots and, if needed, a few immediately
+    adjacent near-limit knots at internal junctions change. All other
+    source poses and joint knots, including the group entry/exit, remain exact. Full pose/dynamic/collision checks on the revised path are
+    mandatory; the exported files are never rewritten.
+    """
+    label=f"Group {section['group_id']}: local circular seam repair"
+    if section.get("internal_bore",False):
+        raise PlanRejected(f"{label}: bore surface constraints require source-aware certification")
+    poses=np.asarray(passes[0]["poses"],float)
+    q=clean_positions(passes[0]["segments"][-1]["positions"])
+    if len(poses)<4 or len(q)!=len(poses):
+        raise PlanRejected(f"{label}: cannot match exact analysed endpoint knots")
+    xyz=poses[:,:3]
+    rotations=Rotation.from_quat(poses[:,3:])
+    lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    gap=float(np.linalg.norm(xyz[-1]-xyz[0]))
+    if (np.any(lengths<1e-8) or gap>.0005 or gap>.2*float(np.median(lengths))):
+        raise PlanRejected(f"{label}: endpoints do not overlap within the existing 0.5 mm corridor")
+    # Refuse branch changes even when the Cartesian endpoints are close.
+    joint_gap=float(np.max(np.abs(q[0]-q[-1])))
+    adjacent=max(float(np.max(np.abs(q[1]-q[0]))),float(np.max(np.abs(q[-1]-q[-2]))))
+    if joint_gap>1.5*adjacent+1e-10:
+        raise PlanRejected(f"{label}: endpoint IK branch change")
+    # Verify one-to-one correspondence with the live model, not index guesses.
+    for pose,rotation,point in zip(poses,rotations,q):
+        x,r,_,_=model.fk(point)
+        if np.linalg.norm(x-pose[:3])>.0005 or (rotation.inv()*Rotation.from_matrix(r)).magnitude()>math.radians(.5):
+            raise PlanRejected(f"{label}: original endpoint/source joint correspondence failed")
+    knot=(q[0]+q[-1])*.5
+    def assembled(knot):
+        return np.vstack([q[:-1],*[block for i in range(1,len(passes))
+            for block in (knot[None,:],q[1:] if i==len(passes)-1 else q[1:-1])]])
+    joints_out=assembled(knot)
+    seams=[i*(len(q)-1) for i in range(1,len(passes))]
+    # A midpoint may create spline overshoot when joints lie at their limits.
+    # Propose a small interior seed locally, never clip a commanded spline.
+    # The production retimer still certifies the whole candidate afterwards.
+    from scipy.interpolate import CubicSpline, BPoly
+    xyz_out=np.asarray([model.fk(point)[0] for point in joints_out])
+    steps=np.linalg.norm(np.diff(xyz_out,axis=0),axis=1)
+    if np.any(steps<1e-8):
+        raise PlanRejected(f"{label}: degenerate merged TCP edge")
+    path=CubicSpline(np.r_[0.,np.cumsum(steps)],joints_out,axis=0,bc_type="natural")
+    hull=BPoly.from_power_basis(path).c
+    if np.any(hull<model.lower-1e-9) or np.any(hull>model.upper+1e-9):
+        from scipy.optimize import least_squares
+        margin=.0008
+        lo=model.lower+margin
+        hi=model.upper-margin
+        if np.any(lo>=hi):
+            raise PlanRejected(f"{label}: insufficient joint range for local seed")
+        target,rotation,_,_=model.fk(knot)
+        rotation=Rotation.from_matrix(rotation)
+        tangent_seed=(q[-2]+q[1])*.5
+        def residual(point):
+            x,r,_,_=model.fk(point)
+            return np.r_[x-target,.05*(rotation.inv()*Rotation.from_matrix(r)).as_rotvec(),
+                         .05*(point-tangent_seed)]
+        local=least_squares(residual,np.clip(knot,lo,hi),bounds=(lo,hi),max_nfev=60)
+        knot=local.x
+        joints_out=assembled(knot)
+        for seam_index in seams:
+            for idx in range(seam_index-2,seam_index+4):
+                if 0<idx<len(joints_out)-1:
+                    joints_out[idx]=np.clip(joints_out[idx],lo,hi)
+        print(f"[LOCAL SEAM] Group {section['group_id']}: testing limit-aware local joint seeds.",flush=True)
+    if np.any(joints_out<model.lower) or np.any(joints_out>model.upper):
+        raise PlanRejected(f"{label}: proposed joint knots outside limits")
+    # Validate every changed reference against its original selected pose.
+    # Only the explicitly merged endpoint pair may change roll up to 1 degree.
+    # All neighbouring poses keep the original full 0.5-degree tolerance.
+    source_poses=np.vstack([poses[:-1],*[block for i in range(1,len(passes))
+        for block in (poses[0:1],poses[1:] if i==len(passes)-1 else poses[1:-1])]])
+    original_joints=assembled((q[0]+q[-1])*.5)
+    poses_out=source_poses.copy()
+    max_position=max_axis=max_angle=0.
+    seam_set=set(seams)
+    for idx,point in enumerate(joints_out):
+        if idx not in seam_set and np.array_equal(point,original_joints[idx]):
+            continue
+        x,r,_,_=model.fk(point)
+        r=Rotation.from_matrix(r)
+        sources=poses[[0,-1]] if idx in seam_set else source_poses[idx:idx+1]
+        source_rotations=Rotation.from_quat(sources[:,3:])
+        position_errors=np.linalg.norm(sources[:,:3]-x,axis=1)
+        axis_errors=np.arccos(np.clip(source_rotations.as_matrix()[:,:,2]@r.as_matrix()[:,2],-1.,1.))
+        relative=(source_rotations.inv()*r).magnitude()
+        max_position=max(max_position,float(np.max(position_errors)))
+        max_axis=max(max_axis,float(np.max(axis_errors)))
+        max_angle=max(max_angle,float(np.max(relative)))
+        if (np.max(position_errors)>.0005 or np.max(axis_errors)>math.radians(.5)
+                or np.max(relative)>math.radians(1. if idx in seam_set else .5)):
+            raise PlanRejected(f"{label}: local position, spray-axis or roll adjustment exceeds bounds")
+        poses_out[idx]=np.r_[x,r.as_quat()]
+    for idx in seams:
+        if ((poses_out[idx,:3]-poses_out[idx-1,:3])@(xyz[-1]-xyz[-2])<=0. or
+                (poses_out[idx+1,:3]-poses_out[idx,:3])@(xyz[1]-xyz[0])<=0.):
+            raise PlanRejected(f"{label}: merged seam would reverse painting direction")
+    repaired={**section,"poses":poses_out.tolist(),
+              "segments":[{"kind":"paint","positions":joints_out.tolist()}]}
+    print(f"[LOCAL SEAM] Group {section['group_id']}: merged {len(passes)-1} overlapping junctions; "
+          f"max pose shift={max_position*1000:.3f} mm, "
+          f"spray axis={np.degrees(max_axis):.3f} deg, "
+          f"tool orientation={np.degrees(max_angle):.3f} deg; pending full simulation preflight.",flush=True)
+    return [repaired]
+
+
+def execution_painting_passes(section, *, seam_model=None):
     """One continuous candidate for circular repeats, not a return transfer.
 
-    Preserve every exported pose and joint knot. A short, forward closure
+    Preserve the original export; only simulation may repair a tiny overlap.
+    A short, forward closure
     edge may be retimed with the complete group, using the same live corridor,
     speed, joint-limit and collision certification as all other paint edges.
     Never turn a coincident-pose/different-IK seam into a spray-on joint jump.
@@ -476,13 +587,23 @@ def execution_painting_passes(section):
     seam=xyz[0]-xyz[-1]
     gap=float(np.linalg.norm(seam))
     label=f"Group {section['group_id']}: continuous circular repeat seam"
+    # A very small overlap is not a new spray segment. Repair it locally
+    # only in simulation, where the complete revised spline is checked.
+    if gap<=.0005 and (gap<1e-8
+            or float(seam@edges[-1])<=0. or float(seam@edges[0])<=0.):
+        if seam_model is not None:
+            return repair_overlapping_circle(section,passes,seam_model)
+        # Preserve the physical-mode rejection, including older callers
+        # without a live-model simulation repair context.
     if gap<1e-8:
         raise PlanRejected(f"{label}: coincident TCP endpoints with different pose or joint state; "
-                           "cannot continuously coat on the exact exported IK path")
+                           "cannot continuously coat on the exact exported IK path; "
+                           "overlap repair requires simulation and source-aware certification before physical use")
     if (len(poses)<4 or np.any(lengths<1e-8)
             or gap>1.5*float(np.median(lengths)) or gap>.10*float(np.sum(lengths))
             or float(seam@edges[-1])<=0. or float(seam@edges[0])<=0.):
-        raise PlanRejected(f"{label}: closure is not a short forward continuation of the sampled circle")
+        raise PlanRejected(f"{label}: closure is not a short forward continuation of the sampled circle; "
+                           "overlap repair is simulation-only")
     rotations=Rotation.from_quat(poses[:,3:])
     angle=(rotations[-1].inv()*rotations[0]).magnitude()
     adjacent=(rotations[:-1].inv()*rotations[1:]).magnitude()
@@ -1117,15 +1238,15 @@ def first_group_entry(section, initial, approach, prepare, *, initial_group=True
     raise PlanRejected(f"{failure} failed: {last_error}") from last_error
 
 
-def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, paint_prepare=None):
-    """No motion here. Only spray-off approaches/transfers may be replanned."""
+def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, paint_prepare=None, seam_model=None):
+    """No motion here. Simulation alone may propose a local overlapping-seam repair."""
     queue=[]
     current=np.asarray(initial)
     expected_paints=0
     for i,section in enumerate(job["sections"]):
         if not section["segments"] or section["segments"][-1]["kind"]!="paint":
             raise PlanRejected("Missing painting segment")
-        passes=execution_painting_passes(section)
+        passes=execution_painting_passes(section,seam_model=seam_model)
         expected_paints+=len(passes)
         entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0),
                                         intergroup_optimizer=intergroup_optimizer)
@@ -2018,7 +2139,12 @@ class Runtime:
         self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
-        queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup,paint_prepare=self.prepare_paint if any(s.get("internal_bore") for s in job["sections"]) else None)
+        queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup,
+                         paint_prepare=self.prepare_paint if any(s.get("internal_bore") for s in job["sections"]) else None,
+                         # Original CAD surface/roll constraints are not stored in
+                         # these legacy sidecars. Do not authorize a modified
+                         # seam for physical motion using simulation checks alone.
+                         seam_model=self.model if not real_preflight else None)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
         if physical_execution:

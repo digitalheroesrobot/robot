@@ -236,6 +236,113 @@ class RepeatExportTests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"orientation change"):
             control.execution_painting_passes(section)
 
+    def make_overlap_circle(self, count=3, roll_deg=1.8):
+        # A nearly closed circle that overshoots ~0.2 mm, with a different
+        # axial roll at the duplicated endpoint. A duplicate initial joint
+        # knot reproduces the real capture_section output.
+        from scipy.spatial.transform import Rotation
+        theta=np.linspace(0,2*np.pi+.002,201)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],count)
+        section=self.candidate["sections"][0]
+        for i,(p,q) in enumerate(zip(section["poses"],section["segments"][0]["positions"])):
+            a=np.radians(roll_deg)*i/(len(theta)-1)
+            quat=Rotation.from_euler("z",a).as_quat()
+            p[3:]=quat.tolist()
+            self.records[i]["quaternion_product_xyzw"]=quat
+            q[6]=float(a/10.)
+        q=section["segments"][0]["positions"]
+        q.insert(0,list(q[0]))
+
+    def overlap_model(self):
+        from scipy.spatial.transform import Rotation
+        class RollModel(LinearModel):
+            def fk(self,q):
+                p,_,jac,axis=super().fk(q)
+                return p,Rotation.from_euler("z",10*q[6]).as_matrix(),jac,axis
+        return RollModel()
+
+    def test_overlapping_circle_local_simulation_repair(self):
+        self.make_overlap_circle()
+        _,job,_=self.export()
+        before=copy.deepcopy(job)
+        runtime=self.circle_runtime()
+        runtime.model=self.overlap_model()
+        section=job["sections"][0]
+        start=section["segments"][-1]["positions"][0]
+        with self.assertRaisesRegex(PlanRejected,"not a short forward"):
+            control.execution_painting_passes(section)
+        repaired=control.execution_painting_passes(section,seam_model=runtime.model)[0]
+        # All interior knots and original group entry/exit are retained.
+        original=control.clean_positions(control.painting_passes(section)[0]["segments"][-1]["positions"])
+        q=np.asarray(repaired["segments"][-1]["positions"])
+        self.assertEqual(len(q),3*len(original)-2)
+        np.testing.assert_array_equal(q[:len(original)-1],original[:-1])
+        np.testing.assert_array_equal(q[len(original):2*len(original)-2],original[1:-1])
+        np.testing.assert_array_equal(q[-(len(original)-1):],original[1:])
+        def forbidden(*_): self.fail("Unexpected seam transfer/reanalysis")
+        queue=control.make_queue(job,start,forbidden,runtime.prepare,
+            intergroup_optimizer=forbidden,paint_prepare=runtime.prepare_paint,seam_model=runtime.model)
+        self.assertEqual([(k,g) for k,g,_ in queue],[("paint","1")])
+        plan=queue[0][2]
+        seam_indices=np.flatnonzero(np.max(np.abs(plan["positions"]-q[len(original)-1]),axis=1)<1e-8)
+        self.assertEqual(len(seam_indices),2)
+        np.testing.assert_allclose(np.linalg.norm(plan["velocities"][seam_indices,:3],axis=1),.15,rtol=.05)
+        self.assertEqual(job,before)
+        self.assertGreater(runtime.validity.call_count,0)
+
+    def test_overlapping_circle_near_limit_seed_remains_local(self):
+        self.make_overlap_circle(3,roll_deg=0.2)
+        section=self.candidate["sections"][0]
+        q=section["segments"][-1]["positions"]
+        # A redundant joint approaches a bound at the first two source
+        # waypoints, with a slightly different endpoint on the last edge.
+        from scipy.interpolate import PchipInterpolator
+        n=len(q)-1
+        profile=PchipInterpolator([0,1,2,5,100,n-3,n-2,n-1],
+                                  [.019999,.01996,.01988,.018,.010,.016,.017,.0175])(np.arange(n))
+        for row,value in zip(q[1:],profile):
+            row[5]=float(value)
+        q[0][5]=q[1][5]
+        _,job,_=self.export()
+        section=job["sections"][0]
+        model=self.overlap_model()
+        model.upper=model.upper.copy()
+        model.upper[5]=.02
+        before=copy.deepcopy(section)
+        part=control.execution_painting_passes(section,seam_model=model)[0]
+        repaired=np.asarray(part["segments"][-1]["positions"])
+        original=control.clean_positions(control.painting_passes(section)[0]["segments"][-1]["positions"])
+        np.testing.assert_array_equal(repaired[[0,-1]],original[[0,-1]])
+        self.assertTrue(np.all(repaired<=model.upper))
+        self.assertLessEqual(repaired[len(original),5],model.upper[5]-.0008+1e-10)
+        self.assertEqual(section,before)
+        # Nonlocal positions remain exact; the two closure points can change.
+        np.testing.assert_array_equal(repaired[10:100],original[10:100])
+
+    def test_overlapping_circle_repair_rejects_large_roll_change_and_bore(self):
+        self.make_overlap_circle(2,roll_deg=4.)
+        _,job,_=self.export()
+        section=job["sections"][0]
+        with self.assertRaises(PlanRejected):
+            control.execution_painting_passes(section,seam_model=self.overlap_model())
+        section["internal_bore"]=True
+        with self.assertRaisesRegex(PlanRejected,"bore surface"):
+            control.execution_painting_passes(section,seam_model=self.overlap_model())
+
+    def test_overlapping_circle_repair_collision_blocks_job(self):
+        self.make_overlap_circle()
+        _,job,_=self.export()
+        model=self.overlap_model()
+        def blocked(q,label,**kwargs):
+            if q[0]>.0999 and abs(q[1]-.0001)<.00008:
+                raise PlanRejected("simulated collision at repaired seam")
+        runtime=self.circle_runtime(blocked)
+        runtime.model=model
+        start=job["sections"][0]["segments"][-1]["positions"][0]
+        with self.assertRaisesRegex(PlanRejected,"collision at repaired seam"):
+            control.make_queue(job,start,Mock(),runtime.prepare,
+                paint_prepare=runtime.prepare_paint,seam_model=model)
+
     def test_near_closed_pose_and_mixed_groups_export(self):
         theta=np.linspace(0,2*np.pi-.02,201)
         self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],2)
