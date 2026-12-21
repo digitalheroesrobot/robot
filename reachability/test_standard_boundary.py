@@ -9,7 +9,7 @@ from core.standard_waypoints import generate,route_records
 from core.standard_coverage import optimize_coverage,optimize_group_coverage
 from core.standard_clearance import AdjacentStandoff
 from core.standard_x_coverage import build_index,final_group_coverage
-from core.fast_paint_coverage import VTKSurface,_triangle_samples,cone_hit_indices,route_samples
+from core.fast_paint_coverage import VTKSurface,_triangle_samples,cone_hit_indices,route_samples,coverage_pose_samples
 from core.compute_backend import get_backend
 
 PROFILE=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
@@ -43,7 +43,7 @@ class BoundaryTests(unittest.TestCase):
         for stroke in strokes:
             if stroke.get("pattern") not in ("boundary_repair","surface_offset_repair"): continue
             for p in stroke["points"]:
-                np.testing.assert_allclose(p["nozzle"]-p["surface"],50*p["normal"],atol=1e-7)
+                np.testing.assert_allclose(p["nozzle"]-p["surface"],stroke.get("exterior_standoff_mm",50.)*p["normal"],atol=1e-7)
                 np.testing.assert_allclose(Rotation.from_quat(p["quat"]).as_matrix()[:,2],-p["normal"],atol=1e-8)
                 self.assertGreaterEqual(p["normal"]@p["surface_normal"],math.cos(math.radians(tilt))-1e-8)
                 self.assertGreaterEqual(surface.closest_point(p["nozzle"])[2],50.-1e-6)
@@ -58,6 +58,31 @@ class BoundaryTests(unittest.TestCase):
                 self.assertFalse(surface.collides(nozzle,axis))
                 self.assertFalse(clearance.too_close(nozzle,stroke["patch_id"],50.))
                 self.assertGreaterEqual(surface.closest_point(nozzle)[2],50.-1e-6)
+
+    def test_adaptive_exterior_distance_preserves_clearance_and_index(self):
+        fixture=self.fixture(90)
+        v,f,labels,allowed,surface,clearance=fixture
+        profile=dict(PROFILE,exterior_repair_max_standoff_mm=100.)
+        _,old=self.repair(fixture,[],boundary_seconds=0)
+        extra,new=optimize_coverage(v,f,labels,allowed,[1,2],[],profile,5.,23.3,
+            surface,CANCEL,PROGRESS,clearance=clearance,boundary_seconds=0)
+        adaptive=[s for s in extra if "exterior_standoff_mm" in s]
+        self.assertTrue(adaptive)
+        self.assertGreater(new["after_percent"],old["after_percent"]+5.)
+        self.assert_valid(fixture,extra)
+        self.assertTrue(all(50.<s["exterior_standoff_mm"]<=100. for s in adaptive))
+        for stroke in extra: stroke["surface_group_id"]=1
+        index=build_index(v,f,labels,allowed,{1:1,2:1},extra,profile,5.,surface,CANCEL,PROGRESS)
+        self.assertAlmostEqual(final_group_coverage(index,extra)["1"]["coverage_percent"],new["after_percent"])
+        records=route_records(adaptive,1.,np.eye(4),150.)
+        snapshot=[dict(position_mm=r["nozzle_point_product"],direction=r["spray_direction_product"],
+                       stroke_id=r["stroke_id"],group_id=r["group_id"],spray_on=True,
+                       _exterior_standoff_mm=r["_exterior_standoff_mm"]) for r in records]
+        poses=coverage_pose_samples(snapshot,2.5,profile,50.)
+        self.assertTrue(poses)
+        self.assertTrue(all(50.<d<=100. for _,_,d in poses))
+        with self.assertRaises(ValueError):
+            coverage_pose_samples(snapshot,2.5,PROFILE,50.)
 
     def test_concave_seam_recovers_rejected_coverage(self):
         fixture=self.fixture(45)

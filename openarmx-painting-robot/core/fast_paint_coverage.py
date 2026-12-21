@@ -90,6 +90,38 @@ def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
     return poses
 
 
+def coverage_pose_samples(records, spatial_mm, profile, standoff_mm, budget=100000):
+    """Sample each spray run using its approved process distance."""
+    from core.standard_adaptive_standoff import stroke_distance
+    poses=[]
+    run=[]
+    previous=None
+    def flush():
+        if run:
+            poses.extend((p,a,previous[1]) for p,a in
+                         route_samples(run,spatial_mm,budget=budget-len(poses)))
+            run.clear()
+    for r in records:
+        if not r["spray_on"] or int(r["stroke_id"])<0:
+            flush()
+            previous=None
+            continue
+        distance=standoff_mm
+        if "_exterior_standoff_mm" in r:
+            distance=stroke_distance(dict(pattern="surface_offset_repair",
+                exterior_standoff_mm=r["_exterior_standoff_mm"]),
+                dict(profile,standoff_mm=standoff_mm))
+        identity=(r["group_id"],r["stroke_id"])
+        if previous is not None and identity==previous[0] and abs(distance-previous[1])>1e-8:
+            raise ValueError("Inconsistent exterior repair distance within a spray stroke.")
+        if previous is not None and identity!=previous[0]:
+            flush()
+        previous=(identity,distance)
+        run.append(r)
+    flush()
+    return poses
+
+
 def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, backend=None):
     backend=get_backend() if backend is None else backend
     tris = vertices[faces]
@@ -335,7 +367,7 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
     tangent = math.tan(half)
     # Conservative core footprint, not the enlarged cosmetic overspray tail.
     resolution = min(5.,spacing_mm,2*standoff_mm*tangent/8)
-    poses = route_samples(records,resolution)
+    poses = coverage_pose_samples(records,resolution,profile,standoff_mm)
     if not poses:
         raise ValueError("No active spray waypoints.")
     _check(cancel)
@@ -348,8 +380,6 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
     surface = surface_factory(vertices,faces,profile,source_mm_factor)
     covered = np.zeros(len(points),dtype=bool)
     covered_per_face = np.zeros(len(faces),dtype=float)
-    max_axial = standoff_mm / math.cos(half) * 1.15
-    radius = max_axial / math.cos(half)
     last_report = 0.
     processed = 0
 
@@ -360,7 +390,9 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
                               target_area if all_hit else min(target_area,float(covered_per_face.sum())),
                               len(points),processed,len(poses),time.monotonic()-start,blocked,all_hit,resolution)
 
-    for origin,axis in poses:
+    for origin,axis,distance in poses:
+        max_axial = distance / math.cos(half) * 1.15
+        radius = max_axial / math.cos(half)
         _check(cancel)
         if surface.collides(origin,axis):
             return result(True)

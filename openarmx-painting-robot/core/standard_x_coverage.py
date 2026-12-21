@@ -4,6 +4,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 from core.compute_backend import get_backend
+from core.standard_adaptive_standoff import stroke_distance
 from core.fast_paint_coverage import _triangle_samples, cone_hit_indices, route_samples
 
 
@@ -40,6 +41,9 @@ def build_index(vertices, faces, labels, allowed, assignments, strokes, profile,
         group=[s for s in strokes if s["surface_group_id"]==gid]
         for stroke in group:
             cancel()
+            actual_d=stroke_distance(stroke,profile)
+            max_axial=actual_d/math.cos(half)*1.15
+            radius=max_axial/math.cos(half)
             values=stroke["points"]
             internal=stroke.get("pattern","").startswith("internal_")
             units=[values] if internal else [values[i:i+2] for i in range(len(values)-1)]

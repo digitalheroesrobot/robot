@@ -3298,6 +3298,10 @@ class ProductViewer(QWidget):
                     direction=np.asarray(record["spray_direction_product"],dtype=float).copy(),
                     stroke_id=int(record["stroke_id"]),group_id=int(record["group_id"]),
                     spray_on=active))
+                if active and "_exterior_standoff_mm" in record:
+                    if record.get("surface_point_source")!="PICKED_SURFACE" or record.get("_hole_route",False):
+                        raise ValueError("Exterior repair distance requires an exterior CAD target.")
+                    snapshot[-1]["_exterior_standoff_mm"]=float(record["_exterior_standoff_mm"])
             self._interactive_selected_spray_point_index = None
             self._interactive_selected_spray_point_indices = set()
             self._interactive_spray_selection_anchor_index = None

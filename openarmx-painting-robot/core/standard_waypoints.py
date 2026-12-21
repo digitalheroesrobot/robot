@@ -441,6 +441,8 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                     "INTERNAL_BORE_SURFACE" if stroke.get("pattern","").startswith("internal_") else "PICKED_SURFACE"),_hole_route=False,face_index=int(item["face"]),
                 stroke_id=group-1,group_id=group,spray_on=True,timestamp=t,t_product_s=t,
                 _is_control_point=True,_control_group_id=None,_control_point_index=None))
+            if "exterior_standoff_mm" in stroke:
+                out[-1]["_exterior_standoff_mm"]=float(stroke["exterior_standoff_mm"])
             if "surface_group_id" in stroke:
                 out[-1]["surface_group_id"]=int(stroke["surface_group_id"])
                 out[-1]["surface_id"]=int(stroke["patch_id"])
@@ -672,6 +674,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             coverage["repair_strokes"]=sum(bool(s.get("coverage_repair")) for s in result["strokes"])
             coverage["boundary_repair_strokes"]=sum(s.get("pattern")=="boundary_repair" for s in result["strokes"])
             coverage["offset_repair_strokes"]=sum(s.get("pattern")=="surface_offset_repair" for s in result["strokes"])
+            coverage["adaptive_repair_strokes"]=sum("exterior_standoff_mm" in s for s in result["strokes"])
             coverage["dual_surface_strokes"]=sum(s.get("pattern")=="boundary_repair" and bool(s.get("boundary_dual")) for s in result["strokes"])
             coverage["stop_reason"]="coverage recomputed after geometric filtering; no unscreened repairs added"
             result["coverage"]=coverage

@@ -5987,6 +5987,9 @@ class MainWindow(QMainWindow):
             coverage=result["coverage"]
             screen=result["screen"]
             from core.standard_x_coverage import coverage_text
+            adaptive_distances=[float(s["exterior_standoff_mm"]) for s in strokes if "exterior_standoff_mm" in s]
+            adaptive_summary=(f"Exterior repair: {len(adaptive_distances)} strokes at {min(adaptive_distances):.1f}–{max(adaptive_distances):.1f} mm."
+                              if adaptive_distances else "No adaptive exterior-distance strokes retained.")
             report=[f"Configured World X: {product[0,3]:.4f} m · independent group recommendations",
                 f"{controls} visible control waypoints; {total} guide samples after Finish Spray; {len(strokes)} separate strokes",
                 f"Selected-surface geometric coverage: {coverage_text(coverage['before_percent'],coverage['before_percent']==100.)} → {coverage_text(coverage['after_percent'],coverage['all_samples_covered'])}"
@@ -5994,7 +5997,8 @@ class MainWindow(QMainWindow):
                 f"Nominal spray footprint: {result['footprint_mm']:.2f} mm; control spacing up to {result['control_spacing_mm']:.2f} mm (curves may need closer controls).",
                 f"Continuous circular hole-crossing guide samples: {sum(p['face']<0 for s in strokes for p in s['points'])} (spray stays on; no surface area credited to the void).",
                 f"Neighboring CAD faces: minimum nozzle gap {result['standoff_mm']:.2f} mm (ordinary surfaces); "
-                f"{result['internal_neighbor_standoff_mm']:.2f} mm (internal bore only). Target spray distance {result['standoff_mm']:.2f} mm; gun-body collision checked at sampled poses.",
+                f"{result['internal_neighbor_standoff_mm']:.2f} mm (internal bore only). Nominal target spray distance {result['standoff_mm']:.2f} mm; gun-body collision checked at sampled poses.",
+                adaptive_summary,
                 f"Added {coverage['repair_strokes']} repair strokes; uncovered area {coverage['uncovered_area_mm2']:.2f} mm²; pass spacing {result['pitch_mm']:.2f} mm",
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",

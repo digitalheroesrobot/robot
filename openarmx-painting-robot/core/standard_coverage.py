@@ -5,6 +5,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from core.compute_backend import get_backend
+from core.standard_adaptive_standoff import stroke_distance,repair_distances
 from core.fast_paint_coverage import _triangle_samples,cone_hit_indices,route_samples
 
 
@@ -113,6 +114,9 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             patch_masks[patch]=target&(labels==patch)
         boundary=stroke.get("pattern")=="boundary_repair"
         offset_repair=stroke.get("pattern")=="surface_offset_repair"
+        actual_d=stroke_distance(stroke,profile)
+        actual_axial=actual_d/math.cos(half)*1.15
+        actual_radius=actual_axial/math.cos(half)
         neighbor=stroke.get("boundary_neighbor_patch")
         dual=bool(np.any(target&(labels==neighbor))) if boundary else False
         # Only approved, selected surfaces may participate; a neighboring
@@ -139,18 +143,18 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                 _,nearest,gap=surface.closest_point(p)
                 if not 0<=nearest<len(f) or not np.isfinite(gap) or gap<d-1e-6:
                     return None,"standoff"
-                wall=surface.first_hit(p,p+(d+.25)*axis)
+                wall=surface.first_hit(p,p+(actual_d+.25)*axis)
                 tilt=min(float(stroke["boundary_tilt_deg"]),geometry_tilt_deg)
                 if (wall is None or not 0<=wall[1]<len(f) or not target[wall[1]]
                         or labels[wall[1]] not in ((patch,neighbor) if boundary else (patch,))
-                        or abs(np.linalg.norm(wall[0]-p)-d)>.25
+                        or abs(np.linalg.norm(wall[0]-p)-actual_d)>.25
                         or -axis@normals[wall[1]]<math.cos(math.radians(tilt))-1e-8):
                     return None,"occluded"
                 # Boundary strokes retain the dual-face witness even on
                 # painted samples. Offset strokes have a verified central
                 # ray on their primary patch; credit only new cone hits.
                 hit=cone_hit_indices(p,axis,points,ids,normals,tree,np.zeros_like(trial) if boundary else trial,
-                                     tangent,max_axial,radius,surface,cancel,backend=backend)
+                                     tangent,actual_axial,actual_radius,surface,cancel,backend=backend)
                 if boundary:
                     patches=labels[ids[hit]]
                     if not np.any(patches==patch):
@@ -233,9 +237,10 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         n=np.r_[1-b.sum(),b]@smooth[patch][f[face]]
         return n/np.linalg.norm(n) if np.linalg.norm(n)>1e-9 else normals[face]
 
-    def projected_stroke(seed,face,tangent_axis,sign,*,offset_repair=False):
+    def projected_stroke(seed,face,tangent_axis,sign,*,offset_repair=False,distance_mm=None,spray_axis=None):
         patch=int(labels[face])
         n0=normals[face] if offset_repair else normal_at(seed,face,patch)
+        distance=d if distance_mm is None else float(distance_mm)
         # Test a short local paint stroke from the uncovered target in each
         # tangent direction. Project every knot to the *full* mesh first,
         # then require the originally selected and approved CAD patch.
@@ -260,7 +265,10 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                     or error>max(.25,step*.35)): break
             normal=normals[cell] if offset_repair else normal_at(p,cell,patch)
             if normal@n0<math.cos(math.radians(20)): break
-            nozzle=p+d*normal
+            if spray_axis is not None:
+                if spray_axis@normal<math.cos(math.radians(geometry_tilt_deg))-1e-8: break
+                normal=spray_axis
+            nozzle=p+distance*normal
             if run and (np.linalg.norm(nozzle-run[-1]["nozzle"])>spacing+1e-6
                         or np.linalg.norm(p-run[-1]["surface"])<1e-6
                         or (offset_repair and normal@run[-1]["normal"]<math.cos(math.radians(20)))): break
@@ -277,6 +285,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             for point in run:
                 point["surface_normal"]=normals[point["face"]].copy()
             stroke.update(pattern="surface_offset_repair",boundary_tilt_deg=float(geometry_tilt_deg))
+            if distance>d+1e-8: stroke["exterior_standoff_mm"]=distance
         return stroke
 
     # Offset repair is driven by the missed surface sample, but the spray
@@ -478,6 +487,104 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         if now-last>=.5:
             progress_event(progress,"coverage",f"Coverage repair: {percent():.2f}% · {len(repairs)} added strokes · {attempts} attempts")
             last=now
+    adaptive_count=0
+    distances=repair_distances(profile)
+    if (offset_repair_enabled and distances and repair_seconds>0 and max_repairs>0
+            and hasattr(surface,"first_hit") and hasattr(surface,"closest_point") and not covered.all()):
+        adaptive_start=time.monotonic()
+        deadline=adaptive_start+repair_seconds
+        # Coarse anchors keep the angle/distance broad phase bounded even
+        # on heavily tessellated curved patches. Actual checks use full mesh.
+        keys=np.column_stack((sample_patches,np.floor(points/max(3.,resolution)).astype(np.int64)))
+        _,anchor_ids=np.unique(keys,axis=0,return_index=True)
+        anchor_ids=anchor_ids[anchor_eligible[anchor_ids]]
+        anchor_points=points[anchor_ids]; anchor_tree=cKDTree(anchor_points)
+        tried=np.zeros(len(points),bool)
+        separation=np.full(len(points),np.inf)
+        queues=[np.flatnonzero((sample_patches==p)&anchor_eligible&~covered) for p in sorted(set(sample_patches))]
+        queues.sort(key=lambda q:-float(weights[q].sum()))
+        cache={}
+        attempts_adaptive=0
+        def expired(): return time.monotonic()>=deadline
+        def adaptive_candidates(seed_id):
+            seed=points[seed_id]
+            near=np.asarray(anchor_tree.query_ball_point(seed,distances[-1]*1.8),int)
+            idx=np.unique(np.r_[seed_id,anchor_ids[near]])
+            ps=points[idx]; ns=anchor_normals[idx]
+            ref=np.eye(3)[np.argmin(abs(ns),axis=1)]
+            u=np.cross(ns,ref); u/=np.maximum(np.linalg.norm(u,axis=1)[:,None],1e-20)
+            v2=np.cross(ns,u)
+            variants=[ns]
+            for tilt in sorted({min(30.,geometry_tilt_deg),geometry_tilt_deg}):
+                if tilt<=1e-8: continue
+                r=math.radians(tilt)
+                for az in np.arange(0.,360.,90.):
+                    a=math.radians(az)
+                    variants.append(math.cos(r)*ns+math.sin(r)*(math.cos(a)*u+math.sin(a)*v2))
+            axes=np.concatenate(variants)
+            aid=np.tile(idx,len(variants))
+            for distance in distances:
+                cancel()
+                if expired(): return
+                origin=points[aid]+distance*axes
+                delta=seed-origin
+                axial=np.einsum("ij,ij->i",delta,-axes)
+                length2=np.einsum("ij,ij->i",delta,delta)
+                radial2=np.maximum(0.,length2-axial**2)
+                valid=(axial>0)&(axial<=distance/math.cos(half)*1.15)&(radial2<=(axial*tangent)**2)&((-delta)@anchor_normals[seed_id]>.02*np.sqrt(length2))
+                rows=np.flatnonzero(valid)
+                # Prefer the requested target/near-centred proposals; check
+                # a diverse bounded set before increasing distance.
+                score=radial2[rows]/np.maximum(axial[rows]**2,1e-20)+.02*(1-np.einsum("ij,ij->i",axes[rows],anchor_normals[aid[rows]]))
+                order=rows[np.argsort(score,kind="stable")]
+                checked=0; viable=0
+                distinct=set()
+                for row in order:
+                    cancel()
+                    if expired() or checked>=64 or viable>=5: break
+                    index=int(aid[row]); variant=int(row//len(idx)); patch=int(sample_patches[index])
+                    spatial=(patch,*np.floor(points[index]/max(5.,resolution)).astype(int),variant)
+                    if spatial in distinct: continue
+                    distinct.add(spatial); checked+=1
+                    p=points[index]; face=int(ids[index]); axis=axes[row]; nozzle=origin[row]
+                    key=(distance,index,variant)
+                    if key not in cache:
+                        cache[key]=(surface.closest_point(nozzle)[2]>=d-1e-6
+                                    and not clearance.too_close(nozzle,patch,d)
+                                    and surface.visible(nozzle,[p])[0] and not surface.collides(nozzle,-axis))
+                    if not cache[key] or not surface.visible(nozzle,[seed])[0]: continue
+                    viable+=1
+                    normal=normals[face]
+                    edges=np.roll(v[f[face]],-1,axis=0)-v[f[face]]
+                    longitudinal=edges[np.argmax(np.linalg.norm(edges,axis=1))]
+                    longitudinal-=normal*(longitudinal@normal)
+                    longitudinal/=max(np.linalg.norm(longitudinal),1e-20)
+                    for direction in (longitudinal,np.cross(normal,longitudinal)):
+                        for sign in (1,-1):
+                            if expired(): return
+                            yield projected_stroke(p,face,direction,sign,offset_repair=True,
+                                                   distance_mm=distance,spray_axis=axis)
+        # The ordinary search has its original full budget. The additional
+        # adaptive pass has its own bounded repair budget and hard point cap.
+        while queues and adaptive_count<max_repairs and attempts_adaptive<max_attempts and not expired():
+            cancel()
+            queue=queues.pop(0); remaining=queue[~covered[queue]&~tried[queue]]
+            if not len(remaining): continue
+            queues.append(queue)
+            seed_id=int(remaining[np.argmax(separation[remaining])]) if attempts_adaptive else int(remaining[np.argmax(weights[remaining])])
+            np.minimum(separation,np.linalg.norm(points-points[seed_id],axis=1),out=separation)
+            nearby=np.asarray(tree.query_ball_point(points[seed_id],max(resolution,pitch*.25)),int)
+            tried[nearby[sample_patches[nearby]==sample_patches[seed_id]]]=True
+            attempts_adaptive+=1
+            for stroke in adaptive_candidates(seed_id):
+                cancel()
+                if expired(): break
+                if stroke is None or count+len(stroke["points"])>max_points: continue
+                trial,_=evaluate(stroke)
+                if trial is None or not trial[seed_id] or not np.any(trial&~covered): continue
+                covered[:]=trial; repairs.append(stroke); count+=len(stroke["points"]); adaptive_count+=1
+                progress_event(progress,"coverage",f"Exterior repair: surface {sample_patches[seed_id]} · {stroke['exterior_standoff_mm']:.1f} mm · {percent():.2f}% coverage")
+                break
     hit_area=np.bincount(ids[covered],weights=weights[covered],minlength=len(f))
     fractions=np.divide(hit_area,areas,out=np.zeros_like(areas),where=areas>0)
     after=percent()
@@ -498,11 +605,11 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             final=float(weights[mask&covered].sum())
             patch_stats[patch]=dict(area_mm2=area,covered_mm2=final)
             progress_event(progress,"coverage",f"Surface {patch}: {100*initial/area:.2f}% → {100*final/area:.2f}% sampled coverage")
-    progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes ({boundary_count} boundary, {dual_count} dual-surface, {offset_count} offset) · {len(blocked)} blocked baseline strokes",done=1,total=1)
+    progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes ({boundary_count} boundary, {dual_count} dual-surface, {offset_count} offset, {adaptive_count} adaptive distance) · {len(blocked)} blocked baseline strokes",done=1,total=1)
     return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
         target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
         boundary_attempts=boundary_attempts,boundary_repair_strokes=boundary_count,dual_surface_strokes=dual_count,
-        offset_repair_strokes=offset_count,offset_attempts=offset_attempts,
+        offset_repair_strokes=offset_count+adaptive_count,offset_attempts=offset_attempts,adaptive_repair_strokes=adaptive_count,
         attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,blocked_gun_strokes=blocked_gun,
         blocked_standoff_strokes=blocked_standoff,blocked_occluded_strokes=blocked_occluded,resolution_mm=resolution,
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
@@ -529,7 +636,7 @@ def optimize_group_coverage(vertices,faces,labels,allowed,selected,strokes,profi
     if sum(len(s["points"]) for i,s in enumerate(strokes) if i not in set(blocked))+sum(len(s["points"]) for s in repairs)>30000:
         raise ValueError("Standard coverage repair exceeds 30,000 waypoint budget")
     combined=dict(reports[0])
-    for key in ("target_area_mm2","uncovered_area_mm2","repair_strokes","attempts","boundary_attempts","boundary_repair_strokes","dual_surface_strokes","offset_repair_strokes","offset_attempts","blocked_baseline_strokes",
+    for key in ("target_area_mm2","uncovered_area_mm2","repair_strokes","attempts","boundary_attempts","boundary_repair_strokes","dual_surface_strokes","offset_repair_strokes","offset_attempts","adaptive_repair_strokes","blocked_baseline_strokes",
                 "blocked_gun_strokes","blocked_standoff_strokes","blocked_occluded_strokes"):
         combined[key]=sum(r[key] for r in reports)
     for key in ("before_percent","after_percent"):
