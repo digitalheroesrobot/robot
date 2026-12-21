@@ -52,14 +52,17 @@ class PrimaryTests(unittest.TestCase):
 
     def test_gpu_stroke_requires_original_preflight_and_preserves_fallback(self):
         primary=Primary.__new__(Primary)
-        primary.node=Mock(args=NS(orientation_limit_deg=30))
+        primary.node=Mock(args=NS(orientation_limit_deg=30,orientation_step_deg=15,max_candidates=24))
         primary.session=Mock()
         primary.log=Mock();primary.active=False;primary.pose=None
-        primary.session.request.return_value=dict(joints=self.qs.tolist(),method="CUROBO_CARTESIAN",seconds=.01)
+        primary.session.request.return_value=dict(candidates=[dict(joints=self.qs.tolist(),rolls=[0.,0.],
+            method="CUROBO_CONSTANT_ROLL")],seconds=.01,diagnostics=[],cartesian_seeds=[])
         fake=NS(left_positions=lambda x:self.q.tolist())
         with patch.dict(sys.modules,{"Reachability_Search":fake}),patch("CuRobo_Primary.try_proposal",return_value=None) as validate:
             self.assertIsNone(primary.try_stroke(None,self.targets))
-            self.assertEqual(validate.call_count,3)
+            self.assertEqual(validate.call_count,2)
+            self.assertEqual(primary.session.request.call_args_list[0].kwargs["rolls"],[0.])
+            self.assertEqual(primary.session.request.call_args_list[1].kwargs["rolls"],[0.,15.,-15.,30.,-30.])
         self.assertFalse(primary.active)
         sentinel=("validated","method")
         with patch.dict(sys.modules,{"Reachability_Search":fake}),patch("CuRobo_Primary.try_proposal",return_value=sentinel):
@@ -68,7 +71,7 @@ class PrimaryTests(unittest.TestCase):
 
     def test_missing_or_failed_gpu_returns_to_original(self):
         primary=Primary.__new__(Primary)
-        primary.node=Mock(args=NS(orientation_limit_deg=30))
+        primary.node=Mock(args=NS(orientation_limit_deg=30,orientation_step_deg=15,max_candidates=24))
         primary.session=Mock(owner=True);session=primary.session
         primary.log=Mock();primary.active=False;primary.pose=None
         session.request.side_effect=RuntimeError("CUDA error")

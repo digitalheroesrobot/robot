@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+from CuRobo_Search import graph_paths
 
 BASE="openarmx_body_link0"
 TIP="openarmx_left_hand_tcp"
@@ -115,7 +116,7 @@ class Engine:
     def tensor(self,x):
         return self.torch.as_tensor(np.asarray(x),device=self.device,dtype=self.torch.float32).contiguous()
 
-    def solve(self,p,r,seeds=1):
+    def solve(self,p,r,seeds=1,seed=None):
         p=np.asarray(p,float);r=np.asarray(r,float)
         if not len(p) or p.shape!=(len(p),3) or r.shape!=(len(p),3,3):
             raise ValueError("Invalid cuRobo target batch")
@@ -124,7 +125,16 @@ class Engine:
             pos=p[i:i+BATCH];ori=r[i:i+BATCH]
             goals=self.GoalToolPose.from_poses({self.tip:self.Pose(position=self.tensor(pos),
                 quaternion=self.tensor(wxyz(ori)))},num_goalset=1)
-            result=self.ik.solve_pose(goals,return_seeds=seeds)
+            kwargs={}
+            if seed is not None:
+                a=np.asarray(seed,float)
+                if a.shape==(7,):a=np.broadcast_to(a,(len(p),7))
+                if a.shape!=(len(p),7) or not np.isfinite(a).all():
+                    raise ValueError("Invalid seeded IK state")
+                current=self.tensor(a[i:i+BATCH][:,np.argsort(self.order)].copy())
+                kwargs=dict(current_state=self.JointState.from_position(current,
+                    joint_names=list(self.ik.joint_names)),seed_config=current[:,None,:])
+            result=self.ik.solve_pose(goals,return_seeds=seeds,**kwargs)
             values=result.solution.detach().cpu().numpy().reshape(len(pos),-1,7)[:,:,self.order]
             good=result.success.detach().cpu().numpy().reshape(len(pos),-1).astype(bool)
             if values.shape[:2]!=good.shape:raise RuntimeError("Unexpected cuRobo IK output shape")
@@ -137,7 +147,7 @@ class Engine:
         start=time.perf_counter()
         # Try three permissible roll hypotheses only for ranking. Each exact
         # proposal below preserves the requested full quaternion.
-        roll=Rotation.from_euler("z",[0,90,-90],degrees=True).as_matrix()
+        roll=Rotation.from_euler("z",np.array([0,90,-90])[:,None],degrees=True).as_matrix()
         rotations=r[:,None,:,:]@roll[None,:,:,:]
         counts=[];distances=[]
         for begin in range(0,len(xs),16):
@@ -146,7 +156,7 @@ class Engine:
             n=len(p)
             points=np.broadcast_to(targets[:,:,None,:],(len(x),n,3,3)).reshape(-1,3)
             ori=np.broadcast_to(rotations[None,:,:,:,:],(len(x),n,3,3,3)).reshape(-1,3,3)
-            q,success=self.solve(points,ori)
+            q,success=self.solve(points,ori,seed=self.start)
             valid=success & np.isfinite(q).all(axis=-1)
             ok=valid.reshape(len(x),n,3,-1)
             count=ok.any(axis=(2,3)).sum(axis=1)
@@ -182,10 +192,16 @@ class Engine:
         p=np.asarray(job["positions"],float);r=np.asarray(job["orientations"],float)
         start=time.perf_counter()
         seed=np.asarray(job.get("start",self.start),float)
-        q,good=self.solve(p[:1],r[:1],seeds=4)
-        valid=good[0]&np.isfinite(q[0]).all(axis=1)
-        if valid.any() and len(p)>=2:
-            first=q[0,np.argmin(np.where(valid,np.linalg.norm(q[0]-seed,axis=1),np.inf))]
+        diagnostics={}
+        first=job.get("first")
+        if first is not None:
+            first=np.asarray(first,float)
+            if first.shape!=(7,) or not np.isfinite(first).all():raise ValueError("Invalid Cartesian first knot")
+        else:
+            q,good=self.solve(p[:1],r[:1],seeds=8,seed=seed)
+            valid=good[0]&np.isfinite(q[0]).all(axis=1)
+            if valid.any():first=q[0,np.argmin(np.where(valid,np.linalg.norm(q[0]-seed,axis=1),np.inf))]
+        if first is not None and len(p)>=2:
             try:
                 planner=self.make_planner(job.get("product_pose"))
                 order=self.joint_order(planner)
@@ -216,14 +232,80 @@ class Engine:
                 return dict(joints=np.vstack(parts).tolist(),method="CUROBO_CARTESIAN",
                             seconds=time.perf_counter()-start,collision_proposal=self.collision_ready)
             except Exception as exc:
+                diagnostics["cartesian_error"]=f"{type(exc).__name__}: {exc}"[:500]
                 print(f"[CUROBO] Cartesian proposal unavailable: {exc}",flush=True)
+        else:diagnostics["cartesian_error"]="No first-waypoint IK solution"
+        if job.get("cartesian_only"):
+            return dict(joints=None,method="CUROBO_CARTESIAN",seconds=time.perf_counter()-start,
+                        collision_proposal=False,diagnostics=diagnostics)
         # Batch IK ladder is an additional proposal, not a substitute for
         # exact path checks. Never bridge a missing or discontinuous waypoint.
-        q,good=self.solve(p,r,seeds=8)
+        q,good=self.solve(p,r,seeds=16,seed=seed)
         selected=best_connected(q,good,seed)
         return dict(joints=None if selected is None else selected.tolist(),method="CUROBO_IK_LADDER",
-                    seconds=time.perf_counter()-start,collision_proposal=False)
+                    seconds=time.perf_counter()-start,collision_proposal=False,diagnostics=diagnostics)
 
+    def search(self,job):
+        """Batch all permitted pose/roll combinations on CUDA before graph search."""
+        start=time.perf_counter()
+        p=np.asarray(job["positions"],float);r=np.asarray(job["orientations"],float)
+        angles=np.asarray(job["rolls"],float);seed=np.asarray(job["start"],float)
+        if (p.ndim!=2 or p.shape[1]!=3 or r.shape!=(len(p),3,3) or not len(p)
+                or angles.ndim!=1 or not 1<=len(angles)<=721 or not np.isfinite(angles).all()
+                or seed.shape!=(7,) or not np.isfinite(seed).all()):
+            raise ValueError("Invalid GPU search request")
+        candidates=[];reports=[];cartesian=[]
+        # Bounded angle blocks prevent a large stroke/grid from blowing VRAM.
+        # solve() itself always submits fixed-size CUDA batches.
+        qs=[];flags=[]
+        for begin in range(0,len(angles),8):
+            a=angles[begin:begin+8]
+            rotations=r[:,None,:,:]@Rotation.from_euler("z",a[:,None],degrees=True).as_matrix()[None,:,:,:]
+            points=np.broadcast_to(p[:,None,:],(len(p),len(a),3))
+            q,ok=self.solve(points.reshape(-1,3),rotations.reshape(-1,3,3),seeds=16,seed=seed)
+            qs.append(q.reshape(len(p),len(a),-1,7));flags.append(ok.reshape(len(p),len(a),-1))
+        q=np.concatenate(qs,axis=1);ok=np.concatenate(flags,axis=1)
+        if len(angles)==1:
+            paths,initial=graph_paths(q[:,0],ok[:,0],np.full(ok[:,0].shape,angles[0]),seed,max_paths=1)
+            if not paths and initial["ik_rows"]>0:
+                from CuRobo_Search import neighbor_seeds
+                repaired=[];repaired_ok=[]
+                desired=r@Rotation.from_euler("z",angles[0],degrees=True).as_matrix()
+                for reverse in (False,True):
+                    seeds=neighbor_seeds(q[:,0],ok[:,0],seed,reverse=reverse)
+                    v,f=self.solve(p,desired,seeds=16,seed=seeds)
+                    repaired.append(v[:,None]);repaired_ok.append(f[:,None])
+                q=np.concatenate([q]+repaired,axis=2);ok=np.concatenate([ok]+repaired_ok,axis=2)
+        def add(paths,method):
+            for values,roll,cost in paths:
+                if any(np.max(np.abs(values-np.asarray(c["joints"])))<1e-4 for c in candidates):continue
+                candidates.append(dict(joints=values.tolist(),rolls=roll.tolist(),cost=cost,method=method))
+        for i,a in enumerate(angles):
+            arr=np.full(ok[:,i].shape,a)
+            paths,info=graph_paths(q[:,i],ok[:,i],arr,seed,max_paths=2)
+            reports.append(dict(roll=float(a),**info))
+            add(paths,"CUROBO_CONSTANT_ROLL")
+            valid=ok[0,i]&np.isfinite(q[0,i]).all(axis=-1)
+            if valid.any():
+                v=q[0,i,valid]
+                first=paths[0][0][0] if paths else v[np.argmin(np.linalg.norm(v-seed,axis=-1))]
+                cartesian.append(dict(roll=float(a),first=first.tolist(),ik_rows=info["ik_rows"],
+                                      longest_prefix=info["longest_prefix"]))
+        # Adaptive graph permits a different sampled roll at every waypoint.
+        # Use all seeded IK results per roll; graph considers only finite successful candidates.
+        if len(angles)>1:
+            arr=np.broadcast_to(angles[None,:,None],ok.shape).reshape(len(p),-1)
+            paths,info=graph_paths(q.reshape(len(p),-1,7),ok.reshape(len(p),-1),arr,seed,max_paths=3)
+            add(paths,"CUROBO_ADAPTIVE_ROLL");reports.append(dict(roll="adaptive",**info))
+        # Distinct complete alternatives survive to original validation; cap only
+        # GPU proposals, never the original recovery hierarchy.
+        candidates.sort(key=lambda c:c["cost"])
+        chosen=candidates[:6]
+        adaptive=next((c for c in candidates if c["method"]=="CUROBO_ADAPTIVE_ROLL"),None)
+        if adaptive is not None and not any(c is adaptive for c in chosen):chosen=chosen[:5]+[adaptive]
+        cartesian.sort(key=lambda c:(-c["ik_rows"],-c["longest_prefix"],abs(c["roll"])))
+        return dict(candidates=chosen,cartesian_seeds=cartesian[:2],diagnostics=reports,
+                    seconds=time.perf_counter()-start,collision_proposal=False)
 
     def transfer(self,job):
         """GPU joint-space motion proposal; original CPU controller retimes it."""
@@ -278,7 +360,7 @@ def main(directory):
             continue
         response=directory/(token+".result")
         try:
-            methods={"rank":engine.rank,"propose":engine.propose,"transfer":engine.transfer,"ik":engine.ik_candidates}
+            methods={"rank":engine.rank,"propose":engine.propose,"search":engine.search,"transfer":engine.transfer,"ik":engine.ik_candidates}
             result=methods[job["action"]](job)
             write(response,dict(ok=True,result=result))
         except Exception as exc:

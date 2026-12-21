@@ -34,10 +34,13 @@ def main():
     for i,(p,r) in enumerate(references,1):
         x,y,z=p;qx,qy,qz,qw=Rotation.from_matrix(r).as_quat()
         targets.append(SimpleNamespace(row_index=i,x=x,y=y,z=z,qx=qx,qy=qy,qz=qz,qw=qw))
-    def validate(joints):
-        if joints is None:return False
-        path=exact_path(model,targets,{str(i+1):q for i,q in enumerate(joints)},np.deg2rad(15))
-        return path is not None and model.checked_samples(targets,path) is not None
+    def validate(joints,rolls=None):
+        if joints is None:return False,"no complete joint path"
+        diagnostic=[]
+        path=exact_path(model,targets,{str(i+1):q for i,q in enumerate(joints)},np.deg2rad(15),rolls,diagnostic)
+        if path is None:return False,"; ".join(diagnostic)
+        if model.checked_samples(targets,path) is None:return False,"dense FK rejected"
+        return True,"passed"
     def cpu():
         previous=start.copy();joints=[]
         for p,r in references:
@@ -52,12 +55,23 @@ def main():
         rows=[]
         for _ in range(args.repeat+1):
             t=time.perf_counter();joints=fn();proposed=time.perf_counter()
-            valid=validate(joints);end=time.perf_counter()
-            rows.append((1000*(proposed-t),1000*(end-t),valid))
+            if isinstance(joints,dict):
+                valid=False;reasons=[];method=None
+                for c in joints["candidates"]:
+                    valid,reason=validate(c["joints"],c["rolls"])
+                    reasons.append(reason)
+                    if valid:method=c["method"];break
+                if not reasons:reasons=["no connected GPU proposal"]
+                details=dict(valid=valid,reasons=reasons,method=method,search=joints["diagnostics"])
+            else:
+                valid,reason=validate(joints);details=dict(valid=valid,reasons=[reason])
+            end=time.perf_counter()
+            rows.append((1000*(proposed-t),1000*(end-t),valid,details))
         rows=rows[1:]
         return dict(proposal_median_ms=statistics.median(x[0] for x in rows),
                     proposal_and_dense_fk_median_ms=statistics.median(x[1] for x in rows),
-                    valid_runs=sum(x[2] for x in rows),repeat=args.repeat)
+                    valid_runs=sum(x[2] for x in rows),repeat=args.repeat,
+                    runs=[x[3] for x in rows])
     results={}
     if args.backend in ("cpu","both"):results["cpu_reference"]=measure(cpu)
     if args.backend in ("gpu","both"):
@@ -70,12 +84,13 @@ def main():
                 session=Session(python,Path(__file__).parent,dict(robot_description=desc,joints=start),
                                 [],[],lambda _:None,lambda:False,allow_collision=False)
                 startup=time.perf_counter()-t
-                methods=[]
                 def proposal():
-                    result=session.request("propose",positions=positions.tolist(),orientations=rotations.tolist(),
-                        start=start.tolist(),product_pose=None)
-                    methods.append(result["method"]);return result["joints"]
-                results["gpu"]=dict(measure(proposal),startup_s=startup,device=session.ready["device"],methods=methods[1:])
+                    return session.request("search",positions=positions.tolist(),orientations=rotations.tolist(),
+                        start=start.tolist(),product_pose=None,rolls=[0.])
+                results["gpu"]=dict(measure(proposal),startup_s=startup,device=session.ready["device"])
+                c,g=results.get("cpu_reference"),results["gpu"]
+                if c and c["valid_runs"]==g["valid_runs"]==args.repeat:
+                    g["validated_speedup"]=c["proposal_and_dense_fk_median_ms"]/g["proposal_and_dense_fk_median_ms"]
             except (OSError,RuntimeError,ValueError,TypeError,KeyError) as exc:
                 results["gpu"]=dict(status="unavailable",reason=str(exc))
             finally:

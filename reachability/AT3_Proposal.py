@@ -4,20 +4,23 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
-def exact_path(model,targets,hints,jump,rolls=None):
+def exact_path(model,targets,hints,jump,rolls=None,diagnostic=None):
+    def reject(message):
+        if diagnostic is not None:diagnostic.append(message)
+        return None
     path=[]
     rolls=[0.]*len(targets) if rolls is None else rolls
-    if len(rolls)!=len(targets):return None
+    if len(rolls)!=len(targets):return reject("roll count mismatch")
     for t,roll in zip(targets,rolls):
         q=np.asarray(hints[str(t.row_index)],float)
         if q.shape!=(7,) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):
-            return None
-        if path and np.max(np.abs(q-path[-1][0]))>jump:return None
+            return reject(f"row {t.row_index}: invalid joint values or position limits")
+        if path and np.max(np.abs(q-path[-1][0]))>jump:return reject(f"row {t.row_index}: joint jump exceeds limit")
         p,r,_,_=model.fk(q)
         ep=float(np.linalg.norm(p-[t.x,t.y,t.z]))
         desired=Rotation.from_quat([t.qx,t.qy,t.qz,t.qw])*Rotation.from_euler("z",roll,degrees=True)
         ea=float((desired.inv()*Rotation.from_matrix(r)).magnitude())
-        if ep>.0001 or ea>math.radians(.1):return None
+        if ep>.0001 or ea>math.radians(.1):return reject(f"row {t.row_index}: FK error {ep*1000:.6f} mm / {math.degrees(ea):.6f} deg")
         path.append((q,float(roll),ep,ea))
     return path
 
@@ -27,15 +30,24 @@ def try_proposal(node,current,targets,hints,rolls=None):
     accepted=False
     try:
         node.check_stop()
-        if rolls is not None and any(not math.isfinite(r) or abs(r)>node.args.orientation_limit_deg for r in rolls):return None
-        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD,rolls)
-        if path is None:return None
+        if rolls is not None and any(not math.isfinite(r) or abs(r)>node.args.orientation_limit_deg for r in rolls):
+            node.get_logger().info("[AT3 CUROBO] Proposal rejected: tool-roll bound")
+            return None
+        diagnostic=[]
+        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD,rolls,diagnostic)
+        if path is None:
+            node.get_logger().info(f"[AT3 CUROBO] Proposal rejected: {diagnostic}")
+            return None
         # Original dense FK, live collision checks, approach and bridge, and
         # final MoveIt checks; then original controller retiming/preflight.
         result=node.sampled_axial_stroke(current,targets,path,source_knots=True)
-        if not result:return None
+        if not result:
+            node.get_logger().info("[AT3 CUROBO] Proposal rejected: original sampled Cartesian/collision/approach checks")
+            return None
         result,method,error=node.fixed_x_preflight(current,targets,result,result[3])
-        if not result or error:return None
+        if not result or error:
+            node.get_logger().info(f"[AT3 CUROBO] Proposal rejected: original dynamic preflight: {error}")
+            return None
         from Painting_Plan import capture_section
         capture_section(node,targets,result,1,method)
         node.check_stop()

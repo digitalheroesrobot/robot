@@ -314,3 +314,30 @@ git switch feature/validated-painting-control
 This branch is experimental until actual CUDA/MoveIt simulation is qualified
 on the target workstation. Do not use it for physical robot execution based
 on synthetic or mocked tests alone.
+
+## Expanded GPU stroke search
+
+The primary planner tests exact recorded orientation first. If not certified, it
+batches the original configured tool-roll grid on CUDA (the 180-degree grid at
+15-degree increments contains 24 distinct rotations). Each pose gets 16 IK
+seeds, including the measured/planning start configuration. An unsuccessful
+exact search can be refined with preceding/following IK configurations as seeds.
+The bounded CPU hypothesis graph compares joint continuity and roll changes,
+retaining complete constant-roll and adaptive-roll paths. GPU proposals never
+skip waypoints; the original CPU recovery remains unchanged if none pass.
+Only complete candidates enter original sampled FK, scene collision, approach,
+retiming and dynamic preflight. Cartesian optimization is attempted with the
+best available first-waypoint configurations after the batched search.
+
+Look for `[CUROBO PRIMARY] GPU batched`, per-roll IK coverage/missing local rows,
+continuous prefix, `CUROBO_CONSTANT_ROLL`, `CUROBO_ADAPTIVE_ROLL`, and
+`Original full preflight passed`. GPU IK proposals are kinematics-only;
+`GPU collision screening=False` is expected unless an approved sphere model
+is supplied for Cartesian/transfer proposals. Do not infer a verified collision
+model from these logs. The original MoveIt collision scene is mandatory.
+
+The synthetic benchmark reports per-run rejection reasons and only emits
+`validated_speedup` if both backends pass every measured trial. It exercises
+the exact-roll batched IK path; actual flange/bore/side-surface validation in
+Robot 1 simulation is necessary to qualify the expanded roll search. No
+physical execution or real controller safety settings have changed.

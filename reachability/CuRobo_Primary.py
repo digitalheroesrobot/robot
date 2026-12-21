@@ -15,6 +15,7 @@ from scipy.spatial.transform import Rotation
 
 from AT3_CuRobo import BASE, TIP, JOINTS
 from AT3_Proposal import try_proposal
+from CuRobo_Search import allowed_rolls
 
 APP=Path(__file__).resolve().parents[1]/"openarmx-painting-robot"
 if str(APP) not in sys.path:sys.path.insert(0,str(APP))
@@ -127,39 +128,59 @@ class Primary:
         rot=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
         seed=left_positions(current)
         limit=float(self.node.args.orientation_limit_deg)
-        # Start with the exact recorded tool orientation, then a bounded
-        # coherent roll recovery within the existing permitted roll range.
-        angles=[0.]
-        if limit>0:angles.extend([min(45.,limit),-min(45.,limit)])
+        step=float(getattr(self.node.args,"orientation_step_deg",15.))
+        angles=allowed_rolls(limit,step,getattr(self.node.args,"max_candidates",24))
         begin=time.perf_counter()
-        for roll in angles:
+        request=dict(positions=p.tolist(),orientations=rot.tolist(),start=list(seed),product_pose=self.pose)
+        def certify(joints,rolls,method,seconds,collision=False):
             self.node.check_stop()
-            r=rot@Rotation.from_euler("z",roll,degrees=True).as_matrix()
+            q=np.asarray(joints,float)
+            if q.shape!=(len(targets),7) or not np.isfinite(q).all():return None
+            self.log(f"[CUROBO PRIMARY] {method} rows {targets[0].row_index}-{targets[-1].row_index}; "
+                     f"roll range={min(rolls):.1f}..{max(rolls):.1f}; search={seconds:.3f}s; "
+                     f"GPU collision screening={collision}; not validated")
+            hints={str(t.row_index):a.tolist() for t,a in zip(targets,q)}
+            self.active=True
             try:
-                data=self.session.request("propose",positions=p.tolist(),orientations=r.tolist(),
-                    start=list(seed),product_pose=self.pose)
-                self.log(f"[CUROBO PRIMARY] {data['method']} rows {targets[0].row_index}-{targets[-1].row_index}; "
-                         f"roll={roll:.1f}; GPU={data['seconds']:.3f}s; "
-                         f"GPU collision screening={bool(data.get('collision_proposal'))}; not validated")
-                if data["joints"] is None:continue
-                q=np.asarray(data["joints"],float)
-                if q.shape!=(len(targets),7) or not np.isfinite(q).all():continue
-                hints={str(t.row_index):a.tolist() for t,a in zip(targets,q)}
-                self.active=True
-                try:
-                    certified=try_proposal(self.node,current,targets,hints,rolls=[roll]*len(targets))
-                finally:
-                    self.active=False
-                if certified:
-                    self.log(f"[CUROBO PRIMARY] Original full preflight passed in {time.perf_counter()-begin:.3f}s")
-                    return certified
-            except OPTIONAL_ERRORS as exc:
-                self.log(f"[CUROBO PRIMARY] GPU proposal unavailable: {exc}; original planner retained")
-                if self.session is not None and not getattr(self.session,"owner",True):
-                    try:(self.session.dir/"primary-failed").touch()
-                    except OSError:pass
-                self.close()
-                break
+                result=try_proposal(self.node,current,targets,hints,rolls=rolls)
+            finally:
+                self.active=False
+            if result:self.log(f"[CUROBO PRIMARY] Original full preflight passed in {time.perf_counter()-begin:.3f}s")
+            return result
+        try:
+            # First preserve exact input orientation; expand only when required.
+            for grid in ([0.],angles) if len(angles)>1 else ([0.],):
+                self.node.check_stop()
+                info=self.session.request("search",rolls=grid,**request)
+                self.node.check_stop()
+                self.log(f"[CUROBO PRIMARY] GPU batched {len(grid)} rolls x {len(targets)} waypoints "
+                         f"in {info['seconds']:.3f}s; complete graph proposals={len(info['candidates'])}")
+                for d in info["diagnostics"]:
+                    self.log(f"[CUROBO PRIMARY] roll={d['roll']}: IK rows={d['ik_rows']}/{d['rows']}; "
+                             f"solutions={d['ik_solutions']}; continuous prefix={d['longest_prefix']}/{d['rows']}; "
+                             f"missing local rows={d['missing_rows'][:12]}")
+                for c in info["candidates"]:
+                    result=certify(c["joints"],c["rolls"],c["method"],info["seconds"])
+                    if result:return result
+                # Cartesian optimization is costlier: run only after broad IK search.
+                if grid!=angles:continue
+                for c in info["cartesian_seeds"]:
+                    self.node.check_stop()
+                    roll=c["roll"];r=rot@Rotation.from_euler("z",roll,degrees=True).as_matrix()
+                    data=self.session.request("propose",**{**request,"orientations":r.tolist(),
+                        "first":c["first"],"cartesian_only":True})
+                    if data["joints"] is None:
+                        self.log(f"[CUROBO PRIMARY] Cartesian roll={roll}: {data.get('diagnostics',{})}")
+                        continue
+                    result=certify(data["joints"],[roll]*len(targets),data["method"],data["seconds"],
+                                   bool(data.get("collision_proposal")))
+                    if result:return result
+        except OPTIONAL_ERRORS as exc:
+            self.log(f"[CUROBO PRIMARY] GPU proposal unavailable: {exc}; original planner retained")
+            if self.session is not None and not getattr(self.session,"owner",True):
+                try:(self.session.dir/"primary-failed").touch()
+                except OSError:pass
+            self.close()
         self.node.check_stop()
         self.log("[CUROBO PRIMARY] No certified GPU stroke; original recovery hierarchy retained")
         return None
