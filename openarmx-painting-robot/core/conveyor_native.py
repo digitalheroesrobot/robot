@@ -219,21 +219,28 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     d=float(profile["standoff_mm"]); cone=float(profile["spray_cone_angle_deg"])
     overlap=float(profile["overlap_percent"]); spacing=float(spacing_mm)
     paint=float(painting_speed_mm_s); conveyor=float(motion["workspace_conveyor_speed_mm_s"])
-    tilt=float(tilt_deg); x0=wp[0,3]; lo=max(x0,float(motion["workspace_x_min_m"]))
+    tilt=float(tilt_deg); current_x=float(wp[0,3]); lo=float(motion["workspace_x_min_m"])
     hi=float(motion["workspace_x_max_m"]); xstep=float(motion["workspace_x_resolution_mm"])
     if (not np.isfinite([d,cone,overlap,spacing,paint,conveyor,tilt,lo,hi,xstep]).all()
             or d<50. or not 0<cone<150. or not 0<=overlap<100 or spacing<=0
             or paint<=0 or conveyor<0 or not 0<=tilt<=45. or xstep<=0):
         raise ValueError("Invalid configured spray / conveyor settings")
     if conveyor==0: raise ValueError("Conveyor speed is zero; use Generate Standard Waypoints.")
-    if hi<=lo: raise ValueError("No remaining forward conveyor work area")
+    if hi<=lo: raise ValueError("No configured forward conveyor work area")
     if (v.ndim!=2 or v.shape[1]!=3 or not np.isfinite(v).all() or
         f.ndim!=2 or f.shape[1]!=3 or not len(f) or f.min()<0 or f.max()>=len(v)
         or labels.shape!=(len(f),) or allowed.shape!=(len(f),)):
         raise ValueError("Invalid CAD selection")
     target=allowed&np.isin(labels,list(selected))
     if not selected or not target.any(): raise ValueError("Select approved paintable surfaces")
-    t0,t1=1000.*(lo-x0)/conveyor,1000.*(hi-x0)/conveyor
+    # Offline planning uses the configured entry, not the current conveyor snapshot.
+    # rigid_transform returned a private copy: preserve Y/Z, orientation and the input pose.
+    x0=lo
+    wp[0,3]=x0
+    t0,t1=0.,1000.*(hi-x0)/conveyor
+    progress_callback(f"[NATIVE] Full offline World X range {lo:.6f}..{hi:.6f} m; "
+                      f"time zero at {x0:.6f} m; current product X={current_x:.6f} m. "
+                      "Forward-only preview; no conveyor movement commanded.")
     tangent=math.tan(math.radians(cone/2.)); footprint=2*d*tangent
     resolution=min(5.,spacing/2.,footprint/8.,xstep)
     pitch=min(spacing,footprint*(1-overlap/100.)/2.)
@@ -600,12 +607,26 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
              proposals=[p for p in proposals if p["group_id"]==gid])
         for gid in sorted(set(groups.values()))],proposals=proposals,
         speed_mm_s=conveyor,paint_speed_mm_s=paint,start_x_m=float(x0),
+        planning_origin_x_m=float(x0),current_product_x_m=current_x,
+        time_reference="OFFLINE_CONFIGURED_WORKSPACE_START",
+        strokes_before_current_x=sum(p["start_x_m"]<current_x-1e-9 for p in proposals),
         workspace_min_x_m=lo,workspace_max_x_m=hi,window_start_s=t0,window_end_s=t1,
         resolution_mm=resolution,coverage_sampling=sampling,repair_sampling=report.get("sampling",{}),backend=backend.name,gpu_batches=backend.gpu_calls-gpu_before,
         elapsed_s=time.monotonic()-started,candidates=len(candidates),rejected=dict(rejected),
         reach_envelope_checked=reach is not None,reach_reason=reach_reason)
     cancel()
     return result
+
+
+_TIME_REFERENCE_FIELDS=("time_reference","planning_origin_x_m","current_product_x_m",
+                        "before_current_product_x")
+
+
+def _time_reference_metadata(result,x):
+    current=result.get("current_product_x_m",result["start_x_m"])
+    return dict(time_reference=result.get("time_reference","PREVIEW_START"),
+                planning_origin_x_m=result["start_x_m"],current_product_x_m=current,
+                before_current_product_x=x<current-1e-9)
 
 
 def save_preview_csv(path,result):
@@ -631,7 +652,7 @@ def save_preview_csv(path,result):
                 "ik_fk_world_tcp_x_m","ik_fk_world_tcp_y_m","ik_fk_world_tcp_z_m",
                 "ik_fk_world_qx","ik_fk_world_qy","ik_fk_world_qz","ik_fk_world_qw"]
             joint_names=[f"openarmx_left_joint{i}" for i in range(1,8)]
-            writer=csv.DictWriter(stream,fieldnames=fields+[name+"_rad" for name in joint_names])
+            writer=csv.DictWriter(stream,fieldnames=fields+[name+"_rad" for name in joint_names]+list(_TIME_REFERENCE_FIELDS))
             writer.writeheader()
             transfers={t["to_stroke"]:t for t in result.get("transfers",[])}
             for index,p in enumerate(result["proposals"],1):
@@ -644,7 +665,8 @@ def save_preview_csv(path,result):
                         row_kind="TRANSFER_GAP",preview_spray_intent="OFF",
                         interval_start_s=gap["start_s"],interval_end_s=gap["end_s"],
                         from_stroke=gap["from_stroke"],to_stroke=stroke_id,
-                        ik_status="NOT_CHECKED",validation_scope="UNPLANNED_TRANSFER_GAP"))
+                        ik_status="NOT_CHECKED",validation_scope="UNPLANNED_TRANSFER_GAP",
+                        **_time_reference_metadata(result,result["start_x_m"]+t*result["speed_mm_s"]/1000.)))
                 for i,(t,xyz,q) in enumerate(zip(p["times_s"],p["world_tcp_m"],p["world_quat_xyzw"])):
                     row=dict(zip(fields[:14],[t,result["status"],p["group_id"],p["strategy"],
                         result["start_x_m"]+t*result["speed_mm_s"]/1000.,
@@ -658,6 +680,7 @@ def save_preview_csv(path,result):
                         row.update(zip(fields[25:32], [*p["actual_world_tcp_m"][i],*p["actual_world_quat_xyzw"][i]]))
                         row.update({name+"_rad":value for name,value in zip(p["joint_names"],p["joint_positions_rad"][i])
                             if name in joint_names})
+                    row.update(_time_reference_metadata(result,row["product_world_x_m"]))
                     writer.writerow(row)
         os.replace(temp,path)
     finally:
@@ -673,11 +696,12 @@ def save_ik_diagnostics_csv(path,result):
     fields=["record_type","group_id","strategy","start_s","product_world_x_m",
             "ik_status","ik_knots_checked","knots","failed_knot"]
     with path.open("w",encoding="utf-8",newline="") as stream:
-        writer=csv.DictWriter(stream,fieldnames=fields)
+        writer=csv.DictWriter(stream,fieldnames=fields+list(_TIME_REFERENCE_FIELDS))
         writer.writeheader()
         for d in result.get("ik_diagnostics",[]):
             writer.writerow(dict(d,record_type="REJECTED_TRIAL_NOT_SCHEDULED",
-                product_world_x_m=result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.))
+                product_world_x_m=result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.,
+                **_time_reference_metadata(result,result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.)))
 
 def save_workspace_csv(path,result):
     """Exact tested X placements, not interpolated feasible intervals."""
@@ -690,9 +714,10 @@ def save_workspace_csv(path,result):
             "product_world_x_m","product_end_x_m","ik_status","ik_knots_checked","knots","failed_knot",
             "candidate_area_mm2","scheduled"]
     with path.open("w",encoding="utf-8",newline="") as stream:
-        writer=csv.DictWriter(stream,fieldnames=fields)
+        writer=csv.DictWriter(stream,fieldnames=fields+list(_TIME_REFERENCE_FIELDS))
         writer.writeheader()
         for d in result.get("workspace_records",[]):
             writer.writerow(dict(d,record_type="EXACT_TESTED_PLACEMENT_NOT_EXECUTABLE",
                 product_world_x_m=result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.,
-                product_end_x_m=result["start_x_m"]+d["end_s"]*result["speed_mm_s"]/1000.))
+                product_end_x_m=result["start_x_m"]+d["end_s"]*result["speed_mm_s"]/1000.,
+                **_time_reference_metadata(result,result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.)))

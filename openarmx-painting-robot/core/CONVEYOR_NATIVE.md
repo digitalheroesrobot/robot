@@ -20,7 +20,13 @@ The planner:
 - represents each stroke in product coordinates and uses the configured
   conveyor speed to compute World TCP and World X at every waypoint;
 - restricts start intervals across the entire configured forward X range,
-  with a conservative reach envelope from the live Robot 1 URDF if available;
+  with a conservative reach envelope from the live Robot 1 URDF if available.
+  The offline clock starts at the configured minimum World X, even if the
+  current product is already inside or beyond the workspace. Product Y/Z
+  and orientation are preserved. The conveyor advances only in positive X
+  at the configured speed. The current scene is never repositioned; a stroke
+  before the current product X is a proposal for a future product/run, not a
+  request to reverse or restart the conveyor;
 - selects a shared non-overlapping time schedule using bounded weighted coverage
   search, accounting for estimated inter-stroke transfer time;
 - if the running Robot 1 model is available, maps the geometry-screened
@@ -91,6 +97,9 @@ Other workflows retain their existing strict sampling budgets.
 
 ## Export and review
 
+All three native CSVs record the offline clock reference, planning origin,
+current product X and whether the reported X precedes the current product.
+The report displays the number of proposed strokes beginning before current X.
 The timed preview CSV includes stable stroke IDs, the selected surface IDs
 whose sampled area each stroke contributes to, proposed spray intent,
 interval bounds, checked knot count and validation scope.

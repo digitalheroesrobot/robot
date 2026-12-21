@@ -26,6 +26,11 @@ class ConveyorNativeReport(QDialog):
             f"Conveyor {result['speed_mm_s']:g} mm/s · Paint max {result['paint_speed_mm_s']:g} mm/s · "
             f"{result['backend']} ({result['gpu_batches']} GPU batches) · {result['elapsed_s']:.1f} s")
         header.setWordWrap(True); layout.addWidget(header)
+        origin=QLabel(f"Offline time zero: X={result['planning_origin_x_m']:.3f} m · "
+            f"Current product X={result['current_product_x_m']:.3f} m · "
+            f"{result['strokes_before_current_x']} strokes start before the current X. "
+            "Earlier placements require a future product/run; the conveyor never reverses.")
+        origin.setWordWrap(True); layout.addWidget(origin)
         sampling=result.get("coverage_sampling",{})
         if sampling:
             label=QLabel(f"Coverage grid: {sampling['effective_resolution_mm']:.3f} mm "
@@ -42,6 +47,7 @@ class ConveyorNativeReport(QDialog):
         layout.addLayout(row)
         self.plot=QtInteractor(self); layout.addWidget(self.plot.interactor,1)
         self.reference=preview_world_points(vertices,product)
+        self.reference_x_m=float(product[0,3])
         self.mesh=pv.PolyData(self.reference.copy(),np.column_stack((np.full(len(faces),3),faces)).ravel())
         self.mesh.cell_data["coverage_rgb"]=np.zeros((len(faces),3),np.uint8)
         self.plot.add_mesh(self.mesh,scalars="coverage_rgb",rgb=True,preference="cell",show_scalar_bar=False,lighting=False)
@@ -117,15 +123,24 @@ class ConveyorNativeReport(QDialog):
         points=self.reference.copy()
         if 0<=row<len(self.proposals):
             p=self.proposals[row]
-            points[:,0]+=1000*(p["start_x_m"]-self.result["start_x_m"])
+            points[:,0]+=1000*(p["start_x_m"]-self.reference_x_m)
             xyz=np.asarray(p["world_tcp_m"])*1000.
             # A stationary TCP deliberately renders as a single point.
             path=pv.PolyData(xyz[:1]) if np.ptp(xyz,axis=0).max()<1e-7 else pv.lines_from_points(xyz)
             self.path_actor=self.plot.add_mesh(path,color="#f7e26b",line_width=4,point_size=12,
                 render_points_as_spheres=True,pickable=False)
             self.status.setText(f"World TCP path, product displayed at stroke start X={p['start_x_m']:.4f} m; "
-                f"{len(xyz)} sampled poses. Heatmap is cumulative.")
+                f"{len(xyz)} sampled poses. Heatmap is cumulative."
+                + (" Earlier than current product X; future run only."
+                   if p["start_x_m"]<self.reference_x_m-1e-9 else ""))
         else: self.status.setText("Select a stroke to see its timed World TCP path.")
+        # Follow the displayed product so distant offline X placements remain visible.
+        delta=float(points[0,0]-self.mesh.points[0,0])
+        if abs(delta)>1e-7:
+            camera=self.plot.camera
+            pos=camera.GetPosition(); focal=camera.GetFocalPoint()
+            camera.SetPosition(pos[0]+delta,pos[1],pos[2])
+            camera.SetFocalPoint(focal[0]+delta,focal[1],focal[2])
         self.mesh.points=points; self.mesh.Modified(); self.plot.renderer.ResetCameraClippingRange(); self.plot.render()
 
     def export(self):

@@ -95,6 +95,53 @@ class NativeTests(unittest.TestCase):
             with self.assertRaises(ValueError): save_preview_csv(path,r)
 
     @unittest.skipUnless(HAS_VTK,"VTK required")
+    def test_offline_full_range_independent_of_current_x(self):
+        wp=np.eye(4); wp[:3,:3]=Rotation.from_euler("z",30,degrees=True).as_matrix()
+        wp[:3,3]=[0.,.025,.015]
+        motion=dict(MOTION,workspace_x_min_m=-.1,workspace_x_max_m=.8)
+        baseline=self.case(world_product=wp,motion=motion,reach=(np.zeros(3),.8,0.))
+        self.assertTrue(baseline["proposals"])
+        for x in (-.2,.59,2.):
+            with self.subTest(current_x=x):
+                wp[0,3]=x; saved=wp.copy()
+                r=self.case(world_product=wp,motion=motion,reach=(np.zeros(3),.8,0.))
+                np.testing.assert_array_equal(wp,saved)
+                self.assertEqual(r["start_x_m"],-.1)
+                self.assertEqual(r["planning_origin_x_m"],-.1)
+                self.assertEqual(r["current_product_x_m"],x)
+                self.assertEqual(r["window_start_s"],0.)
+                self.assertAlmostEqual(r["window_end_s"],30.)
+                self.assertEqual(r["time_reference"],"OFFLINE_CONFIGURED_WORKSPACE_START")
+                self.assertEqual(r["covered_area_mm2"],baseline["covered_area_mm2"])
+                self.assertEqual(len(r["proposals"]),len(baseline["proposals"]))
+                previous_end=0.
+                for a,b in zip(r["proposals"],baseline["proposals"]):
+                    np.testing.assert_allclose(a["times_s"],b["times_s"])
+                    np.testing.assert_allclose(a["world_tcp_m"],b["world_tcp_m"])
+                    np.testing.assert_allclose(a["world_quat_xyzw"],b["world_quat_xyzw"])
+                    self.assertGreaterEqual(a["start_s"],previous_end)
+                    self.assertAlmostEqual(a["start_x_m"],-.1+a["start_s"]*.03)
+                    self.assertLessEqual(a["end_x_m"],.8+1e-9)
+                    self.assertGreaterEqual(a["end_x_m"],a["start_x_m"])
+                    previous_end=a["end_s"]
+                if x==2.:
+                    self.assertEqual(r["strokes_before_current_x"],len(r["proposals"]))
+                if x==-.2:
+                    self.assertEqual(r["strokes_before_current_x"],0)
+                if x==.59:
+                    self.assertGreater(r["strokes_before_current_x"],0)
+                    with tempfile.TemporaryDirectory() as td:
+                        path=Path(td)/"preview.csv"; save_preview_csv(path,r)
+                        with path.open() as f: rows=list(csv.DictReader(f))
+                        self.assertTrue(any(row["before_current_product_x"]=="True" for row in rows))
+                        for row in rows:
+                            self.assertEqual(row["time_reference"],r["time_reference"])
+                            self.assertAlmostEqual(float(row["planning_origin_x_m"]),-.1)
+                            self.assertAlmostEqual(float(row["current_product_x_m"]),x)
+                            self.assertAlmostEqual(float(row["product_world_x_m"]),
+                                -.1+float(row["native_preview_time_s"])*.03)
+
+    @unittest.skipUnless(HAS_VTK,"VTK required")
     def test_obstruction_and_unselected_faces(self):
         v,f=plate(); v=np.vstack([v,v+[0,0,20]]); f=np.vstack([f,f+4])
         r=self.case(v,f,labels=[1,1,2,2],allowed=[True,True,False,False])
@@ -297,7 +344,8 @@ class NativeTests(unittest.TestCase):
                 if p[0]<-.2: return None
                 return np.r_[p,np.zeros(4)],0.,0.,0.
             def fk(self,q): return q[:3],Rotation.from_euler("x",180,degrees=True).as_matrix()
-        r=self.case(model_loader=Model,reach=(np.zeros(3),2.,0.))
+        wp=np.eye(4); wp[0,3]=.59
+        r=self.case(world_product=wp,model_loader=Model,reach=(np.zeros(3),2.,0.))
         self.assertEqual(r["schedule_kind"],"IK_SCREENED")
         self.assertGreater(r["ik_area_mm2"],0.)
         self.assertEqual(r["covered_area_mm2"],r["ik_area_mm2"])
@@ -314,6 +362,17 @@ class NativeTests(unittest.TestCase):
             path=Path(td)/"diagnostics.csv"; save_ik_diagnostics_csv(path,r)
             with path.open() as f: diagnostics=list(csv.DictReader(f))
             self.assertTrue(all(x["record_type"]=="REJECTED_TRIAL_NOT_SCHEDULED" for x in diagnostics))
+            path=Path(td)/"workspace.csv"; save_workspace_csv(path,r)
+            with path.open() as f: workspace=list(csv.DictReader(f))
+            self.assertTrue(any(float(x["product_world_x_m"])<.59 and
+                                x["ik_status"]=="IK_KNOTS_PASSED" for x in workspace))
+            for row in workspace+diagnostics:
+                self.assertEqual(row["time_reference"],"OFFLINE_CONFIGURED_WORKSPACE_START")
+                self.assertEqual(float(row["planning_origin_x_m"]),0.)
+                self.assertEqual(float(row["current_product_x_m"]),.59)
+                self.assertAlmostEqual(float(row["product_world_x_m"]),float(row["start_s"])*.03)
+                self.assertEqual(row["before_current_product_x"],
+                                 str(float(row["product_world_x_m"])<.59-1e-9))
 
     def test_gpu_seed_proposal_is_rechecked_on_cpu(self):
         import time
