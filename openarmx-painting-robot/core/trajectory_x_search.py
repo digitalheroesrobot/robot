@@ -259,7 +259,8 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     if retain_jobs:
                         from core.confirmed_world_x import group_records
                         report["validated_job"]=dict(records=group_records(rows,result),
-                            plan=result["painting_plan"],robot_product_transform=target.tolist())
+                            plan=result["painting_plan"],robot_product_transform=target.tolist(),
+                            source_records=copy.deepcopy(rows), approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
                     break
                 if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
                     remaining = _rank_alternatives(

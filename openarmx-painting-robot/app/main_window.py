@@ -1416,6 +1416,13 @@ class MainWindow(QMainWindow):
             "Robot 1 simulation: full stationary preflight per surface group at current X, then saved X candidates.")
         self.analyse_trajectory_3_button.clicked.connect(self._analyse_trajectory_3)
         csv_layout.addWidget(self.analyse_trajectory_3_button)
+        self.analyse_trajectory_4_button = QPushButton("ANALYSE TRAJECTORY 4")
+        self.analyse_trajectory_4_button.setMinimumHeight(40)
+        self.analyse_trajectory_4_button.setToolTip(
+            "Robot 1 simulation: schedule complete confirmed-X groups on the moving conveyor, "
+            "including dynamically checked spray-off transfers; export one timed analysis CSV.")
+        self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
+        csv_layout.addWidget(self.analyse_trajectory_4_button)
 
         self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
         self.analyse_workspace_button.setMinimumHeight(40)
@@ -4257,6 +4264,8 @@ class MainWindow(QMainWindow):
             self.analyse_trajectory_2_button.show()
         if hasattr(self, "analyse_trajectory_3_button"):
             self.analyse_trajectory_3_button.show()
+        if hasattr(self, "analyse_trajectory_4_button"):
+            self.analyse_trajectory_4_button.show()
         self._reachability_stop_event = None
         self.operation_panel.hide()
 
@@ -4954,6 +4963,8 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "analyse_trajectory_3_button"):
             self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
+        if hasattr(self, "analyse_trajectory_4_button"):
+            self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot == "robot1")
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
@@ -5136,6 +5147,110 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return
         return self._analyse_interactive_trajectory(fixed_x=True,search_x=True)
+
+    def _analyse_trajectory_4(self):
+        from core.trajectory_4 import run_at4
+        from core.trajectory_reachability import _unit_scale_to_meters
+        from core.conveyor_group_report import unsupported_moving_route
+        from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+        if (self._operation_running or self.selected_robot!="robot1" or self.current_mesh is None
+                or self.active_stage!=STAGE_SPRAY_SIMULATION):
+            return
+        state=getattr(self,"_confirmed_x_export_state",None)
+        if not (state and state["mesh"] is self.current_mesh and
+                state["snapshot"]==self._confirmed_x_snapshot()):
+            QMessageBox.warning(self,"Analyse Trajectory 4",
+                "Run complete confirmed-X Analyse Trajectory 2 or 3 first. AT4 needs all original continuous strokes.")
+            return
+        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+            QMessageBox.warning(self,"Analyse Trajectory 4","Prepare the dedicated Robot 1 simulation with RETRY first.")
+            return
+        try:
+            reason=unsupported_moving_route(self.viewer._interactive_spray_records)
+            if reason: raise ValueError(reason)
+            motion=workspace_motion_settings(self.world_robot_settings)
+            base=self._get_selected_robot_product_transform()
+            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            scale=_unit_scale_to_meters(self.coordinate_unit)
+            tuning=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+            settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
+                current_x=float((robot@base)[0,3]),axis=robot[:3,:3].T@np.array([1.,0.,0.]),
+                x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
+                resolution=motion["workspace_x_resolution_mm"]/1000.,
+                paint_speed=float(self.robot_settings["painting_speed_mm_s"])/1000.,
+                nominal_mm=float(self.sprayer_profile["standoff_mm"]),scale=scale,
+                velocity_scale=float(tuning.value("painting_motion/velocity_scale",1.)),
+                acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
+            groups=copy.deepcopy(state["report"]["groups"])
+            vertices=np.asarray(self.current_mesh.vertices,float).copy()*scale
+            faces=np.asarray(self.current_mesh.faces,int).copy()
+        except Exception as exc:
+            QMessageBox.warning(self,"Analyse Trajectory 4",str(exc)); return
+        if QMessageBox.question(self,"Analyse Trajectory 4",
+                f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
+                f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
+                "The idle, verified simulation scene will be temporarily updated for each collision sample. "
+                "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. Continue?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        snapshot=self._confirmed_x_snapshot()
+        mesh=self.current_mesh
+        self._reachability_stop_event=threading.Event()
+        self._trajectory_3_running=True
+        for button in (self.analyse_trajectory_button,self.analyse_trajectory_2_button,
+                       self.analyse_trajectory_3_button,self.analyse_trajectory_4_button):
+            button.hide()
+        self.stop_analyse_trajectory_button.show()
+        self.stop_analyse_trajectory_button.setEnabled(True)
+        self._start_operation_ui("ROBOT 1 — ANALYSE TRAJECTORY 4")
+        dialog=QDialog(self); dialog.setWindowTitle("Robot 1 — AT4 moving conveyor live log")
+        dialog.resize(900,560); layout=QVBoxLayout(dialog)
+        self._reachability_log_dialog=dialog
+        self._reachability_log_view=QPlainTextEdit()
+        self._reachability_log_view.setReadOnly(True); layout.addWidget(self._reachability_log_view)
+        dialog.show()
+        self._at4_context=(mesh,snapshot,motion)
+        self._worker=OperationWorker(run_at4,groups,vertices,faces,base,settings,
+            self.project_root.parent/"reachability",stop_event=self._reachability_stop_event,
+            progress_callback=lambda message:self._worker.progress.emit(message))
+        self._worker.progress.connect(self._append_reachability_log)
+        self._worker.succeeded.connect(self._on_at4_complete)
+        self._worker.failed.connect(self._on_at4_failed)
+        self._worker.start()
+
+    def _on_at4_failed(self,message):
+        self._append_reachability_log("[AT4 FAILED] "+message)
+        self._finish_operation_ui(False)
+        QMessageBox.warning(self,"Analyse Trajectory 4",message)
+
+    def _on_at4_complete(self,result):
+        from core.trajectory_4 import save_at4_csv
+        from ui.world_robot_settings import workspace_motion_settings
+        mesh,snapshot,motion=self._at4_context
+        try:
+            if self._reachability_stop_event is not None and self._reachability_stop_event.is_set():
+                raise ValueError("AT4 cancelled; no export.")
+            if (mesh is not self.current_mesh or snapshot!=self._confirmed_x_snapshot()
+                    or motion!=workspace_motion_settings(self.world_robot_settings)):
+                raise ValueError("Route, pose or settings changed during AT4; no export.")
+            lines=["Complete sampled simulation preflight. All source strokes included.",
+                   "Not controller-ready; no live execution certification."]
+            for p in result["phases"]:
+                label=f"Group {p['group']} stroke {p['stroke']}" if p["phase"]=="PAINT" else "Spray OFF transfer"
+                lines.append(f"{label}: {p['start_s']:.3f}–{p['end_s']:.3f}s; "
+                    f"X {p['start_x_m']:.6f}–{p['end_x_m']:.6f}m; target {p['target_mm_s']:.1f} mm/s")
+            self._append_reachability_log("\n".join(lines))
+            self._finish_operation_ui(True)
+            if QMessageBox.question(self,"Analyse Trajectory 4 — complete",
+                    "\n".join(lines)+"\n\nExport the combined timed analysis CSV?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)==QMessageBox.Yes:
+                path,_=QFileDialog.getSaveFileName(self,"Save AT4 analysis CSV","robot1_at4_analysis.csv","CSV (*.csv)")
+                if path:
+                    if not path.lower().endswith(".csv"): path+=".csv"
+                    save_at4_csv(path,result["csv"])
+                    QMessageBox.information(self,"Analyse Trajectory 4","Combined analysis CSV saved.")
+        except Exception as exc:
+            self._on_at4_failed(str(exc))
 
     def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False, search_x=False):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
@@ -5357,6 +5472,7 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_button.hide()
         self.analyse_trajectory_2_button.hide()
         self.analyse_trajectory_3_button.hide()
+        self.analyse_trajectory_4_button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
 
