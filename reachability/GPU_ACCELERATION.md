@@ -171,3 +171,76 @@ python3 -m unittest test_at3_parallel test_at3_optimizer test_trajectory_x_searc
 The CUDA dispatch test uses an emulated device; an actual GPU/ROS benchmark
 must be run on the target Ubuntu workstation. The numerical ranking is not a
 measurement of end-to-end AT3 or physical robot performance.
+
+## AT3 cuRoboV2-Fast (Robot 1 only)
+
+AT3 still tries the current World X with the existing complete-stroke analysis.
+If that fails, the optional cuRobo v0.9.0 worker ranks the saved X candidates
+using batched GPU IK and proposes complete Cartesian joint paths for up to two
+promising Xs. It also tries a connected multi-seed IK ladder if Cartesian
+optimization fails. Every saved X remains eligible for the original search.
+The existing isolated MoveIt worker pool and primary MoveIt confirmation
+remain in place. AT2 and the robot execution controller are unchanged.
+
+The GPU process has no ROS connection and cannot issue motion commands.
+The default model is extracted from the verified live Robot 1 TCP URDF chain.
+cuRobo's output consists of candidate joint knots, not a validated trajectory.
+Every accepted proposal must first pass the original independent FK, joint
+limits, 15-degree joint jump, dense Cartesian and live MoveIt collision checks,
+spray-off approach/bridge planning and original dynamics/retiming preflight.
+The original complete group/section and scene verification checks also apply.
+No GPU result alone can certify a waypoint or position X.
+
+### Installation (separate CUDA environment)
+
+cuRobo V2 is not the CUDA 11 CuPy package. Leave the existing ROS and painting
+Python environments, their CUDA 11.x CuPy installation and NumPy versions
+untouched. Install cuRobo in a separate Python environment using its CUDA
+12.8/PyTorch extra. Check NVIDIA's current driver requirements before installing;
+a modern driver compatible with CUDA 12.8 is required (see NVIDIA's upstream
+installation guide). A CUDA 11 toolkit can coexist with the newer runtime.
+On a CPU-only workstation skip these steps entirely.
+
+With `uv` installed, from the repository root:
+
+    WS="$PWD"
+    git clone --branch v0.9.0 --depth 1 https://github.com/NVlabs/curobo.git "$HOME/curobo-v0.9.0"
+    cd "$HOME/curobo-v0.9.0"
+    UV_PROJECT_ENVIRONMENT="$WS/.venv-curobo" uv sync --python 3.11 --extra cu12-torch
+    cd "$WS"
+    .venv-curobo/bin/python -c 'import curobo, torch; print(curobo.__version__, torch.cuda.is_available()); print(torch.cuda.get_device_name(0))'
+
+Upstream: https://github.com/NVlabs/curobo/tree/v0.9.0 and
+https://nvlabs.github.io/curobo/ .
+
+The existing Automatic/GPU setting discovers this interpreter. Alternatively
+set `OPENARMX_CUROBO_PYTHON=/absolute/path/to/venv/bin/python` before starting
+the application. CPU mode does not start cuRobo. Set `OPENARMX_CUROBO=0` to
+disable this extra accelerator while retaining the previous CuPy backend.
+No package installation is automatically performed by the application.
+
+Optional: set `OPENARMX_CUROBO_ROBOT_CONFIG` to an explicitly fitted and
+reviewed Robot 1 cuRobo YAML with compatible base, TCP, joint names and collision
+spheres. This enables approximate GPU self/product-mesh collision costs in
+Cartesian proposals. Without such a config GPU proposals are kinematics-only;
+MoveIt still checks all original collision geometry. The optional model does
+not replace MoveIt's authoritative scene, attached bodies or allowed collision
+matrix. Never change real robot limits to fit the GPU proposal model.
+
+### Benchmark and qualification
+
+    OPENBLAS_NUM_THREADS=1 python3 reachability/benchmark_at3_curobo.py --backend both --repeat 5 --candidates 101
+    cd reachability
+    python3 -m unittest test_at3_curobo test_at3_optimizer test_trajectory_x_search test_at3_parallel -v
+
+The benchmark measures ranking on the same synthetic 7-joint model and X grid;
+it reports actual device, warm median wall time including IPC, startup and
+candidate count. The algorithms use different IK probes and ranking is a
+heuristic, so ranking order need not match. No speedup is reported if CUDA is
+unavailable. This is not a full AT3 benchmark.
+
+For end-to-end acceptance, run the same saved CAD group/X candidates in the
+verified Robot 1 simulation with CPU only and then Automatic/GPU. Compare
+`[AT3 TIMING]` and `[AT3 CUROBO]` logs, chosen X, complete source-row
+coverage and full preflight status. Cold-start compilation can be slower than
+warm searches. No physical robot should be used for this qualification.

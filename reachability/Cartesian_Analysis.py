@@ -967,6 +967,17 @@ def main():
     from World_X_Search import context_from_rows
     args = analysis_args()
     args.at3_complete_only = args.fixed_x_filter and os.environ.get("OPENARMX_AT3_COMPLETE_ONLY") == "1"
+    args.at3_joint_hints = {}
+    if args.at3_complete_only and os.environ.get("OPENARMX_AT3_JOINT_HINTS"):
+        try:
+            import json
+            from pathlib import Path
+            path=Path(os.environ["OPENARMX_AT3_JOINT_HINTS"])
+            if path.stat().st_size<=8_000_000:
+                hints=json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(hints,dict):args.at3_joint_hints=hints
+        except (OSError,ValueError,TypeError):
+            pass
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
     targets = load_targets(args.input_csv)

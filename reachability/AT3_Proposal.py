@@ -1,0 +1,45 @@
+"""Untrusted GPU candidate admission into the existing complete AT3 pipeline."""
+import math
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+def exact_path(model,targets,hints,jump):
+    path=[]
+    for t in targets:
+        q=np.asarray(hints[str(t.row_index)],float)
+        if q.shape!=(7,) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):
+            return None
+        if path and np.max(np.abs(q-path[-1][0]))>jump:return None
+        p,r,_,_=model.fk(q)
+        ep=float(np.linalg.norm(p-[t.x,t.y,t.z]))
+        ea=float((Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).inv()*Rotation.from_matrix(r)).magnitude())
+        if ep>.0001 or ea>math.radians(.1):return None
+        path.append((q,0.,ep,ea))
+    return path
+
+
+def try_proposal(node,current,targets,hints):
+    old=getattr(node,"_fixed_x_timing_profile",None)
+    accepted=False
+    try:
+        node.check_stop()
+        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD)
+        if path is None:return None
+        # Original dense FK, live collision checks, approach and bridge, and
+        # final MoveIt checks; then original controller retiming/preflight.
+        result=node.sampled_axial_stroke(current,targets,path,source_knots=True)
+        if not result:return None
+        result,method,error=node.fixed_x_preflight(current,targets,result,result[3])
+        if not result or error:return None
+        from Painting_Plan import capture_section
+        capture_section(node,targets,result,1,method)
+        node.check_stop()
+        accepted=True
+        node.get_logger().info("[AT3 CUROBO] Proposal passed original full preflight")
+        return result,method
+    except (ValueError,TypeError,KeyError,IndexError,RuntimeError,ArithmeticError) as exc:
+        node.get_logger().info(f"[AT3 CUROBO] Proposal rejected: {exc}")
+        return None
+    finally:
+        if not accepted:node._fixed_x_timing_profile=old

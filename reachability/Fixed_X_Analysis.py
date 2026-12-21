@@ -265,6 +265,17 @@ def run_fixed_x(node, strokes, stopped_error):
         if len(targets) == 1:
             record(targets, None, ISOLATED_STATUS)
             return
+        hints=getattr(node.args,"at3_joint_hints",None) if complete_only else None
+        if hints and configured_speed is not None:
+            from AT3_Proposal import try_proposal
+            proposed=try_proposal(node,current,targets,hints)
+            if proposed:
+                result,method=proposed
+                record(targets,result,method,prevalidated=True,
+                       selected_speed=configured_speed if internal else None)
+                return
+            node.check_stop()
+            node.get_logger().info("[AT3 CUROBO] Original full-stroke search retained")
         if internal and configured_speed is not None:
             result,method,error,selected_speed=choose_bore_speed(
                 node,current,targets,lambda:local_candidates(node,current,targets))

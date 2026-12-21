@@ -211,6 +211,7 @@ def analyze_interactive_trajectory(
     fixed_x_acceleration_scale=.8,
     fixed_x_candidate_cache=None,
     at3_complete_only=False,
+    at3_joint_hints=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     if at3_complete_only and (robot_name!="robot1" or not fixed_x_filter):
@@ -449,6 +450,14 @@ def analyze_interactive_trajectory(
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
         command = Robot1ReachabilityRuntime(Path(reachability_dir).parent).sourced_command(command)
+        hints_path = work / "at3-joint-hints.json"
+        if at3_complete_only and at3_joint_hints:
+            try:
+                hints_text=json.dumps(at3_joint_hints,allow_nan=False)
+                if len(hints_text.encode("utf-8"))<=8_000_000:
+                    hints_path.write_text(hints_text,encoding="utf-8")
+            except (OSError,ValueError,TypeError):
+                pass
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
@@ -458,7 +467,8 @@ def analyze_interactive_trajectory(
             stderr=subprocess.STDOUT,
             bufsize=1,
             env={**os.environ, "PYTHONUNBUFFERED": "1",
-                 "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0"},
+                 "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0",
+                 "OPENARMX_AT3_JOINT_HINTS": str(hints_path) if at3_complete_only and hints_path.is_file() else ""},
         )
         output_text = ""
         from collections import deque
