@@ -19,6 +19,7 @@ def analyse_job(scene,base,job,stop,reachability_dir,analyse=analyze_interactive
     x=float(job["x"])
     axis=np.asarray(job["axis"],float)
     target=base.copy(); target[:3,3]+=axis*(x-float(job["current"]))
+    print(f"[AT2 STAGE] Placing product at X={x:.6f} m; verifying scene and model",flush=True)
     scene.place(target)
     if not same_context(scene.parallel_context(),job["context"]):
         raise RuntimeError("Worker context differs from primary before AT2")
@@ -35,10 +36,12 @@ def analyse_job(scene,base,job,stop,reachability_dir,analyse=analyze_interactive
         if "[COMPUTE]" in line and len(compute)<100:compute.append(line)
         if any(tag in line for tag in ("[FIXED X TIMING]","[FIXED X DYNAMICS]","[FIXED X CANDIDATES]","[FIXED X RESCUE]","ANALYSIS PERFORMANCE")):
             diagnostics.append(line[:1000])
+    print(f"[AT2 STAGE] Running full AT2 for {len(rows)} waypoints",flush=True)
     result=analyse(rows,np.asarray(job["product_transform"]),job["source_unit"],reachability_dir,
         robot_product_transform=target,product_world_x_m=x,world_x_robot_direction=axis,
         progress_callback=progress,stop_event=stop,at3_complete_only=False,**kwargs)
     analysed=time.perf_counter()
+    print("[AT2 STAGE] Verifying final scene and model",flush=True)
     context=scene.parallel_context()
     if not same_context(context,job["context"]):
         raise RuntimeError("Worker context changed during AT2")

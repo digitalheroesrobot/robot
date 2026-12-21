@@ -107,12 +107,56 @@ class GroupPool:
             self.temp=None
 
 
+class LiveWorkerLog:
+    """Incremental UTF-8 worker stdout; never participates in plan acceptance."""
+
+    def __init__(self, path, prefix, log):
+        self.path = Path(path)
+        self.prefix = prefix
+        self.log = log
+        self.offset = self.path.stat().st_size if self.path.exists() else 0
+        self.pending = b""
+        self.skipped = 0
+
+    def poll(self, final=False):
+        # Read append-only bytes so a split UTF-8 character/line is not lost.
+        # Limit the work and GUI messages per poll, even on verbose planners.
+        try:
+            with self.path.open("rb") as stream:
+                stream.seek(self.offset)
+                chunk = stream.read(256 * 1024)
+                self.offset = stream.tell()
+        except OSError:
+            return False
+        lines = (self.pending + chunk).split(b"\n")
+        self.pending = lines.pop()
+        more = len(chunk) == 256 * 1024
+        if final and not more and self.pending:
+            lines.append(self.pending)
+            self.pending = b""
+        for raw in lines:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            # Preserve stage, timing, solver, GPU, rejection and checkpoint
+            # diagnostics, but avoid flooding the GUI with every pose tuple.
+            if "waypoint " in line and "original x,y,z,qx,qy,qz,qw=" in line:
+                self.skipped += 1
+                continue
+            self.log(self.prefix + line)
+        if final and not more and self.skipped:
+            self.log(self.prefix + f"{self.skipped} verbose waypoint pose lines omitted from live view.")
+            self.skipped = 0
+        return more
+
+
 def run_workers(workers,jobs,stopped,log):
     """One request per worker at a time; missing jobs remain eligible for serial AT2."""
     if not workers or not jobs or stopped(): return {}
     pending=list(range(len(jobs)))
     active={}
     outcomes={}
+    live_logs={}
     start=last=time.perf_counter()
     executor=ThreadPoolExecutor(max_workers=len(workers))
     def launch(worker):
@@ -120,18 +164,31 @@ def run_workers(workers,jobs,stopped,log):
             i=pending.pop(0)
             x=jobs[i]["confirmed_x_m"]
             log(f"[AT2 WORKER {worker.number}] Group {jobs[i]['group_id']} at X={x:.6f} m started.")
+            if hasattr(worker, "log_path"):
+                prefix=f"[AT2 WORKER {worker.number} GROUP {jobs[i]['group_id']}] "
+                try:
+                    live_logs[worker]=LiveWorkerLog(worker.log_path,prefix,log)
+                except OSError:
+                    pass
             active[executor.submit(worker.analyse,x,jobs[i]["request"])]=(worker,i)
     try:
         for worker in workers:
             launch(worker)
         while active and not stopped():
             done,_=wait(active,timeout=.1,return_when=FIRST_COMPLETED)
+            for worker,_ in active.values():
+                if worker in live_logs:
+                    live_logs[worker].poll()
             if time.perf_counter()-last>=10.:
                 log(f"[AT2 PARALLEL] {len(active)} active; {len(pending)} queued; "
                     f"{len(outcomes)}/{len(jobs)} completed; {time.perf_counter()-start:.1f}s")
                 last=time.perf_counter()
             for future in sorted(done,key=lambda f:active[f][1]):
                 worker,i=active.pop(future)
+                streamed=live_logs.pop(worker,None)
+                if streamed is not None:
+                    while streamed.poll(final=True):
+                        pass
                 try:
                     result=future.result()
                     if result.get("stopped"):
@@ -140,8 +197,9 @@ def run_workers(workers,jobs,stopped,log):
                     if result.get("job_index")!=i or type(result.get("passed")) is not bool:
                         raise RuntimeError("Worker returned the wrong group or incomplete status")
                     outcomes[i]=result
-                    for line in result.get("compute_logs",[])+result.get("diagnostic_logs",[]):
-                        log(f"[AT2 WORKER {worker.number} GROUP {jobs[i]['group_id']}] {line}")
+                    if streamed is None:
+                        for line in result.get("compute_logs",[])+result.get("diagnostic_logs",[]):
+                            log(f"[AT2 WORKER {worker.number} GROUP {jobs[i]['group_id']}] {line}")
                     log(f"[AT2 WORKER {worker.number}] Group {jobs[i]['group_id']}: "
                         f"{'PASS' if result['passed'] else 'NOT FULLY VALIDATED'} in {result['elapsed_s']:.3f}s")
                     launch(worker)

@@ -45,7 +45,10 @@ individual jobs are retried sequentially. Confirmed-X failures remain retained
 for reanalysis. No real robot or conveyor operations are requested.
 
 Look for `[AT2 PARALLEL]`, `[AT2 WORKER n]`, `[COMPUTE]` and
-`[AT2 PARALLEL TIMING]`. With the optional benchmark switch, `[AT2 BENCHMARK]`
+`[AT2 PARALLEL TIMING]`. Each active group streams solver stages, CPU/GPU
+selection, rejection reasons and timings live; verbose pose tuples are omitted
+from the GUI only. Complete worker logs remain in their temporary directories
+while analysis is active. With the optional benchmark switch, `[AT2 BENCHMARK]`
 reports measured wall times and same-group coverage; the sequential results
 are retained, and no benchmark comparison is reported if the independent
 worker set could not complete. This opt-in run takes longer because it executes

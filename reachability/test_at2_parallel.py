@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import sys
 import threading
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
-from core.at2_parallel import run_workers, parallel_confirmed_groups, worker_count
+from core.at2_parallel import run_workers, parallel_confirmed_groups, worker_count, LiveWorkerLog
 from core.at2_worker import analyse_job
 from core.trajectory_x_search import ordered_groups, search
 from core.confirmed_world_x import FIELD
@@ -72,6 +73,51 @@ def make_jobs(n=3):
 
 
 class AT2ParallelTests(unittest.TestCase):
+    def test_live_worker_log_incremental_utf8_and_no_previous_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"worker.log"
+            path.write_bytes(b"previous group\n")
+            logs=[]
+            reader=LiveWorkerLog(path,"group 2: ",logs.append)
+            with path.open("ab") as file:
+                file.write("GPU active; angle 45°".encode("utf-8")[:-1])
+            reader.poll()
+            self.assertEqual(logs,[])
+            with path.open("ab") as file:
+                file.write("°".encode("utf-8")[-1:]+b"\n")
+                file.write(b"Group 2 waypoint 1: original x,y,z,qx,qy,qz,qw=(...)\n")
+                file.write(b"final result")
+            reader.poll()
+            self.assertEqual(logs,["group 2: GPU active; angle 45°"])
+            reader.poll(final=True)
+            self.assertEqual(logs[-2:],
+                ["group 2: final result","group 2: 1 verbose waypoint pose lines omitted from live view."])
+            reader.poll(final=True)
+            self.assertEqual(len(logs),3)
+
+    def test_progress_arrives_before_worker_finishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logs=[]
+            event=threading.Event()
+            def work(w,x,request):
+                with w.log_path.open("ab") as file:
+                    file.write(b"[COMPUTE] GPU active\n")
+                if not event.wait(3.):
+                    raise RuntimeError("Live progress did not reach parent")
+                return outcome(x,request)
+            workers=[FakeWorker(i,work) for i in (1,2)]
+            for w in workers:
+                w.log_path=Path(directory)/f"{w.number}.log"
+                w.log_path.touch()
+            def log(line):
+                logs.append(line)
+                if "GROUP" in line and "[COMPUTE] GPU active" in line:
+                    event.set()
+            result=run_workers(workers,make_jobs(2),lambda:False,log)
+            self.assertEqual(len(result),2)
+            self.assertTrue(event.is_set())
+            self.assertEqual(sum("[COMPUTE] GPU active" in line for line in logs),2)
+
     def test_concurrent_independent_groups_all_collected(self):
         barrier=threading.Barrier(2)
         def work(w,x,req):
