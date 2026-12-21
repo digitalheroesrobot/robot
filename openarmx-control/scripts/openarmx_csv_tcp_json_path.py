@@ -4191,12 +4191,23 @@ class OpenArmXCSVTcpJsonPath(Node):
                 next_start_t = meta_by_group[next_group_id][0]['t']
                 allowed_duration = next_start_t - current_end_t
                 transition_label = f'MoveGroup transition {group_id} -> {next_group_id}'
-                transition = self.compute_pose_goal_plan(
-                    next_waypoints[0], transition_label,
-                    start_state=predicted_state, recovery_scaling=True
-                )
+                transition = None
+                for attempt in range(1, 6):
+                    self.get_logger().info(
+                        f'{transition_label}: planning attempt {attempt}/5.'
+                    )
+                    transition = self.compute_pose_goal_plan(
+                        next_waypoints[0], transition_label,
+                        start_state=predicted_state,
+                        recovery_scaling=(attempt > 1),
+                    )
+                    if transition is not None:
+                        break
+                    time.sleep(0.1)
                 if transition is None:
-                    raise RuntimeError(f'{transition_label}: planning failed.')
+                    raise RuntimeError(
+                        f'{transition_label}: all five planning attempts failed.'
+                    )
                 transition_end = self.trajectory_end_state(transition, transition_label)
                 if transition_end is None:
                     raise RuntimeError(f'{transition_label}: invalid endpoint state.')
