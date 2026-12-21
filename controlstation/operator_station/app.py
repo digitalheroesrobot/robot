@@ -3,6 +3,7 @@
 
 import sys
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from .window import OperatorHMI
@@ -60,4 +61,5 @@ def main():
     window.retry_environment.connect(environment.retry)
     app.aboutToQuit.connect(environment.shutdown)
     window.showMaximized()
+    QTimer.singleShot(0, lambda: environment.activate("REAL"))
     return app.exec()
