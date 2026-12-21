@@ -443,7 +443,9 @@ class StandardWaypointReport(QDialog):
         self.setWindowTitle("Standard waypoints — fixed-X numerical preview")
         self.resize(1100,680)
         self.result=result
-        self.world_product=world_product
+        self.world_product=np.asarray(world_product,float).copy()
+        self.preview_x=float(world_product[0,3])
+        self.preview_camera=dict(camera)
         self.choice=None
         root=QVBoxLayout(self)
         note=QLabel("Light yellow: control waypoints not yet trajectory-analyzed. Numerical IK counts are in Results. "
@@ -452,20 +454,28 @@ class StandardWaypointReport(QDialog):
         row=QHBoxLayout(); root.addLayout(row,1)
         self.plot=QtInteractor(self); row.addWidget(self.plot,3)
         vertices=preview_world_points(vertices,world_product)
+        self.preview_vertices=vertices.copy()
         mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
         coverage=result.get("coverage")
         if coverage is not None:
             fraction=np.asarray(coverage["face_fraction"])
             target=np.asarray(coverage["target_mask"],bool)
             mesh.cell_data["coverage"]=np.where(target,np.where(fraction>=1.-1e-9,2,1),0)
-            self.plot.add_mesh(mesh,scalars="coverage",cmap=["#8291a2","#dca24c","#4c9885"],
+            self.mesh_actor=self.plot.add_mesh(mesh,scalars="coverage",cmap=["#8291a2","#dca24c","#4c9885"],
                                clim=[0,2],show_scalar_bar=False,preference="cell",opacity=.65)
         else:
-            self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
+            self.mesh_actor=self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
         sidebar=QVBoxLayout(); row.addLayout(sidebar,2)
         self.robot=QComboBox(); self.robot.addItems(list(robot_bases)); self.robot.setCurrentText(robot)
         self.robot.setEnabled(self.robot.count()>1)
         sidebar.addWidget(QLabel("Preview robot")); sidebar.addWidget(self.robot)
+        self.group=QComboBox()
+        recommendations=result.get("world_x_groups",{})
+        for gid,info in sorted(recommendations.items(),key=lambda item:int(item[0])):
+            self.group.addItem(f"Group {gid} — X {info['world_x_m']:.4f} m · {info['percent']:.1f}%",gid)
+        if not recommendations:
+            self.group.addItem("All strokes — configured X",None)
+        sidebar.addWidget(QLabel("Product World X / surface group")); sidebar.addWidget(self.group)
         tabs=QTabWidget()
         text=QPlainTextEdit(); text.setReadOnly(True); text.setPlainText("\n".join(report))
         tabs.addTab(text,"Results")
@@ -483,26 +493,45 @@ class StandardWaypointReport(QDialog):
         cancel=QPushButton("Cancel"); sidebar.addWidget(cancel); cancel.clicked.connect(self.reject)
         self.actors=[]
         self.robot.currentTextChanged.connect(self.refresh)
+        self.group.currentIndexChanged.connect(lambda _:self.refresh(self.robot.currentText()))
+        _view_controls(sidebar,self.plot,self.preview_vertices,self.preview_camera,robot_bases,self.robot.currentText)
         self.refresh(robot)
-        _view_controls(sidebar,self.plot,vertices,camera,robot_bases,self.robot.currentText)
 
     def refresh(self,name):
         for actor in self.actors: self.plot.remove_actor(actor,render=False)
         self.actors=[]
         from core.waypoint_display import UNANALYZED_COLOR
+        gid=self.group.currentData()
+        pose=self.world_product.copy()
+        if gid is not None:
+            pose[0,3]=self.result["world_x_groups"][gid]["world_x_m"]
+        shift=1000.*(pose[0,3]-self.world_product[0,3])
+        delta=1000.*(pose[0,3]-self.preview_x)
+        self.mesh_actor.SetPosition(float(shift),0.,0.)
+        if delta:
+            self.preview_vertices[:,0]+=delta
+            for key in ("position","focal"):
+                self.preview_camera[key]=np.asarray(self.preview_camera[key],float)+[delta,0.,0.]
+            camera=self.plot.camera
+            camera.SetPosition(*(np.asarray(camera.GetPosition())+[delta,0.,0.]))
+            camera.SetFocalPoint(*(np.asarray(camera.GetFocalPoint())+[delta,0.,0.]))
+            self.preview_x=float(pose[0,3])
         samples=[]
         for s in self.result["strokes"]:
+            if gid is not None and str(s["surface_group_id"])!=gid:
+                continue
             indexes=s.get("control_indices",list(range(len(s["points"]))))
             samples.extend(s["points"][index]["surface"] for index in indexes)
-            guide=preview_world_points([p["surface"] for p in s["points"]],self.world_product)
+            guide=preview_world_points([p["surface"] for p in s["points"]],pose)
             if len(guide)>1:
                 line=pv.PolyData(guide)
                 line.lines=np.asarray([len(guide),*range(len(guide))],dtype=np.int64)
                 self.actors.append(self.plot.add_mesh(line,color="#ffffff" if not s.get("coverage_repair") else "#fbbf24",
                     opacity=.45,line_width=2,reset_camera=False,pickable=False,render=False))
         if samples:
-            self.actors.append(self.plot.add_points(preview_world_points(samples,self.world_product),
+            self.actors.append(self.plot.add_points(preview_world_points(samples,pose),
                 color=UNANALYZED_COLOR,point_size=7,render_points_as_spheres=True,reset_camera=False,render=False))
+        self.plot.renderer.ResetCameraClippingRange()
         self.plot.render()
 
     def choose(self,choice):

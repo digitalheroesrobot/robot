@@ -5088,6 +5088,18 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Analyse trajectory", str(exc))
             return
 
+        recommendations=sorted({float(r["_standard_recommended_world_x_m"]) for r in records
+                                if r.get("_standard_recommended_world_x_m") is not None})
+        if fixed_x and any(abs(x-product_world_x_m)>1e-6 for x in recommendations):
+            choice=QMessageBox.question(self,"Standard waypoint X recommendations",
+                "The selected route has recommended product World X positions: "
+                +", ".join(f"{x:.4f} m" for x in recommendations)
+                +f". Analyse Trajectory 2 still validates the entire route at the configured {product_world_x_m:.4f} m. "
+                 "This does not validate the recommended positions or moving conveyor. Continue at the configured pose?",
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
+            if choice!=QMessageBox.Yes:
+                return
+
         conveyor_mode = not fixed_x and QMessageBox.question(
             self, "Conveyor-aware painting waypoints",
             f"Also generate timed painting waypoints at the configured conveyor speed of {conveyor_settings['workspace_conveyor_speed_mm_s']:g} mm/s? "
@@ -5682,7 +5694,7 @@ class MainWindow(QMainWindow):
         try:
             from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
             from core.standard_waypoints import generate_and_screen, preview_world_camera
-            from ui.world_robot_settings import _pose_matrix
+            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
             allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
             vertices=np.asarray(self.current_mesh.vertices,float).copy()
@@ -5725,7 +5737,7 @@ class MainWindow(QMainWindow):
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
                 progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
                 geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                surface_groups=surface_groups)
+                surface_groups=surface_groups,world_x_search=workspace_motion_settings(self.world_robot_settings))
             self._worker.progress.connect(self._standard_progress_dialog.update_progress)
             self._worker.succeeded.connect(self._standard_waypoints_completed)
             self._worker.failed.connect(self._standard_waypoints_failed)
@@ -5790,7 +5802,7 @@ class MainWindow(QMainWindow):
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
             screen=result["screen"]
-            report=[f"Fixed World X: {product[0,3]:.4f} m",
+            report=[f"Configured World X: {product[0,3]:.4f} m · independent group recommendations",
                 f"{controls} visible control waypoints; {total} guide samples after Finish Spray; {len(strokes)} separate strokes",
                 f"Selected-surface geometric coverage: {coverage['before_percent']:.2f}% → {coverage['after_percent']:.2f}%"
                 + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
@@ -5803,6 +5815,16 @@ class MainWindow(QMainWindow):
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
                 "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
+            for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
+                report.append(f"Group ID {gid}: best World X {info['world_x_m']:.4f} m · "
+                              f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) not geometrically excluded · "
+                              f"{info['retained_percent']:.2f}% retainable continuous samples · "
+                              f"{info['tested_positions']} X positions; GPU batches {info['gpu_batches']}.")
+            absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
+            for gid in sorted(absent):
+                report.append(f"Group ID {gid}: no generated strokes; no X recommendation.")
+            report.append("World X recommendations are static planning hypotheses, not a conveyor schedule. "
+                          "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
             geometry=result.get("geometry_filter")
             if geometry is None:
                 report.append("Robot 1 geometric filtering unavailable; ideal geometry is unverified.")

@@ -1,0 +1,139 @@
+"""Headless simulation of per-group X optimization and unchanged scalar geometry filter."""
+import unittest
+from unittest.mock import patch
+import numpy as np
+from scipy.spatial.transform import Rotation
+from Compute_Backend import ComputeBackend
+from test_compute_backend import backend as emulated_gpu
+from benchmark_compute_backend import fixture
+from Standard_Workspace import standard_geometry_diagnostics, screen
+from Standard_World_X import optimize_group_x, search_grid, _scores
+from World_X_Search import hand_reach_bound
+
+def point(x,y=0,z=0):
+    return dict(nozzle=[x,y,z],surface=[x,y,z+50.],quat=[0.,0.,0.,1.])
+
+def stroke(gid,points,pattern="linear"):
+    return dict(surface_group_id=gid,patch_id=gid,points=points,pattern=pattern)
+
+def settings(lo=-2.,hi=2.,step=5.):
+    return dict(workspace_x_min_m=lo,workspace_x_max_m=hi,workspace_x_resolution_mm=step)
+
+class TestStandardWorldX(unittest.TestCase):
+    def test_independent_group_optima_and_cpu_gpu_parity(self):
+        model,_=fixture()
+        strokes=[stroke(1,[point(-1500),point(-1510)]*20),
+                 stroke(2,[point(1500),point(1510)]*20),
+                 stroke(3,[point(9000),point(9010)])]
+        product=np.eye(4); robot=np.eye(4)
+        cpu=ComputeBackend("cpu",log=lambda _:None)
+        gpu=emulated_gpu()
+        a=optimize_group_x(model,strokes,product,robot,settings(),backend=cpu)
+        b=optimize_group_x(model,strokes,product,robot,settings(),backend=gpu)
+        for gid in a:
+            self.assertEqual({k:v for k,v in a[gid].items() if k!="gpu_batches"},
+                             {k:v for k,v in b[gid].items() if k!="gpu_batches"})
+        self.assertGreater(gpu.gpu_calls,0)
+        self.assertEqual(a["1"]["percent"],100)
+        self.assertEqual(a["2"]["percent"],100)
+        self.assertGreater(a["1"]["world_x_m"],0)
+        self.assertLess(a["2"]["world_x_m"],0)
+        self.assertEqual(a["3"]["percent"],0)
+        self.assertEqual(a["3"]["world_x_m"],0)
+
+    def test_matches_scalar_exhaustive_search_rotated_frames(self):
+        model,rng=fixture()
+        product=np.eye(4); product[:3,:3]=Rotation.from_euler("xyz",[.3,-.1,.2]).as_matrix()
+        product[:3,3]=[.17,.1,.2]
+        robot=np.eye(4); robot[:3,:3]=Rotation.from_euler("z",.7).as_matrix()
+        robot[:3,3]=[.2,-.1,.05]
+        strokes=[stroke(7,[point(x,y,20) for x,y in rng.uniform(-800,800,(18,2))]),
+                 stroke(7,[point(x,100,30) for x in (100,200,300)],"internal_ring")]
+        bounds=settings(-.6,.7,37.)
+        expected=None
+        reach=hand_reach_bound(model)
+        points=[p for s in strokes for p in s["points"]]
+        for x in search_grid(-.6,.7,37.,.17):
+            pose=product.copy(); pose[0,3]=x
+            transform=np.linalg.inv(robot)@pose
+            mask=np.array([[not standard_geometry_diagnostics(p,transform,reach,25.)["outside"] for p in points]])
+            raw,retained=_scores(mask,strokes)
+            key=(int(raw[0]),int(retained[0]),-abs(x-.17),-x)
+            if expected is None or key>expected[0]: expected=(key,x)
+        got=optimize_group_x(model,strokes,product,robot,bounds,backend=ComputeBackend("cpu"),tilt_deg=25.)["7"]
+        self.assertEqual(got["world_x_m"],expected[1])
+        self.assertEqual(got["geometric_count"],expected[0][0])
+        self.assertEqual(got["retained_count"],expected[0][1])
+        self.assertLess(got["percent"],100.)
+
+    def test_screen_uses_selected_pose_and_original_geometry(self):
+        model,_=fixture()
+        strokes=[stroke(1,[point(-1500),point(-1510)]),stroke(2,[point(1500),point(1510)])]
+        product=np.eye(4); robots={"robot1":np.eye(4)}
+        groups=optimize_group_x(model,strokes,product,robots["robot1"],settings(),backend=ComputeBackend("cpu"))
+        original=product.copy()
+        captured=[]
+        def solve(m,p,r,seed,stop):
+            captured.append(p.copy()); return (seed,0.,0.,0.)
+        with patch("Standard_Workspace.fast_axial_solve",side_effect=solve):
+            result=screen(model,strokes,product,robots,geometry_filter=True,group_x=groups)
+        self.assertEqual(result["robot1"],[["IK_CANDIDATE"]*2]*2)
+        self.assertAlmostEqual(captured[0][0],-1.5+groups["1"]["world_x_m"])
+        self.assertAlmostEqual(captured[2][0],1.5+groups["2"]["world_x_m"])
+        np.testing.assert_array_equal(product,original)
+
+    def test_continuous_retention_does_not_credit_isolated_or_partial_bores(self):
+        strokes=[stroke(1,[point(0)]*4),stroke(1,[point(0)]*3,"internal_ring")]
+        raw,retained=_scores(np.array([[1,0,1,1,1,1,0],[1,1,1,1,1,1,1]],bool),strokes)
+        np.testing.assert_array_equal(raw,[5,7])
+        np.testing.assert_array_equal(retained,[2,7])
+
+    def test_generation_integrates_search_response_and_draft_metadata(self):
+        import sys
+        import tempfile
+        import threading
+        from pathlib import Path
+        from test_standard_waypoints import V,F,PROFILE
+        from core.standard_waypoints import generate_and_screen
+        from core.standard_drafts import draft_route_records,expand_standard_drafts
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            child=Path(tmp)/"Standard_Workspace.py"
+            child.write_text(
+                "import sys,json\n"
+                "r=json.load(open(sys.argv[1]))\n"
+                "assert r['world_x_search']['workspace_x_min_m']==-2.\n"
+                "assert all(s['surface_group_id']==9 for s in r['strokes'])\n"
+                "n=sum(len(s['points']) for s in r['strokes'])\n"
+                "result={'screen':{'robot1':[['IK_CANDIDATE']*len(s['points']) for s in r['strokes']]},"
+                "'world_x_groups':{'9':dict(world_x_m=.25,total=n,geometric_count=n,retained_count=n,"
+                "percent=100.,retained_percent=100.,tested_positions=5,gpu_batches=0)}}\n"
+                "json.dump(result,open(sys.argv[2],'w'))\n")
+            def command(_self,args): return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),
+                    surface_groups={1:9},world_x_search=settings())
+        self.assertEqual(result["world_x_groups"]["9"]["world_x_m"],.25)
+        self.assertTrue(all(s["recommended_world_x_m"]==.25 for s in result["strokes"]))
+        records=draft_route_records(result["strokes"],1.,np.eye(4),150.,20.)
+        dense=expand_standard_drafts(records,1.,np.eye(4),20.)
+        self.assertTrue(all(r["_standard_recommended_world_x_m"]==.25 for r in dense))
+        # Recommendations never silently change the static product transform.
+        for r in dense:
+            np.testing.assert_array_equal(r["nozzle_point_product"],r["nozzle_point_world"])
+
+    def test_gpu_failure_and_cancel(self):
+        model,_=fixture()
+        strokes=[stroke(1,[point(-1500),point(-1510)]*20)]
+        b=emulated_gpu()
+        with patch("Standard_World_X._mask",side_effect=lambda xp,*args: (_ for _ in ()).throw(RuntimeError("CUDA failure")) if xp is not np else original(xp,*args)):
+            result=optimize_group_x(model,strokes,np.eye(4),np.eye(4),settings(),backend=b)
+        self.assertEqual(result["1"]["percent"],100.)
+        self.assertEqual(b.name,"CPU")
+        def stop(): raise InterruptedError("cancel")
+        with self.assertRaises(InterruptedError):
+            optimize_group_x(model,strokes,np.eye(4),np.eye(4),settings(),backend=b,stop=stop)
+
+from Standard_World_X import _mask as original

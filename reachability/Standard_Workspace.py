@@ -36,7 +36,7 @@ def standard_geometry_diagnostics(point, transform, reach, tilt_deg):
     return geometry_diagnostics(target,reach,{0:cap},{0:constraint},tilt_deg)
 
 
-def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=lambda:None, progress=lambda _:None, geometry_filter=False, tilt_deg=MAX_FIXED_X_TILT_DEG, backend=None):
+def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=lambda:None, progress=lambda _:None, geometry_filter=False, tilt_deg=MAX_FIXED_X_TILT_DEG, backend=None, group_x=None):
     if not np.isfinite(tilt_deg) or not 0.<=tilt_deg<=MAX_FIXED_X_TILT_DEG:
         raise ValueError("Invalid standard geometry tilt limit")
     reach=hand_reach_bound(model) if geometry_filter else None
@@ -61,10 +61,15 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
             progress("STANDARD_PROGRESS_JSON="+json.dumps(dict(stage="ik",message=message,
                 done=checked+untested+rejected,total=total,remaining_s=0. if final else remaining)))
         report()
-        transform=np.linalg.inv(world_robot)@world_product
-        rot=transform[:3,:3]
+        inverse=np.linalg.inv(world_robot)
         groups=[]
         for stroke_index,stroke in enumerate(strokes,1):
+            product=world_product
+            if group_x is not None:
+                product=world_product.copy()
+                product[0,3]=group_x[str(stroke["surface_group_id"])]["world_x_m"]
+            transform=inverse@product
+            rot=transform[:3,:3]
             seed=model.center.copy(); statuses=[]
             proposals={}
             proposed_until=0
@@ -145,10 +150,22 @@ def main():
         if value.type!=ParameterType.PARAMETER_STRING or not value.string_value:
             raise RuntimeError("No live robot model")
         model=AxialIK(value.string_value,BASE,TIP,JOINTS)
-        result=screen(model,request["strokes"],np.asarray(request["world_product"]),
-            {k:np.asarray(v) for k,v in request["world_robots"].items()},progress=lambda line:print(line,flush=True),
-            geometry_filter=True,tilt_deg=float(request.get("geometry_tilt_deg",MAX_FIXED_X_TILT_DEG)),
-            backend=get_backend())
+        product=np.asarray(request["world_product"])
+        robots={k:np.asarray(v) for k,v in request["world_robots"].items()}
+        progress=lambda line:print(line,flush=True)
+        tilt=float(request.get("geometry_tilt_deg",MAX_FIXED_X_TILT_DEG))
+        backend=get_backend()
+        group_x=None
+        if "world_x_search" in request:
+            if set(robots)!={"robot1"}:
+                raise ValueError("Standard World X search supports Robot 1 only")
+            from Standard_World_X import optimize_group_x
+            group_x=optimize_group_x(model,request["strokes"],product,robots["robot1"],
+                request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress)
+        result=screen(model,request["strokes"],product,robots,progress=progress,
+            geometry_filter=True,tilt_deg=tilt,backend=backend,group_x=group_x)
+        if group_x is not None:
+            result=dict(screen=result,world_x_groups=group_x)
         with open(sys.argv[2],"w") as stream: json.dump(result,stream)
     finally:
         executor.shutdown(); node.destroy_node(); rclpy.shutdown()

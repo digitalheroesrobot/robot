@@ -433,6 +433,8 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
             if "surface_group_id" in stroke:
                 out[-1]["surface_group_id"]=int(stroke["surface_group_id"])
                 out[-1]["surface_id"]=int(stroke["patch_id"])
+            if "recommended_world_x_m" in stroke:
+                out[-1]["_standard_recommended_world_x_m"]=float(stroke["recommended_world_x_m"])
             previous=p
         t+=.01
     return out
@@ -474,7 +476,7 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None,geometry_tilt_deg=45.,surface_groups=None):
+                        methods=None,geometry_tilt_deg=45.,surface_groups=None,world_x_search=None):
     """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
     # Keep all installations configured elsewhere; this workflow is Robot 1 only.
     selected=list(selected)
@@ -548,6 +550,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         src,dst,log=[Path(tmp)/name for name in ("request.json","result.json","screen.log")]
         request=dict(strokes=result["strokes"],world_product=world_product,
                      world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg))
+        if world_x_search is not None:
+            request["world_x_search"]=dict(world_x_search)
         src.write_text(json.dumps(request,default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
@@ -575,7 +579,21 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                     drain(final=True)
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
-                    result["screen"]=json.loads(dst.read_text())
+                    response=json.loads(dst.read_text())
+                    if world_x_search is not None:
+                        recommendations=response["world_x_groups"]
+                        expected={str(s["surface_group_id"]) for s in result["strokes"]}
+                        if set(recommendations)!=expected:
+                            raise RuntimeError("Incomplete group World X recommendations")
+                        result["world_x_groups"]=recommendations
+                        for stroke in result["strokes"]:
+                            x=float(recommendations[str(stroke["surface_group_id"])]["world_x_m"])
+                            if not np.isfinite(x) or not world_x_search["workspace_x_min_m"]<=x<=world_x_search["workspace_x_max_m"]:
+                                raise RuntimeError("Invalid group World X recommendation")
+                            stroke["recommended_world_x_m"]=x
+                        result["screen"]=response["screen"]
+                    else:
+                        result["screen"]=response
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -583,6 +601,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         except subprocess.TimeoutExpired: process.kill(); process.wait()
         except (OSError,TimeoutError,RuntimeError) as exc:
             cancel()
+            if world_x_search is not None:
+                raise RuntimeError(f"Group World X search or screening failed: {exc}") from exc
             result["screen_error"]=str(exc)
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
     groups=(result["screen"] or {}).get("robot1")
