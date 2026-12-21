@@ -70,6 +70,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.csv_file = os.path.expanduser(csv_file or default_csv)
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
+        # Keep the legacy GUI constructor arguments for caller compatibility.
         self.executed_csv_file = executed_csv_file
         self.require_complete_preflight = bool(require_complete_preflight)
         if not collision_checking:
@@ -979,6 +980,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         csv_groups, metadata = self.load_csv_groups(self.csv_file)
         json_groups, json_path = self.load_json_joint_groups()
         csv_items = list(csv_groups.items())
+        self.print_csv_summary(csv_groups)
         if list(csv_groups.keys()) != list(json_groups.keys()):
             raise RuntimeError(
                 'CSV and JSON group_id/order mismatch: '
@@ -1020,10 +1022,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             )
             if approach is None:
                 raise RuntimeError('Initial approach could not be planned by MoveGroup.')
-            current_state = self.trajectory_end_state(
-                approach, 'Initial approach'
-            )
-            if current_state is None:
+            if self.trajectory_end_state(approach, 'Initial approach') is None:
                 raise RuntimeError('Initial approach returned an invalid endpoint.')
 
         transitions = []
@@ -1063,8 +1062,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 'duration_limit': allowed_duration,
                 'trajectory': transition,
             })
-            current_state = self.trajectory_end_state(transition, label)
-            if current_state is None:
+            if self.trajectory_end_state(transition, label) is None:
                 raise RuntimeError(f'{label}: invalid trajectory endpoint.')
 
         self._planned_approach_trajectory = approach
