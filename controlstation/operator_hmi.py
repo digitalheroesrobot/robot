@@ -6,8 +6,8 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QLineEdit,
-    QMainWindow, QPushButton, QVBoxLayout, QWidget, QStackedWidget,
+    QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QListWidget, QLineEdit, QMainWindow, QPushButton, QVBoxLayout, QWidget,
 )
 
 
@@ -16,17 +16,9 @@ class ObjectSelectDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("SELECT OBJECT")
         self.setMinimumSize(560, 440)
-        self.setStyleSheet("""
-            QDialog { background: #101D28; color: #EAF2F7; }
-            QLabel { color: #DCE8EF; }
-            QLineEdit, QListWidget { background: #172B3A; border: 1px solid #426174;
-                padding: 12px; color: white; font-size: 18px; }
-            QPushButton { min-width: 130px; min-height: 52px; background: #1C6079;
-                border: 0; color: white; font-size: 16px; font-weight: bold; }
-        """)
         root = QVBoxLayout(self)
         title = QLabel("SELECT PRODUCT")
-        title.setStyleSheet("font-size: 24px; font-weight: 800; color: #61D4F2;")
+        title.setObjectName("DialogTitle")
         root.addWidget(title)
         self.products = QListWidget()
         root.addWidget(self.products, 1)
@@ -34,7 +26,7 @@ class ObjectSelectDialog(QDialog):
         self.product_number.setPlaceholderText("Enter product number")
         root.addWidget(self.product_number)
         note = QLabel("Product catalogue will be connected in the next stage.")
-        note.setStyleSheet("color: #8299A8;")
+        note.setObjectName("Muted")
         root.addWidget(note)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -47,14 +39,33 @@ class ObjectSelectDialog(QDialog):
         root.addLayout(actions)
 
 
+class ViewPane(QFrame):
+    def __init__(self, title, placeholder, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ViewPane")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(12, 5, 8, 5)
+        name = QLabel(title)
+        name.setObjectName("ViewTitle")
+        bar.addWidget(name)
+        bar.addStretch()
+        self.expand_button = QPushButton("EXPAND")
+        self.expand_button.setObjectName("ExpandButton")
+        self.expand_button.setFixedSize(100, 34)
+        bar.addWidget(self.expand_button)
+        layout.addLayout(bar)
+        self.view = QLabel(placeholder)
+        self.view.setObjectName("ViewPlaceholder")
+        self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.view, 1)
+
+
 class OperatorHMI(QMainWindow):
-    MENU = (
-        ("REAL", "◉"),
-        ("SIMULATION", "▣"),
-        ("ANALYSIS", "▥"),
-        ("ADMIN", "⚙"),
-        ("GUIDE", "?"),
-    )
+    MENU = (("REAL", "◉"), ("SIMULATION", "▣"), ("ANALYSIS", "▥"),
+            ("ADMIN", "⚙"), ("GUIDE", "?"))
 
     def __init__(self):
         super().__init__()
@@ -62,6 +73,7 @@ class OperatorHMI(QMainWindow):
         self.setMinimumSize(1280, 720)
         self.selected_product = ""
         self.active_page = "REAL"
+        self.expanded_view = None
         self._build_ui()
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._update_clock)
@@ -73,15 +85,15 @@ class OperatorHMI(QMainWindow):
         root_widget.setObjectName("Root")
         self.setCentralWidget(root_widget)
         root = QVBoxLayout(root_widget)
-        root.setContentsMargins(18, 12, 18, 12)
+        root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(0)
 
         header = QHBoxLayout()
-        header.setContentsMargins(12, 4, 12, 12)
+        header.setContentsMargins(10, 2, 10, 9)
         brand = QLabel("PAINTING ROBOT CONTROL SYSTEM")
         brand.setObjectName("Brand")
         header.addWidget(brand)
-        header.addStretch(1)
+        header.addStretch()
         self.clock_label = QLabel("--:--:--")
         self.clock_label.setObjectName("Clock")
         header.addWidget(self.clock_label)
@@ -93,31 +105,28 @@ class OperatorHMI(QMainWindow):
         self.object_button.clicked.connect(self._select_object)
         header.addWidget(self.object_button)
         root.addLayout(header)
-
-        separator = QWidget()
-        separator.setFixedHeight(2)
-        separator.setStyleSheet("background:#365064;")
-        root.addWidget(separator)
+        root.addWidget(self._line())
 
         body = QHBoxLayout()
         body.setSpacing(0)
         self.menu_widget = QWidget()
         self.menu_widget.setObjectName("Menu")
-        self.menu_widget.setFixedWidth(132)
+        self.menu_widget.setFixedWidth(126)
         menu_layout = QVBoxLayout(self.menu_widget)
-        menu_layout.setContentsMargins(0, 18, 12, 12)
-        menu_layout.setSpacing(8)
+        menu_layout.setContentsMargins(0, 10, 8, 8)
+        menu_layout.setSpacing(7)
         self.menu_buttons = {}
         for name, glyph in self.MENU:
             button = QPushButton(f"{glyph}\n{name}")
             button.setObjectName("MenuButton")
             button.setCheckable(True)
-            button.setMinimumHeight(104)
+            button.setMinimumHeight(102)
             button.clicked.connect(lambda checked=False, page=name: self._select_page(page))
             menu_layout.addWidget(button)
             self.menu_buttons[name] = button
-        menu_layout.addStretch(1)
+        menu_layout.addStretch()
         body.addWidget(self.menu_widget)
+        body.addWidget(self._vline())
 
         self.page_host = QWidget()
         self.page_host.setObjectName("PageHost")
@@ -131,59 +140,72 @@ class OperatorHMI(QMainWindow):
         self._select_page("REAL")
 
     def _build_real_page(self):
-        top = QHBoxLayout()
-        top.setSpacing(0)
+        self.work_area = QWidget()
+        work = QHBoxLayout(self.work_area)
+        work.setContentsMargins(0, 0, 0, 0)
+        work.setSpacing(0)
 
-        # One shared viewing surface; switch between camera and trajectory.
-        self.main_view_area = QWidget()
-        self.main_view_area.setObjectName("MainViewArea")
-        view_layout = QVBoxLayout(self.main_view_area)
-        view_layout.setContentsMargins(0, 0, 0, 0)
-        view_layout.setSpacing(0)
+        self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
+        self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "RVIZ EMBEDDING AREA")
+        self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
+        self.trajectory_pane.expand_button.clicked.connect(lambda: self._toggle_expand("trajectory"))
+        work.addWidget(self.camera_pane, 1)
+        work.addWidget(self._vline())
+        work.addWidget(self.trajectory_pane, 1)
+        self.page_layout.addWidget(self.work_area, 1)
 
-        view_switch = QHBoxLayout()
-        view_switch.setContentsMargins(12, 8, 12, 0)
-        view_switch.addStretch(1)
-        self.camera_tab = QPushButton("REAL CAMERA")
-        self.trajectory_tab = QPushButton("REAL PAINTING TRAJECTORY")
-        for tab in (self.camera_tab, self.trajectory_tab):
-            tab.setObjectName("ViewTab")
-            tab.setCheckable(True)
-            tab.setMinimumHeight(44)
-        self.camera_tab.clicked.connect(lambda: self._show_main_view(0))
-        self.trajectory_tab.clicked.connect(lambda: self._show_main_view(1))
-        view_switch.addWidget(self.camera_tab)
-        view_switch.addWidget(self.trajectory_tab)
-        view_layout.addLayout(view_switch)
+        self.bottom_line = self._line()
+        self.page_layout.addWidget(self.bottom_line)
+        controls = QHBoxLayout()
+        controls.setContentsMargins(22, 10, 22, 10)
+        controls.setSpacing(20)
+        controls.addStretch()
+        self.control_buttons = []
+        for label, name in (("START", "StartButton"), ("STOP", "StopButton"), ("RESET", "ResetButton")):
+            button = QPushButton(label)
+            button.setObjectName(name)
+            button.setMinimumSize(230, 68)
+            button.setEnabled(False)
+            button.setToolTip("Control function will be connected in a later stage.")
+            controls.addWidget(button)
+            self.control_buttons.append(button)
+        controls.addStretch()
+        self.page_layout.addLayout(controls)
 
-        self.main_views = QStackedWidget()
-        self.main_views.setObjectName("MainViews")
-        self.camera_view = self._placeholder("LIVE CAMERA FEED")
-        self.rviz_view = self._placeholder("RVIZ EMBEDDING AREA")
-        self.main_views.addWidget(self.camera_view)
-        self.main_views.addWidget(self.rviz_view)
-        view_layout.addWidget(self.main_views, 1)
-        top.addWidget(self.main_view_area, 1)
+        self.right_rail = QWidget()
+        self.right_rail.setObjectName("RightRail")
+        self.right_rail.setFixedWidth(340)
+        rail = QVBoxLayout(self.right_rail)
+        rail.setContentsMargins(10, 0, 0, 0)
+        rail.setSpacing(0)
 
-        right = QWidget()
-        right.setObjectName("RightRail")
-        right.setFixedWidth(330)
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(18, 8, 0, 0)
-        right_layout.setSpacing(10)
-
-        self.megapose_view = self._placeholder("MEGAPOSE CAMERA VIEW")
+        self.megapose_frame = QFrame()
+        self.megapose_frame.setObjectName("RightSection")
+        mp = QVBoxLayout(self.megapose_frame)
+        mp.setContentsMargins(0, 0, 0, 0)
+        mp.setSpacing(0)
+        mp_title = QLabel("MEGAPOSE SCREEN")
+        mp_title.setObjectName("SectionHeader")
+        mp_title.setContentsMargins(10, 8, 10, 8)
+        mp.addWidget(mp_title)
+        self.megapose_view = QLabel("MEGAPOSE CAMERA VIEW")
         self.megapose_view.setObjectName("MegaPoseView")
-        self.megapose_view.setMinimumHeight(135)
-        self.megapose_view.setMaximumHeight(190)
-        right_layout.addWidget(self.megapose_view, 0)
+        self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.megapose_view.setMinimumHeight(145)
+        mp.addWidget(self.megapose_view, 1)
+        rail.addWidget(self.megapose_frame, 3)
 
+        self.robot_frame = QFrame()
+        self.robot_frame.setObjectName("RightSection")
+        robot_layout = QVBoxLayout(self.robot_frame)
+        robot_layout.setContentsMargins(10, 8, 10, 10)
         robot_title = QLabel("ROBOT STATUS")
-        robot_title.setObjectName("SectionTitle")
-        right_layout.addWidget(robot_title)
-        lamps = QHBoxLayout()
-        lamps.setSpacing(8)
+        robot_title.setObjectName("SectionHeader")
+        robot_layout.addWidget(robot_title)
+        lamp_row = QHBoxLayout()
+        lamp_row.setSpacing(4)
         self.robot_lamps = []
+        self.robot_states = []
         for number in (1, 2, 3):
             unit = QVBoxLayout()
             unit.setSpacing(5)
@@ -191,80 +213,95 @@ class OperatorHMI(QMainWindow):
             lamp.setObjectName("LampUnknown")
             lamp.setFixedSize(48, 48)
             lamp.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.addWidget(lamp, alignment=Qt.AlignmentFlag.AlignHCenter)
             label = QLabel(f"ROBOT {number}")
             label.setObjectName("RobotLabel")
-            unit.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
-            state = QLabel("N/C")
+            state = QLabel("NOT CONNECTED")
             state.setObjectName("RobotState")
+            state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            unit.addWidget(lamp, alignment=Qt.AlignmentFlag.AlignHCenter)
+            unit.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
             unit.addWidget(state, alignment=Qt.AlignmentFlag.AlignHCenter)
-            lamps.addLayout(unit, 1)
+            lamp_row.addLayout(unit, 1)
             self.robot_lamps.append(lamp)
-        right_layout.addLayout(lamps)
+            self.robot_states.append(state)
+        robot_layout.addLayout(lamp_row)
+        rail.addWidget(self.robot_frame, 0)
 
+        self.data_frame = QFrame()
+        self.data_frame.setObjectName("RightSection")
+        data_layout = QVBoxLayout(self.data_frame)
+        data_layout.setContentsMargins(10, 8, 10, 10)
         data_title = QLabel("PRODUCTION DATA")
-        data_title.setObjectName("SectionTitle")
-        right_layout.addWidget(data_title)
+        data_title.setObjectName("SectionHeader")
+        data_layout.addWidget(data_title)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 5, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
         self.metric_labels = {}
-        for caption, key, value in (
+        metrics = (
             ("PAINTING TIME", "time", "--:--:--"),
             ("PAINTING SPEED", "paint_speed", "--- mm/s"),
             ("OBJECT SPEED", "object_speed", "--- mm/s"),
             ("PAINTED COUNT", "count", "---"),
-        ):
-            block = QVBoxLayout()
-            block.setSpacing(1)
+        )
+        for index, (caption, key, value) in enumerate(metrics):
+            tile = QFrame()
+            tile.setObjectName("MetricTile")
+            tile_layout = QVBoxLayout(tile)
+            tile_layout.setContentsMargins(8, 9, 8, 9)
+            tile_layout.setSpacing(5)
             name = QLabel(caption)
             name.setObjectName("MetricName")
             val = QLabel(value)
             val.setObjectName("MetricValue")
-            block.addWidget(name)
-            block.addWidget(val)
-            right_layout.addLayout(block)
+            tile_layout.addWidget(name)
+            tile_layout.addWidget(val)
+            grid.addWidget(tile, index // 2, index % 2)
             self.metric_labels[key] = val
-        right_layout.addStretch(1)
-        top.addWidget(right)
-        self.page_layout.addLayout(top, 1)
+        data_layout.addLayout(grid, 1)
+        rail.addWidget(self.data_frame, 1)
 
-        line = QWidget()
+        self.page_layout.addWidget(self._line())
+        self.page_layout.addWidget(self.right_rail, 1)
+
+    def _line(self):
+        line = QFrame()
+        line.setObjectName("Boundary")
         line.setFixedHeight(2)
-        line.setStyleSheet("background:#365064;")
-        self.page_layout.addWidget(line)
+        return line
 
-        controls = QHBoxLayout()
-        controls.setContentsMargins(24, 12, 24, 8)
-        controls.setSpacing(22)
-        controls.addStretch(1)
-        for text, obj in (("START", "StartButton"), ("STOP", "StopButton"), ("RESET", "ResetButton")):
-            button = QPushButton(text)
-            button.setObjectName(obj)
-            button.setMinimumSize(230, 72)
-            button.setEnabled(False)
-            button.setToolTip("Control function will be connected in a later stage.")
-            controls.addWidget(button)
-        controls.addStretch(1)
-        self.page_layout.addLayout(controls)
+    def _vline(self):
+        line = QFrame()
+        line.setObjectName("Boundary")
+        line.setFixedWidth(2)
+        return line
 
-    def _placeholder(self, text):
-        label = QLabel(text)
-        label.setObjectName("ViewPlaceholder")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setWordWrap(True)
-        return label
-
-    def _show_main_view(self, index):
-        self.main_views.setCurrentIndex(index)
-        self.camera_tab.setChecked(index == 0)
-        self.trajectory_tab.setChecked(index == 1)
+    def _toggle_expand(self, view_name):
+        if self.expanded_view == view_name:
+            self.expanded_view = None
+        else:
+            self.expanded_view = view_name
+        if self.expanded_view == "camera":
+            self.trajectory_pane.hide()
+            self.camera_pane.expand_button.setText("RESTORE BOTH")
+        elif self.expanded_view == "trajectory":
+            self.camera_pane.hide()
+            self.trajectory_pane.expand_button.setText("RESTORE BOTH")
+        else:
+            self.camera_pane.show()
+            self.trajectory_pane.show()
+            self.camera_pane.expand_button.setText("EXPAND")
+            self.trajectory_pane.expand_button.setText("EXPAND")
 
     def _select_object(self):
         dialog = ObjectSelectDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             selected = dialog.products.currentItem()
-            product_number = selected.text() if selected else dialog.product_number.text().strip()
-            if product_number:
-                self.selected_product = product_number
-                self.object_button.setText(product_number)
+            number = selected.text() if selected else dialog.product_number.text().strip()
+            if number:
+                self.selected_product = number
+                self.object_button.setText(number)
 
     def _select_page(self, page):
         self.active_page = page
@@ -273,14 +310,21 @@ class OperatorHMI(QMainWindow):
         if page == "REAL":
             if hasattr(self, "other_page"):
                 self.other_page.hide()
-            self.main_view_area.show()
-            self.page_host.findChild(QWidget, "RightRail").show()
+            self.work_area.show()
+            self.right_rail.show()
+            self.bottom_line.show()
+            for button in self.control_buttons:
+                button.show()
             return
-        self.main_view_area.hide()
-        self.page_host.findChild(QWidget, "RightRail").hide()
+        self.work_area.hide()
+        self.right_rail.hide()
+        self.bottom_line.hide()
+        for button in self.control_buttons:
+            button.hide()
         if not hasattr(self, "other_page"):
             self.other_page = QLabel()
             self.other_page.setObjectName("OtherPage")
+            self.other_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.page_layout.insertWidget(0, self.other_page, 1)
         self.other_page.setText(f"{page}\n\nWORKSPACE TO BE DESIGNED")
         self.other_page.show()
@@ -293,33 +337,39 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet("""
-        QWidget { color:#EAF1F5; font-family:'DejaVu Sans'; font-size:15px; }
-        #Root { background:#0B151E; }
-        #Brand { color:#F3F7FA; font-size:23px; font-weight:900; letter-spacing:1px; }
-        #Clock { color:#59D5F2; font-family:'DejaVu Sans Mono'; font-size:29px; font-weight:800; padding:0 12px; }
-        #Language { color:#A9BAC5; font-size:14px; font-weight:700; padding:0 10px; }
-        #ObjectSelect { background:#1D5269; border:1px solid #3C8AA8; border-radius:8px; padding:14px 22px; font-size:16px; font-weight:900; min-width:160px; }
-        #Menu { border-right:2px solid #365064; }
-        #MenuButton { background:transparent; border:0; border-bottom:1px solid #263C4C; color:#AFC0CA; font-size:14px; font-weight:800; padding:10px 3px; }
-        #MenuButton:checked { background:#153B4D; color:#65D8F3; border-left:4px solid #59D5F2; }
-        #MainViewArea { background:#0D1B26; }
-        #MainViews { background:#0D1B26; }
-        #ViewTab { background:transparent; border:0; border-bottom:3px solid transparent; color:#8FA5B3; padding:8px 18px; font-size:13px; font-weight:900; }
-        #ViewTab:checked { color:#65D8F3; border-bottom:3px solid #59D5F2; }
-        #ViewPlaceholder { background:#0D1B26; color:#526F80; font-size:22px; font-weight:800; }
-        #MegaPoseView { background:#132633; color:#8299A8; font-size:14px; border-bottom:1px solid #365064; }
-        #RightRail { background:#101F2A; }
-        #SectionTitle { color:#68CFEA; font-size:14px; font-weight:900; letter-spacing:1.4px; padding-top:5px; }
-        #LampUnknown { background:#65717B; border:4px solid #A3B0B8; border-radius:24px; }
-        #RobotLabel { color:#E5EDF2; font-size:12px; font-weight:900; }
-        #RobotState { color:#8299A8; font-size:11px; font-weight:800; }
-        #MetricName { color:#91A9B8; font-size:12px; font-weight:800; letter-spacing:1px; }
-        #MetricValue { color:#F4F8FA; font-family:'DejaVu Sans Mono'; font-size:23px; font-weight:900; padding-bottom:7px; }
-        #StartButton { background:#137B55; border:1px solid #39C88B; border-radius:8px; color:white; font-size:22px; font-weight:900; }
-        #StopButton { background:#8A353B; border:1px solid #D66B70; border-radius:8px; color:white; font-size:22px; font-weight:900; }
-        #ResetButton { background:#344B5D; border:1px solid #7892A4; border-radius:8px; color:white; font-size:22px; font-weight:900; }
-        #OtherPage { color:#91A7B5; font-size:28px; font-weight:900; background:#0D1B26; }
-        QPushButton:disabled { color:#82909A; }
+        QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
+        #Root { background:#0B1118; }
+        #Brand { color:#E6F1F7; font-size:22px; font-weight:700; letter-spacing:1px; }
+        #Clock { color:#42C7F5; font-family:monospace; font-size:28px; font-weight:700; padding:0 12px; }
+        #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
+        #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
+        #Menu { background:#0B1118; }
+        #MenuButton { color:#AAB4BE; background:#0B1117; border:1px solid #34424F; border-radius:4px; font-size:13px; font-weight:700; padding:9px 3px; }
+        #MenuButton:checked { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; }
+        #PageHost { background:#0B1118; }
+        #Boundary { background:#24404C; border:0; }
+        #ViewPane { background:#050A10; border:1px solid #00AFC8; }
+        #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:3px; font-size:11px; font-weight:700; }
+        #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
+        #RightRail { background:#0B1118; border:1px solid #24404C; }
+        #RightSection { background:#07121A; border:1px solid #24404C; }
+        #SectionHeader { color:#55E6D2; background:#0B1C26; border-bottom:1px solid #24404C; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #MegaPoseView { color:#8199A5; background:#050A10; font-size:14px; }
+        #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
+        #RobotLabel { color:#E5F7FA; font-size:12px; font-weight:700; }
+        #RobotState { color:#8199A5; font-size:9px; font-weight:600; }
+        #MetricTile { background:#0B1C26; border:1px solid #1D3945; border-left:2px solid #36D9D0; border-radius:3px; }
+        #MetricName { color:#8199A5; font-size:10px; font-weight:700; letter-spacing:0.5px; }
+        #MetricValue { color:#55E6D2; font-family:monospace; font-size:21px; font-weight:700; }
+        #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
+        #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
+        #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
+        #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
+        #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
+        #Muted { color:#8199A5; }
+        QLineEdit, QListWidget { color:#E5F7FA; background:#0B1C26; border:1px solid #24404C; padding:10px; font-size:17px; }
+        QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
     """)
     window = OperatorHMI()
     window.showMaximized()
