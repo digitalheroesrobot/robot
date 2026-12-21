@@ -4,27 +4,31 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
-def exact_path(model,targets,hints,jump):
+def exact_path(model,targets,hints,jump,rolls=None):
     path=[]
-    for t in targets:
+    rolls=[0.]*len(targets) if rolls is None else rolls
+    if len(rolls)!=len(targets):return None
+    for t,roll in zip(targets,rolls):
         q=np.asarray(hints[str(t.row_index)],float)
         if q.shape!=(7,) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):
             return None
         if path and np.max(np.abs(q-path[-1][0]))>jump:return None
         p,r,_,_=model.fk(q)
         ep=float(np.linalg.norm(p-[t.x,t.y,t.z]))
-        ea=float((Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).inv()*Rotation.from_matrix(r)).magnitude())
+        desired=Rotation.from_quat([t.qx,t.qy,t.qz,t.qw])*Rotation.from_euler("z",roll,degrees=True)
+        ea=float((desired.inv()*Rotation.from_matrix(r)).magnitude())
         if ep>.0001 or ea>math.radians(.1):return None
-        path.append((q,0.,ep,ea))
+        path.append((q,float(roll),ep,ea))
     return path
 
 
-def try_proposal(node,current,targets,hints):
+def try_proposal(node,current,targets,hints,rolls=None):
     old=getattr(node,"_fixed_x_timing_profile",None)
     accepted=False
     try:
         node.check_stop()
-        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD)
+        if rolls is not None and any(not math.isfinite(r) or abs(r)>node.args.orientation_limit_deg for r in rolls):return None
+        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD,rolls)
         if path is None:return None
         # Original dense FK, live collision checks, approach and bridge, and
         # final MoveIt checks; then original controller retiming/preflight.

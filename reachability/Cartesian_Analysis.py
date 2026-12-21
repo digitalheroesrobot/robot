@@ -60,6 +60,9 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.last_cartesian_detail = "not attempted"
         self.last_failure_reason = "none"
         self.axial_model = None
+        self._curobo_primary_enabled = True
+        self._curobo_primary = None
+        self._curobo_initialized = False
         self.cartesian = self.create_client(GetCartesianPath, "/compute_cartesian_path")
         if not self.cartesian.wait_for_service(timeout_sec=30.0):
             raise RuntimeError("MoveIt Cartesian service unavailable: /compute_cartesian_path")
@@ -188,6 +191,17 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.check_stop()
         if max(abs(a-b) for a,b in zip(left_positions(start), left_positions(goal))) < 1e-8:
             return start, []
+        primary=getattr(self,"_curobo_primary",None)
+        if primary is not None and primary.active:
+            candidate=primary.transfer(start,goal)
+            self.check_stop()
+            if candidate is not None:
+                valid,_,_=self.validate_trajectory(start,candidate)
+                self.check_stop()
+                if valid:
+                    self.get_logger().info("[CUROBO PRIMARY] GPU transfer passed original dense collision check")
+                    return self.end_state(start,candidate),[(start,candidate,target)]
+                self.get_logger().info("[CUROBO PRIMARY] GPU transfer rejected; original MoveIt approach retained")
         trajectory, status = self.plan_segment(start, goal)
         self.check_stop()
         if trajectory is None:
@@ -262,7 +276,27 @@ class CartesianAnalysis(SequentialPathBuilder):
         response = self.call(self.move_group_param_client, req, timeout=10.0)
         if len(response.values) != 1 or not response.values[0].string_value:
             raise ValueError("move_group robot_description unavailable")
-        return AxialIK(response.values[0].string_value, self.args.frame, TCP_LINK, LEFT_JOINTS)
+        self._live_robot_description=response.values[0].string_value
+        return AxialIK(self._live_robot_description, self.args.frame, TCP_LINK, LEFT_JOINTS)
+
+    def curobo_complete_candidate(self,current,targets):
+        try:
+            if not self._curobo_initialized:
+                self._curobo_initialized=True
+                from CuRobo_Primary import Primary
+                self._curobo_primary=Primary(self,current,self._live_robot_description)
+            if self._curobo_primary is not None:
+                return self._curobo_primary.try_stroke(current,targets)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError,
+                ArithmeticError, ImportError, AttributeError) as exc:
+            self.close_curobo()
+            self._curobo_primary=None
+            self.check_stop()
+            self.get_logger().warning(f"[CUROBO PRIMARY] Optional planner unavailable: {exc}; original planning retained")
+        return None
+
+    def close_curobo(self):
+        if self._curobo_primary is not None:self._curobo_primary.close()
 
     def axial_stroke(self, start, targets):
         """Find continuous roll and redundant joint configurations locally.
@@ -1011,6 +1045,7 @@ def main():
         return 0 if node.run_strokes(strokes) else 2
     finally:
         if node is not None:
+            node.close_curobo()
             node.log_performance_summary()
             node.save_checkpoint()
             node.destroy_node()

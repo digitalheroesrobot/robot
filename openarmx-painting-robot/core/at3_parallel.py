@@ -75,7 +75,8 @@ def isolated_env(directory,number):
     env.update(ROS_DOMAIN_ID=str(70+number),ROS_LOCALHOST_ONLY="1",
                ROS_LOG_DIR=str(directory/"ros_logs"),PYTHONUNBUFFERED="1",
                PYTHONUTF8="1",PYTHONIOENCODING="utf-8",
-               OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1")
+               OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",OPENARMX_CUROBO="0",
+               OPENARMX_CUROBO_PRIMARY="0",OPENARMX_CUROBO_SESSION_DIR="")
     return env
 
 

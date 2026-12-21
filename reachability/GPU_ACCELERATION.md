@@ -174,13 +174,24 @@ measurement of end-to-end AT3 or physical robot performance.
 
 ## AT3 cuRoboV2-Fast (Robot 1 only)
 
-AT3 still tries the current World X with the existing complete-stroke analysis.
-If that fails, the optional cuRobo v0.9.0 worker ranks the saved X candidates
-using batched GPU IK and proposes complete Cartesian joint paths for up to two
-promising Xs. It also tries a connected multi-seed IK ladder if Cartesian
-optimization fails. Every saved X remains eligible for the original search.
-The existing isolated MoveIt worker pool and primary MoveIt confirmation
-remain in place. AT2 and the robot execution controller are unchanged.
+**Experimental branch: `feature/curobo-primary-planning`.** The stable
+`feature/validated-painting-control` branch remains unchanged.
+
+On GPU-equipped systems, the stationary Robot 1 AT2 and AT3 analyses now
+try cuRobo v0.9.0 complete-stroke proposals first, including at the current X.
+The worker uses batched IK, Cartesian optimization (chunked for long strokes),
+coherent roll alternatives within existing settings, and joint-space RRT /
+trajectory-optimization proposals for spray-off approaches. AT3 initializes
+one GPU worker per search and reuses it across groups and X positions.
+After a failed current X, batched IK ranks all archived alternatives without
+discarding any. A failed GPU proposal falls back to the original recovery
+hierarchy; CPU-only runs retain the existing isolated MoveIt worker pool.
+
+The current branch does not replace the independent MoveIt scene/validation,
+real robot controller, geometry-only waypoint generation, or legacy
+moving-conveyor preview. The latter retains its original time-dependent
+logic. The GPU candidate must pass the original configured-speed preflight;
+if it fails, the original adaptive bore-speed policy and recovery remain.
 
 The GPU process has no ROS connection and cannot issue motion commands.
 The default model is extracted from the verified live Robot 1 TCP URDF chain.
@@ -258,3 +269,48 @@ verified Robot 1 simulation with CPU only and then Automatic/GPU. Compare
 `[AT3 TIMING]` and `[AT3 CUROBO]` logs, chosen X, complete source-row
 coverage and full preflight status. Cold-start compilation can be slower than
 warm searches. No physical robot should be used for this qualification.
+
+## Experimental GPU-first qualification and rollback
+
+After installing the pinned Python 3.10 environment above:
+
+```bash
+cd ~/openarmx_ws
+git fetch origin
+git switch feature/curobo-primary-planning
+git pull --ff-only
+OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 \
+  reachability/benchmark_at3_curobo.py --backend both --repeat 5 --candidates 1001
+OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 \
+  reachability/benchmark_curobo_primary.py --backend both --waypoints 101 --repeat 5
+```
+
+The second benchmark measures whole-stroke synthetic pose proposals against
+a CPU numerical IK reference and applies the same independent dense FK check
+to both. It is **not** a MoveIt or robot collision/dynamics benchmark. A
+reported GPU time without validated runs is not a valid trajectory speedup.
+
+Select Automatic or NVIDIA GPU in Robot Arm Settings. In verified Robot 1
+simulation, click AT2 or AT3; review `[CUROBO PRIMARY]` lines describing the
+actual planner. AT3 additionally logs worker startup, reuse and ranking.
+Check full preflight status, retained source rows and all three exports. Test
+the same route with CPU-only settings and identical pose/speed/conveyor
+settings. Compare cold and warm time separately. GPU world collision costs
+require the optional reviewed Robot 1 YAML/sphere model described above;
+without it the GPU engine is kinematics-only, not collision-certified.
+The original MoveIt scene and sampled validation always remain active.
+
+Use `OPENARMX_CUROBO_PRIMARY=0 OPENARMX_CUROBO=0 bash run.sh` inside
+the painting application directory to exercise original planning without
+switching branches. CPU-only settings also disable the worker.
+For rollback, stop the application and all analysis sessions safely, preserve
+local edits, and run:
+
+```bash
+cd ~/openarmx_ws
+git switch feature/validated-painting-control
+```
+
+This branch is experimental until actual CUDA/MoveIt simulation is qualified
+on the target workstation. Do not use it for physical robot execution based
+on synthetic or mocked tests alone.

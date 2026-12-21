@@ -212,6 +212,8 @@ def analyze_interactive_trajectory(
     fixed_x_candidate_cache=None,
     at3_complete_only=False,
     at3_joint_hints=None,
+    curobo_session_dir=None,
+    curobo_primary_disabled=False,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     if at3_complete_only and (robot_name!="robot1" or not fixed_x_filter):
@@ -468,7 +470,10 @@ def analyze_interactive_trajectory(
             bufsize=1,
             env={**os.environ, "PYTHONUNBUFFERED": "1",
                  "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0",
-                 "OPENARMX_AT3_JOINT_HINTS": str(hints_path) if at3_complete_only and hints_path.is_file() else ""},
+                 "OPENARMX_AT3_JOINT_HINTS": str(hints_path) if at3_complete_only and hints_path.is_file() else "",
+                 "OPENARMX_CUROBO_PRIMARY": "0" if curobo_primary_disabled or robot_name!="robot1" or not fixed_x_filter else os.environ.get("OPENARMX_CUROBO_PRIMARY","1"),
+                 "OPENARMX_CUROBO_SESSION_DIR": str(curobo_session_dir or ""),
+                 "OPENARMX_CUROBO_PRODUCT_POSE": json.dumps(np.r_[position_robot_m,Rotation.from_matrix(rotation).as_quat()[[3,0,1,2]]].tolist())},
         )
         output_text = ""
         from collections import deque

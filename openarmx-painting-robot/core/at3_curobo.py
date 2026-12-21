@@ -6,6 +6,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import uuid
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -22,8 +23,8 @@ def interpreter(reachability_dir):
 
 
 class Session:
-    def __init__(self, python, reachability_dir, context, vertices, faces, log, stopped):
-        self.log=log;self.stopped=stopped;self.process=None
+    def __init__(self, python, reachability_dir, context, vertices, faces, log, stopped, *, allow_collision=True):
+        self.log=log;self.stopped=stopped;self.process=None;self.owner=True
         self.temp=tempfile.TemporaryDirectory(prefix="openarmx-at3-curobo-")
         self.dir=Path(self.temp.name)
         self.output=None
@@ -33,7 +34,7 @@ class Session:
             config["joints"]=np.asarray(config["joints"],float).tolist()
             self.description=config["robot_description"]
             collision=os.environ.get("OPENARMX_CUROBO_ROBOT_CONFIG")
-            if collision:
+            if collision and allow_collision:
                 mesh=self.dir/"product.obj"
                 with mesh.open("w",encoding="ascii") as stream:
                     np.savetxt(stream,np.asarray(vertices,float),fmt="v %.12g %.12g %.12g")
@@ -46,6 +47,7 @@ class Session:
             self.process=subprocess.Popen([str(python),"-u",str(Path(reachability_dir).resolve()/"AT3_CuRobo.py"),str(self.dir)],
                 env=env,stdout=self.output,stderr=subprocess.STDOUT,start_new_session=True)
             self.ready=self.wait("ready.json",180)
+            self.write("worker.json",{"pid":self.process.pid})
             self.log(f"[AT3 CUROBO] GPU {self.ready['device']}; v{self.ready['version']}; startup={time.perf_counter()-start:.3f}s")
         except BaseException:
             self.close()
@@ -59,16 +61,38 @@ class Session:
         path=self.dir/name;deadline=time.monotonic()+timeout
         while not path.is_file():
             if self.stopped():raise RuntimeError("AT3 cancelled")
-            if self.process.poll() is not None:raise RuntimeError("cuRobo worker exited; inspect installation")
+            if self.process is not None and self.process.poll() is not None:raise RuntimeError("cuRobo worker exited; inspect installation")
+            if self.process is None and hasattr(self,"worker_pid"):
+                try:os.kill(self.worker_pid,0)
+                except ProcessLookupError as exc:raise RuntimeError("Shared cuRobo worker exited") from exc
             if time.monotonic()>=deadline:raise RuntimeError("cuRobo request timed out")
             time.sleep(.025)
         value=json.loads(path.read_text(encoding="utf-8"));path.unlink()
         if not value.get("ok"):raise RuntimeError(value.get("error","cuRobo request failed"))
         return value
 
+    @classmethod
+    def attach(cls,directory,description,log,stopped):
+        """Borrow the AT3 parent's idle worker for the synchronous analysis."""
+        obj=cls.__new__(cls)
+        obj.dir=Path(directory)
+        config=json.loads((obj.dir/"config.json").read_text(encoding="utf-8"))
+        if config["robot_description"]!=description:
+            raise ValueError("Shared GPU worker model differs from live model")
+        obj.description=description;obj.log=log;obj.stopped=stopped
+        obj.process=None;obj.owner=False
+        pid=int(json.loads((obj.dir/"worker.json").read_text(encoding="utf-8"))["pid"])
+        if pid<=1:raise ValueError("Invalid shared cuRobo worker identity")
+        obj.worker_pid=pid
+        os.kill(pid,0)
+        return obj
+
     def request(self,action,**job):
-        self.write("request.json",dict(action=action,**job))
-        return self.wait("result.json",120)["result"]
+        # Unique response identity prevents a timed-out proposal being consumed
+        # by a later stroke or another X candidate.
+        token=uuid.uuid4().hex
+        self.write("request.json",dict(action=action,token=token,**job))
+        return self.wait(token+".result",120)["result"]
 
     def rank(self,p,r,xs,current,axis,failed):
         from AT3_Ranking import probe_indices
@@ -78,7 +102,13 @@ class Session:
         counts=result["counts"]
         if len(counts)!=len(xs) or any(type(n) is not int or not 0<=n<=len(idx) for n in counts):
             raise ValueError("Invalid cuRobo rank result")
-        ranked=[xs[i] for i in sorted(range(len(xs)),key=lambda i:-counts[i])]
+        distances=result.get("distances")
+        if distances is None:
+            ranked=[xs[i] for i in sorted(range(len(xs)),key=lambda i:-counts[i])]
+        else:
+            if len(distances)!=len(xs) or not np.isfinite(distances).all():
+                raise ValueError("Invalid GPU rank quality")
+            ranked=[xs[i] for i in sorted(range(len(xs)),key=lambda i:(-counts[i],distances[i],abs(xs[i]-current),xs[i]))]
         self.log(f"[AT3 CUROBO] ranked {len(xs)} X positions in {result['seconds']:.3f}s; no X discarded")
         return ranked,dict(backend="CUROBO_GPU",ranked=len(xs),probes=len(idx),seconds=result["seconds"])
 
@@ -103,6 +133,7 @@ class Session:
         return hints
 
     def close(self):
+        if not self.owner:return
         if self.process is not None and self.process.poll() is None:
             try:
                 (self.dir/"shutdown").touch()

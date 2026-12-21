@@ -276,6 +276,16 @@ def run_fixed_x(node, strokes, stopped_error):
                 return
             node.check_stop()
             node.get_logger().info("[AT3 CUROBO] Original full-stroke search retained")
+        # Experimental branch: a GPU-certified whole stroke is the primary
+        # candidate at the configured speed. CPU recovery below is unchanged.
+        if configured_speed is not None and getattr(node,"_curobo_primary_enabled",False) is True:
+            proposed=node.curobo_complete_candidate(current,targets)
+            if proposed:
+                result,method=proposed
+                record(targets,result,method,prevalidated=True,
+                       selected_speed=configured_speed if internal else None)
+                return
+            node.check_stop()
         if internal and configured_speed is not None:
             result,method,error,selected_speed=choose_bore_speed(
                 node,current,targets,lambda:local_candidates(node,current,targets))

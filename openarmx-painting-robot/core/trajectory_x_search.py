@@ -150,7 +150,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     if kwargs.get("robot_name")!="robot1" or not kwargs.get("fixed_x_filter"):
         raise ValueError("Analyse Trajectory 3 is Robot 1 stationary analysis only.")
     from core.at3_curobo import interpreter
-    gpu_python=interpreter(reachability_dir) if production else None
+    gpu_python=interpreter(reachability_dir) if production and os.environ.get("OPENARMX_CUROBO_PRIMARY","1")!="0" else None
     log=progress_callback or (lambda _:None)
     stopped=lambda: stop_event is not None and stop_event.is_set()
     context=dict(search_context)
@@ -174,9 +174,24 @@ def search(records, product_transform, source_unit, reachability_dir, *,
         scene=stack.enter_context(scene_factory(reachability_dir,vertices,faces,base))
         pool=None
         gpu=None
-        gpu_attempted=False
         parallel_attempted=False
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
+        if production:
+            if gpu_python is not None:
+                # Initialize once before the first current-X analysis. Each
+                # synchronous child borrows the same worker; CPU pool workers
+                # never access it or allocate independent CUDA contexts.
+                scene.place(base)
+                model_context=scene.ranking_context()
+                from core.at3_curobo import Session
+                log("[AT3 CUROBO] Initializing primary GPU planner before current-X analysis")
+                try:
+                    gpu=Session(gpu_python,reachability_dir,model_context,vertices,faces,log,stopped)
+                    stack.callback(gpu.close)
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+                    log(f"[AT3 CUROBO] GPU initialization failed: {exc}; original planning retained")
+            else:
+                log("[AT3 CUROBO] CPU / original planning: GPU environment disabled or missing")
         for key,rows in ordered_groups(records).items():
             if stopped(): break
             candidates,note=archive_positions(key,rows,**context)
@@ -189,7 +204,6 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 report["note"]+=" Fewer than two source waypoints."
                 continue
             remaining=list(candidates)
-            candidate_hints={}
             group_parallel_attempted=False
             while remaining:
                 x=remaining.pop(0)
@@ -203,8 +217,8 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     robot_product_transform=target,product_world_x_m=x,
                     world_x_robot_direction=axis,progress_callback=progress_callback,
                     stop_event=stop_event,**kwargs,
-                    **({"at3_complete_only":True} if production else {}),
-                    **({"at3_joint_hints":candidate_hints.pop(x)} if x in candidate_hints else {}))
+                    **({"at3_complete_only":True,"curobo_primary_disabled":gpu is None,
+                        "curobo_session_dir":str(gpu.dir) if gpu is not None else None} if production else {}))
                 analysed=time.perf_counter()
                 scene.verify()
                 verified=time.perf_counter()
@@ -220,6 +234,9 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 log(f"[AT3] {label}: {x:.6f} m: {'FULL PREFLIGHT PASSED' if passed else attempt['reason']}")
                 log(f"[AT3 TIMING] total={attempt['elapsed_s']:.3f}s; "
                     f"AT2={attempt['analysis_s']:.3f}s; scene={attempt['scene_s']:.3f}s")
+                if gpu is not None and (Path(str(gpu.dir))/"primary-failed").is_file():
+                    log("[AT3 CUROBO] Worker failed during analysis; switching to original search")
+                    gpu.close();gpu=None
                 if passed:
                     report["selected_x_m"]=x
                     break
@@ -242,31 +259,11 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             [_normalized_quaternion(r["quaternion_product_xyzw"]) for r in rows]).as_matrix()
                         failed=result.get("failed_indices") or [r["index"] for r in result.get("results",[])
                                                              if r.get("status")!="PASS"]
-                        from core.at3_curobo import Session
-                        if not gpu_attempted:
-                            gpu_attempted=True
-                            if gpu_python is not None:
-                                try:
-                                    gpu=Session(gpu_python,reachability_dir,model_context,vertices,faces,log,stopped)
-                                    stack.callback(gpu.close)
-                                except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
-                                    log(f"[AT3 CUROBO] unavailable: {exc}; existing backend retained")
-                            else:
-                                log("[AT3 CUROBO] disabled or separate CUDA environment absent; existing backend retained")
                         ranked=False
                         if gpu is not None and not stopped() and gpu.description==model_context["robot_description"]:
                             try:
                                 remaining,report["ranking"]=gpu.rank(p,orientations,remaining,current,axis,failed)
                                 ranked=True
-                                # Bound speculative work. The original search remains
-                                # available for every saved X, including these two.
-                                for x_hint in remaining[:2]:
-                                    target_hint=base.copy();target_hint[:3,3]+=axis*(x_hint-current)
-                                    hints=gpu.propose(rows,p+(x_hint-current)*axis,orientations,target_hint)
-                                    if hints:
-                                        candidate_hints[x_hint]=hints
-                                        remaining=[x_hint,*[x for x in remaining if x!=x_hint]]
-                                        break
                             except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError) as exc:
                                 log(f"[AT3 CUROBO] Optional proposal unavailable: {exc}; existing search retained")
                                 gpu.close();gpu=None
@@ -277,7 +274,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         log(f"[AT3 RANK] Optional ranking unavailable: {exc}; original X order retained.")
                 # Only the dedicated hardware-free runtime can be cloned.
                 # Fake-hardware or custom injected scenes stay sequential.
-                if (production and not group_parallel_attempted and not candidate_hints
+                if (production and gpu is None and not group_parallel_attempted
                         and len(remaining)>1 and getattr(scene,"runtime_mode",None)=="hardware_free"
                         and isinstance(scene,SceneSession) and not stopped()):
                     group_parallel_attempted=True
