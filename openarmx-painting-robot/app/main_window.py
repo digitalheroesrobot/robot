@@ -5710,7 +5710,8 @@ class MainWindow(QMainWindow):
                 parallel=main_camera.GetParallelProjection(),parallel_scale=main_camera.GetParallelScale(),
                 angle=main_camera.GetViewAngle()),actor,factor,product)
             dialog=StandardWaypointDialog(vertices*factor,faces,labels,allowed,self,
-                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot)
+                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,
+                painting_groups=automatic_conveyor)
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
@@ -5724,6 +5725,7 @@ class MainWindow(QMainWindow):
                 motion=workspace_motion_settings(self.world_robot_settings)
                 scales=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
                 conveyor_options=dict(
+                    painting_groups=dialog.selected_painting_groups(),
                     velocity_scale=float(scales.value("painting_motion/velocity_scale",1.)),
                     acceleration_scale=float(scales.value("painting_motion/acceleration_scale",.8)),
                     conveyor_speed_mm_s=float(motion["workspace_conveyor_speed_mm_s"]),

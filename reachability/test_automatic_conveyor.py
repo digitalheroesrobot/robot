@@ -102,6 +102,75 @@ class AutoConveyorTests(unittest.TestCase):
         result=self.run_plan([linear_stroke()],conveyor_speed_mm_s=0.,x_min_m=.4)
         self.assertFalse(result["complete_numerical_schedule"])
 
+    def test_manual_groups_area_and_contiguous_schedule(self):
+        import base64,zlib
+        def packed(a):
+            return base64.b64encode(zlib.compress(a.tobytes())).decode("ascii")
+        strokes=[linear_stroke(20),linear_stroke(30,10),linear_stroke(20,20),linear_stroke(40,30)]
+        # Two overlapping strokes on group 1, one on group 2, one on group 3.
+        evidence=dict(weights=packed(np.array([2.,3.,7.,11.,13.],dtype="<f8")),
+            patches=packed(np.array([20,20,30,40,40],dtype="<i8")),
+            hits=[packed(np.packbits(np.array(h,dtype=bool))) for h in
+                ([1,1,0,0,0],[0,0,1,0,0],[0,1,0,0,0],[0,0,0,1,1])])
+        result=self.run_plan(strokes,painting_groups={"20":1,"30":2,"40":3},coverage_evidence=evidence)
+        self.assertTrue(result["complete_numerical_schedule"],result)
+        self.assertEqual(result["scheduled_source_waypoints"],20)
+        self.assertEqual(len(result["painting_group_summaries"]),3)
+        self.assertEqual(len(result["groups"]),4)
+        ids=[g["painting_group_id"] for g in result["groups"]]
+        self.assertEqual(max(i for i,g in enumerate(ids) if g==1)-min(i for i,g in enumerate(ids) if g==1),1)
+        last=0.
+        for g in result["groups"]:
+            self.assertGreaterEqual(g["start_s"]+1e-9,last+g["transfer_lower_bound_s"])
+            self.assertAlmostEqual(g["end_x"]-g["start_x"],.03*g["duration_s"])
+            self.assertEqual(g["speed_mm_s"],150.)
+            last=g["end_s"]
+        for summary in result["painting_group_summaries"]:
+            self.assertAlmostEqual(summary["geometric_coverage_percent"],100.)
+        self.assertEqual(next(g for g in result["painting_group_summaries"] if g["group_id"]==1)["geometric_covered_area_mm2"],5.)
+
+    def test_manual_groups_stationary_and_missing_surface(self):
+        result=self.run_plan([linear_stroke(20),linear_stroke(30,10),linear_stroke(20,20)],
+            conveyor_speed_mm_s=0.,painting_groups={20:1,30:2,40:3})
+        self.assertEqual(result["scheduled_source_waypoints"],15)
+        self.assertFalse(result["complete_numerical_schedule"])
+        for g in result["groups"]:
+            self.assertAlmostEqual(g["start_x"],.35)
+            self.assertAlmostEqual(g["end_x"],.35)
+        self.assertEqual(next(g for g in result["painting_group_summaries"] if g["group_id"]==3)["missing_geometry_surfaces"],[40])
+        with self.assertRaises(ValueError):
+            self.run_plan([linear_stroke(20)],painting_groups={30:1})
+
+    def test_manual_groups_partial_failure_reports_source_strokes(self):
+        def solver(model,targets,rel,seed,velocity,acceleration,stop,deadline,**kw):
+            if targets[0].y>.15: return None,"NO_NUMERICAL_CANDIDATE"
+            from Painting_Workspace import workspace_candidate
+            return workspace_candidate(model,targets,rel,seed,velocity,acceleration,stop,deadline,**kw)
+        good=linear_stroke(20)
+        bad=stroke([[0,100,0],[0,110,0],[0,120,0]],30)
+        result=self.run_plan([good,bad],painting_groups={20:1,30:1},solver=solver,budget_s=.5)
+        self.assertFalse(result["complete_numerical_schedule"])
+        self.assertEqual(result["scheduled_source_waypoints"],5)
+        self.assertEqual(result["unresolved"][0]["patch_id"],30)
+
+    def test_manual_groups_internal_only_adaptive_speed(self):
+        seen=[]
+        def fake(model,g,seed,velocity,acceleration,**kw):
+            speed=kw["painting_speed"]
+            seen.append((g["pattern"],speed))
+            if speed>.1: return [],"NO_NUMERICAL_CANDIDATE_FOUND"
+            x=kw["launch_x"]
+            duration=.04/speed
+            c=candidate(x,x+kw["speed"]*duration)
+            return [dict(c,duration_s=duration,speed_mm_s=speed*1000.,
+                velocity_limit_ratio=.1,acceleration_limit_ratio=.1)],"NUMERICAL_CANDIDATES"
+        with patch("Automatic_Conveyor.search_windows",side_effect=fake):
+            result=self.run_plan([linear_stroke(20,pattern="internal_circular"),linear_stroke(30)],
+                painting_groups={20:1,30:2},conveyor_speed_mm_s=0.)
+        self.assertEqual([s for p,s in seen if p.startswith("internal_")],[.15,.125,.1])
+        self.assertEqual([s for p,s in seen if p=="contour"],[.15])
+        self.assertEqual(result["groups"][0]["speed_mm_s"],100.)
+
     def test_rotated_robot_preserves_world_x_direction(self):
         self.robot[:3,:3]=Rotation.from_euler("z",180,degrees=True).as_matrix()
         groups,ref,direction=source_groups([linear_stroke()],self.product,self.robot)
@@ -233,6 +302,42 @@ class AutoConveyorTests(unittest.TestCase):
         self.assertIn("geometric_candidate_coverage_percent",result["automatic_conveyor"])
         self.assertLessEqual(result["automatic_conveyor"]["geometric_candidate_coverage_percent"],
                              result["coverage"]["after_percent"]+1e-8)
+
+    def test_manual_group_geometry_to_schedule_and_recheck(self):
+        import tempfile,threading
+        try:
+            import vtkmodules
+        except ImportError:
+            self.skipTest("VTK unavailable")
+        from test_standard_waypoints import V,F,PROFILE
+        from core.standard_waypoints import generate_and_screen
+        with tempfile.TemporaryDirectory() as tmp:
+            child=Path(tmp)/"Standard_Workspace.py"
+            child.write_text(
+                "import sys,json,numpy as np\n"
+                f"sys.path.insert(0,{str(ROOT/'reachability')!r})\n"
+                "from test_automatic_conveyor import LinearFixture\n"
+                "from Automatic_Conveyor import plan\n"
+                "from Compute_Backend import ComputeBackend\n"
+                "r=json.load(open(sys.argv[1])); opts=r['automatic_conveyor']\n"
+                "assert opts['painting_groups']=={'1':1}\n"
+                "assert len(opts['coverage_evidence']['hits'])==len(r['strokes'])\n"
+                "p=plan(LinearFixture(),r['strokes'],r['world_product'],r['world_robots']['robot1'],np.zeros(7),"
+                "np.full(7,4.),np.full(7,20.),backend=ComputeBackend('cpu'),**opts)\n"
+                "json.dump(p,open(sys.argv[2],'w'),allow_nan=False)\n")
+            def command(_self,args): return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,5.,
+                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),
+                    automatic_conveyor=config()|dict(painting_groups={1:1},conveyor_speed_mm_s=0.))
+        p=result["automatic_conveyor"]
+        self.assertIsNotNone(p,result.get("screen_error"))
+        self.assertTrue(p["complete_numerical_schedule"],p)
+        self.assertEqual(p["scheduled_source_waypoints"],p["source_waypoints"])
+        self.assertAlmostEqual(p["painting_group_summaries"][0]["geometric_coverage_percent"],
+                               result["coverage"]["after_percent"])
+        self.assertAlmostEqual(p["geometric_candidate_coverage_percent"],result["coverage"]["after_percent"])
+        self.assertIsNone(p["painting_group_summaries"][0]["available_group_time_s"])
 
     def test_gpu_proposals_do_not_bypass_cpu_solver(self):
         group=source_groups([linear_stroke()],self.product,self.robot)[0][0]

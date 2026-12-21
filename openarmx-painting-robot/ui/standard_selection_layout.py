@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget,
+    QAbstractItemView, QApplication, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QSpinBox,
     QPushButton, QCheckBox, QComboBox, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -36,7 +36,7 @@ def apply_surface_click(surface_list, item, group_items, previous_item):
     return item
 
 
-def build_surface_selection_layout(dialog, plot, methods):
+def build_surface_selection_layout(dialog, plot, methods, *, painting_groups=False):
     """Keep the checklist tall regardless of the number of settings controls."""
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
     dialog.setSizeGripEnabled(True)
@@ -108,6 +108,15 @@ def build_surface_selection_layout(dialog, plot, methods):
         column.addWidget(label); column.addWidget(combo)
         method_row.addLayout(column,1)
     settings.addLayout(method_row)
+    group_id=None
+    if painting_groups:
+        group_row=QHBoxLayout()
+        group_row.addWidget(QLabel("Group ID for highlighted surface"))
+        group_id=QSpinBox(); group_id.setRange(0,9999)
+        group_id.setSpecialValueText("Unassigned")
+        group_id.setToolTip("Assign a positive group ID to every selected surface. Surfaces with the same ID are planned together.")
+        group_row.addWidget(group_id,1)
+        settings.addLayout(group_row)
     connected=QCheckBox("Include connected approved patches")
     settings.addWidget(connected)
     splitter.addWidget(right)
@@ -120,4 +129,4 @@ def build_surface_selection_layout(dialog, plot, methods):
     return SimpleNamespace(splitter=splitter,view_summary=view_summary,show_all=show_all,
         surface_list=surface_list,summary=summary,visible_button=visible_button,
         select_all=select_all,clear=clear,default_method=default_method,patch_method=patch_method,
-        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons)
+        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons,group_id=group_id)

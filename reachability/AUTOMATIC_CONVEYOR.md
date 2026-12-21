@@ -22,30 +22,47 @@ paths remain unchanged.
   conveyor preview and Analyse Painting Workspace. Use **Set 0 (stationary)**
   in World Robot Settings to select zero without incrementing/decrementing
   the speed. Negative or nonfinite speed is rejected.
-- Keep each independently generated continuous stroke intact. Do not join
-  disconnected strokes or cut a circular/internal-bore pass. If a complete
-  open exterior stroke has no nominal window or numerical candidate, a bounded
-  split may share a source endpoint, retaining every original edge. Unresolved
-  samples are not proof of unreachability.
-- Search a conservative reach envelope with broad ~50 mm probes and configured
-  grid refinement, preserving complete connected CPU IK and dynamic screening.
-  Optional CUDA batched initial seeds for independent X targets are numerical
-  proposals only, and every proposed route uses the existing CPU IK solver /
-  sampled Cartesian corridor and finite-difference checks. Additional
-  conservative polynomial joint-limit screening uses the existing
-  `Painting_Timing.validate_bounds`. CPU remains fully supported.
-- The existing internal-bore speed ladder is tried only after no configured
-  speed candidate is found; no exterior speed reduction. This numerical
-  search does **not** implement corrective tilt/standoff alternatives.
-- Bounded global beam scheduling chooses among tested X windows for all strokes,
-  preserves same-patch traversal order where possible, and enforces
-  joint-velocity transfer lower bounds. It maximizes scheduled source edges,
-  then group count, finish position and joint-limit margin. This is a bounded
-  heuristic, not a proof of globally optimal coverage or time.
-- Recompute geometric surface coverage for the proposed scheduled strokes
-  using the existing offline product/gun checks. A blocked geometry recheck
-  cannot leave a complete numerical schedule. Report unresolved source ranges
-  rather than silently discarding them.
+- In the conveyor-only surface picker, assign a positive **Group ID** to
+  every selected surface. Multiple surfaces can share one ID (for example,
+  bore = 1, flange = 2, exterior = 3). Standard waypoint generation is unchanged.
+- Keep every independently generated continuous stroke intact in the new
+  grouped workflow, including circular/internal-bore strokes. A painting
+  group is a scheduling block, not one continuous spray-on command: separate
+  strokes require separate, spray-off transfers. Report every unscheduled
+  original stroke and any surface for which no geometry was generated.
+- Collect the existing area-weighted cone/visibility samples for each
+  generated stroke. Rank common group-start X anchors by a conservative reach
+  envelope (optional CUDA ranking, CPU fallback) and test complete connected
+  CPU IK and dynamic screening at the actual time-shifted poses. The search
+  uses the configured X step for local refinement; its bounded broad search
+  does not exhaustively test every grid point.
+- Schedule strokes together inside each user group, accounting for product
+  displacement during painting and joint-rate transfer lower bounds. If the
+  transfer shifts the starting X, recompute the candidate there; never reuse
+  IK from the old position. For zero conveyor speed, only the configured
+  reference X is tested and groups are scheduled on the time axis.
+- Select among tested group blocks with a bounded global beam search,
+  maximizing the union of weighted samples on the assigned surfaces.
+  Each group ID appears in at most one contiguous time block; group order
+  may change to increase coverage. Duplicate coating samples are counted once.
+  Keep every original source waypoint in the coverage accounting.
+- Try the configured maximum painting speed first. The existing internal
+  bore-only ladder can reduce to 50 mm/s when the configured speed does not
+  produce a candidate at a tested position. Exterior strokes retain the
+  configured speed; no automatic speed increase is permitted. Equal-coverage
+  schedules prefer less speed reduction. All joint, geometric and dynamic
+  checks remain in force.
+- Recheck geometric coverage for the scheduled strokes using the existing
+  product/gun checks. If a stroke is rejected, mark the schedule incomplete
+  and do not represent its transfers as validated.
+- The report shows each group’s surface IDs, geometric coverage percentage,
+  scheduled/total waypoints and strokes, start/end X and time, painting speed
+  range, actual nominal paint duration, conveyor gaps and transfer lower
+  bounds. Available paint time reserves the next group’s lower-bound transfer
+  and excludes internal lower-bound transfers. The minimum average speed is
+  an optimistic estimate for the scheduled path length, not a certified
+  speed or a guarantee that missing surfaces can be painted. At zero conveyor
+  speed there is no conveyor-imposed deadline.
 
 ## Scope and validation gate
 
