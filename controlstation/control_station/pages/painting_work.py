@@ -4114,6 +4114,16 @@ class PaintingWorkPage(QFrame):
         standalone = self._conveyor_sequence is None and self._conveyor_job_config is None
         companion = Path(str(source_csv) + ".plan.json")
         use_validated = standalone and self._environment_mode in ("simulation","real") and companion.is_file()
+        try:
+            with source_csv.open(newline="",encoding="utf-8-sig") as stream:
+                bore_csv="surface_point_source" in (csv.DictReader(stream).fieldnames or [])
+        except (OSError, UnicodeError, csv.Error) as exc:
+            QMessageBox.warning(self,"Validated painting",str(exc))
+            return
+        if bore_csv and not use_validated:
+            QMessageBox.warning(self,"Validated painting",
+                "Internal-bore CSV requires a matching validated Analyse Trajectory 2 joint plan; no legacy fallback.")
+            return
         if standalone and self._environment_mode == "real" and not use_validated:
             QMessageBox.warning(self, "Validated painting",
                 "Real motion requires the exact Analyse Trajectory 2 CSV and matching .plan.json. No legacy fallback.")
@@ -4852,6 +4862,16 @@ class PaintingWorkPage(QFrame):
         # Only RUN ORIGINAL CSV explicitly hands off a stationary source CSV.
         # A missing/changed plan after dispatch must block rather than fall back.
         use_validated_plan = validated_csv is not None
+        # A bore-tagged CSV must never fall back to the legacy constant-speed
+        # controller, including in simulation.
+        if not use_validated_plan:
+            try:
+                with self.csv_path.open(newline="",encoding="utf-8-sig") as stream:
+                    if "surface_point_source" in (csv.DictReader(stream).fieldnames or []):
+                        raise ValueError("Internal-bore CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")
+            except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+                QMessageBox.warning(self,"Validated painting",str(exc))
+                return
         real_motion = use_validated_plan and self._environment_mode == "real"
         spray_off_factor = 0.1
         if use_validated_plan:

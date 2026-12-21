@@ -1734,6 +1734,7 @@ class ProductViewer(QWidget):
                     ).copy()
 
         output_rows = []
+        has_bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
         for record_index, (record, output_group_id) in enumerate(export_sequence):
 
             # XYZ is the actual nozzle/spray-exit point in the original CAD frame,
@@ -1784,6 +1785,9 @@ class ProductViewer(QWidget):
                 "qw": f"{quaternion[3]:.9f}",
                 "group_id": str(output_group_id),
             })
+            if has_bore:
+                output_rows[-1]["surface_point_source"]=("INTERNAL_BORE_SURFACE"
+                    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else "EXTERIOR")
 
         if not output_rows:
             QMessageBox.warning(
@@ -1820,7 +1824,7 @@ class ProductViewer(QWidget):
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
                     stream,
-                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"],
+                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source"] if has_bore else []),
                 )
                 writer.writeheader()
                 writer.writerows(output_rows)
@@ -2329,7 +2333,8 @@ class ProductViewer(QWidget):
             distance=float(distances[i-1])
             if distance <= 1e-12:
                 continue
-            duration = distance / speed
+            bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in (first,second))
+            duration = distance / (min(speed,50.) if bore else speed)
             timeline.append({"start_s": elapsed, "end_s": elapsed + duration,
                              "start_record": first, "end_record": second,
                              "spray_on": True, "kind": "SPRAY_ON_ROBOT_SPEED"})
@@ -2394,6 +2399,8 @@ class ProductViewer(QWidget):
         self.recorded_path_time_label.setText(
             f"SPRAY {metrics['spray_distance_mm']:.1f} mm  |  "
             f"SPRAY TIME {self._format_route_time(metrics['estimated_duration_s'])}  |  {speed:.1f} mm/s"
+            + (f" exterior / {min(speed,50.):.1f} mm/s bore" if any(
+                r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) else "")
         )
         self.recorded_path_status_label.setText(
             f"{stroke_count} SPRAY STROKES · ORDER PRESERVED · MOVEIT2 GENERATES TRANSFERS"

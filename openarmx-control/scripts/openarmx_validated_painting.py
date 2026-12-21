@@ -430,12 +430,17 @@ def load_job(csv_path):
     with csv_path.open(newline="",encoding="utf-8-sig") as f:
         rows=list(csv.DictReader(f))
     groups={}
+    bore_flags={}
     previous=None
     for r in rows:
         gid=r["group_id"]
         if gid!=previous and gid in groups:
             raise PlanRejected("Non-contiguous CSV group")
         groups.setdefault(gid,[]).append([float(r[k]) for k in ("x","y","z","qx","qy","qz","qw")])
+        source=r.get("surface_point_source","EXTERIOR")
+        if source not in ("EXTERIOR","INTERNAL_BORE_SURFACE"):
+            raise PlanRejected("Unknown CSV painting group provenance")
+        bore_flags.setdefault(gid,set()).add(source=="INTERNAL_BORE_SURFACE")
         previous=gid
     sections=data["sections"]
     if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
@@ -458,6 +463,15 @@ def load_job(csv_path):
     speed=float(data["painting_speed_mm_s"])
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
+    for section in sections:
+        flags=bore_flags[str(section["group_id"])]
+        if len(flags)!=1:
+            raise PlanRejected("Mixed internal/exterior painting group")
+        internal=True in flags
+        expected=min(speed,50.) if internal else speed
+        if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
+            if section.get("internal_bore") is not internal or section.get("painting_speed_mm_s")!=expected:
+                raise PlanRejected("Painting group speed or bore provenance mismatch; regenerate and reanalyse")
     if "adaptive_min_paint_speed_mm_s" in data:
         minimum=data["adaptive_min_paint_speed_mm_s"]
         if isinstance(minimum,bool) or not isinstance(minimum,(int,float)) or minimum!=100. or speed!=150.:
@@ -980,7 +994,7 @@ def first_group_entry(section, initial, approach, prepare, *, initial_group=True
     raise PlanRejected(f"{failure} failed: {last_error}") from last_error
 
 
-def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None):
+def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, paint_prepare=None):
     """No motion here. Only spray-off approaches/transfers may be replanned."""
     queue=[]
     current=np.asarray(initial)
@@ -995,7 +1009,8 @@ def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None):
             if not exact_q(current,points[0]):
                 raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
             paint=segment["kind"]=="paint"
-            item=prepare(points,section["poses"] if paint else None)
+            item=(paint_prepare(points,section) if paint and paint_prepare is not None
+                  else prepare(points,section["poses"] if paint else None))
             if item is None:
                 if paint:
                     raise PlanRejected("Empty painting trajectory")
@@ -1429,13 +1444,20 @@ class Runtime:
                     lambda points,poses:self.prepare(points,poses,fast_intergroup=True),
                     self.velocity,log=lambda msg:print(msg,flush=True))
 
-    def prepare(self,points,poses,*,fast_intergroup=False):
+    def prepare_paint(self,points,section):
+        internal=section.get("internal_bore",False)
+        speed=float(section.get("painting_speed_mm_s",self.speed*1000.))/1000.
+        # Keep the existing cruise tolerance, with headroom below the hard cap.
+        return self.prepare(points,section["poses"],
+            paint_speed=min(speed,.05/1.05) if internal else speed,internal_bore=internal)
+
+    def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False):
         checked_lead=None
         def check(plan):
             nonlocal checked_lead
             samples=list(validation_samples(plan))
             if poses is not None:
-                validate_paint_geometry(plan,self.model,poses,samples)
+                validate_paint_geometry(plan,self.model,poses,samples,maximum_speed=.05 if internal_bore else None)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
@@ -1469,9 +1491,9 @@ class Runtime:
             except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc
         def geometry_check(candidate):
-            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)))
-        plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed,jerk=self.jerk,
-                          minimum_speed=getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
+            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=.05 if internal_bore else None)
+        plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,
+                          minimum_speed=None if internal_bore else getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
                           short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check)
         if plan is not None and checked_lead is not plan:
             check(plan)
@@ -1560,7 +1582,8 @@ class Runtime:
             # policy. Only cache exact previously validated joint positions.
             samples=list(validation_samples(plan))
             if kind=="paint":
-                validate_paint_geometry(plan,self.model,by_group[str(gid)]["poses"],samples)
+                validate_paint_geometry(plan,self.model,by_group[str(gid)]["poses"],samples,
+                    maximum_speed=.05 if by_group[str(gid)].get("internal_bore",False) else None)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
@@ -1847,7 +1870,7 @@ class Runtime:
         self.validity(start,"Current robot state" if real_preflight else "Current simulation robot state")
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
-        queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup)
+        queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup,paint_prepare=self.prepare_paint if any(s.get("internal_bore") for s in job["sections"]) else None)
         self.recheck(start)
         self.emit("JOB_PREFLIGHT_COMPLETED",f"{len(job['sections'])} groups; {len(queue)} segments; no motion issued")
         if physical_execution:

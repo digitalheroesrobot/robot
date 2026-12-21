@@ -6068,7 +6068,8 @@ class MainWindow(QMainWindow):
                 "group_id": group_id,
                 "draw_order": draw_order,
                 "distance_mm": distance_mm,
-                "duration_s": distance_mm / speed,
+                "duration_s": distance_mm / (min(speed,50.) if any(
+                    r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in group_records) else speed),
                 "repeat_count": max(
                     1,
                     int(group_records[0].get("_repeat_count", 1)),

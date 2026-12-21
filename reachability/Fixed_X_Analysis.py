@@ -163,7 +163,8 @@ def run_fixed_x(node, strokes, stopped_error):
     from Fixed_X_Candidates import read_cache,write_cache,remember,choose_certified
     cache_path=getattr(getattr(node,"args",None),"fixed_x_candidate_cache",None)
     cache=read_cache(cache_path)
-    adaptive=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.
+    configured_speed=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)
+    adaptive=configured_speed==150.
     def record(targets, result, method, *, prevalidated=False,dynamic_error=None):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
@@ -335,6 +336,13 @@ def run_fixed_x(node, strokes, stopped_error):
     try:
         for stroke in strokes:
             node.check_stop()
+            bore_flags={t.row_index in getattr(node,"fixed_x_internal_rows",set()) for t in stroke}
+            if len(bore_flags)>1:
+                raise ValueError("Mixed internal/exterior stroke; separate the painting groups")
+            internal=True in bore_flags
+            if configured_speed is not None:
+                node.args.fixed_x_paint_speed_mm_s=min(configured_speed,50.) if internal else configured_speed
+            adaptive=configured_speed==150. and not internal
             def reject(t):
                 node.check_stop()
                 if t.row_index in getattr(node,"fixed_x_internal_rows",set()):
@@ -354,6 +362,10 @@ def run_fixed_x(node, strokes, stopped_error):
     except stopped_error:
         node.get_logger().info("[FIXED X] Stopped; original route will not be modified.")
         return False
+    finally:
+        if configured_speed is not None:
+            node.args.fixed_x_paint_speed_mm_s=configured_speed
+        adaptive=configured_speed==150.
     # Separate private diagnostic file: no change to the original CSV schema.
     if getattr(getattr(node,"args",None),"report_csv",None):
         path=Path(str(node.args.report_csv)+".geometry.json")

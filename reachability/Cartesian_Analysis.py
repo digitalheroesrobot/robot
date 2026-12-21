@@ -572,7 +572,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         from Conveyor_Search import relative_times
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         return partition_surface_runs(self.axial_model, targets,
-            relative_times(targets,.15,.005), left_positions(start), limits,
+            relative_times(targets,min(.15,(getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.)/1000.),.005), left_positions(start), limits,
             self.alternative_constraints, self.args.orientation_limit_deg,
             self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
             tilt_deg=self.args.fixed_x_max_tilt_deg)
@@ -631,7 +631,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             return None
         # Rank using the permitted minimum cruise; actual retimed speed and
         # acceleration are certified in fixed_x_dynamics, never here.
-        speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else .15
+        speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else min(.15,(getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.)/1000.)
         limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         times=relative_times(targets,speed,.005)
         from itertools import islice

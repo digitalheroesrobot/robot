@@ -381,12 +381,13 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
     out=[]; t=0.; previous=None
     for group,stroke in enumerate(strokes,1):
         previous=None
+        stroke_speed=min(speed_mm_s,50.) if stroke.get("pattern","").startswith("internal_") else speed_mm_s
         for item in stroke["points"]:
             p=np.asarray(item["nozzle"])/mm_per_unit
             h=np.asarray(item["surface"])/mm_per_unit
             n=np.asarray(item["normal"]); sn=np.asarray(item.get("surface_normal",n)); q=np.asarray(item["quat"])
             if previous is not None:
-                t+=np.linalg.norm(p-previous)*mm_per_unit/speed_mm_s
+                t+=np.linalg.norm(p-previous)*mm_per_unit/stroke_speed
             out.append(dict(nozzle_point_product=p,surface_point_product=h,surface_normal_product=sn,
                 spray_direction_product=-n,quaternion_product_xyzw=q,
                 nozzle_point_world=r@p+shift,surface_point_world=r@h+shift,

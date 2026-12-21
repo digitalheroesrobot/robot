@@ -867,7 +867,7 @@ def validation_samples(plan):
 
 
 def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
-                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None):
+                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None):
     """Require ordered coverage, full pose corridor and cruise TCP speed.
 
     Match every source waypoint to a monotonically ordered sample, then validate
@@ -928,6 +928,10 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     target=plan["cruise_speed"]
     cruise=0
     for (t,q),(_,_,jac,_) in zip(samples,fk):
+        if maximum_speed is not None:
+            actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
+            if not math.isfinite(actual) or actual>maximum_speed+1e-10:
+                raise PlanRejected(f"Internal bore TCP speed {actual*1000:.3f} mm/s exceeds {maximum_speed*1000:.3f} mm/s cap")
         in_cruise=("paint_window" in plan or
                    plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"]))
         if plan.get("speed_profile")=="ADAPTIVE_LOCAL_C2":

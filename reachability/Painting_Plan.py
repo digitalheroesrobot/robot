@@ -38,8 +38,15 @@ def capture_section(node, targets, result, section, method):
     for target, roll in zip(selected, result[2]):
         p, q = pose_with_roll(target, roll)
         poses.append([*p, *q])
-    return {"section": section, "method": method, "poses": poses,
-            "source_rows": [t.row_index for t in targets], "segments": segments}
+    captured={"section": section, "method": method, "poses": poses,
+              "source_rows": [t.row_index for t in targets], "segments": segments}
+    flags={t.row_index in getattr(node,"fixed_x_internal_rows",set()) for t in targets}
+    if len(flags)>1:
+        raise ValueError("Mixed internal/exterior painting section")
+    speed=getattr(node.args,"fixed_x_paint_speed_mm_s",None)
+    if speed is not None:
+        captured.update(internal_bore=True in flags, painting_speed_mm_s=float(speed))
+    return captured
 
 
 def write_candidate(node, sections, path):

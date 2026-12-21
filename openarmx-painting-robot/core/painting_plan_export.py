@@ -26,6 +26,14 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         if (np.max(np.linalg.norm(poses[:,:3]-selected[:,:3],axis=1)) > 1e-6 or
                 np.min(np.abs(np.sum(poses[:,3:]*selected[:,3:],axis=1))) < 1-1e-7):
             raise ValueError("Exported poses differ from selected joint path")
+        flags={r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows}
+        if len(flags)!=1:
+            raise ValueError("Mixed internal/exterior CSV group; reanalyse separate groups")
+        internal=True in flags
+        expected=min(float(speed),50.) if internal else float(speed)
+        if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
+            if section.get("internal_bore") is not internal or section.get("painting_speed_mm_s")!=expected:
+                raise ValueError("Painting group speed or bore provenance differs from analysis; reanalyse")
         section["group_id"] = export_id
         # Keep the initial recorded approach, but never export a connector
         # between painting groups. It is a separate live spray-off plan.
@@ -35,6 +43,9 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         if index:
             section["segments"] = [segments[-1]]
             section["entry_policy"] = "plan_at_runtime"
+    if any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) != any(
+            s.get("internal_bore") is True for s in sections):
+        raise ValueError("Internal bore provenance missing from exported groups; reanalyse")
     matrix = np.asarray(transform,dtype=float)
     if (matrix.shape != (4,4) or not np.isfinite(matrix).all()
             or not np.allclose(matrix[3], [0,0,0,1], atol=1e-8)

@@ -108,6 +108,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             raise PlanRejected("Disconnected selected joint path")
         current=points[-1]
     timing = None
+    maximum_speed=.05 if section.get("internal_bore",False) else None
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
@@ -116,7 +117,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             nonlocal checked_lead
             samples=list(validation_samples(plan))
             if paint:
-                validate_paint_geometry(plan,model,section["poses"],samples,
+                validate_paint_geometry(plan,model,section["poses"],samples,maximum_speed=maximum_speed,
                                         sample_validator=(lead_sample_validator if "paint_window" in plan
                                             and lead_sample_validator is not None else sample_validator))
             for t,q in samples:
@@ -138,7 +139,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                 checked_lead=plan
         if paint:
             def geometry_check(candidate):
-                validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),
+                validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),maximum_speed=maximum_speed,
                                         sample_validator=(lead_sample_validator if "paint_window" in candidate
                                             and lead_sample_validator is not None else sample_validator))
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
@@ -203,6 +204,11 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
     speed=node.args.fixed_x_paint_speed_mm_s/1000.
+    # Leave headroom for the unchanged 5% cruise tolerance and certify the
+    # absolute 50 mm/s ceiling independently on the sampled TCP spline.
+    internal=any(t.row_index in getattr(node,"fixed_x_internal_rows",set()) for t in targets)
+    if internal:
+        speed=min(speed,.05/1.05)
     try:
         if not hasattr(node,"_fixed_x_live_limits"):
             node._fixed_x_live_limits=get_limits(node)
@@ -322,14 +328,14 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
-                    sample_validator=hole_sample_validator(reference,radius) if hole else None)
+                    maximum_speed=.05 if internal else None, sample_validator=hole_sample_validator(reference,radius) if hole else None)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
                               minimum_speed=adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
-                sample_validator=hole_sample_validator(reference,radius) if hole else None)
+                maximum_speed=.05 if internal else None, sample_validator=hole_sample_validator(reference,radius) if hole else None)
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
         def optimize(seed):
