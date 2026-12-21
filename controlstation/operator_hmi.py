@@ -4,7 +4,7 @@
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer, QSize
+from PySide6.QtCore import Qt, QTimer, QSize, QPoint
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QBrush, QPainterPath
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -201,7 +201,7 @@ class OperatorHMI(QMainWindow):
             painter.drawLine(60, 70, 60, 25)
             painter.drawLine(21, 72, 72, 72)
             painter.setPen(QPen(pale, 3))
-            painter.drawPolyline([__import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(20, 48),
+            painter.drawPolyline([QPoint(20, 48),
                                   __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(39, 34),
                                   __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(56, 43),
                                   __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(75, 20)])
