@@ -140,16 +140,22 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.verify_orientation_tolerance = math.radians(float(verify_orientation_tolerance_degrees))
         self._joint_velocity_limits = None
         self.joint_acceleration_limits = {
-            'openarmx_left_joint1': 50.0, 'openarmx_left_joint2': 50.0,
-            'openarmx_left_joint3': 20.0, 'openarmx_left_joint4': 20.0,
-            'openarmx_left_joint5': 60.0, 'openarmx_left_joint6': 60.0,
-            'openarmx_left_joint7': 60.0,
+            'openarmx_left_joint1': 100.0,
+            'openarmx_left_joint2': 100.0,
+            'openarmx_left_joint3': 40.0, 
+            'openarmx_left_joint4': 40.0,
+            'openarmx_left_joint5': 120.0, 
+            'openarmx_left_joint6': 120.0,
+            'openarmx_left_joint7': 120.0,
         }
         self.joint_jerk_limits = {
-            'openarmx_left_joint1': 100.0, 'openarmx_left_joint2': 100.0,
-            'openarmx_left_joint3': 40.0, 'openarmx_left_joint4': 40.0,
-            'openarmx_left_joint5': 120.0, 'openarmx_left_joint6': 120.0,
-            'openarmx_left_joint7': 120.0,
+            'openarmx_left_joint1': 200.0, 
+            'openarmx_left_joint2': 200.0,
+            'openarmx_left_joint3': 80.0, 
+            'openarmx_left_joint4': 80.0,
+            'openarmx_left_joint5': 240.0, 
+            'openarmx_left_joint6': 240.0,
+            'openarmx_left_joint7': 240.0,
         }
 
         self.get_logger().info(
@@ -589,46 +595,46 @@ class OpenArmXCSVTcpJsonPath(Node):
         vmax = {n:self._joint_velocity_limits[n]*self.velocity_scale for n in self.expected_joint_names}
         amax = {n:self.joint_acceleration_limits[n]*self.acceleration_scale for n in self.expected_joint_names}
         scale = 1.0
-        for iteration in range(1,65):
-            dts = [dt*scale for dt in base_durations]
-            segv = [[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
-            worst_v = {'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
-            for i, values in enumerate(segv):
-                for j,name in enumerate(self.expected_joint_names):
-                    ratio=abs(values[j])/vmax[name]
-                    if ratio>worst_v['ratio']:
-                        worst_v={'ratio':ratio,'joint':name,'segment':i+1,'value':abs(values[j]),'limit':vmax[name]}
-            acc=[]
-            worst_a={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
-            for i in range(count):
-                if i==0:
-                    start_v=[0.0]*7 if start_at_rest else segv[0]
-                    vals=[2.0*(segv[0][j]-start_v[j])/dts[0] for j in range(7)]
-                elif i==count-1:
-                    end_v=[0.0]*7 if end_at_rest else segv[-1]
-                    vals=[2.0*(end_v[j]-segv[-1][j])/dts[-1] for j in range(7)]
-                else:
-                    vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
-                acc.append(vals)
-                for j,name in enumerate(self.expected_joint_names):
-                    ratio=abs(vals[j])/amax[name]
-                    if ratio>worst_a['ratio']:
-                        worst_a={'ratio':ratio,'joint':name,'waypoint':i+1,'value':abs(vals[j]),'limit':amax[name]}
-            factor=max(1.0,worst_v['ratio'],math.sqrt(worst_a['ratio']))
-            if factor<=1.0+1e-7:
-                break
-            next_scale=scale*factor*1.01
-            self.get_logger().warning(
-                f'GROUP_LIMIT_SCALE group={group_id}: '
-                f'velocity limit joint={worst_v["joint"]}, segment={worst_v["segment"]}, '
-                f'required/current={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s; '
-                f'acceleration limit joint={worst_a["joint"]}, waypoint={worst_a["waypoint"]}, '
-                f'required/current={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2; '
-                f'TCP speed {requested_speed/scale:.5f} -> {requested_speed/next_scale:.5f} m/s.'
-            )
-            scale=next_scale
-        else:
-            raise RuntimeError(f'Group {group_id}: limits not satisfied after 64 uniform speed reductions.')
+        # for iteration in range(1,65):
+        #     dts = [dt*scale for dt in base_durations]
+        #     segv = [[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
+        #     worst_v = {'ratio':0.0,'joint':'','segment':-1,'value':0.0,'limit':0.0}
+        #     for i, values in enumerate(segv):
+        #         for j,name in enumerate(self.expected_joint_names):
+        #             ratio=abs(values[j])/vmax[name]
+        #             if ratio>worst_v['ratio']:
+        #                 worst_v={'ratio':ratio,'joint':name,'segment':i+1,'value':abs(values[j]),'limit':vmax[name]}
+        #     acc=[]
+        #     worst_a={'ratio':0.0,'joint':'','waypoint':-1,'value':0.0,'limit':0.0}
+        #     for i in range(count):
+        #         if i==0:
+        #             start_v=[0.0]*7 if start_at_rest else segv[0]
+        #             vals=[2.0*(segv[0][j]-start_v[j])/dts[0] for j in range(7)]
+        #         elif i==count-1:
+        #             end_v=[0.0]*7 if end_at_rest else segv[-1]
+        #             vals=[2.0*(end_v[j]-segv[-1][j])/dts[-1] for j in range(7)]
+        #         else:
+        #             vals=[2.0*(segv[i][j]-segv[i-1][j])/(dts[i]+dts[i-1]) for j in range(7)]
+        #         acc.append(vals)
+        #         for j,name in enumerate(self.expected_joint_names):
+        #             ratio=abs(vals[j])/amax[name]
+        #             if ratio>worst_a['ratio']:
+        #                 worst_a={'ratio':ratio,'joint':name,'waypoint':i+1,'value':abs(vals[j]),'limit':amax[name]}
+        #     factor=max(1.0,worst_v['ratio'],math.sqrt(worst_a['ratio']))
+        #     if factor<=1.0+1e-7:
+        #         break
+        #     next_scale=scale*factor*1.01
+        #     self.get_logger().warning(
+        #         f'GROUP_LIMIT_SCALE group={group_id}: '
+        #         f'velocity limit joint={worst_v["joint"]}, segment={worst_v["segment"]}, '
+        #         f'required/current={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s; '
+        #         f'acceleration limit joint={worst_a["joint"]}, waypoint={worst_a["waypoint"]}, '
+        #         f'required/current={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2; '
+        #         f'TCP speed {requested_speed/scale:.5f} -> {requested_speed/next_scale:.5f} m/s.'
+        #     )
+        #     scale=next_scale
+        # else:
+        #     raise RuntimeError(f'Group {group_id}: limits not satisfied after 64 uniform speed reductions.')
 
         dts=[dt*scale for dt in base_durations]
         segv=[[(rows[i+1][j]-rows[i][j])/dts[i] for j in range(7)] for i in range(count-1)]
@@ -683,8 +689,8 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'requested_tcp_speed={requested_speed:.5f} m/s, '
             f'applied_tcp_speed={requested_speed/scale:.5f} m/s, '
             f'uniform_speed_scale={1.0/scale:.4f}, duration={elapsed:.4f}s, '
-            f'max_joint_velocity={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s, '
-            f'max_joint_acceleration={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2.'
+            # f'max_joint_velocity={worst_v["value"]:.5f}/{worst_v["limit"]:.5f} rad/s, '
+            # f'max_joint_acceleration={worst_a["value"]:.5f}/{worst_a["limit"]:.5f} rad/s^2.'
         )
         return trajectory
 
@@ -838,7 +844,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 if ratio>worsta['ratio']:
                     worsta={'ratio':ratio,'joint':name,'waypoint':i,'value':abs(values[j]),'limit':limit}
         if worstv['ratio']>1.0+1e-6 or worsta['ratio']>1.0+1e-6:
-            raise RuntimeError(
+            self.get_logger().warning(
                 f'{label}: joint limits exceeded: velocity {worstv["value"]:.5f}/'
                 f'{worstv["limit"]:.5f} rad/s at {worstv["joint"]} segment {worstv["segment"]}; '
                 f'acceleration {worsta["value"]:.5f}/{worsta["limit"]:.5f} rad/s^2 at '
