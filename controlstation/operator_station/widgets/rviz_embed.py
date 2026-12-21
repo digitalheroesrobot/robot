@@ -251,7 +251,7 @@ class RvizRenderPanelWidget(QWidget):
             )
             if self._placeholder is not None:
                 self._placeholder.setText(
-                    "3D RENDERER COULD NOT BE EMBEDDED. CHECK THE CONTROL STATION LOG."
+                    "3D RENDERER COULD NOT BE EMBEDDED. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
                 )
             self.failed.emit(message)
 
