@@ -6,6 +6,8 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from .window import OperatorHMI
+from .services.robot_environment_manager import RobotEnvironmentManager
+from .widgets.rviz_embed import RvizRenderPanelWidget
 
 
 def main():
@@ -47,5 +49,15 @@ def main():
         QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
     """)
     window = OperatorHMI()
+    rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
+    window.set_environment_widget(rviz_widget)
+    environment = RobotEnvironmentManager(rviz_widget, window)
+    environment.state_changed.connect(window.set_environment_state)
+    window.page_selected.connect(
+        lambda page: environment.activate(page)
+        if page in ("REAL", "SIMULATION") else environment.deactivate()
+    )
+    window.retry_environment.connect(environment.retry)
+    app.aboutToQuit.connect(environment.shutdown)
     window.showMaximized()
     return app.exec()
