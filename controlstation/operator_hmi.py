@@ -5,9 +5,10 @@ import sys
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, QSize
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QBrush, QPainterPath
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QStyle, QVBoxLayout, QWidget,
+    QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
 )
 
 
@@ -85,11 +86,11 @@ class OperatorHMI(QMainWindow):
         root_widget.setObjectName("Root")
         self.setCentralWidget(root_widget)
         root = QVBoxLayout(root_widget)
-        root.setContentsMargins(12, 8, 12, 10)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
         header = QHBoxLayout()
-        header.setContentsMargins(10, 2, 10, 9)
+        header.setContentsMargins(20, 8, 20, 8)
         brand = QLabel("PAINTING ROBOT CONTROL SYSTEM")
         brand.setObjectName("Brand")
         header.addWidget(brand)
@@ -113,8 +114,8 @@ class OperatorHMI(QMainWindow):
         self.menu_widget.setObjectName("Menu")
         self.menu_widget.setFixedWidth(126)
         menu_layout = QVBoxLayout(self.menu_widget)
-        menu_layout.setContentsMargins(0, 10, 8, 8)
-        menu_layout.setSpacing(7)
+        menu_layout.setContentsMargins(6, 8, 6, 0)
+        menu_layout.setSpacing(0)
         self.menu_buttons = {}
         for name, glyph in self.MENU:
             button = QToolButton()
@@ -131,7 +132,7 @@ class OperatorHMI(QMainWindow):
             }
             button.setIcon(self.style().standardIcon(icon_names[name]))
             button.setCheckable(True)
-            button.setMinimumHeight(104)
+            button.setMinimumHeight(112)
             button.clicked.connect(lambda checked=False, page=name: self._select_page(page))
             menu_layout.addWidget(button)
             self.menu_buttons[name] = button
@@ -149,6 +150,56 @@ class OperatorHMI(QMainWindow):
 
         self._build_real_page()
         self._select_page("REAL")
+
+    def _draw_menu_icon(self, name):
+        pixmap = QPixmap(80, 80)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cyan = QColor("#55E6D2")
+        blue = QColor("#42C7F5")
+        painter.setPen(QPen(cyan, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if name == "REAL":
+            painter.drawRoundedRect(12, 20, 56, 42, 7, 7)
+            painter.drawEllipse(31, 29, 18, 18)
+            painter.drawLine(25, 13, 39, 13)
+            painter.drawLine(39, 13, 44, 20)
+        elif name == "SIMULATION":
+            path = QPainterPath()
+            path.moveTo(23, 12)
+            path.lineTo(66, 40)
+            path.lineTo(23, 68)
+            path.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(cyan))
+            painter.drawPath(path)
+            painter.setPen(QPen(blue, 2))
+            painter.drawRoundedRect(12, 7, 56, 66, 8, 8)
+        elif name == "ANALYSIS":
+            painter.drawLine(14, 66, 68, 66)
+            painter.drawLine(18, 66, 18, 43)
+            painter.drawLine(34, 66, 34, 29)
+            painter.drawLine(50, 66, 50, 16)
+            painter.drawLine(66, 66, 66, 36)
+        elif name == "ADMIN":
+            painter.drawEllipse(24, 24, 32, 32)
+            painter.drawEllipse(34, 34, 12, 12)
+            import math
+            for angle in range(0, 360, 45):
+                a = math.radians(angle)
+                x1, y1 = 40 + 20*math.cos(a), 40 + 20*math.sin(a)
+                x2, y2 = 40 + 30*math.cos(a), 40 + 30*math.sin(a)
+                painter.drawLine(int(x1), int(y1), int(x2), int(y2))
+        else:
+            painter.drawRoundedRect(13, 10, 54, 60, 5, 5)
+            painter.drawLine(40, 10, 40, 70)
+            painter.drawLine(22, 25, 33, 25)
+            painter.drawLine(47, 25, 59, 25)
+            painter.drawLine(22, 38, 33, 38)
+            painter.drawLine(47, 38, 59, 38)
+        painter.end()
+        return QIcon(pixmap)
 
     def _build_real_page(self):
         self.work_area = QWidget()
@@ -203,7 +254,7 @@ class OperatorHMI(QMainWindow):
         self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.megapose_view.setFixedHeight(255)
         mp.addWidget(self.megapose_view, 0)
-        rail.addWidget(self.megapose_frame, 3)
+        rail.addWidget(self.megapose_frame, 0)
 
         self.robot_frame = QFrame()
         self.robot_frame.setObjectName("RightSection")
@@ -244,10 +295,9 @@ class OperatorHMI(QMainWindow):
         data_title = QLabel("PRODUCTION DATA")
         data_title.setObjectName("SectionHeader")
         data_layout.addWidget(data_title)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 5, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
+        data_rows = QVBoxLayout()
+        data_rows.setContentsMargins(0, 5, 0, 0)
+        data_rows.setSpacing(7)
         self.metric_labels = {}
         metrics = (
             ("PAINTING TIME", "time", "--:--:--"),
@@ -255,21 +305,24 @@ class OperatorHMI(QMainWindow):
             ("OBJECT SPEED", "object_speed", "--- mm/s"),
             ("PAINTED COUNT", "count", "---"),
         )
-        for index, (caption, key, value) in enumerate(metrics):
+        for caption, key, value in metrics:
             tile = QFrame()
             tile.setObjectName("MetricTile")
-            tile_layout = QVBoxLayout(tile)
-            tile_layout.setContentsMargins(8, 9, 8, 9)
-            tile_layout.setSpacing(5)
+            tile.setMinimumHeight(66)
+            tile_layout = QHBoxLayout(tile)
+            tile_layout.setContentsMargins(12, 7, 12, 7)
+            tile_layout.setSpacing(8)
             name = QLabel(caption)
             name.setObjectName("MetricName")
             val = QLabel(value)
             val.setObjectName("MetricValue")
-            tile_layout.addWidget(name)
-            tile_layout.addWidget(val)
-            grid.addWidget(tile, index // 2, index % 2)
+            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            tile_layout.addWidget(name, 1)
+            tile_layout.addWidget(val, 1)
+            data_rows.addWidget(tile)
             self.metric_labels[key] = val
-        data_layout.addLayout(grid, 1)
+        data_rows.addStretch(1)
+        data_layout.addLayout(data_rows, 1)
         rail.addWidget(self.data_frame, 1)
 
         self.workspace_row = QWidget()
@@ -356,12 +409,12 @@ def main():
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
         #Root { background:#0B1118; }
-        #Brand { color:#E6F1F7; font-size:22px; font-weight:700; letter-spacing:1px; }
-        #Clock { color:#42C7F5; font-family:monospace; font-size:28px; font-weight:700; padding:0 12px; }
+        #Brand { color:#F0F6FA; font-size:23px; font-weight:800; letter-spacing:1.2px; }
+        #Clock { color:#56D9F2; font-family:monospace; font-size:34px; font-weight:800; padding:0 14px; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
         #Menu { background:#0B1118; }
-        #MenuButton { color:#D2E0E8; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:12px; font-weight:800; padding:5px 1px; }
+        #MenuButton { color:#AFC2CD; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:13px; font-weight:800; padding:5px 1px 8px 1px; text-align:center; }
         #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
         #PageHost { background:#0B1118; }
         #Boundary { background:#24404C; border:0; }
@@ -371,14 +424,14 @@ def main():
         #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
         #RightRail { background:#0B1118; border:0; }
         #RightSection { background:#07121A; border:1px solid #24404C; }
-        #SectionHeader { color:#55E6D2; background:#0B1C26; border-bottom:1px solid #24404C; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:15px; font-weight:800; letter-spacing:1.2px; padding:7px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
         #RobotLabel { color:#E5F7FA; font-size:12px; font-weight:700; }
         #RobotState { color:#8199A5; font-size:9px; font-weight:600; }
-        #MetricTile { background:#0B1C26; border:1px solid #1D3945; border-left:2px solid #36D9D0; border-radius:3px; }
-        #MetricName { color:#8199A5; font-size:10px; font-weight:700; letter-spacing:0.5px; }
-        #MetricValue { color:#55E6D2; font-family:monospace; font-size:21px; font-weight:700; }
+        #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
+        #MetricName { color:#B4C8D2; font-size:12px; font-weight:800; letter-spacing:0.6px; }
+        #MetricValue { color:#E3F8F6; font-family:monospace; font-size:23px; font-weight:800; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
