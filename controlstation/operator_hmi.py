@@ -122,15 +122,12 @@ class OperatorHMI(QMainWindow):
             button.setObjectName("MenuButton")
             button.setText(name)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setIconSize(QSize(54, 54))
-            icon_names = {
-                "REAL": QStyle.StandardPixmap.SP_ComputerIcon,
-                "SIMULATION": QStyle.StandardPixmap.SP_MediaPlay,
-                "ANALYSIS": QStyle.StandardPixmap.SP_FileDialogDetailedView,
-                "ADMIN": QStyle.StandardPixmap.SP_ComputerIcon,
-                "GUIDE": QStyle.StandardPixmap.SP_DialogHelpButton,
-            }
-            button.setIcon(self.style().standardIcon(icon_names[name]))
+            button.setIconSize(QSize(70, 70))
+            button.setIcon(self._draw_menu_icon(name))
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setMinimumWidth(128)
+            button.setAutoRaise(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCheckable(True)
             button.setMinimumHeight(112)
             button.clicked.connect(lambda checked=False, page=name: self._select_page(page))
