@@ -460,13 +460,29 @@ def painting_passes(section):
 def load_job(csv_path):
     csv_path=Path(csv_path)
     data=json.loads(Path(str(csv_path)+".plan.json").read_text(encoding="utf-8"))
-    if (data.get("schema") not in (1,2) or data.get("status")!="JOINT_GEOMETRY_ONLY"
+    if (data.get("schema") not in (1,2,3) or data.get("status")!="JOINT_GEOMETRY_ONLY"
             or data.get("frame")!=FRAME or data.get("joint_names")!=JOINTS
             or data.get("robot")!="robot1"
             or data.get("csv_sha256")!=hashlib.sha256(csv_path.read_bytes()).hexdigest()):
         raise PlanRejected("Stale or incompatible plan; reanalyse and export the exact CSV")
+    clean_csv=data["schema"]==3
+    if not clean_csv and "plan_sha256" in data:
+        raise PlanRejected("Incompatible plan integrity schema")
+    if clean_csv:
+        metadata=dict(data)
+        digest=metadata.pop("plan_sha256",None)
+        try:
+            expected=hashlib.sha256(json.dumps(metadata,sort_keys=True,separators=(",",":"),
+                allow_nan=False).encode("utf-8")).hexdigest()
+        except (TypeError,ValueError) as exc:
+            raise PlanRejected("Invalid plan metadata") from exc
+        if digest!=expected:
+            raise PlanRejected("Plan integrity checksum mismatch; re-export the analysed route")
     with csv_path.open(newline="",encoding="utf-8-sig") as f:
-        rows=list(csv.DictReader(f))
+        reader=csv.DictReader(f)
+        if clean_csv and reader.fieldnames!=["t","x","y","z","qx","qy","qz","qw","group_id"]:
+            raise PlanRejected("Invalid nine-column Cartesian CSV header")
+        rows=list(reader)
     groups={}
     bore_flags={}
     csv_speeds={}
@@ -491,7 +507,7 @@ def load_job(csv_path):
         previous=gid
     sections=data["sections"]
     has_reset=any("repeat_reset" in section for section in sections)
-    if (data["schema"]==2)!=has_reset:
+    if not clean_csv and (data["schema"]==2)!=has_reset:
         raise PlanRejected("Incompatible repeat-reset plan schema")
     if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
         raise PlanRejected("CSV group order/count mismatch")
@@ -513,7 +529,7 @@ def load_job(csv_path):
         painting_passes(section)
         reset=section.get("repeat_reset")
         flags=repeat_flags[str(section["group_id"])]
-        if has_reset or any(flag is not None for flag in flags):
+        if not clean_csv and (has_reset or any(flag is not None for flag in flags)):
             expected=[str(int(reset is not None and i%reset["pose_points"]==0)) for i in range(len(p))]
             if flags!=expected:
                 raise PlanRejected("CSV repeat pass markers do not match selected plan")
@@ -521,10 +537,15 @@ def load_job(csv_path):
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
     for section in sections:
-        flags=bore_flags[str(section["group_id"])]
-        if len(flags)!=1:
-            raise PlanRejected("Mixed internal/exterior painting group")
-        internal=True in flags
+        if clean_csv:
+            if type(section.get("internal_bore")) is not bool or "painting_speed_mm_s" not in section:
+                raise PlanRejected("Missing plan group provenance or selected speed")
+            internal=section["internal_bore"]
+        else:
+            flags=bore_flags[str(section["group_id"])]
+            if len(flags)!=1:
+                raise PlanRejected("Mixed internal/exterior painting group")
+            internal=True in flags
         selected=section.get("painting_speed_mm_s",speed)
         if (isinstance(selected,bool) or not isinstance(selected,(int,float))
                 or not math.isfinite(selected) or not min(speed,50.)<=selected<=speed
@@ -536,7 +557,7 @@ def load_job(csv_path):
         if internal and data.get("internal_bore_speed_policy")!="configured_first_v1":
             raise PlanRejected("Old bore analysis; regenerate at configured speed first")
         gid=str(section["group_id"])
-        if (internal or csv_speeds) and csv_speeds.get(gid)!= {selected}:
+        if not clean_csv and (internal or csv_speeds) and csv_speeds.get(gid)!= {selected}:
             raise PlanRejected("CSV painting speed differs from analysed section")
     if "adaptive_min_paint_speed_mm_s" in data:
         minimum=data["adaptive_min_paint_speed_mm_s"]

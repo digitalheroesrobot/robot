@@ -70,8 +70,12 @@ class RepeatExportTests(unittest.TestCase):
     def export(self):
         self.assertTrue(self.viewer_export(self.viewer(),painting_plan=self.candidate))
         self.popup.critical.assert_not_called()
-        with self.csv.open() as f: rows=list(csv.DictReader(f))
+        with self.csv.open() as f:
+            reader=csv.DictReader(f)
+            self.assertEqual(reader.fieldnames,["t","x","y","z","qx","qy","qz","qw","group_id"])
+            rows=list(reader)
         job=control.load_job(self.csv)
+        self.assertEqual(job["schema"],3)
         joint=json.loads(Path(str(self.csv)+".joints.json").read_text())
         self.assertEqual(job["csv_sha256"],hashlib.sha256(self.csv.read_bytes()).hexdigest())
         return rows,job,joint
@@ -149,10 +153,11 @@ class RepeatExportTests(unittest.TestCase):
         self.make_reset_circle()
         before=copy.deepcopy(self.candidate)
         rows,job,joint=self.export()
-        self.assertEqual(job["schema"],2)
+        self.assertEqual(job["schema"],3)
         self.assertEqual(len(rows),603)
         self.assertEqual({r["group_id"] for r in rows},{"1"})
-        self.assertEqual([i for i,r in enumerate(rows) if r["repeat_pass_start"]=="1"],[0,201,402])
+        self.assertEqual(job["sections"][0]["repeat_reset"]["pose_points"],201)
+        self.assertEqual(job["sections"][0]["repeat_reset"]["count"],3)
         self.assertEqual(len(job["sections"]),1)
         q=before["sections"][0]["segments"][0]["positions"]
         self.assertEqual(joint,[dict(group_id="1",velocity="0.15",joints=q*3,
@@ -215,15 +220,17 @@ class RepeatExportTests(unittest.TestCase):
         self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],2)
         self.add_group([[0,0,.1],[0,0,.2]],2,internal=True)
         rows,job,joint=self.export()
-        self.assertEqual(job["schema"],2)
+        self.assertEqual(job["schema"],3)
         self.assertEqual([s["group_id"] for s in job["sections"]],["1","2"])
         self.assertEqual([len(s["poses"]) for s in job["sections"]],[402,3])
         self.assertEqual([j["velocity"] for j in joint],["0.15","0.075"])
         self.assertEqual(joint[0]["pass_start_indices"],[0,201])
         self.assertNotIn("pass_start_indices",joint[1])
-        self.assertTrue(all(r["repeat_pass_start"]=="0" for r in rows if r["group_id"]=="2"))
+        self.assertNotIn("repeat_reset",job["sections"][1])
+        self.assertTrue(job["sections"][1]["internal_bore"])
+        self.assertEqual(job["sections"][1]["painting_speed_mm_s"],75.)
 
-    def test_reset_metadata_and_csv_markers_are_mandatory(self):
+    def test_sidecar_metadata_and_csv_integrity(self):
         self.make_reset_circle(2)
         rows,job,_=self.export()
         plan=Path(str(self.csv)+".plan.json")
@@ -231,20 +238,64 @@ class RepeatExportTests(unittest.TestCase):
         plan.write_text(json.dumps(job))
         with self.assertRaisesRegex(PlanRejected,"schema"):
             control.load_job(self.csv)
-        job["schema"]=2
+        job["schema"]=3
         section=job["sections"][0]
         section["segments"][0]["positions"][-1][6]=.3
         plan.write_text(json.dumps(job))
+        with self.assertRaisesRegex(PlanRejected,"integrity checksum"):
+            control.load_job(self.csv)
+        # Even a recomputed checksum cannot bypass structural copy validation.
+        job.pop("plan_sha256")
+        job["plan_sha256"]=hashlib.sha256(json.dumps(job,sort_keys=True,
+            separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        plan.write_text(json.dumps(job))
         with self.assertRaisesRegex(PlanRejected,"differs from analysed geometry"):
             control.load_job(self.csv)
-        section["segments"][0]["positions"][-1][6]=.05
-        rows[201]["repeat_pass_start"]="0"
-        with self.csv.open("w",newline="") as f:
-            w=csv.DictWriter(f,fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
-        job["csv_sha256"]=hashlib.sha256(self.csv.read_bytes()).hexdigest()
-        plan.write_text(json.dumps(job))
-        with self.assertRaisesRegex(PlanRejected,"repeat pass markers"):
+        self.export()
+        self.csv.write_text(self.csv.read_text()+"\n")
+        with self.assertRaisesRegex(PlanRejected,"Stale or incompatible"):
             control.load_job(self.csv)
+
+    def test_clean_csv_bore_speed_metadata_and_provenance(self):
+        self.add_group([[0,0,0],[.1,0,0]],1,internal=True)
+        _,job,joint=self.export()
+        self.assertTrue(job["sections"][0]["internal_bore"])
+        self.assertEqual(joint[0]["velocity"],"0.075")
+        plan=Path(str(self.csv)+".plan.json")
+        job["sections"][0]["painting_speed_mm_s"]=150.
+        plan.write_text(json.dumps(job))
+        with self.assertRaisesRegex(PlanRejected,"integrity checksum"):
+            control.load_job(self.csv)
+        self.records[0]["surface_point_source"]="EXTERIOR"
+        self.viewer_export(self.viewer(),painting_plan=self.candidate)
+        self.assertFalse(plan.exists())
+        self.assertFalse(Path(str(self.csv)+".joints.json").exists())
+
+    def test_stationary_plain_csv_cannot_fall_back_to_legacy(self):
+        self.add_group([[0,0,0],[.1,0,0]],2)
+        self.export()
+        plan=Path(str(self.csv)+".plan.json")
+        original=plan.read_bytes()
+        station_run=handler("../controlstation/control_station/pages/painting_work.py",
+            "run_original_csv",QMessageBox=self.popup,Path=Path,csv=csv,translate=lambda x:x)
+        station=SimpleNamespace(_product_wait_armed=False,_product_arrival_pending=False,
+            _live_trajectory_process=None,csv_path=self.csv,_source_csv_path=self.csv,
+            _conveyor_sequence=None,_conveyor_job_config=None,product_stl_path=None,
+            _validate_csv=lambda _: (3,1,1.))
+        for mode in ("simulation","real"):
+            station._environment_mode=mode
+            plan.unlink(missing_ok=True)
+            self.popup.warning.reset_mock()
+            station_run(station)
+            self.assertIn("matching .plan.json",self.popup.warning.call_args.args[-1])
+            plan.write_bytes(original)
+            self.popup.warning.reset_mock()
+            station_run(station)
+            self.assertIn("Load the product STL",self.popup.warning.call_args.args[-1])
+        station._conveyor_sequence={}
+        self.popup.warning.reset_mock()
+        station_run(station)
+        self.assertIn("No legacy fallback",self.popup.warning.call_args.args[-1])
 
     def test_reversal_metadata_cannot_hide_unanalysed_motion(self):
         self.add_group([[0,0,0],[.1,0,0]],3)

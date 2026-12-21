@@ -2381,6 +2381,10 @@ class PaintingWorkPage(QFrame):
                 translate("Load a valid Robot 2 CSV before starting RUN ORIGINAL CSV 2."),
             )
             return
+        if any(Path(str(csv_path)+suffix).is_file() for suffix in (".plan.json",".joints.json")):
+            QMessageBox.warning(self,"Validated painting",
+                "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
+            return
         try:
             self._validate_csv(csv_path)
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
@@ -2577,6 +2581,10 @@ class PaintingWorkPage(QFrame):
                 self, translate("CSV PATH REQUIRED"),
                 translate("Load a valid Robot 3 CSV before starting RUN ORIGINAL CSV 3."),
             )
+            return
+        if any(Path(str(csv_path)+suffix).is_file() for suffix in (".plan.json",".joints.json")):
+            QMessageBox.warning(self,"Validated painting",
+                "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
             return
         try:
             self._validate_csv(csv_path)
@@ -4120,13 +4128,12 @@ class PaintingWorkPage(QFrame):
         except (OSError, UnicodeError, csv.Error) as exc:
             QMessageBox.warning(self,"Validated painting",str(exc))
             return
-        if bore_csv and not use_validated:
+        has_analysis_companion=companion.is_file() or Path(str(source_csv)+".joints.json").is_file()
+        if (bore_csv or has_analysis_companion or standalone) and not use_validated:
+            # A plain nine-column fixed-X CSV cannot carry the old bore/reset
+            # marker. Never silently dispatch it to the legacy controller.
             QMessageBox.warning(self,"Validated painting",
-                "Internal-bore CSV requires a matching validated Analyse Trajectory 2 joint plan; no legacy fallback.")
-            return
-        if standalone and self._environment_mode == "real" and not use_validated:
-            QMessageBox.warning(self, "Validated painting",
-                "Real motion requires the exact Analyse Trajectory 2 CSV and matching .plan.json. No legacy fallback.")
+                "Stationary RUN ORIGINAL CSV requires the exact Analyse Trajectory 2 CSV and matching .plan.json in simulation and real mode. No legacy fallback.")
             return
 
         selected_mesh = None
@@ -4862,10 +4869,15 @@ class PaintingWorkPage(QFrame):
         # Only RUN ORIGINAL CSV explicitly hands off a stationary source CSV.
         # A missing/changed plan after dispatch must block rather than fall back.
         use_validated_plan = validated_csv is not None
-        # A bore-tagged CSV must never fall back to the legacy constant-speed
-        # controller, including in simulation.
+        # Neither old bore-tagged files nor plain fixed-X exports with
+        # companion metadata may fall back to the legacy controller.
         if not use_validated_plan:
             try:
+                paths=[self.csv_path]
+                if self._conveyor_sequence is None and self._conveyor_job_config is None and self._source_csv_path is not None:
+                    paths.append(self._source_csv_path)
+                if any(Path(str(p)+suffix).is_file() for p in paths for suffix in (".plan.json",".joints.json")):
+                    raise ValueError("Analyse Trajectory 2 CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")
                 with self.csv_path.open(newline="",encoding="utf-8-sig") as stream:
                     if "surface_point_source" in (csv.DictReader(stream).fieldnames or []):
                         raise ValueError("Internal-bore CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")

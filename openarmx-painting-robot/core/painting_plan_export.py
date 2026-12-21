@@ -151,7 +151,7 @@ def expand_fixed_x_repeats(candidate, records):
     return sequence,expanded
 
 
-def write_plan(csv_path, output_rows, candidate, records, transform, speed):
+def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, plain_csv=False):
     if candidate.get("status") != "JOINT_GEOMETRY_ONLY":
         raise ValueError("No fixed-X joint candidate")
     from core.conveyor_group_report import fixed_x_repeat_groups
@@ -161,6 +161,14 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
     if any(count!=1 for count,_ in repeat_groups):
         _,candidate=expand_fixed_x_repeats(candidate,records)
     sections = copy.deepcopy(candidate["sections"])
+    # New GUI exports are the original nine-column Cartesian CSV. Keep the
+    # legacy augmented-CSV contract for older callers and imported fixtures.
+    csv_columns={"t","x","y","z","qx","qy","qz","qw","group_id"}
+    clean_csv=plain_csv
+    if clean_csv and (not output_rows or not all(set(r)==csv_columns for r in output_rows)):
+        raise ValueError("Plain CSV must contain exactly the nine Cartesian columns")
+    if clean_csv and len(repeat_groups)!=len(sections):
+        raise ValueError("Recorded group count differs from analysed sections")
     ids = list(dict.fromkeys(str(r["group_id"]) for r in output_rows))
     if len(ids) != len(sections):
         raise ValueError("Exported group count differs from analysed sections")
@@ -173,7 +181,10 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         if (np.max(np.linalg.norm(poses[:,:3]-selected[:,:3],axis=1)) > 1e-6 or
                 np.min(np.abs(np.sum(poses[:,3:]*selected[:,3:],axis=1))) < 1-1e-7):
             raise ValueError("Exported poses differ from selected joint path")
-        flags={r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows}
+        # For the nine-column format, independently compare the retained
+        # editor records (before any repeats) to the analyzed group metadata.
+        provenance_records=repeat_groups[index][1] if clean_csv else rows
+        flags={r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in provenance_records}
         if len(flags)!=1:
             raise ValueError("Mixed internal/exterior CSV group; reanalyse separate groups")
         internal=True in flags
@@ -187,14 +198,18 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
                 raise ValueError("Painting group bore provenance differs from analysis; reanalyse")
         if internal and candidate.get("internal_bore_speed_policy")!="configured_first_v1":
             raise ValueError("Old bore analysis; regenerate at configured speed first")
-        if internal or any("painting_speed_mm_s" in row for row in rows):
+        if not clean_csv and (internal or any("painting_speed_mm_s" in row for row in rows)):
             if any(float(row.get("painting_speed_mm_s","nan"))!=selected for row in rows):
                 raise ValueError("CSV painting speed differs from analysed section")
         reset=section.get("repeat_reset")
         expected=[str(int(reset is not None and i%reset["pose_points"]==0)) for i in range(len(rows))]
-        if reset is not None or any("repeat_pass_start" in r for r in rows):
+        if not clean_csv and (reset is not None or any("repeat_pass_start" in r for r in rows)):
             if [str(r.get("repeat_pass_start","")) for r in rows]!=expected:
                 raise ValueError("CSV repeat pass markers differ from analysed sections")
+        if clean_csv:
+            # Make provenance and speed explicit in the mandatory sidecar.
+            section["internal_bore"]=internal
+            section["painting_speed_mm_s"]=float(selected)
         section["group_id"] = export_id
         # Keep the initial recorded approach, but never export a connector
         # between painting groups. It is a separate live spray-off plan.
@@ -223,6 +238,15 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
                    csv_sha256=hashlib.sha256(Path(csv_path).read_bytes()).hexdigest(),
                    robot_product_transform=matrix.tolist(),
                    collision_source="control_station_stl")
+    if clean_csv:
+        # Older controllers must reject instead of inferring exterior/default
+        # speed or interpolating a reset seam from a plain CSV.
+        payload["schema"]=3
+        payload.pop("plan_sha256",None)
+        # Detect accidental edits to sidecar-only metadata as well as to the
+        # CSV. This is an integrity checksum, not an authorization signature.
+        payload["plan_sha256"]=hashlib.sha256(json.dumps(payload,sort_keys=True,
+            separators=(",",":"),allow_nan=False).encode("utf-8")).hexdigest()
     path = Path(str(csv_path)+".plan.json")
     joint_path = Path(str(csv_path)+".joints.json")
     joint_payload = spray_joint_groups(payload)

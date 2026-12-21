@@ -1662,9 +1662,9 @@ class ProductViewer(QWidget):
             )
             return False
 
-        # Fixed-X repeats stay within the original group. The matching
-        # expanded candidate supplies the analysed painting speed. The raw
-        # CSV-only workflow keeps its legacy behavior.
+        # Fixed-X repeats stay within the original group. All analysis
+        # metadata stays in the mandatory plan sidecar, not in Cartesian CSV
+        # columns. The raw CSV-only workflow keeps its legacy behavior.
         analysed_sections=(painting_plan or {}).get("sections",[])
         if painting_plan is not None and not unvalidated_reason:
             from core.painting_plan_export import expand_fixed_x_repeats
@@ -1749,11 +1749,6 @@ class ProductViewer(QWidget):
         output_rows = []
         has_reset=bool(painting_plan is not None and not unvalidated_reason
                        and any("repeat_reset" in section for section in analysed_sections))
-        # The existing provenance header also makes this CSV validated-only
-        # in Control Station (including if its mandatory sidecar is missing).
-        has_bore=has_reset or any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
-        group_offsets={}
-        requested=float(self._robot_motion_settings["painting_speed_mm_s"])
         for record_index, (record, output_group_id) in enumerate(export_sequence):
 
             # XYZ is the actual nozzle/spray-exit point in the original CAD frame,
@@ -1804,17 +1799,6 @@ class ProductViewer(QWidget):
                 "qw": f"{quaternion[3]:.9f}",
                 "group_id": str(output_group_id),
             })
-            if has_bore:
-                output_rows[-1]["surface_point_source"]=("INTERNAL_BORE_SURFACE"
-                    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else "EXTERIOR")
-                selected=(analysed_sections[output_group_id-1].get("painting_speed_mm_s",requested)
-                          if output_group_id<=len(analysed_sections) else requested)
-                output_rows[-1]["painting_speed_mm_s"]=str(selected)
-            if has_reset:
-                reset=analysed_sections[output_group_id-1].get("repeat_reset")
-                offset=group_offsets.get(output_group_id,0)
-                output_rows[-1]["repeat_pass_start"]=str(int(reset is not None and offset%reset["pose_points"]==0))
-                group_offsets[output_group_id]=offset+1
 
         if not output_rows:
             QMessageBox.warning(
@@ -1855,7 +1839,7 @@ class ProductViewer(QWidget):
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
                     stream,
-                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source","painting_speed_mm_s"] if has_bore else []) + (["repeat_pass_start"] if has_reset else []),
+                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"],
                 )
                 writer.writeheader()
                 writer.writerows(output_rows)
@@ -1872,14 +1856,14 @@ class ProductViewer(QWidget):
                 from core.painting_plan_export import write_plan
                 plan_path = write_plan(filename, output_rows, painting_plan, records,
                     robot_product_transform,
-                    float(self._robot_motion_settings["painting_speed_mm_s"]))
+                    float(self._robot_motion_settings["painting_speed_mm_s"]), plain_csv=True)
                 plan_message = (f"\n\nJoint candidate: {plan_path} (requires live simulation preflight)."
                                 f"\nSpray-on joint positions: {filename}.joints.json (radians; nominal TCP speed in m/s)."
                                 "\nThe simplified joints JSON excludes spray-off transfer and approach paths; it is not an execution certificate."
                                 "\nInter-group transfers are planned by the controller, not exported.\nLoad the corresponding product STL in Control Station for collision validation.")
                 if has_reset:
                     plan_message += ("\nRepeated circles with unmatched seams retain all original passes in one group. "
-                                     "Marked spray-off resets require live controller preflight; use the updated validated controller.")
+                                     "The plan JSON marks spray-off resets for live preflight; use the updated validated controller.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
             if painting_plan is not None:
