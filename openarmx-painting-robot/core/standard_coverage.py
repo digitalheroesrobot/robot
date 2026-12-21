@@ -68,7 +68,7 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None,geometry_tilt_deg=45.,boundary_seconds=8.,max_boundary_attempts=32,offset_repair_enabled=True):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None,geometry_tilt_deg=45.,boundary_seconds=8.,max_boundary_attempts=32,offset_repair_enabled=True,adaptive_sampling=False):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
     from core.standard_waypoints import _axis,progress_event,generate
     from core.standard_spray_patterns import circular_pattern
@@ -92,7 +92,13 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             cancel()
             return False
     backend=get_backend()
-    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000,backend=backend)
+    sampling={}
+    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000,
+        backend=backend,adaptive=adaptive_sampling,sampling_report=sampling)
+    if adaptive_sampling and (sampling["coarsened"] or sampling["triangle_floor_increased"]):
+        progress_event(progress,"coverage",f"Repair surface sampling: {sampling['requested_resolution_mm']:.3f} → "
+            f"{sampling['effective_resolution_mm']:.3f} mm; {sampling['sample_count']:,} samples. "
+            "Original mesh and pose checks unchanged.")
     normals=cross/np.maximum(2*areas[:,None],1e-30)
     tree=cKDTree(points); covered=np.zeros(len(points),bool)
     max_axial=d/math.cos(half)*1.15; radius=max_axial/math.cos(half)
@@ -614,6 +620,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         blocked_standoff_strokes=blocked_standoff,blocked_occluded_strokes=blocked_occluded,resolution_mm=resolution,
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
         stop_reason=stop_reason,
+        **({"sampling":sampling} if adaptive_sampling else {})
         )
 
 
@@ -646,5 +653,7 @@ def optimize_group_coverage(vertices,faces,labels,allowed,selected,strokes,profi
     combined["target_mask"]=np.logical_or.reduce([r["target_mask"] for r in reports])
     combined["face_fraction"]=np.maximum.reduce([r["face_fraction"] for r in reports])
     combined["patches"]={p:stats for r in reports for p,stats in r["patches"].items()}
+    if kwargs.get("adaptive_sampling"):
+        combined["sampling"]={"groups":{gid:r["sampling"] for gid,r in zip(groups,reports)}}
     combined["stop_reason"]="; ".join(f"Group {gid}: {r['stop_reason']}" for gid,r in zip(groups,reports))
     return repairs,combined

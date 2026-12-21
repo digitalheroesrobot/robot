@@ -23,6 +23,51 @@ class NativeTests(unittest.TestCase):
             kwargs.pop("motion",MOTION),kwargs.pop("paint_speed",150.),
             kwargs.pop("cancel",threading.Event()),backend=CPU,tilt_deg=0.,**kwargs)
 
+    def test_adaptive_sampling_retains_every_triangle_and_area(self):
+        from core.fast_paint_coverage import _triangle_samples
+        v,f=plate()
+        target=np.ones(len(f),bool)
+        cancel=threading.Event()
+        with self.assertRaisesRegex(ValueError,"Surface sampling budget exceeded"):
+            _triangle_samples(v,f,target,.01,cancel,12,backend=CPU)
+        report={}
+        points,ids,weights,_,areas=_triangle_samples(v,f,target,.01,cancel,12,
+            backend=CPU,adaptive=True,sampling_report=report)
+        self.assertTrue(report["coarsened"])
+        self.assertLessEqual(len(points),12)
+        self.assertEqual(report["sample_count"],len(points))
+        np.testing.assert_allclose(np.bincount(ids,weights=weights,minlength=len(f)),areas)
+        self.assertGreater(report["effective_resolution_mm"],.01)
+
+    def test_adaptive_sampling_triangle_floor_and_unchanged_small_grid(self):
+        from core.fast_paint_coverage import _triangle_samples
+        v,f=plate()
+        target=np.ones(len(f),bool)
+        cancel=threading.Event()
+        report={}
+        points,ids,weights,_,areas=_triangle_samples(v,f,target,.01,cancel,1,
+            backend=CPU,adaptive=True,sampling_report=report)
+        self.assertTrue(report["triangle_floor_increased"])
+        self.assertEqual(len(points),len(f))
+        np.testing.assert_allclose(np.bincount(ids,weights=weights,minlength=len(f)),areas)
+        before=_triangle_samples(v,f,target,10.,cancel,100000,backend=CPU)
+        report={}
+        after=_triangle_samples(v,f,target,10.,cancel,100000,backend=CPU,
+            adaptive=True,sampling_report=report)
+        self.assertFalse(report["coarsened"])
+        for a,b in zip(before,after): np.testing.assert_array_equal(a,b)
+
+    @unittest.skipUnless(HAS_VTK,"VTK required")
+    def test_native_small_sampling_budget_does_not_coarsen_pose_checks(self):
+        normal=self.case()
+        r=self.case(sample_budget=12)
+        self.assertEqual(r["status"],"TIMED_GEOMETRY_PROPOSAL_ONLY")
+        self.assertTrue(r["coverage_sampling"]["coarsened"])
+        self.assertLessEqual(r["coverage_sampling"]["sample_count"],12)
+        self.assertEqual(r["resolution_mm"],normal["resolution_mm"])
+        self.assertAlmostEqual(r["target_area_mm2"],normal["target_area_mm2"])
+        self.assertIn("effective_resolution_mm",r["repair_sampling"])
+
     @unittest.skipUnless(HAS_VTK,"VTK required")
     def test_flat_full_area_and_clock(self):
         r=self.case()

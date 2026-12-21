@@ -122,7 +122,14 @@ def coverage_pose_samples(records, spatial_mm, profile, standoff_mm, budget=1000
     return poses
 
 
-def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, backend=None):
+def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, backend=None,
+                      adaptive=False, sampling_report=None):
+    """Area-weighted quadrature. Adaptive mode is opt-in for large native previews.
+
+    Never drop a selected triangle: the nominal sample budget has a floor of
+    one sample per positive-area triangle. Only the quadrature grid changes;
+    the original mesh and collision/visibility queries remain intact.
+    """
     backend=get_backend() if backend is None else backend
     tris = vertices[faces]
     cross = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0])
@@ -133,10 +140,39 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, ba
     t = tris[ids]
     longest = np.max(np.stack([np.linalg.norm(t[:, a]-t[:, b], axis=1)
                                for a,b in ((0,1),(1,2),(2,0))]), axis=0)
+    requested_resolution = float(resolution)
+    requested_budget = int(budget)
+    if adaptive:
+        if not math.isfinite(resolution) or resolution <= 0 or budget < 1:
+            raise ValueError("Invalid adaptive surface sampling settings.")
+        budget = max(requested_budget, len(ids))
+        # The count is monotone in resolution. Find the finest uniform grid
+        # that fits, rather than repeatedly allocating oversized sample arrays.
+        with np.errstate(over="ignore", divide="ignore"):
+            def counts(step):
+                return np.maximum(1., np.ceil(longest/step))
+            def fits(step):
+                n = counts(step)
+                return not np.any(n > math.sqrt(budget)) and float(np.sum(n**2)) <= budget
+            if not fits(resolution):
+                lo, hi = resolution, max(resolution,float(longest.max()))
+                for _ in range(40):
+                    _check(cancel)
+                    mid = lo+(hi-lo)/2.
+                    if fits(mid): hi = mid
+                    else: lo = mid
+                resolution = hi
     n_float = np.maximum(1., np.ceil(longest/resolution))
     if np.any(n_float > math.sqrt(budget)) or float(np.sum(n_float**2)) > budget:
         raise ValueError("Surface sampling budget exceeded; use a coarser CAD tessellation or larger analysis resolution.")
     ns = n_float.astype(int)
+    if sampling_report is not None:
+        sampling_report.update(requested_resolution_mm=requested_resolution,
+            effective_resolution_mm=float(resolution), requested_budget=requested_budget,
+            effective_budget=int(budget), sample_count=int(np.sum(ns**2)),
+            selected_triangles=int(len(ids)),
+            coarsened=bool(resolution>requested_resolution),
+            triangle_floor_increased=bool(budget>requested_budget))
     points, face_ids, weights = [], [], []
     # The n**2 subtriangles have identical areas within each source triangle.
     # Batch triangles of the same subdivision count, in bounded chunks.

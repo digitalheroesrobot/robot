@@ -210,7 +210,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     if reach is not None: reach_reason="Live URDF outer reach envelope; not IK"
     surface=VTKSurface(v,f,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(v,f,labels)
-    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,cancel_event,sample_budget,backend=backend)
+    sampling={}
+    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,cancel_event,sample_budget,
+        backend=backend,adaptive=True,sampling_report=sampling)
+    progress_callback(f"[NATIVE SAMPLING] {sampling['sample_count']:,} samples across "
+        f"{sampling['selected_triangles']:,} triangles; requested {sampling['requested_resolution_mm']:.3f} mm, "
+        f"effective {sampling['effective_resolution_mm']:.3f} mm. Pose checks remain {resolution:.3f} mm.")
+    if sampling["coarsened"] or sampling["triangle_floor_increased"]:
+        progress_callback("[NATIVE SAMPLING] Adaptive budget used; coverage is a sampled estimate, not a proof.")
     if any(not np.any((labels==p)&target&(areas>0)) for p in selected):
         raise ValueError("Selected patch has no approved positive area")
     normals=cross/np.maximum(2*areas[:,None],1e-30); tree=cKDTree(points)
@@ -286,7 +293,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     repairs,report=optimize_group_coverage(v,f,labels,allowed,selected,raw,profile,spacing,base["pitch_mm"],
         surface,cancel,progress_callback,assignments=groups,clearance=clearance,
         circular_patches={p for p,s in base["patch_summary"].items() if s["method"]=="planar_circle"},
-        internal_patches=internal_patches,geometry_tilt_deg=tilt)
+        internal_patches=internal_patches,geometry_tilt_deg=tilt,adaptive_sampling=True)
     blocked=set(report["blocked_stroke_indices"])
     rejected.update(base["rejected"])
     rejected["standard_interpolated_rejects"]+=len(blocked)
@@ -448,7 +455,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         for gid in sorted(set(groups.values()))],proposals=proposals,
         speed_mm_s=conveyor,paint_speed_mm_s=paint,start_x_m=float(x0),
         workspace_min_x_m=lo,workspace_max_x_m=hi,window_start_s=t0,window_end_s=t1,
-        resolution_mm=resolution,backend=backend.name,gpu_batches=backend.gpu_calls-gpu_before,
+        resolution_mm=resolution,coverage_sampling=sampling,repair_sampling=report.get("sampling",{}),backend=backend.name,gpu_batches=backend.gpu_calls-gpu_before,
         elapsed_s=time.monotonic()-started,candidates=len(candidates),rejected=dict(rejected),
         reach_envelope_checked=reach is not None,reach_reason=reach_reason)
     cancel()

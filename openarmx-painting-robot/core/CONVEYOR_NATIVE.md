@@ -54,3 +54,17 @@ Headless tests from the workspace root:
 OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -s reachability -p 'test_conveyor_native.py' -v
 OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -s reachability -p 'test_conveyor_assisted.py' -v
 ```
+
+
+## Large CAD selections
+
+The native planner automatically fits its surface quadrature to the sampling
+budget if the requested sampling grid is too fine. Every selected positive-area
+triangle remains represented, and its area weights are conserved. The nominal
+budget grows only if there are more selected triangles than the budget itself.
+The log and report show the requested and effective grid spacing and actual
+sample count. Group repair sampling uses the same opt-in adaptive policy.
+No mesh simplification, waypoint spacing adjustment or collision/visibility
+pose-check resolution change is performed. Coarser coverage is less precise;
+even 100% sampled coverage is not proof of complete physical coverage.
+Other workflows retain their existing strict sampling budgets.

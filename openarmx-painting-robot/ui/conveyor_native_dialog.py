@@ -26,6 +26,14 @@ class ConveyorNativeReport(QDialog):
             f"Conveyor {result['speed_mm_s']:g} mm/s · Paint max {result['paint_speed_mm_s']:g} mm/s · "
             f"{result['backend']} ({result['gpu_batches']} GPU batches) · {result['elapsed_s']:.1f} s")
         header.setWordWrap(True); layout.addWidget(header)
+        sampling=result.get("coverage_sampling",{})
+        if sampling:
+            label=QLabel(f"Coverage grid: {sampling['effective_resolution_mm']:.3f} mm "
+                f"(requested {sampling['requested_resolution_mm']:.3f} mm), "
+                f"{sampling['sample_count']:,} area samples; pose checks: {result['resolution_mm']:.3f} mm."
+                + (" Adapted to sampling budget; coverage is an estimate."
+                   if sampling["coarsened"] or sampling["triangle_floor_increased"] else ""))
+            label.setWordWrap(True); layout.addWidget(label)
         reach=QLabel(result["reach_reason"]); reach.setWordWrap(True); layout.addWidget(reach)
         row=QHBoxLayout()
         self.groups=QComboBox(); self.groups.addItem("All selected groups",None)
