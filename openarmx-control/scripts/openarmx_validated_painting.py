@@ -421,32 +421,38 @@ def finish_physical_tracking(get_tracking, get_feedback_error, *, duration,
 
 
 def painting_passes(section):
-    """Return validated timing chunks of one exported group.
+    """Return exact timing chunks, never silently interpolate a reset seam.
 
-    Only exact alternating copies of the original open paint geometry may
-    request reversal timing. Each chunk shares the previous chunk's exact
-    endpoint; no MoveIt approach or transfer is used within a group.
+    A reset repeats the full original circle in the same direction; an open
+    reversal shares its endpoint and alternates the original path. All
+    paint geometry and all needed transfers are preflighted before motion.
     """
-    meta=section.get("repeat_reversal")
-    if meta is None:
+    reset="repeat_reset" in section
+    reversal="repeat_reversal" in section
+    if not reset and not reversal:
         return [section]
+    if reset and reversal:
+        raise PlanRejected("Conflicting repeated-path metadata")
+    meta=section["repeat_reset" if reset else "repeat_reversal"]
     if not isinstance(meta,dict) or set(meta)!={"count","pose_points","joint_points"}:
-        raise PlanRejected("Invalid repeated-path reversal metadata")
+        raise PlanRejected("Invalid repeated-path metadata")
     count,pn,qn=(meta[k] for k in ("count","pose_points","joint_points"))
     if (any(type(x) is not int for x in (count,pn,qn)) or not 2<=count<=99 or min(pn,qn)<2):
-        raise PlanRejected("Invalid repeated-path reversal counts")
+        raise PlanRejected("Invalid repeated-path counts")
     poses=np.asarray(section["poses"],dtype=float)
     q=np.asarray(section["segments"][-1]["positions"],dtype=float)
-    if (poses.shape!=(1+count*(pn-1),7) or q.shape!=(1+count*(qn-1),7)
+    overlap=0 if reset else 1
+    if (poses.shape!=(overlap+count*(pn-overlap),7) or q.shape!=(overlap+count*(qn-overlap),7)
             or not np.isfinite(poses).all() or not np.isfinite(q).all()):
         raise PlanRejected("Repeated-path waypoint count mismatch")
     passes=[]
     for i in range(count):
-        p=poses[i*(pn-1):i*(pn-1)+pn]
-        points=q[i*(qn-1):i*(qn-1)+qn]
-        if (not np.array_equal(p,poses[:pn][::(-1 if i%2 else 1)])
-                or not np.array_equal(points,q[:qn][::(-1 if i%2 else 1)])):
-            raise PlanRejected("Repeated-path reversal differs from analysed geometry")
+        p=poses[i*(pn-overlap):i*(pn-overlap)+pn]
+        points=q[i*(qn-overlap):i*(qn-overlap)+qn]
+        step=-1 if reversal and i%2 else 1
+        if (not np.array_equal(p,poses[:pn][::step])
+                or not np.array_equal(points,q[:qn][::step])):
+            raise PlanRejected("Repeated-path copy differs from analysed geometry")
         passes.append({**section,"poses":p.tolist(),
                        "segments":[{"kind":"paint","positions":points.tolist()}]})
     return passes
@@ -454,7 +460,7 @@ def painting_passes(section):
 def load_job(csv_path):
     csv_path=Path(csv_path)
     data=json.loads(Path(str(csv_path)+".plan.json").read_text(encoding="utf-8"))
-    if (data.get("schema")!=1 or data.get("status")!="JOINT_GEOMETRY_ONLY"
+    if (data.get("schema") not in (1,2) or data.get("status")!="JOINT_GEOMETRY_ONLY"
             or data.get("frame")!=FRAME or data.get("joint_names")!=JOINTS
             or data.get("robot")!="robot1"
             or data.get("csv_sha256")!=hashlib.sha256(csv_path.read_bytes()).hexdigest()):
@@ -464,6 +470,7 @@ def load_job(csv_path):
     groups={}
     bore_flags={}
     csv_speeds={}
+    repeat_flags={}
     previous=None
     for r in rows:
         gid=r["group_id"]
@@ -480,8 +487,12 @@ def load_job(csv_path):
             except (ValueError,TypeError) as exc:
                 raise PlanRejected("Invalid CSV painting speed") from exc
             csv_speeds.setdefault(gid,set()).add(value)
+        repeat_flags.setdefault(gid,[]).append(r.get("repeat_pass_start"))
         previous=gid
     sections=data["sections"]
+    has_reset=any("repeat_reset" in section for section in sections)
+    if (data["schema"]==2)!=has_reset:
+        raise PlanRejected("Incompatible repeat-reset plan schema")
     if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
         raise PlanRejected("CSV group order/count mismatch")
     for index,section in enumerate(sections):
@@ -500,6 +511,12 @@ def load_job(csv_path):
         for segment in segments:
             clean_positions(segment["positions"])
         painting_passes(section)
+        reset=section.get("repeat_reset")
+        flags=repeat_flags[str(section["group_id"])]
+        if has_reset or any(flag is not None for flag in flags):
+            expected=[str(int(reset is not None and i%reset["pose_points"]==0)) for i in range(len(p))]
+            if flags!=expected:
+                raise PlanRejected("CSV repeat pass markers do not match selected plan")
     speed=float(data["painting_speed_mm_s"])
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
@@ -1056,8 +1073,29 @@ def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, pa
         entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0),
                                         intergroup_optimizer=intergroup_optimizer)
         queue.extend(entry)
-        for part in passes:
+        for pass_index,part in enumerate(passes):
             points=clean_positions(part["segments"][-1]["positions"])
+            if pass_index and "repeat_reset" in section and not exact_q(current,points[0]):
+                # Reuse the SAME live, collision-checked transfer optimizer as
+                # inter-group moves. Only the spray-off reset is planned anew.
+                print(f"[REPEAT RESET] Group {section['group_id']} pass {pass_index+1}/{len(passes)}: validating spray-off return.",flush=True)
+                reset_part={**part,"entry_policy":"plan_at_runtime"}
+                if intergroup_optimizer is None:
+                    # Library/test callers without the runtime optimizer still
+                    # try the checked straight path before asking MoveIt.
+                    try:
+                        direct=prepare(np.vstack([current,points[0]]),None)
+                        if direct is None or not exact_q(direct["positions"][0],current) or not exact_q(direct["positions"][-1],points[0]):
+                            raise ApproachCandidateRejected("Invalid direct repeat reset")
+                        queue.append(("transfer",section["group_id"],direct))
+                        current=direct["positions"][-1]
+                    except ApproachCandidateRejected:
+                        entry,current=first_group_entry(reset_part,current,approach,prepare,initial_group=False)
+                        queue.extend(entry)
+                else:
+                    entry,current=first_group_entry(reset_part,current,approach,prepare,initial_group=False,
+                                                    intergroup_optimizer=intergroup_optimizer)
+                    queue.extend(entry)
             if not exact_q(current,points[0]):
                 raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
             item=(paint_prepare(points,part) if paint_prepare is not None
@@ -1066,7 +1104,7 @@ def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, pa
                 raise PlanRejected("Empty painting trajectory")
             if len(passes)>1 and (not exact_q(item["positions"][0],points[0])
                                  or not exact_q(item["positions"][-1],points[-1])):
-                raise PlanRejected("Repeated-path reversal timing changed the joint endpoints")
+                raise PlanRejected("Repeated-path timing changed the joint endpoints")
             queue.append(("paint",section["group_id"],item))
             current=item["positions"][-1]
     if sum(k=="paint" for k,_,_ in queue)!=expected_paints:

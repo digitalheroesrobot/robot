@@ -1747,7 +1747,12 @@ class ProductViewer(QWidget):
                         ).copy()
 
         output_rows = []
-        has_bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
+        has_reset=bool(painting_plan is not None and not unvalidated_reason
+                       and any("repeat_reset" in section for section in analysed_sections))
+        # The existing provenance header also makes this CSV validated-only
+        # in Control Station (including if its mandatory sidecar is missing).
+        has_bore=has_reset or any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
+        group_offsets={}
         requested=float(self._robot_motion_settings["painting_speed_mm_s"])
         for record_index, (record, output_group_id) in enumerate(export_sequence):
 
@@ -1805,6 +1810,11 @@ class ProductViewer(QWidget):
                 selected=(analysed_sections[output_group_id-1].get("painting_speed_mm_s",requested)
                           if output_group_id<=len(analysed_sections) else requested)
                 output_rows[-1]["painting_speed_mm_s"]=str(selected)
+            if has_reset:
+                reset=analysed_sections[output_group_id-1].get("repeat_reset")
+                offset=group_offsets.get(output_group_id,0)
+                output_rows[-1]["repeat_pass_start"]=str(int(reset is not None and offset%reset["pose_points"]==0))
+                group_offsets[output_group_id]=offset+1
 
         if not output_rows:
             QMessageBox.warning(
@@ -1845,7 +1855,7 @@ class ProductViewer(QWidget):
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
                     stream,
-                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source","painting_speed_mm_s"] if has_bore else []),
+                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source","painting_speed_mm_s"] if has_bore else []) + (["repeat_pass_start"] if has_reset else []),
                 )
                 writer.writeheader()
                 writer.writerows(output_rows)
@@ -1867,6 +1877,9 @@ class ProductViewer(QWidget):
                                 f"\nSpray-on joint positions: {filename}.joints.json (radians; nominal TCP speed in m/s)."
                                 "\nThe simplified joints JSON excludes spray-off transfer and approach paths; it is not an execution certificate."
                                 "\nInter-group transfers are planned by the controller, not exported.\nLoad the corresponding product STL in Control Station for collision validation.")
+                if has_reset:
+                    plan_message += ("\nRepeated circles with unmatched seams retain all original passes in one group. "
+                                     "Marked spray-off resets require live controller preflight; use the updated validated controller.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
             if painting_plan is not None:

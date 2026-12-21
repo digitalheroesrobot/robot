@@ -136,19 +136,115 @@ class RepeatExportTests(unittest.TestCase):
         queue=control.make_queue(job,start,lambda *_:self.fail("unexpected transfer"),prepare)
         self.assertEqual([(kind,gid) for kind,gid,_ in queue],[("paint","1")])
 
-    def test_circular_seam_must_close_in_pose_and_joint_state(self):
-        theta=np.linspace(0,2*np.pi,65)
-        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],3)
+    def make_reset_circle(self, count=3):
+        theta=np.linspace(0,2*np.pi,201)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],count)
         section=self.candidate["sections"][0]
-        section["segments"][0]["positions"][-1][6]=.01
-        with self.assertRaisesRegex(ValueError,"seam does not close"):
-            expand_fixed_x_repeats(self.candidate,self.records)
-        self.assertFalse(self.viewer_export(self.viewer(),painting_plan=self.candidate))
-        self.assertFalse(self.csv.exists())
-        section["segments"][0]["positions"][-1][6]=0.
-        section["poses"][-1][0]+=.00001
-        with self.assertRaisesRegex(ValueError,"seam does not close"):
-            expand_fixed_x_repeats(self.candidate,self.records)
+        # Simulate a redundant joint branch that changes smoothly through
+        # one full circle despite identical Cartesian start and end poses.
+        for row,value in zip(section["segments"][0]["positions"],np.linspace(0,.05,len(theta))):
+            row[6]=float(value)
+
+    def test_circular_seam_reset_keeps_every_pass_and_direct_preflight(self):
+        self.make_reset_circle()
+        before=copy.deepcopy(self.candidate)
+        rows,job,joint=self.export()
+        self.assertEqual(job["schema"],2)
+        self.assertEqual(len(rows),603)
+        self.assertEqual({r["group_id"] for r in rows},{"1"})
+        self.assertEqual([i for i,r in enumerate(rows) if r["repeat_pass_start"]=="1"],[0,201,402])
+        self.assertEqual(len(job["sections"]),1)
+        q=before["sections"][0]["segments"][0]["positions"]
+        self.assertEqual(joint,[dict(group_id="1",velocity="0.15",joints=q*3,
+                                     pass_start_indices=[0,201,402])])
+        self.assertEqual(self.candidate,before)
+        model=LinearModel(); v=np.ones(7)*2; a=np.ones(7)*10
+        def prepare(points,targets):
+            p=retime(points,model,v,a,paint_speed=.15 if targets is not None else None)
+            if targets is not None:
+                validate_paint_geometry(p,model,targets,list(validation_samples(p)))
+            return p
+        def forbidden(*_): self.fail("direct reset should not require MoveIt")
+        def optimizer(start,target):
+            return control.optimize_group_transfer(start,target,forbidden,prepare,v)
+        queue=control.make_queue(job,np.array(q[0]),forbidden,prepare,intergroup_optimizer=optimizer)
+        self.assertEqual([(kind,gid) for kind,gid,_ in queue],
+            [("paint","1"),("transfer","1"),("paint","1"),("transfer","1"),("paint","1")])
+        for (_,_,a_plan),(_,_,b_plan) in zip(queue,queue[1:]):
+            np.testing.assert_allclose(a_plan["positions"][-1],b_plan["positions"][0],atol=1e-8)
+        runtime=SimpleNamespace(model=model,velocity=v,acceleration=a,jerk=None,
+            args=SimpleNamespace(spray_off_speed_factor=.1),checked=set(),check_cancel=lambda:None,
+            validity=Mock(),real_motion=False)
+        physical=control.Runtime.prepare_physical_queue(runtime,queue,job["sections"])
+        self.assertEqual([(kind,gid) for kind,gid,_ in physical],[(kind,gid) for kind,gid,_ in queue])
+
+    def test_reset_falls_back_to_planning_only_after_direct_rejection(self):
+        self.make_reset_circle(2)
+        _,job,_=self.export()
+        start=np.asarray(job["sections"][0]["segments"][0]["positions"][0])
+        calls=[]
+        def approach(a,b):
+            calls.append("moveit")
+            mid=(a+b)/2; mid[4]+=.1
+            return [a,mid,b]
+        def prepare(points,targets):
+            q=np.asarray(points)
+            if targets is None:
+                calls.append("transfer")
+                if len(q)==2:
+                    raise control.ApproachCandidateRejected("simulated direct seam collision")
+            return dict(positions=q,velocities=np.zeros_like(q),duration=1.)
+        def optimizer(a,b):
+            return control.optimize_group_transfer(a,b,approach,prepare,np.ones(7))
+        queue=control.make_queue(job,start,approach,prepare,intergroup_optimizer=optimizer)
+        self.assertEqual([k for k,_,_ in queue],["paint","transfer","paint"])
+        self.assertEqual(calls[:2],["transfer","moveit"])
+        self.assertEqual({gid for _,gid,_ in queue},{"1"})
+        # A failed detour aborts the full preflight; no painting is sent.
+        def blocked(points,targets):
+            if targets is None: raise control.ApproachCandidateRejected("blocked reset")
+            return dict(positions=points)
+        def no_route(*_): return None
+        def bad_optimizer(a,b):
+            return control.optimize_group_transfer(a,b,no_route,blocked,np.ones(7))
+        with self.assertRaisesRegex(PlanRejected,"spray-off transfer failed"):
+            control.make_queue(job,start,no_route,blocked,intergroup_optimizer=bad_optimizer)
+
+    def test_near_closed_pose_and_mixed_groups_export(self):
+        theta=np.linspace(0,2*np.pi-.02,201)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],2)
+        self.add_group([[0,0,.1],[0,0,.2]],2,internal=True)
+        rows,job,joint=self.export()
+        self.assertEqual(job["schema"],2)
+        self.assertEqual([s["group_id"] for s in job["sections"]],["1","2"])
+        self.assertEqual([len(s["poses"]) for s in job["sections"]],[402,3])
+        self.assertEqual([j["velocity"] for j in joint],["0.15","0.075"])
+        self.assertEqual(joint[0]["pass_start_indices"],[0,201])
+        self.assertNotIn("pass_start_indices",joint[1])
+        self.assertTrue(all(r["repeat_pass_start"]=="0" for r in rows if r["group_id"]=="2"))
+
+    def test_reset_metadata_and_csv_markers_are_mandatory(self):
+        self.make_reset_circle(2)
+        rows,job,_=self.export()
+        plan=Path(str(self.csv)+".plan.json")
+        job["schema"]=1
+        plan.write_text(json.dumps(job))
+        with self.assertRaisesRegex(PlanRejected,"schema"):
+            control.load_job(self.csv)
+        job["schema"]=2
+        section=job["sections"][0]
+        section["segments"][0]["positions"][-1][6]=.3
+        plan.write_text(json.dumps(job))
+        with self.assertRaisesRegex(PlanRejected,"differs from analysed geometry"):
+            control.load_job(self.csv)
+        section["segments"][0]["positions"][-1][6]=.05
+        rows[201]["repeat_pass_start"]="0"
+        with self.csv.open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+        job["csv_sha256"]=hashlib.sha256(self.csv.read_bytes()).hexdigest()
+        plan.write_text(json.dumps(job))
+        with self.assertRaisesRegex(PlanRejected,"repeat pass markers"):
+            control.load_job(self.csv)
 
     def test_reversal_metadata_cannot_hide_unanalysed_motion(self):
         self.add_group([[0,0,0],[.1,0,0]],3)

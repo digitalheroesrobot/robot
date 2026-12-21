@@ -39,7 +39,13 @@ def spray_joint_groups(payload):
             raise ValueError(f"Group {section['group_id']}: non-numeric joint position")
         speed=section.get("painting_speed_mm_s",payload["painting_speed_mm_s"])
         velocity=format((Decimal(str(speed))/Decimal(1000)).normalize(),"f")
-        groups.append({"group_id":section["group_id"],"velocity":velocity,"joints":points})
+        group={"group_id":section["group_id"],"velocity":velocity,"joints":points}
+        if "repeat_reset" in section:
+            meta=section["repeat_reset"]
+            # These are independent spray-on runs, not commands to interpolate
+            # across the seam. Transfer joints are intentionally not exported.
+            group["pass_start_indices"]=[i*meta["joint_points"] for i in range(meta["count"])]
+        groups.append(group)
     if not groups:
         raise ValueError("No spray-on groups to export")
     return groups
@@ -60,9 +66,9 @@ def _stage_json(path, payload, *, compact):
 def expand_fixed_x_repeats(candidate, records):
     """Repeat the exact selected geometry within its original execution group.
 
-    Closed passes must have a matching pose AND joint seam. Open passes
-    alternate direction; the controller separately times each rest-to-rest
-    reversal without creating new groups or planning spray-off connectors.
+    Seam-matched circles repeat continuously. Otherwise copy the original
+    pass without modification and mark the required spray-off reset for live
+    preflight. Open passes alternate with rest-to-rest reversal timing.
     """
     from core.conveyor_group_report import fixed_x_repeat_groups
     if candidate.get("status")!="JOINT_GEOMETRY_ONLY":
@@ -98,18 +104,23 @@ def expand_fixed_x_repeats(candidate, records):
             item["entry_policy"]="plan_at_runtime"
         item["group_id"]=str(gid)
         item["section"]=gid
+        reset=False
         if count>1:
             poses=np.asarray(section["poses"],dtype=float)
             q=np.asarray(segments[-1]["positions"],dtype=float)
             if (poses.shape!=(len(group),7) or q.ndim!=2 or q.shape[1]!=7 or len(q)<2
                     or not np.isfinite(poses).all() or not np.isfinite(q).all()):
                 raise ValueError("Invalid analysed repeat geometry")
-            if closed and (np.linalg.norm(poses[-1,:3]-poses[0,:3])>1e-9
+            reset=bool(closed and (np.linalg.norm(poses[-1,:3]-poses[0,:3])>1e-9
                     or min(np.linalg.norm(poses[-1,3:]-poses[0,3:]),
                            np.linalg.norm(poses[-1,3:]+poses[0,3:]))>1e-8
-                    or np.max(np.abs(q[-1]-q[0]))>1e-10):
-                raise ValueError(f"Group {gid}: circular repeat seam does not close in pose and joints; reanalyse a closed joint loop")
-            # The shared junction is represented exactly once in each file;
+                    or np.max(np.abs(q[-1]-q[0]))>1e-10))
+            if reset:
+                # Keep both boundary states: do not insert, drop or invent a
+                # paint segment across an unvalidated joint discontinuity.
+                item["repeat_reset"]={"count":count,"pose_points":len(poses),"joint_points":len(q)}
+            # Deduplicate only genuinely shared junctions. Keep both
+            # endpoints for reset seams, even if their Cartesian poses match.
             # Cartesian waypoint and dense joint-knot counts may differ.
             item["poses"]=copy.deepcopy(section["poses"])
             item["segments"][-1]["positions"]=copy.deepcopy(segments[-1]["positions"])
@@ -122,17 +133,22 @@ def expand_fixed_x_repeats(candidate, records):
         for index in range(count):
             reverse=not closed and index%2==1
             pass_records=list(reversed(group)) if reverse else group
-            sequence.extend((record,gid) for record in pass_records[int(index>0):])
+            skip=int(index>0 and not reset)
+            sequence.extend((record,gid) for record in pass_records[skip:])
             if index:
                 pass_poses=section["poses"][::-1] if reverse else section["poses"]
                 pass_joints=segments[-1]["positions"][::-1] if reverse else segments[-1]["positions"]
-                item["poses"].extend(copy.deepcopy(pass_poses[1:]))
-                item["segments"][-1]["positions"].extend(copy.deepcopy(pass_joints[1:]))
+                item["poses"].extend(copy.deepcopy(pass_poses[skip:]))
+                item["segments"][-1]["positions"].extend(copy.deepcopy(pass_joints[skip:]))
                 if "source_rows" in item:
                     rows=section["source_rows"][::-1] if reverse else section["source_rows"]
-                    item["source_rows"].extend(rows[1:])
+                    item["source_rows"].extend(rows[skip:])
         copies.append(item)
-    return sequence,dict(candidate,sections=copies)
+    expanded=dict(candidate,sections=copies)
+    if any("repeat_reset" in s for s in copies):
+        # Older controllers must reject rather than interpolate a reset seam.
+        expanded["schema"]=2
+    return sequence,expanded
 
 
 def write_plan(csv_path, output_rows, candidate, records, transform, speed):
@@ -174,6 +190,11 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         if internal or any("painting_speed_mm_s" in row for row in rows):
             if any(float(row.get("painting_speed_mm_s","nan"))!=selected for row in rows):
                 raise ValueError("CSV painting speed differs from analysed section")
+        reset=section.get("repeat_reset")
+        expected=[str(int(reset is not None and i%reset["pose_points"]==0)) for i in range(len(rows))]
+        if reset is not None or any("repeat_pass_start" in r for r in rows):
+            if [str(r.get("repeat_pass_start","")) for r in rows]!=expected:
+                raise ValueError("CSV repeat pass markers differ from analysed sections")
         section["group_id"] = export_id
         # Keep the initial recorded approach, but never export a connector
         # between painting groups. It is a separate live spray-off plan.
