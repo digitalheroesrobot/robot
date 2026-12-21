@@ -238,10 +238,10 @@ class OperatorHMI(QMainWindow):
             item = self.content_layout.itemAt(index)
             if item.widget():
                 item.widget().hide()
-        placeholder = QLabel(f"{page}\n\nTHIS WORKSPACE WILL BE DESIGNED IN THE NEXT STAGE")
-        placeholder.setObjectName("PagePlaceholder")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.content_layout.addWidget(placeholder, 0, 0, 2, 3)
+        self.page_placeholder = QLabel(f"{page}\n\nTHIS WORKSPACE WILL BE DESIGNED IN THE NEXT STAGE")
+        self.page_placeholder.setObjectName("PagePlaceholder")
+        self.page_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.content_layout.addWidget(self.page_placeholder, 0, 0, 2, 3)
 
     def _update_clock(self):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
