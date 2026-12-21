@@ -159,22 +159,31 @@ def main():
         if "world_x_search" in request:
             if set(robots)!={"robot1"}:
                 raise ValueError("Standard World X search supports Robot 1 only")
+            from Painting_Limits import POSITION_LIMIT_KEYS, resolve_position_limits
+            limits_req=GetParameters.Request()
+            limits_req.names=["robot_description_planning.joint_limits."+j+"."+k
+                              for j in JOINTS for k in POSITION_LIMIT_KEYS]
+            live_limits=read_ros_service(client,limits_req,executor.spin_until_future_complete,
+                name="/move_group/get_parameters",stage="Standard IK live position limits")
+            inherited=resolve_position_limits(model,live_limits.values,ParameterType)
+            progress(f"[KINEMATIC X] Full position limits verified for {len(JOINTS)} joints; URDF sides retained for {len(inherited)} joints")
+            for j,lo,hi in zip(JOINTS,model.lower,model.upper):
+                progress(f"[KINEMATIC X] {j}: [{lo:+.9f}, {hi:+.9f}] rad")
             from Standard_World_X import optimize_group_x, load_coverage_index
             group_x=optimize_group_x(model,request["strokes"],product,robots["robot1"],
                 request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress,
                 coverage_index=load_coverage_index(request["world_x_coverage_index"]))
         if group_x is not None:
-            # Strict mode: the geometric envelope only orders candidates.
-            # No separate numerical-only pass can substitute for MoveIt.
+            # Strict kinematic mode: geometric estimates only order trials.
+            # Full robot collision/transfer/dynamic validation is deferred.
             static_error=None
             try:
-                if "static_mesh_path" not in request:
-                    raise RuntimeError("Selected CAD collision mesh missing")
-                from Standard_Static_X import run_private
-                static_groups=run_private(node,executor,sys.argv[1],group_x,progress)
+                from Standard_Static_X import search_kinematic
+                static_groups=search_kinematic(model,request["strokes"],product,
+                    robots["robot1"],group_x,tilt,backend,progress)
             except Exception as exc:
                 static_error=f"{type(exc).__name__}: {exc}"
-                progress(f"[STATIC X] BLOCKED: {static_error}; no unvalidated recommendation")
+                progress(f"[KINEMATIC X] BLOCKED: {static_error}; no unvalidated recommendation")
                 static_groups={gid:[] for gid in group_x}
             result=dict(world_x_groups=group_x,static_groups=static_groups,static_error=static_error)
         else:

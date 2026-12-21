@@ -567,9 +567,6 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             index_path=src.with_suffix(".coverage.npz")
             write_index(index_path,indexes)
             request["world_x_coverage_index"]=str(index_path)
-            mesh_path=src.with_suffix(".mesh.npz")
-            np.savez_compressed(mesh_path,vertices=vertices,faces=faces)
-            request["static_mesh_path"]=str(mesh_path)
         src.write_text(json.dumps(request,default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
@@ -609,7 +606,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                             verify_coverage_trace(info,world_x_search,float(world_product[0][3]))
                         result["world_x_groups"]=recommendations
                         result["static_error"]=response.get("static_error")
-                        # Only complete, connected MoveIt-validated strokes
+                        # Only complete, bounded numerical Cartesian strokes
                         # may be credited after the original CAD checks.
                         from core.standard_static_review import review_trials,select_static_routes
                         from core.standard_coverage import optimize_coverage

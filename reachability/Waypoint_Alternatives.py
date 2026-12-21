@@ -316,7 +316,7 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
 
 
 def alternative_candidate(model, targets, relative_s, seed, velocity, constraints,
-                          roll_limit, jump_limit, stop, deadline, seed_count=12, gpu_first=False):
+                          roll_limit, jump_limit, stop, deadline, seed_count=12, gpu_first=False, tilt_deg=MAX_TILT_DEG):
     """Trace continuous replacement poses; optional CUDA endpoint proposals."""
     if any(t.row_index not in constraints for t in targets):
         return None
@@ -340,7 +340,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
             admissible=(abs(roll)<=roll_limit+1e-6 and
                         (previous is None or np.all(np.abs(q-previous)<=previous_limit+1e-9)))
             if admissible:
-                checked=valid_replacement(model,q,c.maximum_m,surface,r,c)
+                checked=valid_replacement(model,q,c.maximum_m,surface,r,c,tilt_deg=tilt_deg)
                 if checked is not None:
                     p,rotation,error,tilt=checked
                     quat=Rotation.from_matrix(rotation).as_quat()
@@ -348,7 +348,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
                                  qx=float(quat[0]),qy=float(quat[1]),qz=float(quat[2]),qw=float(quat[3]))
                     return pose,q,c.maximum_m,error,tilt
         result=solve_replacement(model,t,c,seed_value,previous=previous,delta_limit=delta,
-                                 stop=check,deadline=deadline)
+                                 stop=check,deadline=deadline,tilt_deg=tilt_deg)
         if result is not None and abs(_audit(t,c,result)["roll_deg"])<=roll_limit+1e-6:
             return result
         return None
@@ -395,7 +395,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
                 continue
             if reverse:
                 selected.reverse()
-            if validate_alternative_path(model,targets,constraints,selected,stop=check):
+            if validate_alternative_path(model,targets,constraints,selected,stop=check,tilt_deg=tilt_deg):
                 return selected,[_audit(t,constraints[t.row_index],v) for t,v in zip(targets,selected)]
     return None
 

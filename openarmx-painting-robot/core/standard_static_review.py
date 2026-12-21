@@ -1,4 +1,4 @@
-"""Recheck private MoveIt candidates with the original CAD-process checks."""
+"""Recheck bounded numerical Cartesian candidates with original CAD checks."""
 import copy
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -28,9 +28,18 @@ def corrected_strokes(original, trial, gid, spacing, footprint):
             raise ValueError("Invalid static pose sequence")
         for p,pose in zip(stroke["points"],poses):
             rot=Rotation.from_quat(pose[3:])
-            p["nozzle"]=pose[:3].copy()
+            axis=-rot.as_matrix()[:,2]
+            if record["method"]=="KINEMATIC_CARTESIAN":
+                # Nominal axial IK only changes roll. Preserve CAD points and
+                # direction exactly so rechecking coverage cannot gain/lose
+                # a boundary sample from a frame round-trip.
+                if (not np.allclose(p["nozzle"],pose[:3],rtol=0,atol=1e-8)
+                        or not np.allclose(p["normal"],axis,rtol=0,atol=1e-8)):
+                    raise ValueError("Nominal kinematic path unexpectedly changed spray geometry")
+            else:
+                p["nozzle"]=pose[:3].copy()
+                p["normal"]=axis
             p["quat"]=rot.as_quat()
-            p["normal"]=-rot.as_matrix()[:,2]
         stroke["control_indices"]=control_indices(stroke["points"],spacing,footprint)
         stroke["recommended_world_x_m"]=float(trial["x"])
         stroke["static_path_method"]=record["method"]
@@ -41,8 +50,8 @@ def corrected_strokes(original, trial, gid, spacing, footprint):
 def review_trials(original, groups, trial_groups, *, spacing, footprint, evaluate, cancel):
     """Rank actual checked coverage; never recommend untouched geometry.
 
-    A failed process check invalidates the entire connected chain because
-    later approach paths depend on the preceding accepted endpoint.
+    A failed process check withholds the trial conservatively. Full robot
+    collision and interstroke transfer checks are deferred to Analyse Trajectory 2.
     """
     from Standard_Static_X import choose_trial
     chosen={}; traces={}

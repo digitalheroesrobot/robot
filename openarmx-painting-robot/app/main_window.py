@@ -5815,12 +5815,12 @@ class MainWindow(QMainWindow):
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
-                "Robot 1 only — only static paths checked in isolated MoveIt and CAD checks can be appended. No timing or dynamic certification."]
+                "Robot 1 only — bounded IK, sampled Cartesian feasibility and CAD process checks. Full robot collision, approach/transfer and dynamic validation remain in Analyse Trajectory 2."]
             if result.get("static_error"):
-                report.append("STATIC ANALYSIS BLOCKED: "+result["static_error"])
+                report.append("KINEMATIC ANALYSIS BLOCKED: "+result["static_error"])
             for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
                 x=info.get("world_x_m")
-                label=f"static-validated World X {x:.4f} m" if x is not None else "no static-validated World X"
+                label=f"kinematically feasible World X {x:.4f} m" if x is not None else "no kinematically feasible World X"
                 report.append(f"Group ID {gid}: {label} · "
                               f"selected surface coverage {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} · "
                               f"{info['covered_area_mm2']:.1f}/{info['target_area_mm2']:.1f} mm² · "
@@ -5828,8 +5828,8 @@ class MainWindow(QMainWindow):
                               f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) waypoint geometry · "
                               f"{info['retained_percent']:.2f}% retainable continuous samples · "
                               f"{info['tested_positions']}/{info['grid_positions']} X positions (complete grid); GPU batches {info['gpu_batches']}.")
-                report.append(f"  Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']}; "
-                              + ("static path recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static path recommendation; no strokes retained"))
+                report.append(f"  Kinematic trials: {len(info.get('static_curve',[]))}/{info['grid_positions']}; "
+                              + ("kinematic recommendation available" if info.get("static_recommended_world_x_m") is not None else "no kinematic recommendation; no strokes retained"))
                 report.append(f"  X scan {info['search_min_x_m']:.4f}–{info['search_max_x_m']:.4f} m at "
                               f"{info['search_step_mm']:g} mm; "
                               f"maximum predicted coverage {coverage_text(info['search_best_coverage_percent'],info['search_best_complete'])}; "
@@ -5837,7 +5837,7 @@ class MainWindow(QMainWindow):
             absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
             for gid in sorted(absent):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
-            report.append("World X recommendations are statically validated positions, not a conveyor schedule. "
+            report.append("World X recommendations are kinematic candidates, not collision-free trajectories or a conveyor schedule. "
                           "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
             geometry=result.get("geometry_filter")
             if geometry is None:
@@ -5880,7 +5880,7 @@ class MainWindow(QMainWindow):
                     passed=sum(g.count("STATIC_PATH_VALIDATED") for g in groups)
                     untested=sum(g.count("UNTESTED") for g in groups)
                     complete=[i for i,g in enumerate(groups) if g and all(x=="STATIC_PATH_VALIDATED" for x in g)]
-                    report.append(f"{name.upper()}: {passed}/{total} static-path validated samples; {len(complete)}/{len(strokes)} validated continuous strokes; {untested} untested.")
+                    report.append(f"{name.upper()}: {passed}/{total} kinematically checked samples; {len(complete)}/{len(strokes)} kinematically feasible continuous strokes; {untested} untested.")
                     for patch in sorted(result["patch_summary"]):
                         indexes=[i for i,s in enumerate(strokes) if s["patch_id"]==patch]
                         if indexes:

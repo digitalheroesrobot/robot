@@ -475,8 +475,8 @@ class StandardWaypointReport(QDialog):
         recommendations=result.get("world_x_groups",{})
         for gid,info in sorted(recommendations.items(),key=lambda item:int(item[0])):
             x=info.get("world_x_m")
-            label=(f"X {x:.4f} m · {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} validated coverage"
-                   if x is not None else "No static-validated X")
+            label=(f"X {x:.4f} m · {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} kinematic coverage"
+                   if x is not None else "No kinematically feasible X")
             self.group.addItem(f"Group {gid} — {label}",gid)
         for gid in sorted(set(result.get("group_coverage",{}))-set(recommendations),key=int):
             self.group.addItem(f"Group {gid} — 0% surface coverage · no strokes",gid)
@@ -499,7 +499,7 @@ class StandardWaypointReport(QDialog):
             all_button=QPushButton("Append all ideal strokes"); sidebar.addWidget(all_button)
             all_button.setEnabled(bool(result["strokes"]))
             all_button.clicked.connect(lambda:self.choose("all"))
-        candidate=QPushButton("Append static-validated strokes"); sidebar.addWidget(candidate)
+        candidate=QPushButton("Append kinematically feasible strokes"); sidebar.addWidget(candidate)
         groups=(result["screen"] or {}).get(robot,[])
         candidate.setEnabled(any(g and all(x=="STATIC_PATH_VALIDATED" for x in g) for g in groups))
         candidate.clicked.connect(lambda:self.choose("candidates"))

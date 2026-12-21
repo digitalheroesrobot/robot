@@ -7,7 +7,7 @@ from core.standard_x_coverage import coverage_text
 
 
 class CoverageTableModel(QAbstractTableModel):
-    headers=("World X (m)","Surface %","Waypoint %","Retained %","Static %")
+    headers=("World X (m)","Surface %","Waypoint %","Retained %","Kinematic %")
 
     def __init__(self,parent=None):
         super().__init__(parent); self.rows=[]; self.static={}
@@ -111,7 +111,7 @@ class CoveragePlot(QWidget):
         if trial and trial.get("reason"): static+=" · "+trial["reason"]
         QToolTip.showText(event.globalPosition().toPoint(),
             f"X = {row[0]:.6f} m\nSurface: {coverage_text(row[1],row[4])}\n"
-            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%\nStatic: {static}",self)
+            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%\nKinematic: {static}",self)
 
 
 class StandardCoverageGraph(QWidget):
@@ -119,7 +119,7 @@ class StandardCoverageGraph(QWidget):
         super().__init__(parent)
         layout=QVBoxLayout(self); layout.setContentsMargins(5,5,5,5)
         self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
-        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X · Purple points: checked static coverage")
+        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X · Purple points: checked kinematic coverage")
         legend.setWordWrap(True); layout.addWidget(legend)
         self.plot=CoveragePlot(); layout.addWidget(self.plot,2)
         self.model=CoverageTableModel(self)
@@ -139,13 +139,13 @@ class StandardCoverageGraph(QWidget):
         final=coverage_text(info["coverage_percent"],info["all_surface_samples_covered"])
         ceiling=coverage_text(info["generated_surface_ceiling_percent"],info["generated_surface_ceiling_complete"])
         x=info.get("world_x_m")
-        recommendation=(f"Recommended X {x:.4f} m: {final} static-validated surface coverage"
-                        if x is not None else "No static-validated World X; no strokes available to append")
+        recommendation=(f"Recommended X {x:.4f} m: {final} kinematically feasible surface coverage"
+                        if x is not None else "No kinematically feasible World X; no strokes available to append")
         self.summary.setText(f"Group {gid} · {info['tested_positions']}/{info['grid_positions']} positions checked (complete grid)\n"
            f"{info['search_min_x_m']:.4f} to {info['search_max_x_m']:.4f} m · step {info['search_step_mm']:g} mm\n"
            f"Geometric best X {info.get('geometric_world_x_m',info['world_x_m']):.4f} m: {best} predicted\n"
            f"{recommendation}\n"
-           f"Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']} (remaining X untested) · "
-           + ("static recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static recommendation")
+           f"Kinematic trials: {len(info.get('static_curve',[]))}/{info['grid_positions']} (remaining X untested) · "
+           + ("kinematic recommendation available" if info.get("static_recommended_world_x_m") is not None else "no kinematic recommendation")
            + f"\nGenerated-stroke coverage ceiling: {ceiling}"
-           + ("\nSTATIC ANALYSIS BLOCKED: "+info["static_error"] if info.get("static_error") else ""))
+           + ("\nKINEMATIC ANALYSIS BLOCKED: "+info["static_error"] if info.get("static_error") else ""))

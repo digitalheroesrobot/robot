@@ -31,19 +31,20 @@ to install CUDA; use a compatible CuPy release.
 - Axial IK: Analyse Trajectory 2 keeps its original CPU-first search. Standard
   Waypoints can try batched GPU seeds before discrete roll search, including
   alternative-orientation endpoints, and falls back to CPU. Every candidate
-  still needs the original CPU IK refinement and full MoveIt path checks.
+  still needs CPU IK refinement and dense Cartesian checks. Full MoveIt path checks remain in Analyse Trajectory 2.
 
 ## Strict Robot 1 Waypoint selection
 
 Generate Standard Waypoints ranks X positions by geometric coverage, then
-automatically searches static connected paths in a hardware-free, isolated
-MoveIt domain. It verifies the source robot model and scene, and rechecks
-retained poses with the original CAD spray clearance and coverage rules.
-Only these checked strokes can be appended. If private static analysis is
-unavailable, the geometric graph is diagnostic only and no X is recommended.
-The search uses a bounded 150-second planning budget (not an eight-position
-cap); untested X values remain explicitly untested. Dynamic timing, conveyor
-compensation and final certification remain in Analyse Trajectory 2.
+checks numerical IK and sampled Cartesian continuity with all seven live
+joint position bounds (URDF intersected with explicit MoveIt overrides).
+No planning scene, collision service, approach/transfer planner, or fake
+MoveIt launch is used. Original CAD spray clearance/coverage checks remain.
+Only kinematically checked strokes can be appended. The 150-second search
+budget leaves untested X positions explicitly untested. This is not a
+collision-free trajectory or execution authorization: all robot collision,
+approach, transfer, conveyor compensation, joint limits and dynamic checks
+remain mandatory in Analyse Trajectory 2.
 
 Small geometry/FK batches remain on CPU to avoid transfer overhead; larger
 batches are bounded and use FP64. GPU failures retry the CPU numerical kernel.

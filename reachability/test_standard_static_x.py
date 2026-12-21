@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
-from Standard_Static_X import ranked_positions, choose_trial, retained_ranges
+from Standard_Static_X import ranked_positions, choose_trial, retained_ranges, bounded, solve_stroke, check_edge, Target, search_kinematic
 from core.standard_static_review import review_trials, select_static_routes, corrected_strokes
 
 
@@ -102,6 +102,70 @@ class TestStaticX(unittest.TestCase):
         self.assertEqual(retained,[])
         self.assertEqual(status,{"robot1":[]})
         self.assertIsNone(groups["1"]["world_x_m"])
+
+    def test_full_position_limits_intersect_live_overrides(self):
+        from benchmark_compute_backend import fixture
+        from Painting_Limits import resolve_position_limits
+        from types import SimpleNamespace
+        class PT:
+            PARAMETER_NOT_SET=0; PARAMETER_BOOL=1; PARAMETER_INTEGER=2; PARAMETER_DOUBLE=3
+        def unset(): return SimpleNamespace(type=0)
+        def number(n): return SimpleNamespace(type=3,double_value=n)
+        model,_=fixture()
+        values=[unset() for _ in range(21)]
+        # Joint 4: explicit model override, not the wider URDF.
+        values[9:12]=[SimpleNamespace(type=1,bool_value=True),number(0.),number(1.8)]
+        resolve_position_limits(model,values,PT)
+        self.assertEqual(model.lower[3],0.)
+        self.assertEqual(model.upper[3],1.8)
+        self.assertTrue(bounded(model,np.zeros(7)))
+        q=np.zeros(7); q[3]=-.000191806
+        self.assertFalse(bounded(model,q))
+        q[3]=float("nan"); self.assertFalse(bounded(model,q))
+        self.assertEqual(model.center[3],.9)
+        values[11]=number(-1.)
+        with self.assertRaises(ValueError):
+            resolve_position_limits(model,values,PT)
+
+    def test_numerical_cartesian_witness_without_ros(self):
+        from benchmark_compute_backend import fixture
+        from scipy.spatial.transform import Rotation
+        from Compute_Backend import ComputeBackend
+        model,_=fixture()
+        start=np.array([.2,-.3,.15,.2,-.1,.25,.1])
+        targets=[]
+        for i,q in enumerate(np.linspace(start,start+.025,10)):
+            p,r,*_=model.fk(q)
+            targets.append(Target(i,"0",*p,*Rotation.from_matrix(r).as_quat(),"1"))
+        result=solve_stroke(model,targets,start,ComputeBackend("cpu",log=lambda _:None),lambda:None)
+        self.assertIsNotNone(result)
+        poses,joints,method=result
+        self.assertEqual(method,"KINEMATIC_CARTESIAN")
+        self.assertEqual(len(joints),len(targets))
+        self.assertTrue(all(bounded(model,q) for q in joints))
+        for a,b,qa,qb in zip(poses,poses[1:],joints,joints[1:]):
+            self.assertTrue(check_edge(model,a,b,qa,qb,lambda:None))
+        invalid=joints[1].copy(); invalid[3]=model.upper[3]+1e-8
+        self.assertFalse(check_edge(model,poses[0],poses[1],joints[0],invalid,lambda:None))
+
+    def test_search_uses_numerical_witness_and_stops_at_full_nominal_coverage(self):
+        from benchmark_compute_backend import fixture
+        from scipy.spatial.transform import Rotation
+        from Compute_Backend import ComputeBackend
+        model,_=fixture()
+        s=stroke(1); s["points"]=[]
+        for q in np.linspace(np.zeros(7),np.full(7,.015),4):
+            p,r,*_=model.fk(q)
+            s["points"].append(dict(nozzle=p*1000,surface=(p+.05*r[:,2])*1000,
+                normal=-r[:,2],quat=Rotation.from_matrix(r).as_quat(),face=0))
+        groups={"1":dict(world_x_m=0.,reference_x_m=0.,coverage_curve=[[0.,100.,100.,100.,True],
+               [.01,100.,100.,100.,True]])}
+        messages=[]
+        result=search_kinematic(model,[s],np.eye(4),np.eye(4),groups,10.,
+            ComputeBackend("cpu",log=lambda _:None),messages.append,budget_s=10.)
+        self.assertEqual(len(result["1"]),1)
+        self.assertEqual(len(result["1"][0]["strokes"]),1)
+        self.assertTrue(any("full position bounds checked" in m for m in messages))
 
 
 if __name__=="__main__":

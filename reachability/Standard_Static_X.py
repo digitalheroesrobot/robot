@@ -1,21 +1,17 @@
-"""Static Robot 1 path search in an isolated, hardware-free MoveIt runtime.
+"""Robot 1 numerical Cartesian feasibility. No scene, execution or timing.
 
-Only planning services are used. A failed/untried path is not proof of
-unreachability. No conveyor timing, execution or dynamic certification.
+Read-only model/position limits are supplied by Standard_Workspace. A candidate
+is a continuous sampled IK witness, not a collision-free executable trajectory.
 """
-import copy
 import json
-import os
-import signal
-import subprocess
-import sys
 import time
-from pathlib import Path
+import math
+from dataclasses import dataclass
 
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
+from scipy.optimize import least_squares
 
-PRODUCT_ID = "standard_waypoint_candidate_product"
 STATIC_BUDGET_S = 150.
 
 
@@ -50,78 +46,21 @@ def choose_trial(trials, reference):
                                     -abs(t["x"]-reference),-t["x"])) if valid else None
 
 
-def source_snapshot(node, executor, directory):
-    """Read only from the original ROS environment."""
-    from moveit_msgs.srv import GetPlanningScene
-    from rclpy.serialization import serialize_message
-    from rcl_interfaces.srv import GetParameters, ListParameters
-    from Painting_Workspace import read_ros_service
-    def call(typ,name,req):
-        return read_ros_service(node.create_client(typ,name),req,executor.spin_until_future_complete,
-                                name=name,stage="Static X source snapshot")
-    req=GetPlanningScene.Request()
-    req.components.components=1023  # all Humble PlanningSceneComponents bits
-    scene=call(GetPlanningScene,"/get_planning_scene",req).scene
-    if not scene.robot_state.joint_state.name or scene.is_diff:
-        raise RuntimeError("Incomplete source planning scene")
-    listing=ListParameters.Request()
-    listing.prefixes=["robot_description","robot_description_semantic",
-                      "robot_description_planning","robot_description_kinematics"]
-    listing.depth=0
-    names=sorted(call(ListParameters,"/move_group/list_parameters",listing).result.names)
-    if not {"robot_description","robot_description_semantic"}.issubset(names):
-        raise RuntimeError("Missing source robot model parameters")
-    p=GetParameters.Request(); p.names=names
-    values=call(GetParameters,"/move_group/get_parameters",p)
-    Path(directory,"static_scene.cdr").write_bytes(serialize_message(scene))
-    Path(directory,"static_params.cdr").write_bytes(serialize_message(values))
-    Path(directory,"static_params.json").write_text(json.dumps(names))
-
-
-def run_private(node, executor, request_path, groups, progress):
-    """Separate DDS domain and local discovery; never publish to the source scene."""
-    import fcntl
-    directory=Path(request_path).parent
-    source_snapshot(node,executor,directory)
-    grid=directory/"static_grid.json"; grid.write_text(json.dumps(groups))
-    output=directory/"static_result.json"
-    error=directory/"static_error.json"
-    live=int(os.environ.get("ROS_DOMAIN_ID","0"))
-    for domain in range(100,200):
-        if domain==live: continue
-        with open(f"/tmp/openarmx-static-x-domain-{domain}.lock","a") as lock:
-            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            except BlockingIOError: continue
-            env=os.environ.copy()
-            env.update(ROS_DOMAIN_ID=str(domain),ROS_LOCALHOST_ONLY="1")
-            # Do not allow an inherited discovery server to connect domains.
-            env.pop("ROS_DISCOVERY_SERVER",None)
-            progress(f"[STATIC X] Starting isolated Robot 1 planning domain {domain}")
-            proc=subprocess.Popen([sys.executable,"-u",__file__,str(request_path),str(grid),str(output)],env=env)
-            try:
-                try:
-                    code=proc.wait(timeout=STATIC_BUDGET_S+65.)
-                except subprocess.TimeoutExpired:
-                    # A completed trial was atomically written only after
-                    # its full static checks; preserve those results.
-                    progress("[STATIC X] Private planner time limit reached")
-                    if output.is_file():
-                        return json.loads(output.read_text())
-                    raise RuntimeError("Private planner timed out before a trial completed")
-                if code or not output.is_file():
-                    reason=json.loads(error.read_text()).get("reason") if error.is_file() else f"exit code {code}"
-                    raise RuntimeError(f"Private MoveIt static analysis failed: {reason}")
-                return json.loads(output.read_text())
-            finally:
-                if proc.poll() is None:
-                    proc.send_signal(signal.SIGINT)
-                    try: proc.wait(timeout=8.)
-                    except subprocess.TimeoutExpired: proc.kill(); proc.wait()
-    raise RuntimeError("No private ROS domain available")
+@dataclass(frozen=True)
+class Target:
+    row_index:int
+    t:str
+    x:float
+    y:float
+    z:float
+    qx:float
+    qy:float
+    qz:float
+    qw:float
+    group_id:str
 
 
 def make_targets(stroke, transform, first):
-    from Reachability_Search import Target
     from Standoff_Search import distance_bounds
     from Waypoint_Alternatives import constraints_from_rows
     targets=[]; rows=[]
@@ -158,211 +97,225 @@ def retained_ranges(stroke, rejected):
     return ranges
 
 
-def validate_candidate(node, strokes, transform, initial, deadline, reach, tilt_deg):
-    from Fixed_X_Analysis import try_local
-    from Painting_Plan import capture_section
-    from Cartesian_Analysis import AnalysisStopped
+JUMP_LIMIT=math.radians(15.)
+POSITION_TOL=0.0001
+ORIENTATION_TOL=math.radians(.1)
+
+
+def bounded(model,q):
+    q=np.asarray(q,float)
+    return (q.shape==(7,) and np.isfinite(q).all()
+            and np.all(q>=model.lower) and np.all(q<=model.upper))
+
+
+def pose_target(target,position,rotation):
+    q=Rotation.from_matrix(rotation).as_quat()
+    return Target(target.row_index,target.t,*map(float,position),*map(float,q),target.group_id)
+
+
+def selected_pose(target,roll):
+    r=Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
+    return pose_target(target,[target.x,target.y,target.z],
+                       (r*Rotation.from_rotvec([0.,0.,math.radians(roll)])).as_matrix())
+
+
+def exact_ik(model,target,seed,stop):
+    """Bounded six-dimensional midpoint pose solve for curved joint edges."""
+    p=np.array([target.x,target.y,target.z])
+    r=Rotation.from_quat([target.qx,target.qy,target.qz,target.qw])
+    def residual(q):
+        stop()
+        xyz,rot,_,_=model.fk(q)
+        return np.r_[xyz-p,.25*(r.inv()*Rotation.from_matrix(rot)).as_rotvec()]
+    seed=np.clip(seed,model.lower,model.upper)
+    answer=least_squares(residual,seed,bounds=(model.lower,model.upper),
+                         max_nfev=40,ftol=1e-8,xtol=1e-8,gtol=1e-9)
+    q=answer.x
+    if not bounded(model,q): return None
+    xyz,rot,_,_=model.fk(q)
+    if np.linalg.norm(xyz-p)>1e-5 or (r.inv()*Rotation.from_matrix(rot)).magnitude()>1e-4:
+        return None
+    return q
+
+
+def check_edge(model,a,b,qa,qb,stop,depth=0):
+    """Same dense FK tolerances, with bounded midpoint IK when necessary."""
+    stop()
+    if not bounded(model,qa) or not bounded(model,qb) or np.max(np.abs(qb-qa))>JUMP_LIMIT:
+        return False
+    if model.checked_samples([a,b],[(qa,0.,0.,0.),(qb,0.,0.,0.)],stop=stop,
+                             sample_validator=lambda i,t,q,p,r: bounded(model,q)) is not None:
+        return True
+    if depth>=4: return False
+    p=(np.array([a.x,a.y,a.z])+np.array([b.x,b.y,b.z]))/2.
+    r=Slerp([0.,1.],Rotation.from_quat([[a.qx,a.qy,a.qz,a.qw],[b.qx,b.qy,b.qz,b.qw]]))([.5]).as_matrix()[0]
+    middle=pose_target(a,p,r)
+    q=exact_ik(model,middle,(qa+qb)/2.,stop)
+    return q is not None and check_edge(model,a,middle,qa,q,stop,depth+1) and check_edge(model,middle,b,q,qb,stop,depth+1)
+
+
+def solve_stroke(model,targets,seed,backend,stop):
+    """Warm-start continuous bounded IK; CUDA only proposes seeds.
+
+    Test opposite direction if needed. The checked witness must cover every
+    original knot and Cartesian edge. No state-validity or planning service.
+    """
+    from Painting_Workspace import fast_axial_solve
+    from Compute_Backend import axial_gpu_seeds
+    positions=np.asarray([[t.x,t.y,t.z] for t in targets])
+    orientations=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
+    def solve(i,q):
+        stop()
+        value=fast_axial_solve(model,positions[i],orientations[i],q,stop)
+        if value is None:
+            stop(); value=model.solve(positions[i],orientations[i],q)
+        if value is None or not bounded(model,value[0]) or not math.isfinite(value[1]) or abs(value[1])>180.+1e-6:
+            return None
+        # Do not trust even a GPU-refined solver's success flag.
+        p,r,_,_=model.fk(value[0])
+        if (not np.isfinite(p).all() or not np.isfinite(r).all()
+                or np.linalg.norm(p-positions[i])>1e-5
+                or np.linalg.norm(r[:,2]-orientations[i,:,2])>1e-4):
+            return None
+        return value
+    for reverse in (False,True):
+        order=list(range(len(targets)))
+        if reverse: order.reverse()
+        seeds=list(model.seeds(seed,12))
+        distinct=[]
+        def trace(initial):
+            item=solve(order[0],initial)
+            if item is None or any(np.max(np.abs(item[0]-q))<.1 for q in distinct):
+                return None
+            distinct.append(item[0])
+            values=[item]; poses=[selected_pose(targets[order[0]],item[1])]
+            for i in order[1:]:
+                item=solve(i,values[-1][0])
+                if item is None: return None
+                pose=selected_pose(targets[i],item[1])
+                if not check_edge(model,poses[-1],pose,values[-1][0],item[0],stop):
+                    return None
+                values.append(item); poses.append(pose)
+            if reverse: values.reverse(); poses.reverse()
+            return poses,[v[0] for v in values],"KINEMATIC_CARTESIAN"
+        # Cheap warm-start first, then independent GPU seed proposals, then
+        # the original CPU seeds. A failed proposal never removes CPU search.
+        result=trace(seeds[0])
+        if result is not None: return result
+        if backend is not None and backend.cp is not None:
+            for initial in axial_gpu_seeds(model,positions[order[0]],orientations[order[0]],seeds,backend,stop):
+                result=trace(initial)
+                if result is not None: return result
+        for initial in seeds[1:]:
+            result=trace(initial)
+            if result is not None: return result
+    return None
+
+
+def solve_alternative(model,targets,constraints,seed,backend,stop,deadline,tilt_deg):
+    from Waypoint_Alternatives import alternative_candidate
+    if any(t.row_index not in constraints for t in targets): return None
+    # Synthetic index intervals impose only the existing absolute joint jump,
+    # not velocity or acceleration limits in physical time.
+    for use_gpu in ((True,False) if backend is not None and backend.cp is not None else (False,)):
+        stop()
+        result=alternative_candidate(model,targets,list(range(len(targets))),seed,
+            [JUMP_LIMIT]*7,constraints,180.,JUMP_LIMIT,stop,deadline,
+            gpu_first=use_gpu,tilt_deg=tilt_deg)
+        if result is None: continue
+        selected,_=result
+        poses=[x[0] for x in selected]; joints=[x[1] for x in selected]
+        if (len(joints)==len(targets) and all(bounded(model,q) for q in joints)
+                and all(np.max(np.abs(b-a))<=JUMP_LIMIT for a,b in zip(joints,joints[1:]))):
+            # alternative_candidate already performs dense TCP and original
+            # spray-hit/tilt checks using the same bounded model.
+            return poses,joints,"KINEMATIC_SURFACE_ALTERNATIVE"
+    return None
+
+
+def validate_candidate(model,strokes,transform,deadline,reach,tilt_deg,backend,progress):
     from Standard_Workspace import standard_geometry_diagnostics
-    state=copy.deepcopy(initial); state.is_diff=False; accepted=[]; first=1; complete=True
-    rejected_count=0
+    accepted=[]; first=1; complete=True; rejected_count=0
+    # Each independent stroke is checked on its own; no transfer/start state.
+    seed=model.center.copy()
+    def stop():
+        if time.monotonic()>=deadline: raise TimeoutError("kinematic trial budget")
     for index,stroke in strokes:
-        if time.monotonic()>=deadline:
-            complete=False; break
-        # The original conservative scalar geometry proof is applied at the
-        # actual candidate X, not only at the geometry-ranked winner.
+        if time.monotonic()>=deadline: complete=False; break
         rejected=[]
         for point in stroke["points"]:
             d=standard_geometry_diagnostics(point,transform,reach,tilt_deg)
             rejected.append(bool(d and d["outside"]))
         rejected_count+=sum(rejected)
         for lo,hi in retained_ranges(stroke,rejected):
-            if time.monotonic()>=deadline:
-                complete=False; break
+            if time.monotonic()>=deadline: complete=False; break
             part=dict(stroke,points=stroke["points"][lo:hi])
-            targets,bounds,constraints=make_targets(part,transform,first)
+            targets,_,constraints=make_targets(part,transform,first)
             first+=len(targets)
-            node.standoff_bounds=bounds; node.alternative_constraints=constraints
-            node.fixed_x_internal_rows={t.row_index for t in targets} if stroke.get("pattern","").startswith("internal_") else set()
-            node.fixed_x_hole_rows=set()
-            print(f"[STATIC X] Stroke {index+1}, samples {lo+1}-{hi}: IK/Cartesian/approach validation",flush=True)
+            progress(f"[KINEMATIC X] Stroke {index+1} samples {lo+1}-{hi}: bounded IK and Cartesian feasibility")
             try:
-                result,method=try_local(node,state,targets)
-            except (AnalysisStopped,TimeoutError):
+                result=solve_stroke(model,targets,seed,backend,stop)
+                if result is None:
+                    result=solve_alternative(model,targets,constraints,seed,backend,stop,deadline,tilt_deg)
+            except TimeoutError:
                 complete=False; break
             if result is None:
-                print(f"[STATIC X] Stroke {index+1}: no complete static path",flush=True)
+                progress(f"[KINEMATIC X] Stroke {index+1}: no complete kinematic path")
                 continue
-            section=capture_section(node,targets,result,index,method)
-            if len(section["poses"])!=len(targets):
-                raise RuntimeError("Static planner returned incomplete pose sequence")
-            local=np.linalg.inv(transform)
-            poses=[]
-            for pose in section["poses"]:
-                p=local[:3,:3]@np.asarray(pose[:3])+local[:3,3]
-                q=Rotation.from_matrix(local[:3,:3]@Rotation.from_quat(pose[3:]).as_matrix()).as_quat()
+            selected,joints,method=result
+            local=np.linalg.inv(transform); poses=[]
+            for t in selected:
+                p=local[:3,:3]@np.array([t.x,t.y,t.z])+local[:3,3]
+                q=Rotation.from_matrix(local[:3,:3]@Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()).as_quat()
                 poses.append([*(p*1000.).tolist(),*q.tolist()])
             accepted.append(dict(stroke_index=index,point_start=lo,point_end=hi,poses=poses,method=method))
-            state=result[0]
-            print(f"[STATIC X] Stroke {index+1}: PASS ({method})",flush=True)
+            # Warm-start numerical search only; this is not a planned transfer.
+            seed=joints[-1]
+            progress(f"[KINEMATIC X] Stroke {index+1}: PASS ({method}); full position bounds checked")
         if not complete: break
     return {"strokes":accepted,"finished":complete,"geometry_rejected":rejected_count,
             "reason":"completed" if complete else "trial time budget reached"}
 
 
-def write_trials(path,result):
-    path=Path(path); temp=path.with_suffix(".tmp")
-    temp.write_text(json.dumps(result)); temp.replace(path)
-
-
-def private_main(request_path, grid_path, output_path):
-    import rclpy
-    from rclpy.serialization import deserialize_message
-    from moveit_msgs.msg import PlanningScene, CollisionObject
-    from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
-    from shape_msgs.msg import Mesh, MeshTriangle
-    from geometry_msgs.msg import Point, Pose
-    from rcl_interfaces.srv import GetParameters
-    from Cartesian_Analysis import CartesianAnalysis, analysis_args, AnalysisStopped
-    from Painting_Workspace import BASE
-    directory=Path(request_path).parent
-    request=json.loads(Path(request_path).read_text())
-    groups=json.loads(Path(grid_path).read_text())
-    source=deserialize_message(Path(directory,"static_scene.cdr").read_bytes(),PlanningScene)
-    expected=deserialize_message(Path(directory,"static_params.cdr").read_bytes(),GetParameters.Response)
-    names=json.loads(Path(directory,"static_params.json").read_text())
-    with np.load(request["static_mesh_path"],allow_pickle=False) as data:
-        vertices=np.asarray(data["vertices"],float)/1000.; faces=np.asarray(data["faces"],int)
-    if not len(vertices) or not len(faces) or not np.isfinite(vertices).all() or faces.min()<0 or faces.max()>=len(vertices):
-        raise ValueError("Invalid selected CAD collision mesh")
-    mesh=Mesh(vertices=[Point(x=float(x),y=float(y),z=float(z)) for x,y,z in vertices],
-              triangles=[MeshTriangle(vertex_indices=list(map(int,f))) for f in faces])
-    rclpy.init(); launch=None; node=None
-    try:
-        probe=rclpy.create_node("standard_static_domain_probe")
-        try:
-            until=time.monotonic()+2.
-            while time.monotonic()<until: rclpy.spin_once(probe,timeout_sec=.1)
-            if any(n!="standard_static_domain_probe" for n,_ in probe.get_node_names_and_namespaces()):
-                raise RuntimeError("Private ROS domain is not empty")
-        finally: probe.destroy_node()
-        launch=subprocess.Popen(["ros2","launch","openarmx_bimanual_moveit_config","robot1_reachability.launch.py"])
-        old=sys.argv
-        try:
-            sys.argv=[old[0],"--frame",BASE,"--fixed-x-filter","--fixed-x-max-tilt-deg",
-                      str(request["geometry_tilt_deg"])]
-            args=analysis_args()
-        finally: sys.argv=old
-        args.static_geometry_only=True
-        node=CartesianAnalysis(args)
-        p=GetParameters.Request(); p.names=names
-        actual_values=node.call(node.move_group_param_client,p).values
-        mismatches=[name for name,a,b in zip(names,actual_values,expected.values) if a!=b]
-        if len(actual_values)!=len(expected.values) or mismatches:
-            raise RuntimeError("Private MoveIt model/limits do not match source: "+", ".join(mismatches[:12]))
-        print("[STATIC X] Robot model, SRDF, kinematics and joint limit parameters verified",flush=True)
-        from World_X_Search import hand_reach_bound
-        node.axial_model=node.load_axial_model()
-        reach=hand_reach_bound(node.axial_model)
-        apply=node.create_client(ApplyPlanningScene,"/apply_planning_scene")
-        if not apply.wait_for_service(timeout_sec=15.): raise RuntimeError("Private scene service missing")
-        if any(o.id==PRODUCT_ID for o in source.world.collision_objects):
-            raise RuntimeError("Reserved collision object ID already exists")
-        if any(source.allowed_collision_matrix.default_entry_values):
-            raise RuntimeError("Default allowed-collision entries prevent verifying new product collision")
-        product=np.asarray(request["world_product"],float)
-        inverse=np.linalg.inv(np.asarray(request["world_robots"]["robot1"],float))
-        initial=source.robot_state
-        result={gid:[] for gid in groups}
-        deadline=time.monotonic()+STATIC_BUDGET_S
-        # Check source start state at every hypothetical position, not the
-        # fake joint publisher's unrelated default state.
-        # Share budget in rounds so one difficult group cannot consume every trial.
-        positions={gid:iter(iter_ranked_positions(info)) for gid,info in groups.items()}
-        while positions and time.monotonic()<deadline:
-            for gid,it in list(positions.items()):
-                if time.monotonic()>=deadline: break
-                x=next(it,None)
-                if x is None:
-                    del positions[gid]; continue
-                current=product.copy(); current[0,3]=x; transform=inverse@current
-                q=Rotation.from_matrix(transform[:3,:3]).as_quat()
-                pose=Pose(); pose.position.x,pose.position.y,pose.position.z=map(float,transform[:3,3])
-                pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w=map(float,q)
-                obj=CollisionObject(); obj.id=PRODUCT_ID; obj.header.frame_id=BASE
-                obj.meshes=[mesh]; obj.mesh_poses=[pose]; obj.operation=CollisionObject.ADD
-                if hasattr(obj,"pose"): obj.pose.orientation.w=1.
-                scene=copy.deepcopy(source); scene.is_diff=False; scene.world.collision_objects.append(obj)
-                req=ApplyPlanningScene.Request(); req.scene=scene
-                if not node.call(apply,req).success: raise RuntimeError("Private product registration failed")
-                get=GetPlanningScene.Request(); get.components.components=1023
-                actual=node.call(node.get_scene,get).scene
-                found=[o for o in actual.world.collision_objects if o.id==PRODUCT_ID]
-                # MoveIt may normalize object pose into planning frame. Require
-                # exact mesh and matching composed position/orientation.
-                if len(found)!=1 or found[0].meshes!=[mesh] or len(found[0].mesh_poses)!=1:
-                    raise RuntimeError("Private product geometry verification failed")
-                obj2=found[0]
-                def matrix(p):
-                    m=np.eye(4); m[:3,3]=[p.position.x,p.position.y,p.position.z]
-                    m[:3,:3]=Rotation.from_quat([p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w]).as_matrix()
-                    return m
-                m=matrix(obj2.mesh_poses[0])
-                if hasattr(obj2,"pose"): m=matrix(obj2.pose)@m
-                if obj2.header.frame_id not in (BASE,"world") or not np.allclose(m,transform,atol=1e-8,rtol=0):
-                    raise RuntimeError("Private product pose verification failed")
-                # Preserve all other obstacles, attached bodies and ACM.
-                if {o.id for o in actual.world.collision_objects}!={o.id for o in scene.world.collision_objects}:
-                    raise RuntimeError("Private scene obstacle set changed")
-                if actual.allowed_collision_matrix!=scene.allowed_collision_matrix:
-                    raise RuntimeError("Private allowed collision matrix changed")
-                old_objects={o.id:o for o in scene.world.collision_objects if o.id!=PRODUCT_ID}
-                actual_objects={o.id:o for o in actual.world.collision_objects if o.id!=PRODUCT_ID}
-                if (old_objects!=actual_objects
-                        or actual.world.octomap!=scene.world.octomap
-                        or actual.robot_state.attached_collision_objects!=scene.robot_state.attached_collision_objects
-                        or actual.link_padding!=scene.link_padding or actual.link_scale!=scene.link_scale):
-                    raise RuntimeError("Private scene obstacle or collision geometry changed")
-                group=[(i,s) for i,s in enumerate(request["strokes"]) if str(s["surface_group_id"])==gid]
-                trial_deadline=min(deadline,time.monotonic()+max(8.,STATIC_BUDGET_S/max(1,len(groups))/2))
-                def stop():
-                    if time.monotonic()>=trial_deadline: raise AnalysisStopped()
-                node.check_stop=stop
-                print(f"[STATIC X] Group {gid} X={x:.4f} m",flush=True)
-                # Limit individual service waits to this trial's deadline.
-                original_call=node.call
-                def bounded_call(client,request,timeout=30.):
-                    remaining=trial_deadline-time.monotonic()
-                    if remaining<=0: raise AnalysisStopped()
-                    return original_call(client,request,timeout=min(float(timeout),remaining))
-                node.call=bounded_call
-                try:
-                    valid,_=node.state_valid(initial)
-                    trial=validate_candidate(node,group,transform,initial,trial_deadline,reach,
-                        float(request["geometry_tilt_deg"])) if valid else {"strokes":[],"finished":True,"reason":"initial state invalid"}
-                except (AnalysisStopped,TimeoutError):
-                    trial={"strokes":[],"finished":False,"reason":"trial time budget reached"}
-                finally:
-                    node.call=original_call
-                    node.check_stop=lambda:None
-                result[gid].append(dict(x=x,**trial))
-                print(f"[STATIC X] Group {gid}, X={x:.4f}: retained {len(trial['strokes'])} strokes; {trial['reason']}",flush=True)
-                write_trials(output_path,result)
-        write_trials(output_path,result)
-        print("[STATIC X] Search finished; untested grid positions remain explicitly untested",flush=True)
-    finally:
-        if node is not None: node.destroy_node()
-        if rclpy.ok(): rclpy.shutdown()
-        if launch is not None and launch.poll() is None:
-            launch.send_signal(signal.SIGINT)
-            try: launch.wait(timeout=8.)
-            except subprocess.TimeoutExpired: launch.terminate(); launch.wait(timeout=5.)
-
-
-if __name__=="__main__":
-    try:
-        private_main(*sys.argv[1:])
-    except Exception as exc:
-        reason=f"{type(exc).__name__}: {exc}"
-        Path(sys.argv[1]).parent.joinpath("static_error.json").write_text(json.dumps({"reason":reason}))
-        print(f"[STATIC X] BLOCKED: {reason}",flush=True)
-        raise
+def search_kinematic(model,strokes,world_product,world_robot,groups,tilt_deg,backend,progress,*,budget_s=STATIC_BUDGET_S):
+    from World_X_Search import hand_reach_bound
+    reach=hand_reach_bound(model)
+    inverse=np.linalg.inv(world_robot); product=np.asarray(world_product,float)
+    result={gid:[] for gid in groups}
+    # Skip positions with no possible continuous stroke; geometric grid has
+    # already evaluated and reported these. Avoid quadratic zero-only scans.
+    rows={gid:{r[0]:r for r in info["coverage_curve"] if r[3]>0} for gid,info in groups.items()}
+    positions={}
+    for gid,info in groups.items():
+        if not rows[gid]: continue
+        eligible=dict(info,coverage_curve=list(rows[gid].values()))
+        if info["world_x_m"] not in rows[gid]:
+            eligible["world_x_m"]=max(rows[gid].values(),key=lambda r:(r[1],r[3],-abs(r[0]-info["reference_x_m"])))[0]
+        positions[gid]=iter(iter_ranked_positions(eligible))
+    grouped={gid:[(i,s) for i,s in enumerate(strokes) if str(s["surface_group_id"])==gid] for gid in groups}
+    deadline=time.monotonic()+budget_s
+    before=backend.gpu_calls if backend is not None else 0
+    while positions and time.monotonic()<deadline:
+        for gid,it in list(positions.items()):
+            if time.monotonic()>=deadline: break
+            x=next(it,None)
+            if x is None:
+                del positions[gid]; continue
+            # No mathematical candidates if a conservative geometric proof
+            # already excludes every continuous edge at this X.
+            row=rows[gid][x]
+            current=product.copy(); current[0,3]=x
+            trial_deadline=min(deadline,time.monotonic()+max(8.,budget_s/max(1,len(groups))/2))
+            progress(f"[KINEMATIC X] Group {gid} X={x:.4f} m: starting IK/Cartesian (no collision or transfer planning)")
+            trial=validate_candidate(model,grouped[gid],inverse@current,trial_deadline,
+                                     reach,tilt_deg,backend,progress)
+            result[gid].append(dict(x=x,**trial))
+            progress(f"[KINEMATIC X] Group {gid} X={x:.4f}: {len(trial['strokes'])} retained strokes; {trial['reason']}")
+            expected=[(i,0,len(s["points"])) for i,s in grouped[gid]]
+            actual=[(s["stroke_index"],s["point_start"],s["point_end"]) for s in trial["strokes"]]
+            if (row[4] and trial["finished"] and actual==expected
+                    and all(s["method"]=="KINEMATIC_CARTESIAN" for s in trial["strokes"])):
+                del positions[gid]
+                progress(f"[KINEMATIC X] Group {gid}: complete original spray geometry has a bounded Cartesian witness; final CAD coverage recheck pending")
+    progress(f"[KINEMATIC X] Finished; GPU batches={backend.gpu_calls-before if backend is not None else 0}; untested X remains untested")
+    return result

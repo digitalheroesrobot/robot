@@ -9,6 +9,47 @@ LIMIT_KEYS=("has_velocity_limits","max_velocity","has_acceleration_limits","max_
             "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk")
 
 
+POSITION_LIMIT_KEYS=("has_position_limits","min_position","max_position")
+
+
+def resolve_position_limits(model, values, PT):
+    """Position-only subset of the live analysis/execution limit policy.
+
+    All seven URDF bounds remain authoritative; explicit MoveIt overrides can
+    only tighten them. Unset optional parameters inherit the URDF bounds.
+    No velocity, acceleration or jerk parameters are required in this stage.
+    """
+    if len(values)!=len(JOINTS)*len(POSITION_LIMIT_KEYS):
+        raise PlanRejected("Incomplete live joint position limits")
+    lower=np.asarray(model.lower,dtype=float).copy()
+    upper=np.asarray(model.upper,dtype=float).copy()
+    if (lower.shape!=(len(JOINTS),) or upper.shape!=lower.shape
+            or not np.isfinite(lower).all() or not np.isfinite(upper).all()
+            or np.any(lower>=upper)):
+        raise PlanRejected("Invalid live URDF joint position bounds")
+    inherited=[]
+    for i,j in enumerate(JOINTS):
+        flag,lo,hi=values[3*i:3*i+3]
+        if flag.type not in (PT.PARAMETER_NOT_SET,PT.PARAMETER_BOOL):
+            raise PlanRejected(f"{j}.has_position_limits: invalid Boolean limit flag")
+        def number(v,key):
+            if v.type==PT.PARAMETER_NOT_SET: return None
+            if v.type==PT.PARAMETER_DOUBLE: n=float(v.double_value)
+            elif v.type==PT.PARAMETER_INTEGER: n=float(v.integer_value)
+            else: raise PlanRejected(f"{j}.{key}: invalid numeric joint limit")
+            if not math.isfinite(n): raise PlanRejected(f"{j}.{key}: invalid numeric joint limit {n}")
+            return n
+        l,h=number(lo,"min_position"),number(hi,"max_position")
+        if l is None or h is None: inherited.append(j)
+        if l is not None: lower[i]=max(lower[i],l)
+        if h is not None: upper[i]=min(upper[i],h)
+        if lower[i]>=upper[i]:
+            raise PlanRejected(f"{j}: incompatible URDF and MoveIt position bounds")
+    model.lower=lower; model.upper=upper
+    model.center=(lower+upper)/2.; model.span=upper-lower
+    return inherited
+
+
 def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
     """Use live URDF bounds plus explicit MoveIt position overrides.
 
