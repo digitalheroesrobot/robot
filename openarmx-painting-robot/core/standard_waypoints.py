@@ -435,6 +435,8 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                 out[-1]["surface_id"]=int(stroke["patch_id"])
             if "recommended_world_x_m" in stroke:
                 out[-1]["_standard_recommended_world_x_m"]=float(stroke["recommended_world_x_m"])
+            if "world_x_candidate_archive_id" in stroke:
+                out[-1]["_standard_world_x_candidate_archive_id"]=stroke["world_x_candidate_archive_id"]
             previous=p
         t+=.01
     return out
@@ -543,12 +545,20 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     for stroke in result["strokes"]:
         stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
     indexes=None
+    def archive_groups(groups):
+        from core.standard_x_candidates import make_archive
+        return make_archive(vertices,faces,labels,allowed,assignments,result["strokes"],groups,
+                            world_product,world_robots["robot1"],world_x_search,dict(profile),spacing,geometry_tilt_deg)
     if world_x_search is not None:
         from core.standard_x_coverage import build_index,write_index,final_group_coverage
         indexes=build_index(vertices,faces,labels,allowed,assignments,result["strokes"],
                             profile,spacing,surface,cancel,progress_callback)
     if not result["strokes"]:
-        if indexes is not None: result["group_coverage"]=final_group_coverage(indexes,[])
+        if indexes is not None:
+            result["group_coverage"]=final_group_coverage(indexes,[])
+            from core.standard_x_candidates import finish_archive
+            result["world_x_candidate_archive"]=archive_groups({})
+            finish_archive(result["world_x_candidate_archive"],[])
         return result
     progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -602,6 +612,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         for info in recommendations.values():
                             verify_coverage_trace(info,world_x_search,float(world_product[0][3]))
                         result["world_x_groups"]=recommendations
+                        result["world_x_candidate_archive"]=archive_groups(recommendations)
                         for stroke in result["strokes"]:
                             x=float(recommendations[str(stroke["surface_group_id"])]["world_x_m"])
                             if not np.isfinite(x) or not world_x_search["workspace_x_min_m"]<=x<=world_x_search["workspace_x_max_m"]:
@@ -652,6 +663,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
     if indexes is not None:
         result["group_coverage"]=final_group_coverage(indexes,result["strokes"])
+        from core.standard_x_candidates import finish_archive
+        finish_archive(result["world_x_candidate_archive"],result["strokes"])
         for gid,info in result["world_x_groups"].items():
             stats=result["group_coverage"][gid]
             info.update({k:v for k,v in stats.items() if k not in ("face_fraction","target_mask")})

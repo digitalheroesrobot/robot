@@ -121,12 +121,66 @@ class TestStandardWorldX(unittest.TestCase):
                     surface_groups={1:9},world_x_search=settings())
         self.assertEqual(result["world_x_groups"]["9"]["world_x_m"],.25)
         self.assertTrue(all(s["recommended_world_x_m"]==.25 for s in result["strokes"]))
+        archive=result["world_x_candidate_archive"]
+        self.assertEqual(archive["groups"]["9"]["positions_m"],[.25])
+        self.assertTrue(archive["groups"]["9"]["source_route_unchanged"])
+        self.assertEqual(archive["groups"]["9"]["status"],"FULL_SAMPLE_COVERAGE_AND_RETENTION")
         records=draft_route_records(result["strokes"],1.,np.eye(4),150.,20.)
         dense=expand_standard_drafts(records,1.,np.eye(4),20.)
         self.assertTrue(all(r["_standard_recommended_world_x_m"]==.25 for r in dense))
+        self.assertTrue(all(r["_standard_world_x_candidate_archive_id"]==archive["archive_id"] for r in dense))
         # Recommendations never silently change the static product transform.
         for r in dense:
             np.testing.assert_array_equal(r["nozzle_point_product"],r["nozzle_point_world"])
+
+    def test_archive_full_ranges_and_unrounded_partial_ties(self):
+        from core.standard_x_candidates import select_positions
+        rows=[[0.,100.,100.,100.,True],[.01,100.,100.,100.,True],
+              [.02,100.,100.,99.,True],[.03,100.,100.,100.,True]]
+        data=select_positions(rows)
+        self.assertEqual(data["positions_m"],[0.,.01,.03])
+        self.assertEqual(data["sampled_ranges"],[
+            {"start_m":0.,"end_m":.01,"tested_position_count":2},
+            {"start_m":.03,"end_m":.03,"tested_position_count":1}])
+        rows=[[0.,99.99999,100.,100.,False],[.01,99.99998,100.,100.,False],
+              [.02,99.99999,100.,90.,False],[.03,99.99999,100.,100.,False]]
+        data=select_positions(rows)
+        self.assertEqual(data["status"],"BEST_AVAILABLE")
+        self.assertEqual(data["positions_m"],[0.,.03])
+        self.assertFalse(data["all_surface_samples_covered"])
+        self.assertEqual(data["surface_coverage_percent"],99.99999)
+        self.assertEqual(select_positions([])["positions_m"],[])
+        # Complete surface coverage wins; then keep all best-retention Xs.
+        data=select_positions([[0.,100.,100.,90.,True],[.01,100.,100.,95.,True],
+                               [.02,99.,100.,100.,False],[.03,100.,95.,95.,True]])
+        self.assertEqual(data["positions_m"],[.01,.03])
+        self.assertEqual(data["retained_waypoint_percent"],95.)
+
+    def test_archive_persistence_and_original_route_provenance(self):
+        from core.standard_x_candidates import make_archive,finish_archive,save_archive
+        import json,tempfile
+        points=[dict(point(i),normal=[0.,0.,-1.],face=0) for i in range(3)]
+        s=stroke(1,points)
+        info={"1":dict(world_x_m=.01,tested_positions=3,coverage_curve=[
+            [0.,100.,100.,100.,True],[.01,100.,100.,100.,True],[.02,80.,75.,50.,False]])}
+        args=(np.zeros((3,3)),[[0,1,2]],[1],[True],{1:1,2:2},[s],info,
+              np.eye(4),np.eye(4),settings(),{},5.,10.)
+        archive=make_archive(*args)
+        retained=[dict(s,points=points[:2])]
+        finish_archive(archive,retained)
+        self.assertFalse(archive["groups"]["1"]["source_route_unchanged"])
+        self.assertEqual(archive["groups"]["1"]["source_waypoint_count"],3)
+        self.assertEqual(archive["groups"]["1"]["retained_waypoint_count"],2)
+        self.assertEqual(archive["groups"]["2"]["status"],"NO_GENERATED_STROKES")
+        self.assertEqual(archive["groups"]["2"]["positions_m"],[])
+        self.assertEqual(retained[0]["world_x_candidate_archive_id"],archive["archive_id"])
+        self.assertEqual(archive["status"],"GEOMETRIC_CANDIDATES_ONLY")
+        with tempfile.TemporaryDirectory() as tmp:
+            path=save_archive(archive,tmp)
+            self.assertEqual(json.loads(path.read_text()),archive)
+            self.assertEqual(len(list(path.parent.iterdir())),1)
+            other=save_archive(make_archive(*args),tmp)
+            self.assertNotEqual(other,path)
 
     def test_large_coverage_union_keeps_exact_area_scores_and_cache(self):
         from scipy import sparse

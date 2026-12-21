@@ -5789,6 +5789,17 @@ class MainWindow(QMainWindow):
                     or not np.allclose(actor,self.viewer.get_product_transform())
                     or not np.allclose(product,self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during generation; run again.")
+            archive=result.get("world_x_candidate_archive")
+            archive_path=None
+            if archive is not None:
+                from core.standard_x_candidates import save_archive
+                try:
+                    archive_path=save_archive(archive)
+                except (OSError,ValueError,TypeError) as exc:
+                    for stroke in result["strokes"]:
+                        stroke.pop("world_x_candidate_archive_id",None)
+                    QMessageBox.warning(self,"World X candidate archive",
+                        f"Could not save geometric candidate positions: {exc}. Waypoint generation is unchanged.")
             strokes=result["strokes"]
             if not strokes:
                 internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no retained internal pass after validation'}; "
@@ -5797,7 +5808,8 @@ class MainWindow(QMainWindow):
                     for patch,summary in result["patch_summary"].items() if summary.get("internal")]
                 raise ValueError("No continuous spray strokes generated. Rejections: "+str(result["rejected"])
                     +" · Geometric filter: "+str(result.get("geometry_filter",{}))
-                    +("\n"+"\n".join(internal_reasons) if internal_reasons else ""))
+                    +("\n"+"\n".join(internal_reasons) if internal_reasons else "")
+                    +(f"\nWorld X candidate archive: {archive_path}" if archive_path else ""))
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
@@ -5828,6 +5840,25 @@ class MainWindow(QMainWindow):
                               f"{info['search_step_mm']:g} mm; "
                               f"maximum predicted coverage {coverage_text(info['search_best_coverage_percent'],info['search_best_complete'])}; "
                               f"generated-stroke coverage ceiling {coverage_text(info['generated_surface_ceiling_percent'],info['generated_surface_ceiling_complete'])}.")
+            if archive is not None:
+                report.append(f"Saved World X candidate archive: {archive_path}" if archive_path
+                              else "World X candidates calculated but archive could not be saved.")
+                for gid,entry in archive["groups"].items():
+                    ranges=entry["sampled_ranges"]
+                    detail=", ".join(f"{r['start_m']:.4f}–{r['end_m']:.4f} m ({r['tested_position_count']} tested)"
+                                     for r in ranges[:6])
+                    if len(ranges)>6:
+                        detail+=f", +{len(ranges)-6} more ranges in archive"
+                    scores=""
+                    if entry["count"]:
+                        surface_pct=coverage_text(entry["surface_coverage_percent"],entry["all_surface_samples_covered"])
+                        retained_pct=coverage_text(entry["retained_waypoint_percent"],entry["retained_waypoint_percent"]==100.)
+                        scores=f" · surface {surface_pct}, retained {retained_pct}"
+                    report.append(f"Group {gid}: {entry['count']} candidate X positions · {entry['status']}"
+                                  +scores+(f" · {detail}" if detail else ""))
+                    if not entry["source_route_unchanged"]:
+                        report.append("  Candidate scan used the original generated route; post-filter geometry differs. Recheck before future use.")
+                report.append("Saved ranges describe tested samples only. Analyse Trajectory 2 must validate each candidate independently.")
             absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
             for gid in sorted(absent):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
