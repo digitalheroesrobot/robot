@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$EUID" -ne 0 ]]; then
-  echo "Run: sudo bash ~/openarmx_ws/controlstation/operator_station/install_can_helper.sh" >&2
+  echo "Run: sudo bash ~/openarmx_ws/controlstation/operator_station/scripts/install_can_helper.sh" >&2
   exit 1
 fi
 TARGET_USER="${SUDO_USER:-}"

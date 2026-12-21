@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QVBoxLayout,
 )
 
-from .hardware_worker import HardwareInitializationWorker
+from .startup_manager import StartupManager
 
 
 class _SplashArtwork(QLabel):
@@ -78,7 +78,7 @@ class StartupSplash(QDialog):
 
         # Reuse the original Control Station splash image without modifying its files.
         artwork_path = (
-            Path(__file__).resolve().parent.parent
+            Path(__file__).resolve().parent.parent.parent
             / "control_station" / "assets" / "splash_screen.webp"
         )
         self.artwork = _SplashArtwork(artwork_path)
@@ -160,10 +160,11 @@ class StartupSplash(QDialog):
             )
         self.progress.setValue(0)
         self.message.setText("Preparing hardware...")
-        self.worker = HardwareInitializationWorker(self.workspace, self)
+        self.startup_manager = StartupManager(self.workspace, self)
+        self.worker = self.startup_manager.worker
         self.worker.progress.connect(self._on_progress)
         self.worker.completed.connect(self._on_completed)
-        self.worker.start()
+        self.startup_manager.start()
 
     def _on_progress(self, key, state):
         label = self.rows[key]
@@ -207,7 +208,7 @@ class StartupSplash(QDialog):
 
     def closeEvent(self, event):
         if hasattr(self, "worker") and self.worker.isRunning():
-            self.worker.cancel()
+            self.startup_manager.cancel()
             event.ignore()
             return
         super().closeEvent(event)

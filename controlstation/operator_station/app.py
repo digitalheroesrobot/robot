@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Qt application setup and Operator Station window launch."""
+
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+from .window import OperatorHMI
+
+
+def main():
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet("""
+        QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
+        #Root { background:#0B1118; border:1px solid #24404C; }
+        #Brand { color:#F0F6FA; font-size:25px; font-weight:800; letter-spacing:1.2px; }
+        #Clock { color:#56D9F2; font-family:monospace; font-size:36px; font-weight:800; padding:0 14px; }
+        #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
+        #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
+        #Menu { background:#0B1118; }
+        #MenuButton { color:#AFC2CD; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:13px; font-weight:800; padding:5px 1px 8px 1px; text-align:center; }
+        #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
+        #PageHost { background:#0B1118; }
+        #Boundary { background:#24404C; border:0; }
+        #ViewPane { background:#050A10; border:1px solid #00AFC8; }
+        #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
+        #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
+        #RightRail { background:#0B1118; border:0; }
+        #RightSection { background:#07121A; border:1px solid #24404C; }
+        #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
+        #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
+        #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
+        #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
+        #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
+        #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
+        #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
+        #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
+        #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
+        #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
+        #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
+        #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
+        #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
+        #Muted { color:#8199A5; }
+        QLineEdit, QListWidget { color:#E5F7FA; background:#0B1C26; border:1px solid #24404C; padding:10px; font-size:17px; }
+        QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
+    """)
+    window = OperatorHMI()
+    window.showMaximized()
+    return app.exec()

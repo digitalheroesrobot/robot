@@ -16,7 +16,7 @@ bash operator_station/run_operator_hmi.sh
 The startup application configures CAN interfaces can1, can0, and can2 through a restricted root-owned helper. Install it once:
 
 ```bash
-sudo bash ~/openarmx_ws/controlstation/operator_station/install_can_helper.sh
+sudo bash ~/openarmx_ws/controlstation/operator_station/scripts/install_can_helper.sh
 ```
 
 ## Robot mapping
