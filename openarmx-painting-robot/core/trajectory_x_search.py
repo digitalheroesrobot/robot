@@ -1,0 +1,278 @@
+"""Robot 1 stationary candidate search; never combines independent X plans."""
+from collections import OrderedDict
+import copy
+import json
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import tempfile
+import time
+import uuid
+
+import numpy as np
+
+from core.standard_x_candidates import _array_hash
+
+
+def archive_directory():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share") / "openarmx-painting-robot/world_x_candidates"
+
+
+def cad_signature(vertices_mm, faces, labels, allowed):
+    return _array_hash(np.asarray(vertices_mm,dtype="<f8"),np.asarray(faces,dtype="<i8"),
+                       np.asarray(labels,dtype="<i8"),np.asarray(allowed,dtype=np.uint8))
+
+
+def ordered_groups(records):
+    """Preserve all source strokes; surface IDs are independent of export group IDs."""
+    groups=OrderedDict()
+    for row in records:
+        archive=row.get("_standard_world_x_candidate_archive_id")
+        surface=row.get("surface_group_id")
+        if archive and surface is not None:
+            key=("surface",str(archive),int(surface))
+        else:
+            key=("route","",int(row.get("group_id",int(row.get("stroke_id",0))+1)))
+        groups.setdefault(key,[]).append(copy.deepcopy(row))
+    return groups
+
+
+def archive_positions(key, rows, *, world_product, world_robot, cad_sha256,
+                      profile, spacing, tilt, motion, directory=None):
+    """Only use archive Xs as hints. Never reuse geometric scores as validation.
+
+    Older archives cannot fingerprint the final edited record representation.
+    Count/identity/context checks prevent accidental cross-product reuse; every
+    present row (including edits) must be freshly checked by AT2.
+    """
+    current=float(world_product[0,3])
+    if key[0]!="surface":
+        return [current],"No saved surface group; current X only."
+    try:
+        archive_id=uuid.UUID(key[1]).hex
+        if archive_id!=key[1]:
+            raise ValueError("Invalid archive ID")
+        path=Path(directory or archive_directory())/(archive_id+".json")
+        if path.stat().st_size>20_000_000:
+            raise ValueError("Archive too large")
+        a=json.loads(path.read_text(encoding="utf-8"))
+        p=np.asarray(a["world_product_m"],float)
+        r=np.asarray(a["world_robot_m"],float)
+        expected=world_product.copy(); expected[0,3]=p[0,3]
+        if (a["schema_version"]!=1 or a["status"]!="GEOMETRIC_CANDIDATES_ONLY"
+                or a["robot"]!="robot1" or a["archive_id"]!=archive_id
+                or a["cad_sha256"]!=cad_sha256 or p.shape!=(4,4) or r.shape!=(4,4)
+                or not np.allclose(p,expected,atol=1e-8,rtol=0)
+                or not np.allclose(r,world_robot,atol=1e-8,rtol=0)
+                or a["profile"]!=profile or float(a["waypoint_spacing_mm"])!=float(spacing)
+                or float(a["geometry_tilt_deg"])!=float(tilt)):
+            raise ValueError("Saved geometry context differs; regenerate standard waypoints")
+        g=a["groups"][str(key[2])]
+        if (int(g["retained_waypoint_count"])!=len(rows)
+                or any(int(row.get("surface_id",-1)) not in g["surface_ids"] for row in rows)):
+            raise ValueError("Saved group membership/count differs; regenerate standard waypoints")
+        lo,hi=float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])
+        search=a["search"]
+        if (not np.isfinite([lo,hi,search["min_x_m"],search["max_x_m"]]).all()
+                or lo>hi or search["min_x_m"]>search["max_x_m"]):
+            raise ValueError("Invalid search bounds")
+        values=[float(x) for x in g["positions_m"]]
+        if (len(values)!=int(g["count"]) or not np.isfinite(values).all()
+                or any(x<search["min_x_m"]-1e-9 or x>search["max_x_m"]+1e-9 for x in values)):
+            raise ValueError("Invalid saved X samples")
+        # Current X always gets its original full analysis, even outside the scan.
+        alternatives=sorted({x for x in values if lo-1e-9<=x<=hi+1e-9 and abs(x-current)>1e-9},
+                            key=lambda x:(abs(x-current),x))
+        qualifier=(" Original generation did not establish full surface coverage."
+                   if g.get("status")!="FULL_SAMPLE_COVERAGE_AND_RETENTION" or not g.get("source_route_unchanged")
+                   else "")
+        return [current,*alternatives],f"{len(alternatives)} archived geometric candidates (hints only)."+qualifier
+    except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError) as exc:
+        return [current],f"Saved candidates unavailable: {exc}. Current X only."
+
+
+def complete_result(result, n, x, source_rows=None):
+    """PASS markers alone do not prove full dynamics or a complete joint plan."""
+    if (result.get("stopped") or result.get("input_count")!=n or result.get("pass_count")!=n
+            or result.get("fail_count")!=0 or result.get("unprocessed_count")!=0
+            or result.get("painting_plan_error")):
+        return False
+    rows=result.get("results") or []
+    plan=result.get("painting_plan") or {}
+    dynamics=result.get("fixed_x_dynamics") or {}
+    if (len(rows)!=n or any(row.get("index")!=i or row.get("status")!="PASS" for i,row in enumerate(rows))
+            or plan.get("robot")!="robot1" or plan.get("status")!="JOINT_GEOMETRY_ONLY"
+            or dynamics.get("joint_candidate_error") or not np.isclose(plan.get("world_x_m",np.nan),x,atol=1e-9,rtol=0)):
+        return False
+    sections=plan.get("sections") or []
+    dyn=dynamics.get("sections") or []
+    if not sections or len(sections)!=len(dyn):
+        return False
+    covered=[]
+    # AT2 may rescue failed strokes by creating multiple new stop/start
+    # sections. AT3 must not count that as a complete continuous source stroke.
+    if source_rows is not None:
+        expected=[]
+        previous=None
+        for i,row in enumerate(source_rows,1):
+            key=(int(row.get("group_id",int(row.get("stroke_id",0))+1)),
+                 int(row.get("stroke_id",row.get("group_id",1))))
+            if key!=previous: expected.append([])
+            expected[-1].append(i); previous=key
+        if [s.get("source_rows") for s in sections]!=expected:
+            return False
+    for s,d in zip(sections,dyn):
+        ids=s.get("source_rows") or []
+        if (not ids or ids!=d.get("source_rows") or s.get("section")!=d.get("section")
+                or d.get("status")!="PREFLIGHT_PASSED" or d.get("reason")
+                or not d.get("timing") or len(s.get("poses",[]))!=len(ids)
+                or not s.get("segments") or s["segments"][-1].get("kind")!="paint"):
+            return False
+        covered.extend(ids)
+    return covered==list(range(1,n+1))
+
+
+def search(records, product_transform, source_unit, reachability_dir, *,
+           robot_product_transform, product_world_x_m, world_x_robot_direction,
+           search_context, progress_callback=None, stop_event=None, scene_factory=None,
+           analyse=None, **kwargs):
+    """Try original AT2 serially at current and saved X, with exact scene placement.
+
+    Independent group diagnostics only. No edits, no execution sidecar, and no
+    claim of a moving-conveyor schedule or inter-group transfer across X.
+    """
+    from core.trajectory_reachability import analyze_interactive_trajectory
+    analyse=analyse or analyze_interactive_trajectory
+    scene_factory=scene_factory or SceneSession
+    if kwargs.get("robot_name")!="robot1" or not kwargs.get("fixed_x_filter"):
+        raise ValueError("Analyse Trajectory 3 is Robot 1 stationary analysis only.")
+    log=progress_callback or (lambda _:None)
+    stopped=lambda: stop_event is not None and stop_event.is_set()
+    context=dict(search_context)
+    vertices=context.pop("vertices_m"); faces=context.pop("faces")
+    base=np.asarray(robot_product_transform,float)
+    axis=np.asarray(world_x_robot_direction,float)
+    current=float(product_world_x_m)
+    if (base.shape!=(4,4) or axis.shape!=(3,) or not np.isfinite(base).all()
+            or not np.isfinite(axis).all() or not np.isclose(np.linalg.norm(axis),1.,atol=1e-8,rtol=0)):
+        raise ValueError("Invalid Robot 1 pose context")
+    if (not np.isfinite(current) or not np.isclose(current,context["world_product"][0,3],atol=1e-9,rtol=0)
+            or not np.allclose(np.linalg.inv(context["world_robot"])@context["world_product"],base,atol=1e-8,rtol=0)
+            or not np.allclose(context["world_robot"][:3,:3].T@np.array([1.,0.,0.]),axis,atol=1e-8,rtol=0)):
+        raise ValueError("Inconsistent World X/Robot 1 transform")
+    reports=[]
+    # Scene is opened only for the search and restored even on cancellation/error.
+    if stopped():
+        return {"trajectory_x_search":True,"stopped":True,"groups":[],"product_world_x_m":current}
+    with scene_factory(reachability_dir,vertices,faces,base) as scene:
+        for key,rows in ordered_groups(records).items():
+            if stopped(): break
+            candidates,note=archive_positions(key,rows,**context)
+            label=f"{key[0]} group {key[2]}"
+            log(f"[AT3] {label}: {len(rows)} waypoints; {note}")
+            report=dict(group_id=key[2],kind=key[0],archive_id=key[1],waypoints=len(rows),
+                        candidate_count=len(candidates),note=note,attempts=[],selected_x_m=None)
+            reports.append(report)
+            if len(rows)<2:
+                report["note"]+=" Fewer than two source waypoints."
+                continue
+            for x in candidates:
+                if stopped(): break
+                target=base.copy(); target[:3,3]+=axis*(x-current)
+                log(f"[AT3] {label}: full AT2 at World X={x:.6f} m")
+                scene.place(target)
+                result=analyse(copy.deepcopy(rows),product_transform,source_unit,reachability_dir,
+                    robot_product_transform=target,product_world_x_m=x,
+                    world_x_robot_direction=axis,progress_callback=progress_callback,
+                    stop_event=stop_event,**kwargs)
+                scene.verify()
+                if stopped() or result.get("stopped"): break
+                passed=complete_result(result,len(rows),x,rows)
+                attempt=dict(x_m=x,passed=passed,pass_count=int(result.get("pass_count",0)),
+                             reason=result.get("painting_plan_error") or
+                             (None if passed else "Not all original continuous strokes passed full joint preflight"))
+                report["attempts"].append(attempt)
+                log(f"[AT3] {label}: {x:.6f} m: {'FULL PREFLIGHT PASSED' if passed else attempt['reason']}")
+                if passed:
+                    report["selected_x_m"]=x
+                    break
+    return {"trajectory_x_search":True,"stopped":stopped(),"groups":reports,
+            "product_world_x_m":current}
+
+
+class SceneSession:
+    """Persistent ROS helper; a verified fake-hardware scene only, no motion."""
+    def __init__(self, reachability_dir, vertices, faces, base):
+        self.directory=Path(reachability_dir)
+        self.vertices=vertices; self.faces=faces; self.base=base
+        self.process=None
+
+    def __enter__(self):
+        from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+        self.temp=tempfile.TemporaryDirectory(prefix="at3_scene_")
+        try:
+            mesh=Path(self.temp.name)/"mesh.npz"
+            np.savez(mesh,vertices=self.vertices,faces=self.faces,base=self.base)
+            command=Robot1ReachabilityRuntime(self.directory.parent).sourced_command(
+                ["/usr/bin/python3","-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
+            self.log=open(Path(self.temp.name)/"stderr.log","w+")
+            self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                stderr=self.log,text=True,bufsize=1)
+            self._response()
+            return self
+        except BaseException:
+            # No scene placement command has been issued yet.
+            if self.process is not None:
+                self.process.stdin.close()
+                try: self.process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.process.kill(); self.process.wait()
+            if hasattr(self,"log"): self.log.close()
+            self.temp.cleanup()
+            raise
+
+    def _response(self):
+        with selectors.DefaultSelector() as sel:
+            sel.register(self.process.stdout,selectors.EVENT_READ)
+            deadline=time.monotonic()+90.
+            while time.monotonic()<deadline:
+                if not sel.select(min(1.,max(0.,deadline-time.monotonic()))): continue
+                line=self.process.stdout.readline()
+                if not line: break
+                if line.startswith("AT3_SCENE_JSON="):
+                    data=json.loads(line.split("=",1)[1])
+                    if not data.get("ok"):
+                        raise RuntimeError(data.get("error","Scene verification failed"))
+                    return
+        raise RuntimeError("AT3 scene helper did not respond; verify simulator scene before continuing.")
+
+    def _send(self, data):
+        self.process.stdin.write(json.dumps(data,allow_nan=False)+"\n")
+        self.process.stdin.flush()
+        self._response()
+
+    def place(self, matrix):
+        self._send({"action":"place","matrix":matrix.tolist()})
+
+    def verify(self):
+        self._send({"action":"verify"})
+
+    def __exit__(self, *_):
+        try:
+            if self.process is not None:
+                try:
+                    if self.process.poll() is None:
+                        self._send({"action":"restore"})
+                finally:
+                    self.process.stdin.close()
+                    try:
+                        code=self.process.wait(timeout=90)
+                    except subprocess.TimeoutExpired:
+                        self.process.kill(); self.process.wait()
+                        raise RuntimeError("AT3 scene restoration was not verified; restart/check simulation before continuing.")
+                    if code:
+                        raise RuntimeError("AT3 scene helper failed; verify simulator scene before continuing.")
+        finally:
+            if hasattr(self,"log"): self.log.close()
+            self.temp.cleanup()

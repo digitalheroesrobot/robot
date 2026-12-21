@@ -1347,6 +1347,12 @@ class MainWindow(QMainWindow):
             "Remove proven geometric rejects only; preserve unsolved waypoints for reanalysis.")
         self.analyse_trajectory_2_button.clicked.connect(self._analyse_fixed_x_trajectory)
         csv_layout.addWidget(self.analyse_trajectory_2_button)
+        self.analyse_trajectory_3_button = QPushButton("ANALYSE TRAJECTORY 3")
+        self.analyse_trajectory_3_button.setMinimumHeight(40)
+        self.analyse_trajectory_3_button.setToolTip(
+            "Robot 1 simulation: full stationary preflight per surface group at current X, then saved X candidates.")
+        self.analyse_trajectory_3_button.clicked.connect(self._analyse_trajectory_3)
+        csv_layout.addWidget(self.analyse_trajectory_3_button)
 
         self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
         self.analyse_workspace_button.setMinimumHeight(40)
@@ -4169,6 +4175,7 @@ class MainWindow(QMainWindow):
 
     def _finish_operation_ui(self, success):
         self._operation_running = False
+        self._trajectory_3_running=False
         if hasattr(self, "stop_analyse_trajectory_button"):
             self.stop_analyse_trajectory_button.hide()
             self.stop_analyse_trajectory_button.setEnabled(True)
@@ -4176,6 +4183,8 @@ class MainWindow(QMainWindow):
             self.analyse_trajectory_button.show()
         if hasattr(self, "analyse_trajectory_2_button"):
             self.analyse_trajectory_2_button.show()
+        if hasattr(self, "analyse_trajectory_3_button"):
+            self.analyse_trajectory_3_button.show()
         self._reachability_stop_event = None
         self.operation_panel.hide()
 
@@ -4868,6 +4877,8 @@ class MainWindow(QMainWindow):
         # A click before readiness queues the request and starts recovery.
         self.analyse_trajectory_button.setEnabled(enabled)
         self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1")
+        if hasattr(self, "analyse_trajectory_3_button"):
+            self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
@@ -5034,7 +5045,24 @@ class MainWindow(QMainWindow):
             return
         return self._analyse_interactive_trajectory(fixed_x=True, export_after=export_after)
 
-    def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False):
+    def _analyse_trajectory_3(self):
+        if self.selected_robot != "robot1":
+            QMessageBox.warning(self,"Analyse Trajectory 3","Robot 1 only.")
+            return
+        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+            QMessageBox.warning(self,"Analyse Trajectory 3",
+                "Prepare the Robot 1 simulation with RETRY first, then run Analyse Trajectory 3.")
+            return
+        if QMessageBox.question(self,"Analyse Trajectory 3",
+                "Use an idle, dedicated Robot 1 fake-hardware MoveIt simulation. "
+                "The selected CAD collision object will be temporarily placed at each candidate X "
+                "and its original scene placement restored. No robot or conveyor motion is requested. "
+                "Results are independent stationary group preflights, not a combined execution plan. Continue?",
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        return self._analyse_interactive_trajectory(fixed_x=True,search_x=True)
+
+    def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False, search_x=False):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
         if (
             self._operation_running
@@ -5090,7 +5118,7 @@ class MainWindow(QMainWindow):
 
         recommendations=sorted({float(r["_standard_recommended_world_x_m"]) for r in records
                                 if r.get("_standard_recommended_world_x_m") is not None})
-        if fixed_x and any(abs(x-product_world_x_m)>1e-6 for x in recommendations):
+        if fixed_x and not search_x and any(abs(x-product_world_x_m)>1e-6 for x in recommendations):
             choice=QMessageBox.question(self,"Standard waypoint X recommendations",
                 "The selected route has recommended product World X positions: "
                 +", ".join(f"{x:.4f} m" for x in recommendations)
@@ -5169,6 +5197,30 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             ) == QMessageBox.Yes:
                 fixed_x_max_tilt_deg = configured_tilt
+        search_kwargs={}
+        analysis_function=analyze_interactive_trajectory
+        if search_x:
+            try:
+                from core.trajectory_x_search import search, cad_signature
+                factor=float(MM_PER_UNIT[self.coordinate_unit])
+                vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
+                faces=np.asarray(self.current_mesh.faces,int).copy()
+                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+                profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+                footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+                profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+                # Match the archive's JSON representation exactly.
+                profile=json.loads(json.dumps(profile,allow_nan=False))
+                search_kwargs["search_context"]=dict(vertices_m=vertices*.001,faces=faces,
+                    cad_sha256=cad_signature(vertices,faces,labels,allowed),
+                    world_product=world_product.copy(),world_robot=world_robot.copy(),
+                    profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
+                    tilt=configured_tilt,motion=conveyor_settings)
+                analysis_function=search
+            except Exception as exc:
+                QMessageBox.warning(self,"Analyse Trajectory 3",str(exc))
+                return
         self._reachability_fixed_x_tilt_setting = configured_tilt
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
@@ -5202,14 +5254,16 @@ class MainWindow(QMainWindow):
         self._reachability_robot_name_snapshot = robot_name
 
         self._export_after_fixed_x_analysis = bool(fixed_x and export_after)
+        self._trajectory_3_running=search_x
         self._reachability_stop_event = threading.Event()
         self.analyse_trajectory_button.hide()
         self.analyse_trajectory_2_button.hide()
+        self.analyse_trajectory_3_button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
 
         self._start_operation_ui(
-            f"{robot_name.upper()} " + ("FIXED-X TRAJECTORY ANALYSIS" if fixed_x else "LEFT ARM REACHABILITY ANALYSIS")
+            f"{robot_name.upper()} " + ("ANALYSE TRAJECTORY 3 — WORLD X SEARCH" if search_x else "FIXED-X TRAJECTORY ANALYSIS" if fixed_x else "LEFT ARM REACHABILITY ANALYSIS")
         )
 
         # Display subprocess output in a dedicated live console window.
@@ -5241,7 +5295,7 @@ class MainWindow(QMainWindow):
 
         motion = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         self._worker = OperationWorker(
-            analyze_interactive_trajectory,
+            analysis_function,
             records,
             product_transform,
             self.coordinate_unit,
@@ -5268,16 +5322,70 @@ class MainWindow(QMainWindow):
             fixed_x_acceleration_scale=motion.value("painting_motion/acceleration_scale",.8),
             fixed_x_candidate_cache=(getattr(self,"_fixed_x_candidate_cache",None)
                 if fixed_x and getattr(self,"_fixed_x_cache_mesh",None) is self.current_mesh else None),
+            **search_kwargs,
         )
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(
-            self._on_interactive_reachability_complete
+            self._on_trajectory_3_complete if search_x else self._on_interactive_reachability_complete
         )
         self._worker.failed.connect(
             self._on_interactive_reachability_failed
         )
         self._worker.finished.connect(self._on_worker_thread_finished)
         self._worker.start()
+
+    def _on_trajectory_3_complete(self, result):
+        """Display independent X results without applying poses or exporting a plan."""
+        try:
+            from core.conveyor_group_report import route_signature
+            records=self.viewer._interactive_spray_records
+            if (self.current_mesh is not self._reachability_mesh_snapshot
+                    or route_signature(records)!=self._reachability_route_signature
+                    or self._conveyor_motion_settings_snapshot()!=self._reachability_motion_snapshot
+                    or self.selected_robot!=self._reachability_robot_name_snapshot
+                    or fixed_x_tilt_limit(self.robot_settings)!=self._reachability_fixed_x_tilt_setting
+                    or not np.allclose(self._get_selected_robot_product_transform(),
+                                      self._reachability_robot_transform_snapshot,atol=1e-9,rtol=0)
+                    or not np.allclose(self.viewer.get_product_transform(),
+                                      self._reachability_transform_snapshot,atol=1e-9,rtol=0)):
+                raise ValueError("Route, pose, robot or settings changed during the search; results discarded.")
+            self._last_trajectory_3_report=result
+            lines=[f"Current configured World X: {result['product_world_x_m']:.6f} m",
+                "Stopped — partial diagnostic only." if result.get("stopped") else
+                "Independent stationary group results. Original waypoints and settings are unchanged.",
+                "The original MoveIt product scene was restored. No combined conveyor or execution plan was produced.",
+                "PASS means all current source strokes passed stationary preflight, not 100% coating coverage or repeat execution.",
+                "Use the selected X in Robot Settings and Analyse Trajectory 2 to export a stationary job.", ""]
+            for group in result["groups"]:
+                selected=group["selected_x_m"]
+                attempts=group["attempts"]
+                outcome=f"FULL PREFLIGHT PASSED at {selected:.6f} m" if selected is not None else (
+                    "SEARCH STOPPED" if result.get("stopped") else "NO COMPLETE PREFLIGHT PASS")
+                lines.append(f"{group['kind'].title()} group {group['group_id']} — {group['waypoints']} waypoints: {outcome}")
+                lines.append(f"  {len(attempts)}/{group['candidate_count']} positions attempted. {group['note']}")
+                for a in attempts:
+                    lines.append(f"  X={a['x_m']:.6f} m | {a['pass_count']}/{group['waypoints']} planned | "
+                        +("FULL PREFLIGHT PASSED" if a["passed"] else str(a["reason"])))
+            self._append_reachability_log("[AT3 RESULTS] "+"\n".join(lines))
+            self._reachability_input_snapshot=None
+            self._reachability_transform_snapshot=None
+            self._reachability_robot_transform_snapshot=None
+            self._reachability_robot_name_snapshot=None
+            self._finish_operation_ui(not result.get("stopped"))
+            dialog=QDialog(self)
+            dialog.setWindowTitle("Analyse Trajectory 3 — Robot 1 World X results")
+            dialog.resize(900,580)
+            layout=QVBoxLayout(dialog)
+            report=QPlainTextEdit()
+            report.setReadOnly(True)
+            report.setPlainText("\n".join(lines))
+            layout.addWidget(report)
+            close=QPushButton("CLOSE")
+            close.clicked.connect(dialog.accept)
+            layout.addWidget(close)
+            dialog.exec()
+        except Exception as exc:
+            self._on_interactive_reachability_failed(str(exc))
 
     def _apply_fixed_x_result(self, result, current_records):
         from core.fixed_x_route import filter_fixed_x_route
@@ -7101,6 +7209,9 @@ class MainWindow(QMainWindow):
         workspace_event = getattr(self, "_workspace_stop_event", None)
         if workspace_event is not None:
             workspace_event.set()
+        if getattr(self,"_trajectory_3_running",False):
+            search_event=getattr(self,"_reachability_stop_event",None)
+            if search_event is not None: search_event.set()
         if self._worker is not None:
             if self._worker.isRunning():
                 self._worker.wait()

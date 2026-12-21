@@ -1,0 +1,178 @@
+"""Headless AT3 simulated scene/AT2 contracts; no ROS or motion commands."""
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import uuid
+from types import SimpleNamespace as M
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+from core.trajectory_x_search import archive_positions, complete_result, ordered_groups, search
+from AT3_Scene import rigid, validate_mesh, check_product, Session, FRAME, MESH_ID
+
+
+def result(n,x,good=True):
+    ids=list(range(1,n+1))
+    return dict(input_count=n,pass_count=n,fail_count=0,unprocessed_count=0,
+        results=[dict(index=i,status="PASS") for i in range(n)],stopped=False,
+        painting_plan_error=None if good else "Dynamic limit",
+        painting_plan=dict(robot="robot1",status="JOINT_GEOMETRY_ONLY",world_x_m=x,
+            sections=[dict(section=1,source_rows=ids,poses=[[0]*7]*n,segments=[dict(kind="paint")])]),
+        fixed_x_dynamics=dict(sections=[dict(section=1,source_rows=ids,
+            status="PREFLIGHT_PASSED" if good else "GEOMETRY_ONLY",reason=None if good else "Dynamic limit",timing={"duration_s":1.})]))
+
+
+class Scene:
+    def __init__(self,*args):
+        self.base=args[-1].copy(); self.placed=[]; self.restored=False
+    def __enter__(self): return self
+    def place(self,t): self.placed.append(t.copy())
+    def verify(self): pass
+    def __exit__(self,*_): self.restored=True
+
+
+class SearchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.id=uuid.uuid4().hex
+        self.product=np.eye(4); self.product[:3,3]=[.59,.2,.3]
+        self.robot=np.eye(4); self.robot[:3,:3]=Rotation.from_euler("z",.5).as_matrix()
+        self.base=np.linalg.inv(self.robot)@self.product
+        self.axis=self.robot[:3,:3].T@np.array([1.,0.,0.])
+        self.context=dict(world_product=self.product,world_robot=self.robot,cad_sha256="cad",
+            profile={"standoff_mm":50.},spacing=20.,tilt=10.,
+            motion={"workspace_x_min_m":.2,"workspace_x_max_m":.9},directory=self.tmp.name,
+            vertices_m=np.array([[0,0,0],[1,0,0],[0,1,0]]),faces=np.array([[0,1,2]]))
+        self.records=[dict(group_id=g,stroke_id=g,surface_group_id=g,surface_id=g,
+            _standard_world_x_candidate_archive_id=self.id,nozzle_point_product=[i,0,0])
+            for g in (1,2) for i in range(3)]
+        self.archive=dict(schema_version=1,status="GEOMETRIC_CANDIDATES_ONLY",robot="robot1",
+            archive_id=self.id,cad_sha256="cad",world_product_m=self.product.tolist(),
+            world_robot_m=self.robot.tolist(),profile={"standoff_mm":50.},waypoint_spacing_mm=20.,
+            geometry_tilt_deg=10.,search=dict(min_x_m=.2,max_x_m=.9),
+            groups={str(g):dict(surface_ids=[g],retained_waypoint_count=3,positions_m=[.5,.6,.8],
+                count=3,status="FULL_SAMPLE_COVERAGE_AND_RETENTION",source_route_unchanged=True) for g in (1,2)})
+        self.write_archive()
+        self.scene=Scene(None,None,None,self.base)
+    def write_archive(self):
+        (Path(self.tmp.name)/(self.id+".json")).write_text(json.dumps(self.archive))
+    def run_search(self,analyse,event=None):
+        return search(self.records,np.eye(4),"mm",ROOT/"reachability",
+            robot_product_transform=self.base,product_world_x_m=.59,world_x_robot_direction=self.axis,
+            search_context=self.context,robot_name="robot1",fixed_x_filter=True,
+            fixed_x_paint_speed_mm_s=150.,analyse=analyse,scene_factory=lambda *a:self.scene,stop_event=event)
+    def test_current_first_then_alternative_independent_group(self):
+        calls=[]
+        saved=copy.deepcopy(self.records)
+        def analyse(rows,*args,**kw):
+            x=kw["product_world_x_m"]; g=rows[0]["group_id"]
+            calls.append((g,x))
+            np.testing.assert_allclose(kw["robot_product_transform"][:3,3],self.base[:3,3]+self.axis*(x-.59))
+            self.assertEqual(kw["fixed_x_paint_speed_mm_s"],150.)
+            return result(len(rows),x,g==1 or x==.5)
+        report=self.run_search(analyse)
+        self.assertEqual(calls,[(1,.59),(2,.59),(2,.6),(2,.5)])
+        self.assertEqual([g["selected_x_m"] for g in report["groups"]],[.59,.5])
+        self.assertEqual(self.records,saved)
+        self.assertTrue(self.scene.restored)
+        self.assertNotIn("painting_plan",report)
+    def test_all_candidates_exhausted(self):
+        report=self.run_search(lambda rows,*a,**k:result(len(rows),k["product_world_x_m"],False))
+        self.assertTrue(all(len(g["attempts"])==4 and g["selected_x_m"] is None for g in report["groups"]))
+    def test_stop_and_exception_restore(self):
+        e=threading.Event()
+        def stop(rows,*a,**k):
+            e.set(); return result(len(rows),k["product_world_x_m"])
+        report=self.run_search(stop,e)
+        self.assertTrue(report["stopped"]); self.assertTrue(self.scene.restored)
+        self.assertIsNone(report["groups"][0]["selected_x_m"])
+        self.scene=Scene(None,None,None,self.base)
+        def failure(*a,**k): raise RuntimeError("planner failed")
+        with self.assertRaisesRegex(RuntimeError,"planner failed"): self.run_search(failure)
+        self.assertTrue(self.scene.restored)
+    def test_stale_context_and_group_count(self):
+        key,rows=next(iter(ordered_groups(self.records).items()))
+        ctx={k:v for k,v in self.context.items() if k not in ("vertices_m","faces")}
+        self.assertEqual(archive_positions(key,rows,**ctx)[0],[.59,.6,.5,.8])
+        self.assertEqual(archive_positions(key,rows[:-1],**ctx)[0],[.59])
+        self.archive["cad_sha256"]="other"; self.write_archive()
+        self.assertEqual(archive_positions(key,rows,**ctx)[0],[.59])
+    def test_pass_only_is_not_certification(self):
+        r=result(3,.59)
+        self.assertTrue(complete_result(r,3,.59))
+        self.assertFalse(complete_result(r,3,.6))
+        self.assertFalse(complete_result(r,3,.59,[dict(group_id=1,stroke_id=1),
+            dict(group_id=1,stroke_id=1),dict(group_id=2,stroke_id=2)]))
+        for edit in (
+            lambda v:v.pop("painting_plan"),
+            lambda v:v["fixed_x_dynamics"]["sections"][0].update(status="GEOMETRY_ONLY"),
+            lambda v:v["painting_plan"]["sections"][0].update(source_rows=[1,3]),
+            lambda v:v["results"][1].update(status="FAIL"),
+            lambda v:v.update(stopped=True),
+        ):
+            bad=copy.deepcopy(r); edit(bad); self.assertFalse(complete_result(bad,3,.59))
+
+
+class GeometryTest(unittest.TestCase):
+    def test_mesh_and_pose_verification(self):
+        vertices=np.array([[0.,0.,0.],[1,0,0],[0,1,0]])
+        faces=np.array([[0,1,2]])
+        pose=M(position=M(x=.5,y=.2,z=.1),orientation=M(x=0.,y=0.,z=0.,w=1.))
+        mesh=M(vertices=[M(x=x,y=y,z=z) for x,y,z in vertices],triangles=[M(vertex_indices=[0,1,2])])
+        obj=M(header=M(frame_id=FRAME),meshes=[mesh],mesh_poses=[pose],primitives=[],planes=[])
+        t=np.eye(4); t[:3,3]=[.5,.2,.1]
+        check_product(obj,vertices,faces,t)
+        with self.assertRaises(RuntimeError): check_product(obj,vertices,faces,np.eye(4))
+        with self.assertRaises(ValueError): validate_mesh(vertices,np.array([[0,0,1]]))
+        t[0,0]=2.
+        with self.assertRaises(ValueError): rigid(t)
+    def test_scene_place_and_restore_actual_transaction_methods(self):
+        from unittest.mock import Mock
+        vertices=np.array([[0.,0.,0.],[1,0,0],[0,1,0]])
+        faces=np.array([[0,1,2]])
+        class Obj:
+            ADD=0; REMOVE=1
+            def __init__(self):
+                self.header=M(frame_id=FRAME); self.id=MESH_ID; self.operation=0
+        def make(t):
+            obj=Obj()
+            mesh=M(vertices=[M(x=x,y=y,z=z) for x,y,z in vertices],
+                   triangles=[M(vertex_indices=[0,1,2])])
+            obj.meshes=[mesh]; obj.primitives=[]; obj.planes=[]
+            obj.mesh_poses=[M(position=M(x=t[0,3],y=t[1,3],z=t[2,3]),
+                orientation=M(x=0.,y=0.,z=0.,w=1.))]
+            return obj
+        for existing in (False,True):
+            s=Session.__new__(Session)
+            s.vertices=vertices; s.faces=faces; s.base=np.eye(4)
+            s.original_product=make(s.base) if existing else None
+            s.target=None; s.dirty=False
+            live=M(world=M(collision_objects=[s.original_product] if existing else []))
+            s.verify_fake=Mock(); s.read=lambda:live
+            s.check_background=Mock(); s.build=make
+            def apply(o):
+                live.world.collision_objects=[] if o.operation==Obj.REMOVE else [o]
+            s.apply=apply
+            target=np.eye(4); target[0,3]=.3
+            with patch.dict(sys.modules,{"moveit_msgs.msg":M(CollisionObject=Obj)}):
+                s.place(target)
+                self.assertTrue(s.dirty)
+                s.restore()
+                self.assertFalse(s.dirty)
+                if existing:
+                    check_product(live.world.collision_objects[0],vertices,faces,s.base)
+                else:
+                    self.assertFalse(live.world.collision_objects)
+    def test_exemptions_fail_closed(self):
+        scene=M(allowed_collision_matrix=M(default_entry_values=[True],entry_names=[]))
+        with self.assertRaisesRegex(RuntimeError,"exemptions"): Session.fingerprint(scene)
+
+
+if __name__=="__main__": unittest.main()
