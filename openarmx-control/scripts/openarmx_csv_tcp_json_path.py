@@ -1037,13 +1037,20 @@ class OpenArmXCSVTcpJsonPath(Node):
             transition = self.compute_pose_goal_plan(
                 next_waypoints[0], label,
                 start_state=predicted_end_state,
-                max_duration=allowed_duration,
             )
             if transition is None:
                 raise RuntimeError(
-                    f'{label}: no MoveGroup profile produced a plan within '
-                    f'{allowed_duration:.4f}s.'
+                    f'{label}: MoveGroup could not produce a valid transition plan.'
                 )
+
+            planned_duration = self._trajectory_duration(transition)
+            if planned_duration > allowed_duration + 1e-6:
+                self.get_logger().warning(
+                    f'{label}: planned duration {planned_duration:.4f}s '
+                    f'exceeds CSV boundary interval {allowed_duration:.4f}s; '
+                    'keeping the valid MoveGroup trajectory.'
+                )
+
             transitions.append({
                 'from_group': group_id,
                 'to_group': next_group_id,
