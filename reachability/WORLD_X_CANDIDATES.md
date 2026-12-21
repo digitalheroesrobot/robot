@@ -58,8 +58,10 @@ AT3 requires the dedicated idle Robot 1 **hardware-free reachability**
 MoveIt runtime (the normal painting-app launch), or verified fake hardware.
 The hardware-free launch deliberately has no controller manager: AT3 verifies
 one global MoveIt node, both named reachability publishers, exclusive joint-state
-publisher, identical live hardware-free URDFs and no controller services or
-trajectory actions. Real, mixed or ambiguous runtimes remain blocked. It temporarily registers the selected CAD mesh at the exact
+publisher, identical live hardware-free URDFs and no controller service or
+trajectory action **servers**. MoveIt planning-only action clients are not
+controller servers; actual controller endpoints are still blocked and reported
+with their owning node. Real, mixed or ambiguous runtimes remain blocked. It temporarily registers the selected CAD mesh at the exact
 candidate pose in the Robot 1 frame, reads back and verifies every mesh
 triangle and vertex, and checks the remainder of the collision scene and
 robot state before and after each AT2 analysis. If a pump_collision object

@@ -27,7 +27,12 @@ OFFLINE_PUBLISHERS=("robot1_reachability_joint_state_publisher",
 
 
 def runtime_kind(nodes, services, actions, joint_publishers):
-    """Classify the live graph, never infer offline mode from missing hardware alone."""
+    """Classify the live graph using SERVICE/ACTION SERVER endpoints only.
+
+    The aggregate action graph includes clients, so its presence does not
+    establish that a controller exists. Missing hardware alone is not proof
+    of the dedicated offline runtime.
+    """
     if nodes.count(("move_group","/"))>1:
         raise RuntimeError("Duplicate global MoveIt nodes; AT3 blocked")
     managers=[(n,ns) for n,ns in nodes if n=="controller_manager"]
@@ -42,12 +47,15 @@ def runtime_kind(nodes, services, actions, joint_publishers):
         if any(offline_counts):
             raise RuntimeError("Mixed controller and hardware-free reachability runtimes; AT3 blocked")
         return "fake_hardware"
-    control_services=any(t.startswith("controller_manager_msgs/srv/") or
-        "FollowJointTrajectory" in t for _,types in services for t in types)
-    control_actions=any(t=="control_msgs/action/FollowJointTrajectory"
-        for _,types in actions for t in types)
+    control_services=[(name,t) for name,types in services for t in types
+                      if t.startswith("controller_manager_msgs/srv/") or "FollowJointTrajectory" in t]
+    control_actions=[(name,t) for name,types in actions for t in types
+                     if t=="control_msgs/action/FollowJointTrajectory"]
     if control_services or control_actions:
-        raise RuntimeError("Controller services/actions found without a verified controller manager; AT3 blocked")
+        detail=", ".join(f"{name} ({kind})" for name,kind in
+                         sorted(set(control_services+control_actions)))
+        raise RuntimeError("Controller SERVER endpoints found without a verified controller manager; "
+                           f"AT3 blocked: {detail}")
     if offline_counts!=[1,1] or joint_publishers!=[(OFFLINE_PUBLISHERS[0],"/")]:
         return None
     return "hardware_free"
@@ -180,9 +188,22 @@ class Session:
         return future.result()
 
     def graph_mode(self):
-        from rclpy.action.graph import get_action_names_and_types
-        return runtime_kind(self.node.get_node_names_and_namespaces(),
-            self.node.get_service_names_and_types(),get_action_names_and_types(self.node),
+        from rclpy.action.graph import get_action_server_names_and_types_by_node
+        nodes=self.node.get_node_names_and_namespaces()
+        # Inspect each node's SERVER endpoints, not the aggregate action graph:
+        # MoveIt's offline planning process may construct trajectory clients
+        # even though there is no hardware/controller to receive a goal.
+        # Do not allow a failed/incomplete query to authorize scene writes.
+        services=[]; actions=[]
+        for name,namespace in sorted(set(nodes)):
+            owner=namespace.rstrip("/")+"/"+name
+            for endpoint,types in self.node.get_service_names_and_types_by_node(name,namespace):
+                services.append((f"{endpoint} [server {owner}]",types))
+            for endpoint,types in get_action_server_names_and_types_by_node(self.node,name,namespace):
+                actions.append((f"{endpoint} [server {owner}]",types))
+        if sorted(self.node.get_node_names_and_namespaces())!=sorted(nodes):
+            raise RuntimeError("ROS node graph changed during AT3 server discovery; retry analysis")
+        return runtime_kind(nodes,services,actions,
             [(p.node_name,p.node_namespace) for p in self.node.get_publishers_info_by_topic("/joint_states")])
 
     def read_description(self,name):

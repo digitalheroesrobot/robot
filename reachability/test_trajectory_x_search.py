@@ -144,6 +144,46 @@ class RuntimeTest(unittest.TestCase):
                 (self.nodes,[],[("/arm/follow_joint_trajectory",["control_msgs/action/FollowJointTrajectory"])])):
             with self.assertRaises(RuntimeError):
                 runtime_kind(nodes,services,actions,self.publishers)
+    def test_graph_mode_distinguishes_action_clients_and_servers(self):
+        from unittest.mock import Mock
+        session=Session.__new__(Session)
+        session.node=Mock()
+        session.node.get_node_names_and_namespaces.return_value=self.nodes
+        session.node.get_publishers_info_by_topic.return_value=[
+            M(node_name=self.publishers[0][0],node_namespace="/")]
+        session.node.get_service_names_and_types_by_node.return_value=[]
+        # The aggregate graph contains a FollowJointTrajectory *client*.
+        # It must never be consulted to infer presence of a server.
+        aggregate=Mock(return_value=[("/left_joint_trajectory_controller/follow_joint_trajectory",
+                                      ["control_msgs/action/FollowJointTrajectory"])])
+        server_query=Mock(return_value=[])
+        graph=M(get_action_names_and_types=aggregate,
+                get_action_server_names_and_types_by_node=server_query)
+        with patch.dict(sys.modules,{"rclpy.action.graph":graph}):
+            self.assertEqual(session.graph_mode(),"hardware_free")
+            aggregate.assert_not_called()
+            self.assertEqual(server_query.call_count,len(self.nodes))
+            server_query.side_effect=lambda node,name,ns: (
+                [("/arm/follow_joint_trajectory",["control_msgs/action/FollowJointTrajectory"])]
+                if name=="move_group" else [])
+            with self.assertRaisesRegex(RuntimeError,"/arm/follow_joint_trajectory.*server /move_group"):
+                session.graph_mode()
+            server_query.side_effect=None
+            session.node.get_service_names_and_types_by_node.side_effect=lambda name,ns: (
+                [("/other/list_controllers",["controller_manager_msgs/srv/ListControllers"])]
+                if name=="move_group" else [])
+            with self.assertRaisesRegex(RuntimeError,"/other/list_controllers.*server /move_group"):
+                session.graph_mode()
+    def test_graph_change_during_server_discovery_blocks(self):
+        from unittest.mock import Mock
+        session=Session.__new__(Session); session.node=Mock()
+        session.node.get_node_names_and_namespaces.side_effect=[self.nodes,self.nodes+[("late","/")]]
+        session.node.get_service_names_and_types_by_node.return_value=[]
+        graph=M(get_action_server_names_and_types_by_node=Mock(return_value=[]))
+        with patch.dict(sys.modules,{"rclpy.action.graph":graph}):
+            with self.assertRaisesRegex(RuntimeError,"graph changed"):
+                session.graph_mode()
+
     def test_mismatched_or_hardware_models_blocked(self):
         hardware=self.description.replace("</robot>","<ros2_control name='real'/></robot>")
         for descriptions in ([hardware]*3,[self.description,self.description,hardware],
