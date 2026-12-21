@@ -7,6 +7,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from Painting_Workspace import BASE, TIP, JOINTS, fast_axial_solve, read_ros_service
 from Axial_IK import AxialIK
+from Compute_Backend import get_backend, axial_gpu_seed_batch
 from World_X_Search import hand_reach_bound
 from Fixed_X_Analysis import geometry_diagnostics
 from Waypoint_Alternatives import SurfaceConstraint, MAX_FIXED_X_TILT_DEG
@@ -35,7 +36,7 @@ def standard_geometry_diagnostics(point, transform, reach, tilt_deg):
     return geometry_diagnostics(target,reach,{0:cap},{0:constraint},tilt_deg)
 
 
-def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=lambda:None, progress=lambda _:None, geometry_filter=False, tilt_deg=MAX_FIXED_X_TILT_DEG):
+def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=lambda:None, progress=lambda _:None, geometry_filter=False, tilt_deg=MAX_FIXED_X_TILT_DEG, backend=None):
     if not np.isfinite(tilt_deg) or not 0.<=tilt_deg<=MAX_FIXED_X_TILT_DEG:
         raise ValueError("Invalid standard geometry tilt limit")
     reach=hand_reach_bound(model) if geometry_filter else None
@@ -44,6 +45,8 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
     for robot_index,(name,world_robot) in enumerate(world_robots.items(),1):
         deadline=time.monotonic()+budget_s/max(1,len(world_robots))
         checked=passed=unresolved=untested=rejected=0
+        gpu_refined=0
+        gpu_before=backend.gpu_calls if backend is not None else 0
         last_report=-float("inf")
         def report(final=False):
             nonlocal last_report
@@ -63,6 +66,8 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
         groups=[]
         for stroke_index,stroke in enumerate(strokes,1):
             seed=model.center.copy(); statuses=[]
+            proposals={}
+            proposed_until=0
             for point_index,point in enumerate(stroke["points"],1):
                 stop()
                 if reach is not None:
@@ -80,6 +85,28 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
                 pos=rot@(np.asarray(point["nozzle"])/1000)+transform[:3,3]
                 orientation=rot@Rotation.from_quat(point["quat"]).as_matrix()
                 result=fast_axial_solve(model,pos,orientation,seed,stop)
+                # Keep the cheap CPU warm-start first. On difficult strokes only,
+                # precompute independent seed proposals in bounded CUDA batches.
+                # A proposal is never a pass: the original CPU predictor must
+                # check the exact target, joint bounds and pose tolerances.
+                if result is None and backend is not None and backend.cp is not None:
+                    if point_index>proposed_until:
+                        proposals.clear()
+                        end=min(len(stroke["points"]),point_index+63)
+                        if end-point_index+1>=8 and deadline-time.monotonic()>5.:
+                            batch=stroke["points"][point_index-1:end]
+                            stop()
+                            positions=np.array([rot@(np.asarray(p["nozzle"])/1000)+transform[:3,3] for p in batch])
+                            orientations=np.array([rot@Rotation.from_quat(p["quat"]).as_matrix() for p in batch])
+                            seeds=np.broadcast_to(seed,(len(batch),len(seed)))
+                            values=axial_gpu_seed_batch(model,positions,orientations,seeds,backend,stop)
+                            proposed_until=end
+                            proposals=dict(zip(range(point_index,end+1),values))
+                    proposal=proposals.pop(point_index,None)
+                    if proposal is not None and time.monotonic()<deadline:
+                        result=fast_axial_solve(model,pos,orientation,proposal,stop)
+                        if result is not None:
+                            gpu_refined+=1
                 if result is None:
                     for initial in (seed,model.center):
                         if time.monotonic()>deadline: break
@@ -93,6 +120,9 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
                 checked+=1; report()
             groups.append(statuses)
         output[name]=groups
+        if backend is not None:
+            progress(f"[STANDARD COMPUTE] {name.upper()}: active={backend.name}; "
+                     f"GPU batches={backend.gpu_calls-gpu_before}; CPU-refined GPU candidates={gpu_refined}")
         report(final=True)
     return output
 
@@ -117,7 +147,8 @@ def main():
         model=AxialIK(value.string_value,BASE,TIP,JOINTS)
         result=screen(model,request["strokes"],np.asarray(request["world_product"]),
             {k:np.asarray(v) for k,v in request["world_robots"].items()},progress=lambda line:print(line,flush=True),
-            geometry_filter=True,tilt_deg=float(request.get("geometry_tilt_deg",MAX_FIXED_X_TILT_DEG)))
+            geometry_filter=True,tilt_deg=float(request.get("geometry_tilt_deg",MAX_FIXED_X_TILT_DEG)),
+            backend=get_backend())
         with open(sys.argv[2],"w") as stream: json.dump(result,stream)
     finally:
         executor.shutdown(); node.destroy_node(); rclpy.shutdown()

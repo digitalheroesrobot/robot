@@ -137,6 +137,58 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(model.candidates([t],np.zeros(7),count=2,valid=lambda _:False),[])
         self.assertGreater(b.gpu_calls,0)
 
+    def test_standard_screen_gpu_proposals_cpu_certified(self):
+        from Standard_Workspace import screen
+        from Painting_Workspace import fast_axial_solve
+        model,_=fixture()
+        q=np.array([.25,-.35,.1,.2,-.15,.25,.1])
+        p,r,_,_=model.fk(q)
+        points=[dict(nozzle=p*1000,quat=Rotation.from_matrix(r).as_quat()) for _ in range(12)]
+        strokes=[dict(patch_id=1,points=points)]
+        robots={"robot1":np.eye(4)}
+        cpu=ComputeBackend("cpu",log=lambda _:None)
+        expected=screen(model,strokes,np.eye(4),robots,backend=cpu)
+        b=backend(); messages=[]
+        # Simulate a difficult initial warm start, then use the real CPU FK
+        # predictor on the CUDA seed and all subsequent points.
+        def predictor(m,pos,orientation,seed,stop):
+            if np.array_equal(seed,m.center): return None
+            return fast_axial_solve(m,pos,orientation,seed,stop)
+        with patch("Standard_Workspace.fast_axial_solve",side_effect=predictor):
+            actual=screen(model,strokes,np.eye(4),robots,backend=b,progress=messages.append)
+        self.assertEqual(actual,expected)
+        self.assertEqual(actual["robot1"],[["IK_CANDIDATE"]*12])
+        self.assertGreater(b.gpu_calls,0)
+        self.assertTrue(any("CPU-refined GPU candidates=1" in line for line in messages))
+
+    def test_standard_screen_rejected_gpu_proposal_preserves_cpu_fallback(self):
+        from Standard_Workspace import screen
+        model,_=fixture()
+        points=[dict(nozzle=[10000.,0.,0.],quat=[0.,0.,0.,1.]) for _ in range(8)]
+        strokes=[dict(patch_id=1,points=points)]
+        b=backend()
+        with patch("Standard_Workspace.fast_axial_solve",return_value=None), \
+             patch.object(model,"solve",return_value=None) as solve, \
+             patch("Standard_Workspace.axial_gpu_seed_batch",return_value=[np.zeros(7)]*8) as batch:
+            actual=screen(model,strokes,np.eye(4),{"robot1":np.eye(4)},backend=b)
+        self.assertEqual(actual["robot1"],[["UNRESOLVED"]*8])
+        self.assertEqual(solve.call_count,16)
+        batch.assert_called_once()
+
+    def test_standard_screen_cuda_failure_falls_back_to_cpu(self):
+        from Standard_Workspace import screen
+        model,_=fixture()
+        p,r,_,_=model.fk(model.center)
+        strokes=[dict(patch_id=1,points=[dict(nozzle=p*1000,quat=Rotation.from_matrix(r).as_quat())]*8)]
+        robots={"robot1":np.eye(4)}
+        b=backend()
+        with patch("Standard_Workspace.fast_axial_solve",return_value=None):
+            expected=screen(model,strokes,np.eye(4),robots)
+            with patch("Compute_Backend._batch_fk",side_effect=RuntimeError("CUDA unavailable")):
+                actual=screen(model,strokes,np.eye(4),robots,backend=b)
+        self.assertEqual(actual,expected)
+        self.assertEqual(b.name,"CPU")
+
     def test_successful_cpu_search_does_not_use_gpu_recovery(self):
         model,_=fixture()
         p,r,_,_=model.fk(np.zeros(7))

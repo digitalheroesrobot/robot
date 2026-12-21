@@ -492,9 +492,12 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             raise RuntimeError("Standard waypoint generation cancelled")
     from core.fast_paint_coverage import VTKSurface
     from core.standard_coverage import optimize_coverage,refine_tcp_spacing
+    from core.compute_backend import get_backend
     from core.standard_drafts import control_indices
     from core.standard_clearance import AdjacentStandoff
     cancel()
+    backend=get_backend()
+    gpu_before=backend.gpu_calls
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(vertices,faces,labels)
     result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
@@ -509,6 +512,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
         circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"},
         internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")})
+    progress_callback(f"[STANDARD COMPUTE] Surface coverage: active={backend.name}; GPU batches={backend.gpu_calls-gpu_before}; {backend.device}")
     blocked=set(coverage["blocked_stroke_indices"])
     if blocked:
         result["rejected"]["interpolated_collision_strokes"]=coverage["blocked_gun_strokes"]
