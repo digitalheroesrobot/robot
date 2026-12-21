@@ -220,7 +220,6 @@ class RvizRenderPanelWidget(QWidget):
             self._embed_attempts += 1
             if (
                 info is not None
-                and info["parent"] == self._viewport_window_id
                 and info["mapped"]
                 and info["width"] > 0
                 and info["height"] > 0
