@@ -671,6 +671,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
             coverage["repair_strokes"]=sum(bool(s.get("coverage_repair")) for s in result["strokes"])
             coverage["boundary_repair_strokes"]=sum(s.get("pattern")=="boundary_repair" for s in result["strokes"])
+            coverage["offset_repair_strokes"]=sum(s.get("pattern")=="surface_offset_repair" for s in result["strokes"])
             coverage["dual_surface_strokes"]=sum(s.get("pattern")=="boundary_repair" and bool(s.get("boundary_dual")) for s in result["strokes"])
             coverage["stop_reason"]="coverage recomputed after geometric filtering; no unscreened repairs added"
             result["coverage"]=coverage

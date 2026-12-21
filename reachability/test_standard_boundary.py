@@ -41,7 +41,7 @@ class BoundaryTests(unittest.TestCase):
     def assert_valid(self,fixture,strokes,tilt=45.):
         v,f,labels,allowed,surface,clearance=fixture
         for stroke in strokes:
-            if stroke.get("pattern")!="boundary_repair": continue
+            if stroke.get("pattern") not in ("boundary_repair","surface_offset_repair"): continue
             for p in stroke["points"]:
                 np.testing.assert_allclose(p["nozzle"]-p["surface"],50*p["normal"],atol=1e-7)
                 np.testing.assert_allclose(Rotation.from_quat(p["quat"]).as_matrix()[:,2],-p["normal"],atol=1e-8)
@@ -65,12 +65,26 @@ class BoundaryTests(unittest.TestCase):
         standard=generate(v,f,labels,allowed,[1,2],PROFILE,5.,surface=surface,clearance=clearance)
         self.assertGreater(standard["rejected"]["adjacent_face_standoff"],0)
         self.assertTrue(standard["strokes"])
-        _,old=self.repair(fixture,standard["strokes"],boundary_seconds=0)
+        _,old=self.repair(fixture,standard["strokes"],boundary_seconds=0,offset_repair_enabled=False)
         extra,new=self.repair(fixture,standard["strokes"])
         self.assertGreater(new["after_percent"],old["after_percent"]+5.)
         self.assertTrue(new["all_samples_covered"])
         self.assertGreater(new["boundary_repair_strokes"],0)
         self.assert_valid(fixture,extra)
+
+    def test_offset_recovery_without_shared_edge_search(self):
+        fixture=self.fixture(45)
+        v,f,labels,allowed,surface,clearance=fixture
+        baseline=generate(v,f,labels,allowed,[1,2],PROFILE,5.,surface=surface,clearance=clearance)["strokes"]
+        _,old=self.repair(fixture,baseline,boundary_seconds=0,offset_repair_enabled=False)
+        extra,report=self.repair(fixture,baseline,boundary_seconds=0)
+        offset=[s for s in extra if s.get("pattern")=="surface_offset_repair"]
+        self.assertTrue(offset)
+        self.assertGreater(report["after_percent"],old["after_percent"]+5.)
+        self.assert_valid(fixture,offset)
+        _,rechecked=self.repair(fixture,baseline+extra,max_repairs=0)
+        self.assertEqual(rechecked["blocked_stroke_indices"],[])
+        self.assertAlmostEqual(rechecked["after_percent"],report["after_percent"])
 
     def test_convex_dual_stroke_and_world_x_index(self):
         fixture=self.fixture(-45)
