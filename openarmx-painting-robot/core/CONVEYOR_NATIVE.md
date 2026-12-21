@@ -41,7 +41,8 @@ The planner:
   exterior standoff rules; CAD queries stay on the owning thread.
 - globally optimizes the union of weighted sampled surface area across
   tested placements using a chronological compatibility graph. Multiple
-  route histories are compared by area, end time and stroke count. When
+  route histories prioritize unique sampled area, then smaller reserved
+  inter-stroke gaps, shorter active time span, finish time and stroke count. When
   supported by the installed SciPy, a bounded mixed-integer path-flow solve
   also competes with the deterministic DAG beam incumbent. Older SciPy
   versions use the beam without changing any acceptance rule.
@@ -49,7 +50,8 @@ The planner:
   coverage, and the final scheduled IK coverage. Failed or untested trials
   never enter the screened schedule. The available X range is sampled, not
   a proof of continuous feasible intervals; bounded defaults are 120 seconds,
-  up to 8 numerical workers, 768 trials and 256 passed placements.
+  up to 8 numerical workers, 768 attempts (including continuations) and
+  256 passed placements.
   For diagnosis, launch the app with e.g.
   `OPENARMX_NATIVE_IK_SECONDS=180 OPENARMX_NATIVE_IK_WORKERS=4 bash run.sh`
   to adjust the compute-time budget or worker count (1–8), not process limits.
@@ -126,3 +128,41 @@ A higher coverage value is not proof of spray deposition or full moving-scene
 feasibility. A dedicated full moving-scene Cartesian, collision, dynamics,
 transfer and controller preflight remains required before promoting these
 proposals to executable trajectories.
+
+## Adaptive Parallel IK Search and Coverage Scheduling V2
+
+The native Robot 1 button now uses V2 automatically, with no controller
+changes. Initial round-robin trials cover every group; subsequent worker
+allocation favors missing sample area while keeping other groups in the
+search. Broad X trials continue alongside exact-time gap refinement and
+continuations.
+
+* Each timeout can be continued up to twice at the **same exact X** with a
+  larger bounded time slice based on the remaining knots. The saved branch
+  is rechecked against the exact current pose targets, independent CPU FK,
+  joint bounds and the original continuity limit. No partial branch counts
+  as paintable until every knot passes.
+* Nearby complete or partial paths are seed hints only, never reused as
+  certificates. GPU batching proposes anchors across independent placements
+  (up to 16 anchors for long strokes); CPU validates every knot. A repeated
+  fixed-world TCP target can reuse its joint vector only after the same FK,
+  bounds and continuity checks. Recovery still works without CUDA.
+* Difficult exterior strokes can be split near the failing knot, with
+  independent geometry admission and IK search of each fragment. No area
+  or joint validation is inherited from its parent. Internal bore and
+  circular recovery semantics remain unchanged. The original spray angle,
+  distance, standoff cap, clearance and gun geometry checks are retained.
+* Equal-area schedules prefer lower inter-stroke idle time and a compact
+  time span. Global compatibility checks still apply to each pair of
+  consecutive strokes. Transfer gaps remain unplanned estimates.
+* The report logs total attempts, exact placements, continuation passes and
+  split recovery counts. Workspace and diagnostics CSVs expose an
+  `attempts` column and one final status per exact candidate/X; a successful
+  continuation supersedes its earlier timeout. All global search budgets
+  remain bounded; incomplete trials do not establish unreachability.
+
+Synthetic/headless tests cover resumable IK, stale/out-of-bound checkpoint
+rejection, repeated fixed TCP checks, split admission, equal-coverage
+compact schedules and unchanged forward-only coordinate handling. Real
+moving-scene collision, continuous Cartesian dynamics, transfers and
+controller execution remain uncertified by the native preview.

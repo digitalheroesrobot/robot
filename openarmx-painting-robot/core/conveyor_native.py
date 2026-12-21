@@ -37,6 +37,7 @@ class Stroke:
     internal: bool = False
     circular: bool = False
     standoff: float = 0.
+    maximum_gap: float | None = None
 
     @property
     def duration(self):
@@ -337,7 +338,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         if seen.any():
             potential[:] |= seen
             candidates.append(Stroke(gid,strategy,local,quat,offsets,np.flatnonzero(seen),first,last,speed,
-                tuple(sorted(set(map(int,labels[ids[seen]])))),internal,circular,actual_d))
+                tuple(sorted(set(map(int,labels[ids[seen]])))),internal,circular,actual_d,maximum_gap))
 
     # Reuse complete standard patterns + its boundary and approved exterior
     # offset repairs. No changes to the existing generator or rejection rules.
@@ -475,10 +476,15 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         detail={}
         # Bound expensive branch recovery per placement, including long paths.
         budget=max(2.,min(10.,len(s.local)*.06))
+        resume=isinstance(seed_hint,dict) and "resume" in seed_hint
+        if resume:
+            remaining=max(1,len(s.local)-len(seed_hint["resume"]["path"]))
+            budget=max(4.,min(20.,remaining*.12+3.))
         status,count=screen_proposal(proposal,model,wr,worker_backend,cancel,
             min(deadline,time.monotonic()+budget),details=detail,seed_hint=seed_hint)
         progress_callback(f"[NATIVE IK] Group {s.group} X={x0+conveyor*start/1000.:.5f}: "
-            f"{status} ({count}/{len(s.local)} knots)")
+            f"{status} ({count}/{len(s.local)} knots)"
+            + (" [resumed exact X]" if resume else ""))
         detail.update(ik_status=status,ik_knots_checked=count)
         return status,count,detail
     # Recover geometry at a failed IK placement only. Preserve the center
@@ -520,6 +526,27 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             p,q=_dense(local,r.as_quat(),resolution)
             admit(p,q,s.group,"IK_POSE_ALTERNATIVE",s.relative_speed,s.standoff+extra,
                   maximum_gap=exterior_repair_limit(profile) if extra else None)
+    split_attempts=0
+    def split(s,failed,deadline):
+        nonlocal split_attempts
+        # Never split internal entry/bore strokes or special circular paths.
+        # A split has its own exact time/X interval and independently checked
+        # spray footprint; it cannot inherit parents' credited area or IK.
+        if s.internal or s.circular or s.strategy=="IK_SPLIT_TRACKING" or len(s.local)<12:
+            return
+        if split_attempts>=24 or time.monotonic()+.5>=deadline: return
+        split_attempts+=1
+        cut=max(3,min(len(s.local)-4,int(failed)))
+        if cut<max(4,len(s.local)//10) or cut>len(s.local)-max(4,len(s.local)//10):
+            cut=len(s.local)//2
+        intervals=((0,cut+1),(cut,len(s.local)))
+        for a,b in intervals:
+            cancel()
+            if time.monotonic()+.5>=deadline: break
+            mode="STATIONARY_TCP" if s.strategy=="STATIONARY_TCP" else "IK_SPLIT_TRACKING"
+            admit(s.local[a:b].copy(),s.quat[a:b].copy(),s.group,mode,
+                  s.relative_speed,s.standoff,maximum_gap=s.maximum_gap)
+
     diagnostics=[]; search={}; workspace_records=[]
     feasible_union=np.zeros(len(weights),bool)
     if model is not None:
@@ -536,27 +563,35 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         worker_backend=WorkerBackend()
         inverse=np.linalg.inv(wr)
         def preseed(tasks,hints,deadline):
-            if getattr(backend,"cp",None) is None or time.monotonic()>=deadline:
+            if not tasks or getattr(backend,"cp",None) is None or time.monotonic()>=deadline:
                 return hints
             ps=[]; rs=[]; qs=[]; keys=[]
             for i,t in tasks:
                 s=candidates[i]; p=materialize([(s,t,0.,0.)])[0]
-                ix=np.unique(np.linspace(0,len(s.local)-1,min(8,len(s.local)),dtype=int))
+                # Sample up to 16 anchors for long strokes in one GPU
+                # batch; CPU still validates every knot independently.
+                ix=np.unique(np.linspace(0,len(s.local)-1,min(16 if len(s.local)>=64 else 8,len(s.local)),dtype=int))
                 xyz=p["world_tcp_m"][ix]
                 rot=Rotation.from_quat(p["world_quat_xyzw"][ix]).as_matrix()
                 ps.extend(xyz@inverse[:3,:3].T+inverse[:3,3])
                 rs.extend(inverse[:3,:3]@rot)
                 hint=hints.get((i,t))
-                qs.extend(hint[ix] if hint is not None else np.tile(model.center,(len(ix),1)))
+                if isinstance(hint,dict):
+                    qs.extend(hint.get("knots",{}).get(int(k),model.center) for k in ix)
+                else:
+                    qs.extend(hint[ix] if hint is not None else np.tile(model.center,(len(ix),1)))
                 keys.extend(((i,t),int(k)) for k in ix)
             batch=axial_gpu_seed_batch(model,np.asarray(ps),np.asarray(rs),np.asarray(qs),worker_backend,cancel)
             if len(batch)!=len(ps): return hints
             merged={}
             for key in tasks:
                 hint=hints.get(key)
-                merged[key]={"knots":dict(enumerate(hint)) if hint is not None else {}}
+                merged[key]={"knots":dict(hint.get("knots",{})) if isinstance(hint,dict)
+                             else dict(enumerate(hint)) if hint is not None else {},
+                             "gpu_knots":{}}
             for (key,k),seed in zip(keys,batch):
-                merged[key]["knots"][k]=seed
+                merged[key]["gpu_knots"][k]=seed
+                merged[key]["knots"].setdefault(k,seed)
             for key,value in merged.items():
                 value["first"]=value["knots"][0]
                 value["last"]=value["knots"][len(candidates[key[0]].local)-1]
@@ -565,7 +600,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         progress_callback(f"[NATIVE WORKSPACE] Parallel moving IK mapping; budget {ik_search_seconds:g}s")
         ordered,diagnostics,search,workspace_records,feasible_union=map_workspace(
             candidates,weights,wp,conveyor,paint,t0,t1,xstep,screen,cancel,
-            search_start+ik_search_seconds,recover=recover,preseed=preseed,
+            search_start+ik_search_seconds,recover=recover,preseed=preseed,split=split,
             workers=ik_workers,progress=progress_callback)
         search["elapsed_s"]=time.monotonic()-search_start
         proposals=materialize([p[:4] for p in ordered])
@@ -599,7 +634,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
         schedule_kind="IK_SCREENED" if model is not None else "GEOMETRY_ONLY",
-        ik_search=search,ik_diagnostics=diagnostics,workspace_records=workspace_records,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,
+        ik_search=search,ik_diagnostics=diagnostics,workspace_records=workspace_records,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,ik_split_attempts=split_attempts,
         paint_time_s=sum(p["end_s"]-p["start_s"] for p in proposals),
         transfer_gap_s=sum(p["duration_s"] for p in transfers),
         groups=[
@@ -694,7 +729,7 @@ def save_ik_diagnostics_csv(path,result):
     if any(Path(str(path)+suffix).exists() for suffix in (".plan.json",".joints.json")):
         raise ValueError("Choose a new filename with no controller companion")
     fields=["record_type","group_id","strategy","start_s","product_world_x_m",
-            "ik_status","ik_knots_checked","knots","failed_knot"]
+            "ik_status","ik_knots_checked","knots","failed_knot","attempts"]
     with path.open("w",encoding="utf-8",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=fields+list(_TIME_REFERENCE_FIELDS))
         writer.writeheader()
@@ -712,7 +747,7 @@ def save_workspace_csv(path,result):
         raise ValueError("Choose a new filename with no controller companion")
     fields=["record_type","candidate_id","group_id","surface_ids","strategy","start_s","end_s",
             "product_world_x_m","product_end_x_m","ik_status","ik_knots_checked","knots","failed_knot",
-            "candidate_area_mm2","scheduled"]
+            "candidate_area_mm2","scheduled","attempts"]
     with path.open("w",encoding="utf-8",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=fields+list(_TIME_REFERENCE_FIELDS))
         writer.writeheader()

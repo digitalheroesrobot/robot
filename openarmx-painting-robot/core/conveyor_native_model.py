@@ -50,10 +50,13 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
     orientations=inverse[:3,:3]@Rotation.from_quat(proposal["world_quat_xyzw"]).as_matrix()
     best_count=0; reason="IK_UNRESOLVED"
     n=len(positions)
+    repeated=(np.max(np.abs(np.diff(positions,axis=0)),axis=1)<1e-10)&(
+              np.max(np.abs(np.diff(orientations,axis=0)),axis=(1,2))<1e-10)
     if details is not None: details.clear()
-    knot_hints={}
+    knot_hints={}; gpu_hints={}
     if isinstance(seed_hint,dict):
         knot_hints=seed_hint.get("knots",{})
+        gpu_hints=seed_hint.get("gpu_knots",{})
     elif seed_hint is not None:
         values=np.asarray(seed_hint,float)
         if values.shape==(n,len(model.center)):
@@ -73,18 +76,39 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             return None,"IK_DISCONTINUITY"
         return candidate,"IK_KNOTS_PASSED"
 
-    def trace(order,initial):
+    def trace(order,initial,saved=()):
         q=initial.copy(); path=[]; failure="IK_UNRESOLVED"; lookahead={}
-        for i in order:
+        # Checkpoint is a hint, not authority. Revalidate every saved joint
+        # against this exact placement and the original continuity constraint.
+        for i,joints in zip(order,saved):
+            cancel()
+            if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
+            candidate,_=valid((joints,),positions[i],orientations[i],q if path else None)
+            if candidate is None: break
+            path.append(candidate.copy()); q=candidate
+        for i in order[len(path):]:
             cancel()
             if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
             p,r=positions[i],orientations[i]
             previous=q if path else None
-            candidate,failure=valid(model.solve(p,r,q),p,r,previous)
+            # Fixed-world TCP strokes repeat the same Cartesian target.
+            # Reuse the preceding joint vector only after the same FK,
+            # axis, limits and continuity validation, not an IK shortcut.
+            candidate=None
+            if previous is not None:
+                if repeated[i if order.step<0 else i-1]:
+                    candidate,failure=valid((previous,),p,r,previous)
+            if candidate is None:
+                candidate,failure=valid(model.solve(p,r,q),p,r,previous)
             if candidate is None:
                 hinted=knot_hints.get(i)
                 if hinted is not None and not np.array_equal(hinted,q):
                     candidate,status=valid(model.solve(p,r,hinted),p,r,previous)
+                    if status=="IK_DISCONTINUITY": failure=status
+                gpu_hint=gpu_hints.get(i)
+                if candidate is None and gpu_hint is not None and not np.array_equal(gpu_hint,q) and not (
+                    hinted is not None and np.array_equal(gpu_hint,hinted)):
+                    candidate,status=valid(model.solve(p,r,gpu_hint),p,r,previous)
                     if status=="IK_DISCONTINUITY": failure=status
                 prior=lookahead.pop(i,None) if candidate is None else None
                 if prior is not None:
@@ -131,16 +155,35 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
                 seed=np.asarray(seed,float)
                 if seed.shape==model.center.shape and np.isfinite(seed).all():
                     attempts.append((reverse,seed))
+    for reverse,i in ((False,0),(True,n-1)):
+        seed=gpu_hints.get(i)
+        if seed is not None and not any(rev==reverse and np.array_equal(q,seed) for rev,q in attempts):
+            attempts.append((reverse,np.asarray(seed,float)))
     attempts.extend([(False,model.center),(True,model.center)])
     if hasattr(model,"seeds"):
         seeds=list(model.seeds(model.center,6))
         attempts.extend((False,seed) for seed in seeds if not np.array_equal(seed,model.center))
-    for reverse,seed in attempts:
+    resume=seed_hint.get("resume") if isinstance(seed_hint,dict) else None
+    attempt_index=0; saved=()
+    if resume is not None:
+        # Only same-position retries supply this state; neighbour placements
+        # receive ordinary seeds. A stale checkpoint cannot bypass valid().
+        attempts=resume["attempts"]
+        attempt_index=resume["attempt_index"]
+        saved=resume["path"]
+        best_count=resume["best_count"]
+        reason=resume["reason"]
+        if details is not None:
+            details.update(resume["best_detail"])
+    for index in range(attempt_index,len(attempts)):
+        reverse,seed=attempts[index]
         order=range(n-1,-1,-1) if reverse else range(n)
-        path,status,failed=trace(order,seed)
-        if len(path)>best_count or best_count==0:
+        path,status,failed=trace(order,seed,saved if index==attempt_index else ())
+        if len(path)>best_count or (len(path)==best_count and reason=="UNTESTED_BUDGET") or best_count==0:
             best_count=len(path); reason=status
-            if details is not None: details.update(failed_knot=failed,trace_direction="reverse" if reverse else "forward")
+            if details is not None:
+                details.update(failed_knot=failed,trace_direction="reverse" if reverse else "forward",
+                    partial_knots={i:q.copy() for i,q in zip(order,path)})
         if status=="IK_KNOTS_PASSED":
             joints=np.asarray(path[::-1] if reverse else path)
             if details is not None:
@@ -151,6 +194,11 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
                     actual_world_quat_xyzw=Rotation.from_matrix(rot).as_quat(),
                     failed_knot=None,trace_direction="reverse" if reverse else "forward",
                     joint_names=list(getattr(model,"names",[])))
+                details.pop("partial_knots",None)
             return status,n
-        if status=="UNTESTED_BUDGET": return status,best_count
-    return reason,best_count
+        if status=="UNTESTED_BUDGET":
+            if details is not None:
+                details["resume"]=dict(attempts=attempts,attempt_index=index,path=np.asarray(path),
+                    best_count=best_count,reason=reason,best_detail=dict(details))
+            return status,best_count
+    return ("IK_UNRESOLVED" if reason=="UNTESTED_BUDGET" else reason),best_count

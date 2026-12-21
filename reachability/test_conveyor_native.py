@@ -314,6 +314,151 @@ class NativeTests(unittest.TestCase):
             lambda *args,**kwargs: ("IK_KNOTS_PASSED",1,{}),lambda:None,time.monotonic()+2.,workers=1)
         self.assertFalse(r); self.assertFalse(union.any()); self.assertEqual(d[0]["ik_status"],"IK_INCOMPLETE")
 
+    def test_timeout_resume_rechecks_prefix_and_avoids_repeated_solves(self):
+        from unittest.mock import patch
+        from core.conveyor_native_model import screen_proposal
+        clock=[0.]
+        class Model:
+            center=np.zeros(7); lower=-np.ones(7); upper=np.ones(7)
+            def __init__(self): self.calls=0; self.fk_calls=0
+            def solve(self,p,r,q):
+                self.calls+=1; clock[0]+=.1
+                return np.r_[p,np.zeros(4)],0.,0.,0.
+            def fk(self,q):
+                self.fk_calls+=1
+                return q[:3],np.eye(3)
+        model=Model()
+        proposal=dict(world_tcp_m=np.column_stack((np.arange(10)*.01,np.zeros((10,2)))),
+                      world_quat_xyzw=np.tile([0.,0.,0.,1.],(10,1)))
+        with patch("core.conveyor_native_model.time.monotonic",side_effect=lambda:clock[0]):
+            detail={}; status,count=screen_proposal(proposal,model,np.eye(4),CPU,lambda:None,.35,details=detail)
+            self.assertEqual((status,count),("UNTESTED_BUDGET",3))
+            self.assertNotIn("joint_positions_rad",detail)
+            checked_before=model.fk_calls
+            resumed={}; status,count=screen_proposal(proposal,model,np.eye(4),CPU,lambda:None,2.,
+                details=resumed,seed_hint={"resume":detail["resume"]})
+            self.assertEqual((status,count),("IK_KNOTS_PASSED",10))
+            self.assertEqual(model.calls,11) # 3 reused, interrupted knot re-solved
+            self.assertGreaterEqual(model.fk_calls-checked_before,10)
+            np.testing.assert_allclose(resumed["actual_world_tcp_m"],proposal["world_tcp_m"])
+            # Stale/out-of-limit checkpoint cannot be trusted: restart at its invalid knot.
+            checkpoint=dict(detail["resume"],path=detail["resume"]["path"].copy())
+            checkpoint["path"][1,0]=5.
+            repaired={}; status,count=screen_proposal(proposal,model,np.eye(4),CPU,lambda:None,4.,
+                details=repaired,seed_hint={"resume":checkpoint})
+            self.assertEqual((status,count),("IK_KNOTS_PASSED",10))
+            self.assertTrue(np.all(np.abs(repaired["joint_positions_rad"])<=1.))
+            np.testing.assert_allclose(repaired["actual_world_tcp_m"],proposal["world_tcp_m"])
+
+    def test_stationary_tcp_reuses_ik_but_validates_every_knot(self):
+        import time
+        from core.conveyor_native_model import screen_proposal
+        class Model:
+            center=np.zeros(7); lower=-np.ones(7); upper=np.ones(7)
+            def __init__(self): self.calls=0; self.fk_calls=0
+            def solve(self,p,r,q): self.calls+=1; return np.r_[p,np.zeros(4)],0.,0.,0.
+            def fk(self,q): self.fk_calls+=1; return q[:3],np.eye(3)
+        m=Model(); n=100
+        p=dict(world_tcp_m=np.tile([.1,.2,.3],(n,1)),
+               world_quat_xyzw=np.tile([0.,0.,0.,1.],(n,1)))
+        details={}
+        self.assertEqual(screen_proposal(p,m,np.eye(4),CPU,lambda:None,time.monotonic()+2.,
+                         details=details),("IK_KNOTS_PASSED",n))
+        self.assertEqual(m.calls,1)
+        self.assertGreaterEqual(m.fk_calls,n)
+        np.testing.assert_allclose(details["actual_world_tcp_m"],p["world_tcp_m"])
+
+    def test_adaptive_workspace_resume_has_one_final_record_and_no_false_credit(self):
+        import time
+        n=209; q=np.tile([0.,0.,0.,1.],(n,1)); p=np.zeros((n,3))
+        s=Stroke(1,"A",p,q,np.linspace(0,1,n),np.array([0]),0.,0.,100.)
+        calls=[]
+        def screen(stroke,t,deadline,seed_hint=None):
+            calls.append((t,seed_hint))
+            if seed_hint and "resume" in seed_hint:
+                return "IK_KNOTS_PASSED",n,{}
+            return "UNTESTED_BUDGET",175,{"failed_knot":175,"resume":{"path":np.zeros((175,7))}}
+        def preseed(tasks,hints,deadline):
+            self.assertTrue(all("resume" not in v for v in hints.values() if isinstance(v,dict)))
+            return hints
+        r,d,stats,rows,union=map_workspace([s],np.ones(1),np.eye(4),30.,150.,0.,2.,5.,
+            screen,lambda:None,time.monotonic()+3.,workers=1,max_trials=2,preseed=preseed)
+        self.assertEqual(len(calls),2); self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["attempts"],2)
+        self.assertEqual(rows[0]["ik_status"],"IK_KNOTS_PASSED")
+        self.assertEqual(stats["resumed_passed"],1)
+        self.assertEqual(stats["total_attempts"],2)
+        self.assertFalse(d); self.assertTrue(union.all()); self.assertEqual(len(r),1)
+        r,d,stats,rows,union=map_workspace([s],np.ones(1),np.eye(4),30.,150.,0.,2.,5.,
+            screen,lambda:None,time.monotonic()+3.,workers=1,max_trials=1)
+        self.assertFalse(r); self.assertFalse(union.any()); self.assertEqual(d[0]["ik_status"],"UNTESTED_BUDGET")
+
+    def test_adaptive_split_candidates_are_screened_independently(self):
+        import time
+        n=20; q=np.tile([0.,0.,0.,1.],(n,1)); p=np.zeros((n,3))
+        s=Stroke(1,"long",p,q,np.linspace(0,1,n),np.array([0,1]),0.,2.,100.)
+        candidates=[s]; checked=[]
+        def split(stroke,failed,deadline):
+            if stroke.strategy=="long":
+                candidates.append(Stroke(1,"short",p[:10],q[:10],np.linspace(0,.4,10),
+                    np.array([0]),0.,2.,100.))
+        def screen(stroke,t,deadline,**kwargs):
+            checked.append(stroke.strategy)
+            return ("IK_KNOTS_PASSED",10,{}) if stroke.strategy=="short" else ("IK_UNRESOLVED",8,{"failed_knot":8})
+        r,d,stats,rows,union=map_workspace(candidates,np.ones(2),np.eye(4),30.,150.,0.,3.,30.,
+            screen,lambda:None,time.monotonic()+3.,workers=1,split=split,max_trials=12)
+        self.assertIn("short",checked); self.assertTrue(r)
+        self.assertTrue(union[0]); self.assertFalse(union[1])
+        self.assertTrue(all(s.strategy=="short" for s,*_ in r))
+
+    @unittest.skipUnless(HAS_VTK,"VTK required")
+    def test_native_split_rechecks_real_geometry_before_ik(self):
+        from unittest.mock import patch
+        class Model: pass
+        def screen(p,m,wr,backend,cancel,deadline,*,details,seed_hint):
+            n=len(p["times_s"])
+            if p["strategy"]=="IK_SPLIT_TRACKING":
+                return "IK_KNOTS_PASSED",n
+            details.update(failed_knot=n//2)
+            return "IK_UNRESOLVED",n//2
+        with patch("core.conveyor_native_model.screen_proposal",side_effect=screen):
+            r=self.case(model_loader=Model,reach=(np.zeros(3),2.,0.),
+                        ik_search_seconds=5.,ik_workers=1)
+        self.assertGreater(r["ik_split_attempts"],0)
+        self.assertTrue(any(p["strategy"]=="IK_SPLIT_TRACKING" for p in r["proposals"]))
+        self.assertGreater(r["ik_area_mm2"],0.)
+        self.assertLessEqual(r["ik_area_mm2"],r["target_area_mm2"]+1e-6)
+        self.assertTrue(all(p["ik_status"]=="IK_KNOTS_PASSED" for p in r["proposals"]))
+
+    def test_adaptive_group_allocation_keeps_broad_fairness(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3)); offsets=np.array([0.,.1])
+        candidates=[Stroke(g,"A",p,q,offsets,np.array([g-1]),0.,4.,100.) for g in (1,2)]
+        call_order=[]
+        def screen(s,*args,**kwargs):
+            call_order.append(s.group)
+            return ("IK_KNOTS_PASSED",2,{}) if s.group==2 else ("IK_UNRESOLVED",0,{})
+        r,d,stats,rows,union=map_workspace(candidates,np.ones(2),np.eye(4),30.,150.,0.,5.,5.,
+            screen,lambda:None,time.monotonic()+3.,workers=1,max_trials=12)
+        self.assertEqual(call_order[:4],[1,2,1,2])
+        self.assertGreater(call_order.count(1),call_order.count(2))
+        self.assertFalse(union[0]); self.assertTrue(union[1])
+
+    def test_equal_area_optimizer_prefers_compact_schedule(self):
+        q=np.tile([0.,0.,0.,1.],(2,1))
+        def place(i,g,t):
+            p=np.array([[-30*t,0.,0.],[-30*(t+1),0.,0.]])
+            return Placement(i,Stroke(g,"A",p,q,np.array([0.,1.]),np.array([g]),
+                t,t,100.),t,{})
+        # Both routes cover the same samples. The later start eliminates idle.
+        placements=[place(0,0,0.),place(1,0,4.),place(2,1,5.)]
+        for use_milp in (False,True):
+            r,_=optimize(placements,np.ones(2),np.eye(4),30.,150.,0.,7.,
+                         lambda:None,use_milp=use_milp)
+            self.assertEqual([t for _,t,*_ in r],[4.,5.])
+            self.assertAlmostEqual(sum(gain for _,_,gain,_,_ in r),2.)
+            self.assertEqual(r[1][3],0.)
+
     def test_numerical_model_fk_and_joint_export(self):
         import time
         from core.conveyor_native_model import screen_proposal

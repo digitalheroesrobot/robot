@@ -98,6 +98,9 @@ class ConveyorNativeReport(QDialog):
         group_search=search.get("groups",{}).get(gid,{}) if gid is not None else {}
         trial=(f" Workspace IK: {search['placements_passed']}/{search['placements_tested']} placements passed; "
                f"{search.get('workers',1)} workers; {search.get('optimizer','')}. "
+               f"V2 attempts: {search.get('total_attempts',search['placements_tested'])}; "
+               f"resumed {search.get('resumed_attempts',0)} ({search.get('resumed_passed',0)} passed); "
+               f"split recovery {self.result.get('ik_split_attempts',0)}. "
                + (f"Selected group: {group_search['passed']}/{group_search['tested']} passed at "
                   f"{group_search['distinct_x']} tested X points. " if group_search else "")
                + (" Time/trial budget reached." if any(search.get(k) for k in

@@ -108,7 +108,7 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
     fallback works on SciPy versions without mixed-integer programming.
     """
     width=max(1,min(width,64*1024*1024//max(1,len(area)*len(placements))))
-    paths=[]; best=None; best_key=(-1.,-math.inf,-math.inf,-math.inf)
+    paths=[]; best=None; best_key=(-1.,-math.inf,-math.inf,-math.inf,-math.inf)
     # Every state has a coverage bitmask over compressed exact sample cells.
     # Keep a diverse set of best histories for each possible final placement.
     for j,p in enumerate(placements):
@@ -121,7 +121,11 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
                 gain=float(area[hits[j][~mask[hits[j]]]].sum())
                 if gain<=1e-12: continue
                 proposals.append((score+gain,route+(j,),mask,paint+p.stroke.duration))
-        proposals.sort(key=lambda v:(-v[0],len(v[1]),p.end-first_time-v[3],v[1]))
+        def route_cost(v):
+            score,route,_,paint=v
+            span=p.end-placements[route[0]].start
+            return -score,max(0.,span-paint),span,len(route),route
+        proposals.sort(key=route_cost)
         retained=[]; unique=set()
         for score,route,mask,paint in proposals:
             if len(route)>1:
@@ -130,7 +134,8 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
             if key in unique: continue
             unique.add(key)
             retained.append((score,route,mask,paint))
-            overall=(score,-p.end,-len(route),-(p.end-first_time-paint))
+            span=p.end-placements[route[0]].start
+            overall=(float(area[mask].sum()),-max(0.,span-paint),-span,-p.end,-len(route))
             if overall>best_key:
                 best_key=overall; best=route
             if len(retained)>=width: break
@@ -189,22 +194,30 @@ def _milp(placements, area, hits, compat, fallback, cancel, seconds=5.):
     chosen=np.flatnonzero(result.x[:n]>.5).tolist()
     if any(not compat[i,j] for i,j in zip(chosen,chosen[1:])):
         return fallback,"DAG_BEAM (MILP incumbent incompatible)"
-    # Secondary solve at the same achieved weighted coverage: minimize finish
-    # time and then stroke count. A time-limited or numerically worse result
+    # Secondary solve at the same achieved weighted coverage: minimize idle
+    # gaps and then span / finish / stroke count. A time-limited or numerically worse result
     # never displaces the primary incumbent.
     def score(route):
         covered=np.zeros(m,bool)
         for i in route: covered[hits[i]]=True
-        return (float(area[covered].sum()),
-                -placements[route[-1]].end if route else -math.inf,-len(route))
+        if not route: return (0.,-math.inf,-math.inf,-math.inf,0)
+        span=placements[route[-1]].end-placements[route[0]].start
+        paint=sum(placements[i].stroke.duration for i in route)
+        return (float(area[covered].sum()),-max(0.,span-paint),-span,
+                -placements[route[-1]].end,-len(route))
     remaining=seconds-(time.monotonic()-begin)
     if chosen and remaining>.1:
         floor=score(chosen)[0]/max(float(area.sum()),1e-30)
         end_times=np.asarray([p.end for p in placements])
         span=max(1.,float(end_times.max()-min(p.start for p in placements)))
         secondary=np.zeros(size)
-        secondary[:n]=1e-5/n
-        secondary[sink:sink+n]=(end_times-end_times.min())/span
+        secondary[:n]=1e-7/n
+        for k,(i,j) in enumerate(edges):
+            secondary[n+m+k]=(placements[j].start-placements[i].end)/span
+        starts=np.asarray([p.start for p in placements])
+        # Compact span and then finish tie-break; source/sink are unique.
+        secondary[source:source+n]=-1e-4*(starts-starts.min())/span
+        secondary[sink:sink+n]=1.001e-4*(end_times-starts.min())/span
         try:
             refine=milp(secondary,integrality=integrality,bounds=bounds,
                 constraints=[constraints,LinearConstraint(-objective,floor-1e-12,np.inf)],
@@ -224,6 +237,8 @@ def _milp(placements, area, hits, compat, fallback, cancel, seconds=5.):
         k=chosen.index(i)
         can_remove=k==0 or k==len(chosen)-1 or compat[chosen[k-1],chosen[k+1]]
         if can_remove and np.all(counts[hits[i]]>1):
+            # Never manufacture high utilization by adding an unnecessary
+            # paint-on stroke to fill an idle gap.
             counts[hits[i]]-=1; chosen.remove(i)
     if score(chosen)<score(fallback):
         return fallback,"DAG_BEAM (better incumbent)"
@@ -258,7 +273,7 @@ def optimize(placements, weights, product, conveyor, speed, first_time, last_tim
 
 
 def map_workspace(candidates, weights, product, conveyor, speed, first_time, last_time,
-                  xstep, screen, cancel, deadline, *, recover=None, preseed=None,
+                  xstep, screen, cancel, deadline, *, recover=None, preseed=None, split=None,
                   workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
                   clock=time.monotonic):
     """Fair round-robin group mapping before any final schedule is committed.
@@ -271,8 +286,14 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     group_ids=sorted({s.group for s in candidates})
     ranked_groups={}
     queues={g:[] for g in group_ids}; grids={}; queued=set(); tested=set()
-    records=[]; placements=[]; hints=defaultdict(list); rejected=[]; recovered=set()
+    records=[]; placements=[]; hints=defaultdict(list); partial_hints=defaultdict(list); recovered=set()
     group_pass=Counter(); group_trials=Counter(); recovered_sources=[]
+    group_samples={g:np.unique(np.concatenate([s.hits for s in candidates if s.group==g]))
+                   for g in group_ids}
+    record_indices={}; attempts=Counter(); retries={g:[] for g in group_ids}
+    checkpoints={}; resumed=0; resumed_passed=0; split_sources=[]; split_done=set()
+    feasible_union=np.zeros(len(weights),bool)
+    total_attempts=0
     max_trials=max(1,int(max_trials)); max_passed=max(1,int(max_passed))
     step=xstep/conveyor
     def enqueue(i,t,priority):
@@ -296,6 +317,26 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
         cancel()
         ranked_groups[g]=_rank_group([i for i,s in enumerate(candidates) if s.group==g],candidates,weights)
         for rank,i in enumerate(ranked_groups[g]): add(i,rank)
+    def retry_priority(i,count):
+        s=candidates[i]
+        gain=float(weights[s.hits[~feasible_union[s.hits]]].sum())
+        # Prefer partial proofs of large uncovered regions, but allow
+        # zero-progress timeouts their own bounded second chance.
+        return -gain*(.25+.75*count/max(1,len(s.local)))
+
+    def pop_fresh(g):
+        # Look at the front of the broad-search queue only: coverage guides
+        # the order but cannot starve later X intervals or smaller strokes.
+        pool=[heapq.heappop(queues[g]) for _ in range(min(8,len(queues[g])))]
+        def key(item):
+            priority,i,t=item
+            s=candidates[i]; area=float(weights[s.hits].sum())
+            novel=float(weights[s.hits[~feasible_union[s.hits]]].sum())
+            return priority-2.*novel/max(area,1e-30),i,t
+        best=min(pool,key=key); pool.remove(best)
+        for item in pool: heapq.heappush(queues[g],item)
+        return best
+
     def refine_slots(route):
         # Propose exact moving times just after already-screened predecessors
         # or near the start of unused schedule windows. Re-screen at the new
@@ -319,53 +360,101 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                         enqueue(i,a,-2)
                         # A slightly delayed exact time can help continuity.
                         if a+step<=b: enqueue(i,a+step,-1)
+                        # Try the far end of the gap too; a later feasible
+                        # start can reduce waiting before the next stroke.
+                        enqueue(i,b,-1)
 
-    cursor=0; wave=0
+    cursor=0; wave=0; last_optimized=0
     with ThreadPoolExecutor(max_workers=workers,thread_name_prefix="native-ik") as pool:
-        while len(tested)<max_trials and len(placements)<max_passed and clock()<deadline:
+        while total_attempts<max_trials and len(placements)<max_passed and clock()<deadline:
             cancel()
             # Geometry recovery remains on the owning thread (VTK/CAD not
             # assumed thread-safe). Give each failed group a fair turn.
-            if recover is not None and recovered_sources and len(records)>=2*len(group_ids):
+            if recover is not None and recovered_sources and len(group_trials)==len(group_ids):
                 for _ in range(min(2,len(recovered_sources))):
                     i=recovered_sources.pop(0)
                     if i in recovered or hints[i]: continue
                     recovered.add(i); old=len(candidates)
                     recover(candidates[i],deadline)
-                    for j in range(old,len(candidates)): add(j,2)
+                    for j in range(old,len(candidates)):
+                        add(j,2); g=candidates[j].group; ranked_groups[g].append(j)
+                        group_samples[g]=np.union1d(group_samples[g],candidates[j].hits)
+            if split is not None and split_sources and len(group_trials)==len(group_ids):
+                # CAD geometry is never evaluated concurrently. Split only
+                # a bounded number of distinct long paths, then re-screen.
+                i,failed,t=split_sources.pop(0)
+                if i not in split_done:
+                    split_done.add(i); old=len(candidates)
+                    split(candidates[i],failed,deadline)
+                    for j in range(old,len(candidates)):
+                        add(j,1); g=candidates[j].group; ranked_groups[g].append(j)
+                        group_samples[g]=np.union1d(group_samples[g],candidates[j].hits)
+                        enqueue(j,max(candidates[j].earliest,min(t,candidates[j].latest)),-3)
             tasks=[]
+            # After two fair explorations of each group, give under-covered
+            # groups more turns (at most 2x the normal share).
+            demand={}
+            for g,ix in group_samples.items():
+                demand[g]=1.+float(weights[ix[~feasible_union[ix]]].sum())/max(float(weights[ix].sum()),1e-30)
             for _ in range(workers):
-                if len(tested)>=max_trials or len(placements)+len(tasks)>=max_passed: break
-                if not any(queues.values()): break
-                for _ in group_ids:
-                    g=group_ids[cursor%len(group_ids)]; cursor+=1
-                    if queues[g]: break
-                else: break
-                _,i,t=heapq.heappop(queues[g]); queued.discard((i,t)); tested.add((i,t))
+                if total_attempts+len(tasks)>=max_trials or len(placements)+len(tasks)>=max_passed: break
+                if not any(queues.values()) and not any(retries.values()): break
+                pending=Counter(candidates[i].group for i,t in tasks)
+                active=[g for g in group_ids if queues[g] or retries[g]]
+                if not active: break
+                if any(group_trials[g]+pending[g]<2 for g in active):
+                    for _ in group_ids:
+                        g=group_ids[cursor%len(group_ids)]; cursor+=1
+                        if g in active and group_trials[g]+pending[g]<2: break
+                else:
+                    g=min(active,key=lambda g:((group_trials[g]+pending[g])/demand[g],g))
+                # Alternate fresh X trials and continuation once each group
+                # has had its initial broad exploration.
+                turn=group_trials[g]+pending[g]
+                if retries[g] and (not queues[g] or (turn>=2 and turn%2==0)):
+                    _,i,t=heapq.heappop(retries[g])
+                else:
+                    _,i,t=pop_fresh(g); queued.discard((i,t)); tested.add((i,t))
                 tasks.append((i,t))
             if not tasks: break
             # Prior successes at nearby X are only warm starts, never reused as
             # feasibility. Seed paths can be safely reused by different workers.
             seeds={}
             for i,t in tasks:
-                if hints[i]: seeds[(i,t)]=min(hints[i],key=lambda a:abs(a[0]-t))[1]
+                if (i,t) in checkpoints:
+                    seeds[(i,t)]=checkpoints.pop((i,t)); resumed+=1
+                elif hints[i]:
+                    seeds[(i,t)]=min(hints[i],key=lambda a:abs(a[0]-t))[1]
+                elif partial_hints[i]:
+                    knots=min(partial_hints[i],key=lambda a:abs(a[0]-t))[1]
+                    seeds[(i,t)]=dict(knots=knots,first=knots.get(0),last=knots.get(len(candidates[i].local)-1))
             if preseed is not None:
-                seeds=preseed(tasks,seeds,deadline)
+                # GPU batch across new placements only; do not overwrite
+                # an exact-position continuation with speculative seeds.
+                fresh=[key for key in tasks if not isinstance(seeds.get(key),dict) or "resume" not in seeds[key]]
+                if fresh:
+                    seeds.update(preseed(fresh,{k:seeds[k] for k in fresh if k in seeds},deadline))
             futures=[pool.submit(screen,candidates[i],t,deadline,seed_hint=seeds.get((i,t))) for i,t in tasks]
             for (i,t),future in zip(tasks,futures):
                 status,count,detail=future.result()
                 cancel(); s=candidates[i]
                 if status=="IK_KNOTS_PASSED" and count!=len(s.local):
                     status="IK_INCOMPLETE"; detail={}
+                key=(i,t); attempts[key]+=1; total_attempts+=1
                 row=dict(candidate_id=i,group_id=s.group,strategy=s.strategy,start_s=t,
                          ik_status=status,ik_knots_checked=count,knots=len(s.local),
-                         failed_knot=detail.get("failed_knot"))
-                records.append(dict(row,end_s=t+s.duration,
+                         failed_knot=detail.get("failed_knot"),attempts=attempts[key])
+                record=dict(row,end_s=t+s.duration,
                     surface_ids=";".join(map(str,s.patch_ids)),
-                    candidate_area_mm2=float(weights[s.hits].sum())))
+                    candidate_area_mm2=float(weights[s.hits].sum()))
+                if key not in record_indices:
+                    record_indices[key]=len(records); records.append(record)
+                else: records[record_indices[key]]=record
                 group_trials[s.group]+=1
                 if status=="IK_KNOTS_PASSED":
                     placements.append(Placement(i,s,t,detail)); group_pass[s.group]+=1
+                    feasible_union[s.hits]=True
+                    if attempts[key]>1: resumed_passed+=1
                     if "joint_positions_rad" in detail:
                         hints[i].append((t,detail["joint_positions_rad"]))
                     # Refine around successful tested points at configured X
@@ -374,15 +463,36 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                     for neighbour in (t-step,t+step):
                         enqueue(i,neighbour,rank+4+len(hints[i]))
                 else:
-                    rejected.append({k:v for k,v in row.items() if k!="candidate_id"})
+                    knots=detail.get("partial_knots",{})
+                    if knots:
+                        partial_hints[i].append((t,knots))
+                        if len(partial_hints[i])>4: partial_hints[i].pop(0)
+                    if status=="UNTESTED_BUDGET" and "resume" in detail and attempts[key]<3:
+                        prior=seeds.get(key)
+                        saved_hints=dict(prior.get("knots",{})) if isinstance(prior,dict) else {}
+                        saved_hints.update(knots)
+                        checkpoints[key]=dict(resume=detail["resume"],knots=saved_hints,
+                            gpu_knots=prior.get("gpu_knots",{}) if isinstance(prior,dict) else {},
+                            first=saved_hints.get(0),last=saved_hints.get(len(s.local)-1))
+                        heapq.heappush(retries[s.group],(retry_priority(i,count),i,t))
                     if status!="UNTESTED_BUDGET" and i not in recovered and i not in recovered_sources:
                         recovered_sources.append(i)
+                    failed=detail.get("failed_knot")
+                    if (split is not None and len(s.local)>=12 and failed is not None
+                        and i not in split_done and not any(j==i for j,_,_ in split_sources)
+                        and (status!="UNTESTED_BUDGET" or count>=len(s.local)//2 or attempts[key]>=3)):
+                        split_sources.append((i,failed,t))
+                        # Large high-progress strokes first; leave smaller
+                        # groups their independent normal/retry turns.
+                        split_sources.sort(key=lambda a:retry_priority(a[0],len(candidates[a[0]].local)))
             wave+=1
-            progress(f"[NATIVE WORKSPACE] {len(records)} tested; {len(placements)} passed; "
+            progress(f"[NATIVE WORKSPACE V2] {len(records)} unique placements; {total_attempts} attempts; "
+                     f"{len(placements)} passed; {resumed} resumed ({resumed_passed} passed); "
                      f"{len(group_trials)}/{len(group_ids)} groups explored")
             # Broad noncommitting mapping first; periodic global incumbents
             # then direct exact-time refinement into remaining schedule holes.
-            if placements and wave%4==0 and clock()<deadline:
+            if placements and wave%4==0 and len(placements)>last_optimized and clock()<deadline:
+                last_optimized=len(placements)
                 trial,_=optimize(placements,weights,product,conveyor,speed,first_time,last_time,
                                  cancel,use_milp=False)
                 seen=np.zeros(len(weights),bool)
@@ -393,13 +503,17 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     selected={(id(s),t) for s,t,*_ in result}
     for row in records:
         row["scheduled"]=int((id(candidates[row["candidate_id"]]),row["start_s"]) in selected)
-    feasible_union=np.zeros(len(weights),bool)
-    for p in placements: feasible_union[p.stroke.hits]=True
+    # One final status per exact placement; historical timeouts superseded
+    # by a successful retry are not exported as current failures.
+    diag_fields=("group_id","strategy","start_s","ik_status","ik_knots_checked","knots","failed_knot","attempts")
+    rejected=[{k:r[k] for k in diag_fields} for r in records if r["ik_status"]!="IK_KNOTS_PASSED"]
     stats=dict(placements_tested=len(records),placements_passed=len(placements),
+               total_attempts=total_attempts,resumed_attempts=resumed,resumed_passed=resumed_passed,
+               split_sources=len(split_done),
                deadline_reached=clock()>=deadline,optimizer=method,workers=workers,
-               trial_budget_reached=len(records)>=max_trials,
+               trial_budget_reached=total_attempts>=max_trials,
                placement_budget_reached=len(placements)>=max_passed,
-               groups={g:dict(tested=group_trials[g],passed=group_pass[g],
+               groups={g:dict(tested=sum(r["group_id"]==g for r in records),attempts=group_trials[g],passed=group_pass[g],
                    distinct_x=len({r["start_s"] for r in records if r["group_id"]==g}),
                    candidates=len({r["candidate_id"] for r in records if r["group_id"]==g}))
                        for g in group_ids})
