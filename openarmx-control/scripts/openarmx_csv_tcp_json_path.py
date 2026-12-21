@@ -247,6 +247,7 @@ class OpenArmXCSVTcpJsonPath(Node):
     @staticmethod
 
     @staticmethod
+    @staticmethod
     def tcp_poses_match(first, second, position_tolerance=0.0005,
                         orientation_tolerance=math.radians(0.5)):
         dx = first.position.x - second.position.x
