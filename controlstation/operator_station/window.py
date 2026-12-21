@@ -14,74 +14,137 @@ from PySide6.QtWidgets import (
 
 
 class STLPreview(QWidget):
-    """Projected shaded triangle preview for an STL mesh."""
+    """Interactive shaded STL preview with rotation, zoom, and visible mesh edges."""
     def __init__(self, path=None, parent=None):
         super().__init__(parent)
+        self.path = None
+        self.triangles = []
+        self.yaw = -0.65
+        self.pitch = 0.48
+        self.zoom = 0.78
+        self._drag_pos = None
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setMinimumSize(160, 140)
-        self.setStyleSheet("background:#07121A; border:1px solid #24404C;")
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setStyleSheet("background-color:#07121A; border:1px solid #24404C;")
         self.set_path(path)
 
     def set_path(self, path):
-        self.path = path
-        self.update()
-
-    def paintEvent(self, event):
         from pathlib import Path
-        import struct, re, math
-        from PySide6.QtGui import QPainter, QPolygonF, QColor, QPen, QBrush
-        from PySide6.QtCore import QPointF
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#07121A"))
-        if not self.path:
-            painter.setPen(QColor("#8199A5"))
-            painter.drawText(self.rect().adjusted(12, 12, -12, -12), Qt.AlignmentFlag.AlignCenter, "NO PRODUCT")
-            painter.end()
-            return
-        try:
+        import struct, re
+        self.path = str(path) if path else None
+        self.triangles = []
+        if self.path:
             data = Path(self.path).read_bytes()
-            triangles = []
+            raw = []
             if len(data) >= 84:
                 count = struct.unpack_from("<I", data, 80)[0]
                 if 84 + count * 50 == len(data):
                     off = 84
                     for _ in range(count):
                         v = struct.unpack_from("<12fH", data, off)
-                        triangles.append((v[3:6], v[6:9], v[9:12]))
+                        raw.append((v[3:6], v[6:9], v[9:12]))
                         off += 50
-            if not triangles:
+            if not raw:
                 vertices = [tuple(map(float, x)) for x in re.findall(
-                    rb"vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)", data)]
-                triangles = [vertices[i:i+3] for i in range(0, len(vertices)-2, 3)]
-            points = [p for tri in triangles for p in tri]
+                    rb"vertex\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)", data)]
+                raw = [vertices[i:i+3] for i in range(0, len(vertices)-2, 3)]
+            points = [p for tri in raw for p in tri]
             if not points:
-                raise ValueError("STL has no triangles")
-            center = [sum(p[i] for p in points)/len(points) for i in range(3)]
-            span = max(max(p[i] for p in points)-min(p[i] for p in points) for i in range(3)) or 1
-            projected = []
-            for tri in triangles:
-                q = []
-                for p in tri:
-                    x,y,z = [(p[i]-center[i])/span for i in range(3)]
-                    q.append((x*.707-y*.707, x*.408+y*.408-z*.816))
-                projected.append((sum(x+y for x,y in q)/3,q))
-            flat = [p for _,t in projected for p in t]
-            xmin,xmax=min(p[0] for p in flat),max(p[0] for p in flat)
-            ymin,ymax=min(p[1] for p in flat),max(p[1] for p in flat)
-            scale=min((self.width()-36)/max(xmax-xmin,1e-6),(self.height()-36)/max(ymax-ymin,1e-6))
-            for _,tri in sorted(projected,key=lambda a:a[0]):
-                poly=QPolygonF([QPointF((x-(xmin+xmax)/2)*scale+self.width()/2,
-                    (y-(ymin+ymax)/2)*scale+self.height()/2) for x,y in tri])
-                a,b,c=tri
-                light=min(1,max(0,abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))*2.5))
-                shade=int(55+135*light)
-                painter.setPen(QPen(QColor("#153B46"),.3))
-                painter.setBrush(QBrush(QColor(35,shade,min(210,shade+25))))
-                painter.drawPolygon(poly)
-        except Exception as exc:
-            painter.setPen(QColor("#F08080"))
-            painter.drawText(self.rect().adjusted(12, 12, -12, -12),Qt.AlignmentFlag.AlignCenter,f"STL preview error:\n{exc}")
+                raise ValueError(f"No triangles found in STL: {self.path}")
+            center = [0.5 * (min(p[i] for p in points) + max(p[i] for p in points)) for i in range(3)]
+            span = max(max(p[i] for p in points) - min(p[i] for p in points) for i in range(3)) or 1.0
+            self.triangles = [tuple(tuple((p[i] - center[i]) / span for i in range(3)) for p in tri) for tri in raw]
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_pos is not None:
+            pos = event.position().toPoint()
+            delta = pos - self._drag_pos
+            self._drag_pos = pos
+            self.yaw += delta.x() * 0.012
+            self.pitch = max(-1.45, min(1.45, self.pitch + delta.y() * 0.012))
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event):
+        factor = 1.12 if event.angleDelta().y() > 0 else 1 / 1.12
+        self.zoom = max(0.25, min(3.5, self.zoom * factor))
+        self.update()
+        event.accept()
+
+    def paintEvent(self, event):
+        import math
+        from PySide6.QtGui import QPainter, QPolygonF, QColor, QPen, QBrush
+        from PySide6.QtCore import QPointF
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#07121A"))
+        if not self.triangles:
+            painter.setPen(QColor("#AFC2CD"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "NO PRODUCT")
+            painter.end()
+            return
+
+        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        projected = []
+        for tri in self.triangles:
+            pts = []
+            for x, y, z in tri:
+                xr = x * cy - y * sy
+                yr = x * sy + y * cy
+                yp = yr * cp - z * sp
+                zp = yr * sp + z * cp
+                pts.append((xr, -yp, zp))
+            a, b, c = pts
+            ux, uy, uz = b[0]-a[0], b[1]-a[1], b[2]-a[2]
+            vx, vy, vz = c[0]-a[0], c[1]-a[1], c[2]-a[2]
+            nx, ny, nz = uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
+            length = math.sqrt(nx*nx+ny*ny+nz*nz) or 1.0
+            nx, ny, nz = nx/length, ny/length, nz/length
+            light = max(0.0, nx*0.35 + ny*(-0.45) + nz*0.82)
+            intensity = 0.38 + 0.62 * light
+            depth = sum(p[2] for p in pts) / 3
+            projected.append((depth, pts, intensity))
+        all_pts = [p for _, tri, _ in projected for p in tri]
+        xmin, xmax = min(p[0] for p in all_pts), max(p[0] for p in all_pts)
+        ymin, ymax = min(p[1] for p in all_pts), max(p[1] for p in all_pts)
+        base = min((self.width()-44)/max(xmax-xmin,1e-6), (self.height()-44)/max(ymax-ymin,1e-6))
+        scale = base * self.zoom
+        cx, cy2 = (xmin+xmax)/2, (ymin+ymax)/2
+        for depth, tri, intensity in sorted(projected, key=lambda item:item[0]):
+            poly = QPolygonF([QPointF((x-cx)*scale+self.width()/2, (y-cy2)*scale+self.height()/2) for x,y,_ in tri])
+            r = int(42 + 105*intensity)
+            g = int(105 + 115*intensity)
+            b = int(125 + 115*intensity)
+            painter.setBrush(QBrush(QColor(min(r,255), min(g,255), min(b,255))))
+            painter.setPen(QPen(QColor("#07121A"), 1.15))
+            painter.drawPolygon(poly)
+        painter.setPen(QPen(QColor("#294B59"), 0.7))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(self.rect().adjusted(0,0,-1,-1))
+        painter.setPen(QColor("#8199A5"))
+        painter.drawText(10, self.height()-10, "Drag: rotate    Wheel: zoom")
         painter.end()
 
 
@@ -135,7 +198,11 @@ class ObjectSelectDialog(QDialog):
         mesh_dir=self.products_dir/"meshes"
         if mesh_dir.is_dir():
             for mesh in sorted(mesh_dir.glob("*")):
-                if mesh.is_file() and mesh.suffix.lower()==".stl":
+                lower_name = mesh.stem.lower()
+                if (mesh.is_file() and mesh.suffix.lower()==".stl"
+                        and not mesh.stem.startswith("_")
+                        and not lower_name.endswith("_collision")
+                        and "collision" not in lower_name):
                     name=mesh.stem; td=self.products_dir/"trajectories"
                     self.products[name]={
                         "mesh":mesh,
@@ -154,26 +221,40 @@ class ObjectSelectDialog(QDialog):
         self.column_btn.setChecked(mode=="column"); self.grid_btn.setChecked(mode=="grid")
         self._clear(); self.buttons={}
         if mode=="column":
-            listing=QWidget(); listing.setFixedWidth(165)
+            from PySide6.QtWidgets import QScrollArea
+            listing_scroll=QScrollArea()
+            listing_scroll.setFixedWidth(180)
+            listing_scroll.setWidgetResizable(True)
+            listing_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            listing_scroll.setStyleSheet("QScrollArea{background:#07121A;border:0;} QScrollArea>QWidget>QWidget{background:#07121A;}")
+            listing=QWidget()
+            listing.setStyleSheet("background:#07121A;")
             col=QVBoxLayout(listing); col.setContentsMargins(0,0,0,0)
             for name in self.products:
                 b=QPushButton(name); b.setCheckable(True); b.setMinimumHeight(48)
                 b.setStyleSheet("text-align:left;padding-left:12px;")
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 col.addWidget(b); self.buttons[name]=b
-            col.addStretch(); self.content_layout.addWidget(listing)
+            col.addStretch()
+            listing_scroll.setWidget(listing)
+            self.content_layout.addWidget(listing_scroll)
             self.preview=STLPreview()
             self.content_layout.addWidget(self.preview,1)
             if not self.products: self.preview.setText("No STL products in products/meshes")
             elif self.selected_product: self._choose(self.selected_product)
         else:
             scroll=QScrollArea(); scroll.setWidgetResizable(True)
-            scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;}")
-            body=QWidget(); grid=QGridLayout(body); grid.setSpacing(12)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;} QScrollArea>QWidget>QWidget{background:#07121A;}")
+            scroll.viewport().setStyleSheet("background:#07121A;")
+            body=QWidget(); body.setStyleSheet("background:#07121A;")
+            grid=QGridLayout(body); grid.setSpacing(12)
             for index,(name,paths) in enumerate(self.products.items()):
-                card=QWidget(); card.setStyleSheet("background:#0B1C26;border:1px solid #24404C;")
+                card=QWidget(); card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                card.setStyleSheet("QWidget{background-color:#0B1C26;border:1px solid #24404C;border-radius:5px;}")
                 layout=QVBoxLayout(card)
-                layout.addWidget(STLPreview(str(paths["mesh"])),1)
+                preview=STLPreview(str(paths["mesh"]))
+                layout.addWidget(preview,1)
                 b=QPushButton(name); b.setCheckable(True)
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 layout.addWidget(b); self.buttons[name]=b
