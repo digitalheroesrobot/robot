@@ -192,6 +192,8 @@ class HardwareInitializationWorker(QThread):
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, timeout=90, check=False,
                 )
+                if result.stdout:
+                    print(result.stdout.rstrip(), flush=True)
                 if result.returncode != 0:
                     raise RuntimeError(
                         f"Robot {robot} ({interface}) initialization failed: "
@@ -200,4 +202,5 @@ class HardwareInitializationWorker(QThread):
                 self.progress.emit(f"robot{robot}", "complete")
             self.completed.emit(True, "All three robots initialized successfully.")
         except Exception as exc:
+            print(f"OPERATOR STARTUP FAILED: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             self.completed.emit(False, f"{type(exc).__name__}: {exc}")
