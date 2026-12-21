@@ -6,7 +6,7 @@ from collections import defaultdict
 import numpy as np
 from scipy.spatial.transform import Rotation
 from core.standard_spray_patterns import (METHOD_LABELS,circular_pattern,circular_segments,
-    circular_segment_step,circular_pass_levels)
+    circular_segment_step,circular_pass_levels,orient_circle_chain)
 
 
 PROGRESS_PREFIX = "STANDARD_PROGRESS_JSON="
@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, geometry_tilt_deg=45.):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45.):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -271,6 +271,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         lengths=np.linalg.norm(vn,axis=1)
         vn/=np.maximum(lengths[:,None],1e-20)
         start_count=len(strokes)
+        circle_reference=(circle_start_reference or {}).get(patch)
         patch_started=time.monotonic()
         last_update=patch_started
         def report_pass(line, sample=None, sample_total=None):
@@ -306,7 +307,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             for chain in _chains(segments,tol*8):
                 if all(face<0 for _,_,face in chain):
                     continue  # a circle wholly inside an opening paints no face
-                if line%2:
+                if pattern is not None:
+                    chain=orient_circle_chain(chain,pattern,circle_reference,tol*8)
+                elif line%2:
+                    # Only open contour passes use a serpentine traversal.
                     chain=[(b,a,k) for a,b,k in reversed(chain)]
                 lengths=np.array([np.linalg.norm(b-a) for a,b,k in chain])
                 path=np.r_[0.,np.cumsum(lengths)]
@@ -322,11 +326,13 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     raise ValueError("Standard waypoint budget exceeded; select fewer patches")
                 count+=n; current=[]; prior=None
                 def flush():
-                    nonlocal current,prior
+                    nonlocal current,prior,circle_reference
                     if len(current)>=2:
                         if any(p["face"]>=0 for p in current):
                             strokes.append(dict(patch_id=patch,points=current,pattern=method,
                                                 circle_radius_mm=level if method=="planar_circle" else None))
+                            if pattern is not None:
+                                circle_reference=current[-1]["surface"]
                     elif current:
                         rejected["isolated"]+=len(current)
                     current=[]; prior=None

@@ -219,7 +219,14 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
             # Rotate the seam if needed, while preserving the whole circular
             # pass and actual selected triangles. Prefer the minimum tilt.
             accepted=None
-            for phase in (0.,math.pi/2,math.pi,3*math.pi/2):
+            phases=(0.,math.pi/2,math.pi,3*math.pi/2)
+            if out and method=="internal_circular":
+                # Prefer the nearest permitted seam before checking insertion
+                # and withdrawal. Never rotate a previously certified pass.
+                previous=out[-1]["points"][-1]["surface"]
+                phases=sorted(phases,key=lambda phase:np.linalg.norm(
+                    origin+depths[0]*axis+radius*(basis@np.array([math.cos(phase),math.sin(phase)]))-previous))
+            for phase in phases:
                 radial=np.column_stack((np.cos(theta+phase),np.sin(theta+phase)))@basis.T
                 targets=[]
                 for r,z in zip(radial,depths):
@@ -263,6 +270,17 @@ def generate_bore(vertices, labels, allowed, patch, bore, profile, spacing, foot
             else:
                 arcs=partial_pass(theta,depths) if info["interrupted"] else []
                 if arcs:
+                    # Partial arcs have fixed, independently checked entry and
+                    # withdrawal endpoints. Reorder, but never reverse or join.
+                    if out and method=="internal_circular":
+                        previous=out[-1]["points"][-1]["nozzle"]
+                        ordered=[]
+                        while arcs:
+                            index=min(range(len(arcs)),key=lambda i:np.linalg.norm(
+                                arcs[i]["points"][0]["nozzle"]-previous))
+                            ordered.append(arcs.pop(index))
+                            previous=ordered[-1]["points"][-1]["nozzle"]
+                        arcs=ordered
                     out.extend(arcs)
                     info["partial_groups"]+=len(arcs)
                     info["max_design_tilt_deg"]=max(info["max_design_tilt_deg"],max(s["internal_tilt_deg"] for s in arcs))

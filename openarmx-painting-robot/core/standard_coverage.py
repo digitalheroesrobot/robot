@@ -164,9 +164,17 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         if any(abs(radius-r)<pitch*.5 for r in neighboring): return None
         neighboring.append(radius)
         if radius<=1e-6: return None
+        # Independent coverage-repair rings share the last accepted seam
+        # on this patch; the new ring still undergoes full validation.
+        previous=next((s for s in reversed(repairs) if s["patch_id"]==patch),None)
+        if previous is None:
+            previous=next((s for i,s in reversed(list(enumerate(strokes)))
+                           if i not in blocked and s["patch_id"]==patch),None)
+        reference={} if previous is None else {patch:previous["points"][-1]["surface"]}
         proposal=generate(v,f,labels,allowed,[patch],profile,spacing,
                           cancel=cancel,surface=surface,clearance=clearance,
-                          methods={patch:"circular"},circle_levels={patch:[radius]})
+                          methods={patch:"circular"},circle_levels={patch:[radius]},
+                          circle_start_reference=reference)
         if len(proposal["strokes"])!=1: return None
         stroke=proposal["strokes"][0]
         if np.linalg.norm(stroke["points"][0]["nozzle"]-stroke["points"][-1]["nozzle"])>1e-5:

@@ -125,10 +125,44 @@ def circular_pattern(vertices, faces, ids, cross, norms, fit_ids=None):
     if eig[0]>.002 or eig[1]<.04:
         return None
     axis=axes[:,0]
+    # Eigenvectors have arbitrary sign; use a stable axis for a consistent
+    # angular direction and axial pass order on this external cylinder.
+    if axis[np.argmax(abs(axis))]<0:
+        axis=-axis
     origin=points.mean(axis=0)
-    if _fit_circle((points-origin)@_basis(axis)) is None:
+    basis=_basis(axis)
+    fit=_fit_circle((points-origin)@basis)
+    if fit is None:
         return None
-    return dict(kind="cylindrical_circle",direction=axis)
+    center,_=fit
+    return dict(kind="cylindrical_circle",direction=axis,
+                plane_origin=origin+basis@center,basis=basis,normal=axis)
+
+
+def orient_circle_chain(chain, pattern, reference, tol):
+    """Consistent positive winding; choose the nearest existing closed seam.
+
+    Work before waypoint sampling/clearance validation, not on an already
+    certified joint trajectory. Open arcs keep both endpoints and never join
+    across excluded or missing geometry.
+    """
+    center=np.asarray(pattern["plane_origin"])
+    axis=np.asarray(pattern["normal"])
+    starts=np.asarray([a for a,_,_ in chain])
+    ends=np.asarray([b for _,b,_ in chain])
+    winding=float(np.sum(np.cross(starts-center,ends-center)@axis))
+    if winding<0.:
+        chain=[(b,a,k) for a,b,k in reversed(chain)]
+        starts=np.asarray([a for a,_,_ in chain])
+    if np.linalg.norm(chain[0][0]-chain[-1][1])<=tol:
+        if reference is None:
+            # Start on a reproducible radial ray, independent of face order.
+            radial=(starts-center)@pattern["basis"]
+            radius=float(np.max(np.linalg.norm(radial,axis=1)))
+            reference=center+radius*pattern["basis"][:,0]
+        seam=int(np.argmin(np.linalg.norm(starts-reference,axis=1)))
+        chain=chain[seam:]+chain[:seam]
+    return chain
 
 
 def circular_segment_step(radius,spacing):
