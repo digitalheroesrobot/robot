@@ -50,9 +50,9 @@ class ViewPane(QFrame):
         layout.setSpacing(0)
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 5, 8, 5)
-        name = QLabel(title)
-        name.setObjectName("ViewTitle")
-        bar.addWidget(name)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("ViewTitle")
+        bar.addWidget(self.title_label)
         bar.addStretch()
         self.expand_button = QPushButton("EXPAND")
         self.expand_button.setObjectName("ExpandButton")
@@ -407,7 +407,7 @@ class OperatorHMI(QMainWindow):
         if page in ("REAL", "SIMULATION"):
             if hasattr(self, "other_page"):
                 self.other_page.hide()
-            self.trajectory_pane.layout().itemAt(0).widget().setText(
+            self.trajectory_pane.title_label.setText(
                 f"{page} PAINTING TRAJECTORY"
             )
             self.workspace_row.show()
