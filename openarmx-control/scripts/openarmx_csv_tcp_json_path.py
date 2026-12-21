@@ -4037,9 +4037,20 @@ class OpenArmXCSVTcpJsonPath(Node):
     def _set_trajectory_point_time(point, seconds):
         point.time_from_start = Duration(seconds=float(seconds)).to_msg()
 
+    def _robot_state_with_arm_positions(self, base_state, positions):
+        state = copy.deepcopy(base_state)
+        values = dict(zip(state.joint_state.name, state.joint_state.position))
+        values.update(dict(zip(self.expected_joint_names, positions)))
+        state.joint_state.name = list(values.keys())
+        state.joint_state.position = [float(values[name]) for name in state.joint_state.name]
+        state.is_diff = True
+        return state
+
     def _make_json_group_trajectory(self, group_id, group_data, start_state):
         rows = group_data['joints']
-        start_map = dict(start_state)
+        if not hasattr(start_state, 'joint_state'):
+            raise RuntimeError(f'Group {group_id}: invalid MoveIt start RobotState.')
+        start_map = dict(zip(start_state.joint_state.name, start_state.joint_state.position))
         missing = [name for name in self.expected_joint_names if name not in start_map]
         if missing:
             raise RuntimeError(f'Group {group_id}: start state missing joints: {missing}')
@@ -4171,9 +4182,9 @@ class OpenArmXCSVTcpJsonPath(Node):
                 group_id, group_data, predicted_state
             )
             segments.append((f'Group {group_id} JSON path', group_trajectory))
-            predicted_state = dict(zip(
-                self.expected_joint_names, group_data['joints'][-1]
-            ))
+            predicted_state = self._robot_state_with_arm_positions(
+                predicted_state, group_data['joints'][-1]
+            )
             if index + 1 < len(csv_items):
                 next_group_id, next_waypoints = csv_items[index + 1]
                 current_end_t = meta_by_group[group_id][-1]['t']
@@ -4315,7 +4326,7 @@ def main(args=None):
     exit_code = 0
 
     try:
-        node = OpenArmXCSVCircle(
+        node = OpenArmXCSVTcpJsonPath(
             csv_file=options.csv_file,
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
