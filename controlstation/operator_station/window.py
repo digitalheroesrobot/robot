@@ -170,7 +170,8 @@ class ObjectSelectDialog(QDialog):
                 border-radius:4px;padding:9px 18px;font-weight:700;}
             QPushButton:checked {background:#15505A;border:3px solid #55E6D2;color:#FFFFFF;}
             QPushButton#GridProductButton {padding:4px 6px; min-height:25px; max-height:29px;}
-            QPushButton#GridProductButton:checked {background:#15505A;border:3px solid #55E6D2;color:#FFFFFF;}
+            QPushButton#GridProductButton[selected="true"] {background:#15505A;border:3px solid #55E6D2;color:#FFFFFF;}
+            QFrame#ProductCard[selected="true"] {background-color:#12313A;border:3px solid #55E6D2;border-radius:2px;}
         """)
         root=QVBoxLayout(self)
         header=QHBoxLayout()
@@ -255,17 +256,19 @@ class ObjectSelectDialog(QDialog):
         else:
             scroll=QScrollArea(); scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
-            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;} QScrollArea>QWidget>QWidget{background:#07121A;} QScrollBar:vertical{background:#0B1C26;width:11px;margin:0;} QScrollBar::handle:vertical{background:#397080;min-height:28px;border-radius:4px;}")
             scroll.viewport().setStyleSheet("background:#07121A;")
             body=QWidget(); body.setStyleSheet("background:#07121A;")
             grid=QGridLayout(body); grid.setSpacing(8)
             grid.setContentsMargins(8,8,8,8)
+            grid.setAlignment(Qt.AlignmentFlag.AlignTop)
             self.cards={}
             for index,(name,paths) in enumerate(self.products.items()):
                 card=QFrame()
                 card.setFixedHeight(172)
+                card.setCursor(Qt.CursorShape.PointingHandCursor)
                 card.setObjectName("ProductCard")
                 card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 card.setStyleSheet("QFrame#ProductCard{background-color:#0B1C26;border:1px solid #35515D;border-radius:6px;}")
@@ -276,29 +279,32 @@ class ObjectSelectDialog(QDialog):
                 preview.setMinimumHeight(0)
                 preview.setMaximumHeight(132)
                 layout.addWidget(preview,1)
-                b=QPushButton(name); b.setObjectName("GridProductButton"); b.setCheckable(True)
+                b=QPushButton(name); b.setObjectName("GridProductButton")
+                b.setCheckable(False)
                 b.clicked.connect(lambda checked=False,n=name:self._choose(n))
                 layout.addWidget(b); self.buttons[name]=b
                 self.cards[name]=card
-                grid.addWidget(card,index//4,index%4)
+                grid.addWidget(card,index//3,index%3)
                 if self.selected_product == name:
-                    b.setChecked(True)
-                    card.setStyleSheet("QFrame#ProductCard{background-color:#12313A;border:3px solid #55E6D2;border-radius:6px;}")
-            rows=max(1,(len(self.products)+3)//4)
+                    b.setProperty("selected", True)
+                    card.setProperty("selected", True)
+                    b.style().unpolish(b); b.style().polish(b)
+                    card.style().unpolish(card); card.style().polish(card)
+            rows=max(1,(len(self.products)+2)//3)
             body.setMinimumHeight(rows*180+16)
-            for column in range(4):
+            for column in range(3):
                 grid.setColumnStretch(column,1)
             scroll.setWidget(body); self.content_layout.addWidget(scroll)
 
     def _choose(self,name):
         self.selected_product=name
         for key,b in self.buttons.items():
-            b.setChecked(key==name)
+            b.setProperty("selected", key == name)
+            b.style().unpolish(b)
+            b.style().polish(b)
+            b.update()
         for key,card in self.cards.items():
-            if key == name:
-                card.setStyleSheet("QFrame#ProductCard{background-color:#12313A;border:3px solid #55E6D2;border-radius:6px;}")
-            else:
-                card.setStyleSheet("QFrame#ProductCard{background-color:#0B1C26;border:1px solid #35515D;border-radius:6px;}")
+            card.setProperty("selected", key == name)
             card.style().unpolish(card)
             card.style().polish(card)
             card.update()
