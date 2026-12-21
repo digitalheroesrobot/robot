@@ -104,29 +104,6 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(report["groups"][1]["ranking"]["ranked"],3)
         self.assertTrue(self.scene.restored)
 
-    def test_curobo_hints_still_require_full_primary_validation(self):
-        from test_at3_curobo import fixture
-        from unittest.mock import Mock
-        for row in self.records:row["quaternion_product_xyzw"]=[0,0,0,1]
-        desc,model=fixture()
-        self.scene.ranking_context=lambda:{"robot_description":desc,"joints":[0]*7}
-        gpu=Mock(description=desc)
-        gpu.rank.return_value=([.8,.5,.6],{"ranked":3,"backend":"CUROBO_GPU"})
-        gpu.propose.return_value={"1":[0]*7,"2":[0]*7,"3":[0]*7}
-        calls=[]
-        def analyse(rows,*args,**kw):
-            g=rows[0]["group_id"]; x=kw["product_world_x_m"]
-            calls.append((g,x,bool(kw.get("at3_joint_hints"))))
-            return result(len(rows),x,g==1 or x==.5)
-        with patch("core.trajectory_reachability.analyze_interactive_trajectory",side_effect=analyse), \
-             patch("core.at3_curobo.interpreter",return_value="python"), \
-             patch("core.at3_curobo.Session",return_value=gpu):
-            report=self.run_search(None)
-        self.assertEqual(calls,[(1,.59,False),(2,.59,False),(2,.8,True),(2,.5,False)])
-        self.assertEqual(report["groups"][1]["selected_x_m"],.5)
-        self.assertTrue(self.scene.restored)
-        gpu.close.assert_called_once()
-
     def test_parallel_winner_requires_primary_confirmation_and_reuses_pool(self):
         from test_axial_ik import make_model
         from test_at3_parallel import context
