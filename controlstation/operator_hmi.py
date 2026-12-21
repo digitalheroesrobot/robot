@@ -271,6 +271,8 @@ class OperatorHMI(QMainWindow):
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
         if page == "REAL":
+            if hasattr(self, "other_page"):
+                self.other_page.hide()
             self.main_view_area.show()
             self.page_host.findChild(QWidget, "RightRail").show()
             return
