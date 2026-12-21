@@ -106,20 +106,33 @@ def active_units(mask, strokes):
     return np.concatenate(parts,axis=1) if parts else np.empty((len(mask),0),bool)
 
 
-def coverage_scores(mask, strokes, index, cache):
+def coverage_scores(mask, strokes, index, cache, union=None, stop=lambda:None):
     matrix,weights=index
     active=active_units(mask,strokes)
     if active.shape[1]!=matrix.shape[0]:
         raise ValueError("Coverage index does not match generated strokes")
-    scores=[]
-    for row in active:
-        key=np.packbits(row).tobytes()
-        if key not in cache:
+    keys=[np.packbits(row).tobytes() for row in active]
+    pending={}
+    for key,row in zip(keys,active):
+        if key not in cache and key not in pending:
+            pending[key]=row
+    # Preserve deduplication and the exact original CPU sum order. Only
+    # sufficiently large, distinct union batches go to the GPU.
+    if union is None or union.backend.cp is None:
+        for key,row in pending.items():
             covered=np.zeros(len(weights),bool)
             if row.any(): covered[matrix[row].indices]=True
             cache[key]=(float(weights[covered].sum()),bool(covered.all()))
-        scores.append(cache[key])
-    return scores
+    else:
+        batch=max(1,min(64,1_000_000//max(1,len(weights),matrix.shape[0])))
+        items=list(pending.items())
+        for start in range(0,len(items),batch):
+            stop()
+            chunk=items[start:start+batch]
+            masks=union.covered(np.asarray([row for _,row in chunk],bool))
+            for (key,_),covered in zip(chunk,masks):
+                cache[key]=(float(weights[covered].sum()),bool(covered.all()))
+    return [cache[key] for key in keys]
 
 
 def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
@@ -151,6 +164,8 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
         best=None
         index=coverage_index[str(gid)] if coverage_index is not None else None
         cache={}
+        from Compute_Backend import CoverageUnion
+        union=CoverageUnion(index[0],backend) if index is not None else None
         tested=0
         trace=[]
         last_report=-float("inf")
@@ -170,7 +185,7 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
                 d=standard_geometry_diagnostics(points[col],shifted,reach,tilt_deg)
                 mask[row,col]=int(d is None or not d["outside"])
             raw,retained=_scores(mask.astype(bool),group)
-            area_scores=coverage_scores(mask.astype(bool),group,index,cache) if index is not None else None
+            area_scores=coverage_scores(mask.astype(bool),group,index,cache,union,stop) if index is not None else None
             tested+=len(xs)
             for j,(x,r,k) in enumerate(zip(xs,raw,retained)):
                 key=(int(r),int(k),-abs(float(x)-reference),-float(x))

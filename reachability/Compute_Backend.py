@@ -205,3 +205,86 @@ def axial_gpu_seed_batch(model, positions, orientations, seeds, backend, stop=la
             return []
         out.extend(values)
     return out
+
+
+def _cone_metrics(xp, delta, normals, axis, tangent):
+    # Keep the original FP64 expressions; no approximate ray or mesh test.
+    axial=xp.einsum("ij,j->i",delta,axis)
+    length=xp.linalg.norm(delta,axis=1)
+    radial2=xp.maximum(0.,length**2-axial**2)
+    facing=xp.einsum("ij,ij->i",normals,-delta)-.02*length
+    return axial,radial2-(axial*tangent)**2,facing,length
+
+
+def cone_mask(delta, normals, axis, tangent, max_axial, backend):
+    """Cone/facing broad phase only. Near-boundary decisions use original CPU math."""
+    delta=np.asarray(delta,dtype=np.float64)
+    normals=np.asarray(normals,dtype=np.float64)
+    axis=np.asarray(axis,dtype=np.float64)
+    def cpu(d=delta,n=normals):
+        axial=np.einsum("ij,j->i",d,axis)
+        length=np.linalg.norm(d,axis=1)
+        radial2=np.maximum(0.,length**2-axial**2)
+        facing=np.einsum("ij,ij->i",n,-d)>.02*length
+        return (axial>0)&(axial<=max_axial)&(radial2<=(axial*tangent)**2)&facing
+    def gpu(cp):
+        a,r,f,length=_cone_metrics(cp,cp.asarray(delta),cp.asarray(normals),cp.asarray(axis),tangent)
+        passed=(a>0)&(a<=max_axial)&(r<=0)&(f>0)
+        # FP64 roundoff near any of the four original decision boundaries
+        # falls back to CPU. Non-finite intermediate values also fall back.
+        linear_tol=1e-10*cp.maximum(1.,length)
+        squared_tol=1e-10*cp.maximum(1.,length**2)
+        near=(cp.abs(a)<=linear_tol)|(cp.abs(a-max_axial)<=linear_tol)|(
+            cp.abs(r)<=squared_tol)|(cp.abs(f)<=linear_tol)|(
+            ~cp.isfinite(a)|~cp.isfinite(r)|~cp.isfinite(f)|~cp.isfinite(length))
+        return cp.where(near,2,passed).astype(cp.uint8)
+    result=backend.run("spray cone broad phase",cpu,gpu,size=len(delta),threshold=16384,
+        check=lambda x:x.shape==(len(delta),) and x.dtype==np.uint8 and np.isin(x,[0,1,2]).all())
+    near=result==2
+    if near.any():
+        result[near]=cpu(delta[near],normals[near])
+    return result.astype(bool)
+
+
+class CoverageUnion:
+    """Bounded GPU sparse footprint unions; CPU weights and ranking stay exact.
+
+    Binary unit/sample associations are counted with FP64 (integer counts are
+    exact within the existing 30-million-association budget). Never move CAD
+    visibility or collision queries into this kernel.
+    """
+    def __init__(self,matrix,backend):
+        self.matrix=matrix
+        self.backend=backend
+        self.device_matrix=None
+
+    def covered(self,active):
+        active=np.asarray(active,dtype=bool)
+        rows,units=active.shape
+        samples=self.matrix.shape[1]
+        if units!=self.matrix.shape[0]:
+            raise ValueError("Invalid coverage union shape")
+        def cpu():
+            out=np.zeros((rows,samples),bool)
+            for i,row in enumerate(active):
+                if row.any():
+                    out[i,self.matrix[row].indices]=True
+            return out
+        def gpu(cp):
+            if self.device_matrix is None:
+                sparse=importlib.import_module("cupyx.scipy.sparse")
+                self.device_matrix=sparse.csr_matrix(
+                    (cp.ones(self.matrix.nnz,dtype=cp.float64),
+                     cp.asarray(self.matrix.indices),cp.asarray(self.matrix.indptr)),
+                    shape=self.matrix.shape).T.tocsr()
+            counts=self.device_matrix @ cp.asarray(active.T,dtype=cp.float64)
+            # Check counts before the boolean conversion; invalid outputs
+            # fail closed to the original CPU sparse union.
+            valid=cp.isfinite(counts)&(counts>=0)&(counts<=units)&(counts==cp.floor(counts))
+            return cp.where(valid,counts>0,2).T.astype(cp.uint8)
+        result=self.backend.run("World X sparse coverage union",cpu,gpu,
+            size=self.matrix.nnz*rows if rows>=4 else 0,threshold=2_000_000,
+            check=lambda x:x.shape==(rows,samples) and x.dtype==np.uint8 and np.isin(x,[0,1]).all())
+        if self.backend.cp is None:
+            self.device_matrix=None
+        return result.astype(bool,copy=False)

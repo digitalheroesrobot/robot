@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from Compute_Backend import (ComputeBackend, candidate_fk_points, triangle_points,
-                             axial_gpu_seeds, _batch_fk, configured_mode)
+                             axial_gpu_seeds, _batch_fk, configured_mode, cone_mask, CoverageUnion)
 from benchmark_compute_backend import fixture
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -75,6 +75,71 @@ class BackendTests(unittest.TestCase):
         gpu=_triangle_samples(*args,backend=b)
         self.assertGreater(b.gpu_calls,0)
         for a,c in zip(cpu,gpu): np.testing.assert_allclose(a,c,rtol=0,atol=1e-12)
+
+    def test_cone_predicate_boundary_parity_and_cpu_fallback(self):
+        _,rng=fixture()
+        delta=rng.uniform(-100.,100.,(20000,3))
+        delta[:6]=[[0,0,0],[0,0,100],[50,0,100],[50+1e-12,0,100],
+                   [0,0,100+1e-12],[0,0,1e-12]]
+        normals=np.broadcast_to([0.,0.,-1.],delta.shape)
+        axis=np.array([0.,0.,1.])
+        cpu=ComputeBackend("cpu",log=lambda _:None)
+        gpu=backend()
+        expected=cone_mask(delta,normals,axis,.5,100.,cpu)
+        actual=cone_mask(delta,normals,axis,.5,100.,gpu)
+        np.testing.assert_array_equal(actual,expected)
+        self.assertEqual(gpu.gpu_calls,1)
+        gpu=backend()
+        with patch("Compute_Backend._cone_metrics",side_effect=RuntimeError("CUDA error")):
+            np.testing.assert_array_equal(cone_mask(delta,normals,axis,.5,100.,gpu),expected)
+        self.assertEqual(gpu.name,"CPU")
+
+    def test_cone_visibility_still_called_on_original_cpu_candidates(self):
+        from core.fast_paint_coverage import cone_hit_indices
+        from scipy.spatial import cKDTree
+        _,rng=fixture()
+        points=rng.uniform([-10.,-10.,30.],[10.,10.,60.],(20000,3))
+        ids=np.zeros(len(points),int)
+        normals=np.array([[0.,0.,-1.]])
+        seen=[]
+        class Surface:
+            def visible(self,p,targets):
+                seen.extend(targets.copy())
+                return targets[:,0]>0
+        args=(np.zeros(3),np.array([0.,0.,1.]),points,ids,normals,cKDTree(points),
+              np.zeros(len(points),bool),.5,100.,120.,Surface(),lambda:None)
+        cpu=cone_hit_indices(*args,backend=ComputeBackend("cpu",log=lambda _:None))
+        before=np.array(seen)
+        seen.clear()
+        gpu=backend()
+        actual=cone_hit_indices(*args,backend=gpu)
+        self.assertEqual(gpu.gpu_calls,1)
+        np.testing.assert_array_equal(actual,cpu)
+        np.testing.assert_array_equal(seen,before)
+
+    def test_sparse_coverage_union_exact_parity_and_fallback(self):
+        from scipy import sparse
+        _,rng=fixture()
+        matrix=sparse.random(256,4096,density=.35,random_state=42,format="csr")
+        matrix.data[:]=1
+        active=rng.random((12,256))>.85
+        active[0]=False
+        active[1]=True
+        cpu=CoverageUnion(matrix,ComputeBackend("cpu",log=lambda _:None))
+        expected=cpu.covered(active)
+        gpu=backend()
+        union=CoverageUnion(matrix,gpu)
+        with patch("Compute_Backend.importlib.import_module",return_value=sparse):
+            result=union.covered(active)
+            np.testing.assert_array_equal(result,expected)
+            np.testing.assert_array_equal(union.covered(active[::-1]),expected[::-1])
+        self.assertEqual(gpu.gpu_calls,2)
+        self.assertTrue(expected[1].all())
+        self.assertFalse(expected[0].any())
+        gpu=backend()
+        with patch("Compute_Backend.importlib.import_module",side_effect=ImportError("cuSPARSE missing")):
+            np.testing.assert_array_equal(CoverageUnion(matrix,gpu).covered(active),expected)
+        self.assertEqual(gpu.name,"CPU")
 
     def test_fk_and_jacobian_parity(self):
         model,rng=fixture()

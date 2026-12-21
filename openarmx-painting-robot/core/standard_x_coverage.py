@@ -3,6 +3,7 @@ import math
 import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
+from core.compute_backend import get_backend
 from core.fast_paint_coverage import _triangle_samples, cone_hit_indices, route_samples
 
 
@@ -25,12 +26,14 @@ def build_index(vertices, faces, labels, allowed, assignments, strokes, profile,
         def is_set(self):
             cancel()
             return False
+    backend=get_backend()
     indexes={}
     ids_by_group=sorted(set(assignments.values()))
     for j,gid in enumerate(ids_by_group,1):
         cancel()
+        gpu_before=backend.gpu_calls
         target=np.asarray(allowed,bool)&np.isin(labels,[p for p,g in assignments.items() if g==gid])
-        points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000)
+        points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000,backend=backend)
         normals=cross/np.maximum(2*areas[:,None],1e-30)
         tree=cKDTree(points); hitmask=np.zeros(len(points),bool)
         indptr=[0]; chunks=[]; lookup={}
@@ -48,7 +51,7 @@ def build_index(vertices, faces, labels, allowed, assignments, strokes, profile,
                 hits=[]
                 for p,axis in route_samples(records,min(resolution,spacing/2),angle_deg=2.5):
                     hit=cone_hit_indices(p,axis,points,ids,normals,tree,hitmask,tangent,
-                                         max_axial,radius,surface,cancel)
+                                         max_axial,radius,surface,cancel,backend=backend)
                     hitmask[hit]=True
                     if len(hit): hits.append(hit)
                 row=np.concatenate(hits).astype(np.int32,copy=False) if hits else np.empty(0,np.int32)
@@ -61,7 +64,7 @@ def build_index(vertices, faces, labels, allowed, assignments, strokes, profile,
         matrix=csr_matrix((np.ones(len(indices),np.uint8),indices,np.asarray(indptr,np.int32)),
                           shape=(len(indptr)-1,len(weights)))
         indexes[str(gid)]=dict(matrix=matrix,weights=weights,ids=ids,areas=areas,lookup=lookup)
-        progress_event(progress,"coverage",f"Group {gid}: indexed {len(indptr)-1} continuous spray units over {len(weights)} surface samples",
+        progress_event(progress,"coverage",f"Group {gid}: indexed {len(indptr)-1} continuous spray units over {len(weights)} surface samples · {backend.name}, GPU batches {backend.gpu_calls-gpu_before}",
                        done=j,total=len(ids_by_group))
     return indexes
 

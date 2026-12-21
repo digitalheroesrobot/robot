@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 from scipy.spatial import cKDTree
-from core.compute_backend import get_backend, triangle_points
+from core.compute_backend import get_backend, triangle_points, cone_mask
 
 
 class CoverageCancelled(Exception):
@@ -130,18 +130,16 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, ba
     return np.concatenate(points), np.concatenate(face_ids), np.concatenate(weights), cross, areas
 
 
-def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axial,radius,surface,cancel):
+def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axial,radius,surface,cancel,*,backend=None):
     """The original fast-analysis cone, facing and first-hit visibility test."""
     candidates=np.asarray(tree.query_ball_point(origin,radius),dtype=np.int64)
     candidates=candidates[~covered[candidates]]
     if not len(candidates):
         return candidates
     delta=points[candidates]-origin
-    axial=np.einsum('ij,j->i',delta,axis)
-    length=np.linalg.norm(delta,axis=1)
-    radial2=np.maximum(0.,length**2-axial**2)
-    facing=np.einsum("ij,ij->i",normals[ids[candidates]],-delta)>.02*length
-    candidates=candidates[(axial>0)&(axial<=max_axial)&(radial2<=(axial*tangent)**2)&facing]
+    # Only large arithmetic batches use CUDA. Visibility is still checked
+    # by the identical CPU mesh locator, in the same candidate order.
+    candidates=candidates[cone_mask(delta,normals[ids[candidates]],axis,tangent,max_axial,backend if backend is not None else get_backend())]
     hits=[]
     for offset in range(0,len(candidates),2048):
         cancel()
@@ -341,8 +339,9 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
     if not poses:
         raise ValueError("No active spray waypoints.")
     _check(cancel)
+    backend=get_backend()
     points, ids, weights, cross, areas = _triangle_samples(
-        vertices,faces,~excluded,resolution,cancel,sample_budget)
+        vertices,faces,~excluded,resolution,cancel,sample_budget,backend=backend)
     normals = cross / np.maximum(2*areas[:,None],1e-30)
     target_area = float(np.sum(areas[~excluded]))
     tree = cKDTree(points)
@@ -366,7 +365,7 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
         if surface.collides(origin,axis):
             return result(True)
         hit=cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,
-                             max_axial,radius,surface,lambda:_check(cancel))
+                             max_axial,radius,surface,lambda:_check(cancel),backend=backend)
         covered[hit] = True
         np.add.at(covered_per_face,ids[hit],weights[hit])
         processed += 1

@@ -128,6 +128,30 @@ class TestStandardWorldX(unittest.TestCase):
         for r in dense:
             np.testing.assert_array_equal(r["nozzle_point_product"],r["nozzle_point_world"])
 
+    def test_large_coverage_union_keeps_exact_area_scores_and_cache(self):
+        from scipy import sparse
+        from Compute_Backend import CoverageUnion
+        from Standard_World_X import coverage_scores
+        rng=np.random.default_rng(12)
+        # One continuous stroke has one unit per adjacent pair.
+        strokes=[{"points":[None]*257,"pattern":"linear"}]
+        matrix=sparse.random(256,4096,density=.35,random_state=12,format="csr")
+        matrix.data[:]=1
+        weights=rng.uniform(.01,12.,4096)
+        masks=rng.random((12,257))>.15
+        masks[0]=False; masks[1]=True; masks[-1]=masks[2]
+        index=(matrix,weights)
+        expected=coverage_scores(masks,strokes,index,{})
+        gpu=emulated_gpu()
+        cache={}
+        union=CoverageUnion(matrix,gpu)
+        with patch("Compute_Backend.importlib.import_module",return_value=sparse):
+            self.assertEqual(coverage_scores(masks,strokes,index,cache,union),expected)
+            self.assertEqual(gpu.gpu_calls,1)
+            self.assertEqual(coverage_scores(masks[::-1],strokes,index,cache,union),expected[::-1])
+            self.assertEqual(gpu.gpu_calls,1)
+        self.assertEqual(len(cache),11)
+
     def test_full_waypoint_reach_does_not_mean_complete_surface(self):
         from scipy.sparse import csr_matrix
         from core.standard_x_coverage import coverage_text

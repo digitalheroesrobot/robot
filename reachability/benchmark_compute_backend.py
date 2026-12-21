@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from Axial_IK import AxialIK
-from Compute_Backend import ComputeBackend, candidate_fk_points, triangle_points
+from Compute_Backend import ComputeBackend, candidate_fk_points, triangle_points, cone_mask, CoverageUnion
 
 
 def fixture():
@@ -36,7 +36,19 @@ def benchmark(repeat, batches, mode):
     joints=rng.uniform(model.lower,model.upper,size=(batches,7))
     cpu=ComputeBackend("cpu")
     backends=[cpu] if mode=="cpu" else [cpu,ComputeBackend(mode if mode!="both" else "gpu")]
-    jobs={"surface_quadrature_50000":lambda b:triangle_points(tri,uv,b),
+    from scipy import sparse
+    delta=rng.uniform(-100.,100.,(100000,3))
+    normals=np.broadcast_to([0.,0.,-1.],delta.shape)
+    matrix=sparse.random(256,4096,density=.35,random_state=42,format="csr")
+    matrix.data[:]=1
+    active_masks=rng.random((16,256))>.85
+    unions={}
+    def union(b):
+        if b not in unions: unions[b]=CoverageUnion(matrix,b)
+        return unions[b].covered(active_masks).astype(np.uint8)
+    jobs={"spray_cone_100000":lambda b:cone_mask(delta,normals,np.array([0.,0.,1.]),.5,100.,b).astype(np.uint8),
+          "world_x_coverage_union_16":union,
+          "surface_quadrature_50000":lambda b:triangle_points(tri,uv,b),
           f"candidate_fk_{batches}":lambda b:candidate_fk_points(model,joints,b)}
     report={"platform":platform.platform(),"repeat":repeat,"results":{}}
     for name,fn in jobs.items():
@@ -54,7 +66,7 @@ def benchmark(repeat, batches, mode):
                 start=time.perf_counter()
                 value=fn(b)
                 times.append(time.perf_counter()-start)
-            error=float(np.max(np.abs(value-reference)))
+            error=float(np.max(np.abs(value.astype(np.float64)-reference.astype(np.float64))))
             np.testing.assert_allclose(value,reference,rtol=1e-11,atol=1e-10)
             used=b.gpu_calls>before and b.cp is not None and b.cpu_calls==cpu_before
             active="GPU" if used else ("mixed/fallback" if b.gpu_calls>before else "CPU")

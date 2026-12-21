@@ -24,6 +24,16 @@ to install CUDA; use a compatible CuPy release.
 ## Scope
 
 - Equal-area surface quadrature: same triangle order, subdivisions and weights.
+- Spray-cone broad phase: vectorized FP64 axial, radial and facing tests
+  for large candidate sets. Near-boundary decisions use the original CPU
+  inequalities; every surviving sample still uses the original CPU first-hit
+  visibility test. No collision or clearance check is replaced.
+- Standard Waypoints World X search: batched geometric reach masks, plus
+  sparse footprint unions across distinct X masks. Only large enough batches
+  are uploaded; the original CPU weighted area sums, cache, tie-breaking,
+  complete grid and exact selected-position geometry recheck are unchanged.
+  Sparse counts are exact FP64 integers within the existing association
+  budget. A missing cuSPARSE dependency or CUDA error retries on CPU.
 - Fixed-X dynamics source FK seed matching: same chain and chronological matcher.
 - Optional axial IK recovery: batched proposals only after the existing CPU
   search fails. Every proposal must pass the existing CPU solve, roll, joint
@@ -45,7 +55,7 @@ From the repository root:
     python3 -m unittest test_compute_backend -v
 
 The benchmark compares CPU and actual CUDA on identical synthetic workloads
-(50,000 quadrature points and 8,192 FK poses), checks numerical parity, and
+(50,000 quadrature points, 100,000 cone candidates, 16 sparse footprint unions and 8,192 FK poses), checks numerical parity, and
 reports warm-run median wall time including data transfers. No GPU timing or
 speedup is reported when CUDA is unavailable. The unit tests use a NumPy-backed
 device emulator to exercise dispatch/fallback and IK validation; this does not

@@ -4,6 +4,7 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
+from core.compute_backend import get_backend
 from core.fast_paint_coverage import _triangle_samples,cone_hit_indices,route_samples
 
 
@@ -84,7 +85,8 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         def is_set(self):
             cancel()
             return False
-    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000)
+    backend=get_backend()
+    points,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,CancelAdapter(),1_000_000,backend=backend)
     normals=cross/np.maximum(2*areas[:,None],1e-30)
     tree=cKDTree(points); covered=np.zeros(len(points),bool)
     max_axial=d/math.cos(half)*1.15; radius=max_axial/math.cos(half)
@@ -120,7 +122,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                         or labels[wall[1]]!=patch or abs(np.linalg.norm(wall[0]-p)-d)>.25):
                     return None,"occluded"
             hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
-                                 max_axial,radius,surface,cancel)
+                                 max_axial,radius,surface,cancel,backend=backend)
             trial[hit]=True
         return trial,None
     blocked=[]; blocked_gun=blocked_standoff=blocked_occluded=0; last=time.monotonic()
