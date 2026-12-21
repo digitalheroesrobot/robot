@@ -63,6 +63,8 @@ class ViewPane(QFrame):
         self.view.setObjectName("ViewPlaceholder")
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.view.setWordWrap(True)
+        self.view.setMargin(22)
+        self.view.setMinimumWidth(0)
         layout.addWidget(self.view, 1)
         self.retry_button = QPushButton("RETRY")
         self.retry_button.setObjectName("ExpandButton")
