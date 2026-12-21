@@ -417,7 +417,6 @@ class OpenArmXCSVTcpJsonPath(Node):
             groups[group_id] = {'velocity': velocity, 'joints': joint_rows}
         return groups, json_path
 
-    @staticmethod
     def validate_trajectory(self, trajectory, label):
         jt = trajectory.joint_trajectory
         if not jt.points:
