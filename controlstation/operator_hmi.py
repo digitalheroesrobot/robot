@@ -250,7 +250,7 @@ class OperatorHMI(QMainWindow):
             lamp.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label = QLabel(f"ROBOT {number}")
             label.setObjectName("RobotLabel")
-            state = QLabel("NOT CONNECTED")
+            state = QLabel("OFFLINE")
             state.setObjectName("RobotState")
             state.setAlignment(Qt.AlignmentFlag.AlignCenter)
             unit.addWidget(lamp, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -274,15 +274,15 @@ class OperatorHMI(QMainWindow):
         data_rows.setSpacing(11)
         self.metric_labels = {}
         metrics = (
-            ("PAINTING TIME", "time", "--:--:--"),
-            ("PAINTING SPEED", "paint_speed", "--- mm/s"),
-            ("OBJECT SPEED", "object_speed", "--- mm/s"),
-            ("PAINTED COUNT", "count", "---"),
+            ("TIME", "time", "--:--:--"),
+            ("PAINT", "paint_speed", "--- mm/s"),
+            ("OBJECT", "object_speed", "--- mm/s"),
+            ("COUNT", "count", "---"),
         )
         for caption, key, value in metrics:
             tile = QFrame()
             tile.setObjectName("MetricTile")
-            tile.setMinimumHeight(76)
+            tile.setMinimumHeight(82)
             tile_layout = QHBoxLayout(tile)
             tile_layout.setContentsMargins(16, 10, 16, 10)
             tile_layout.setSpacing(8)
@@ -398,14 +398,14 @@ def main():
         #ViewPlaceholder { color:#526C7A; background:#050A10; font-size:20px; font-weight:700; }
         #RightRail { background:#0B1118; border:0; }
         #RightSection { background:#07121A; border:1px solid #24404C; }
-        #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:15px; font-weight:800; letter-spacing:1.2px; padding:7px 2px; }
+        #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
         #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
-        #RobotState { color:#9BB1BD; font-size:10px; font-weight:700; }
+        #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
-        #MetricName { color:#B4C8D2; font-size:13px; font-weight:800; letter-spacing:0.7px; }
-        #MetricValue { color:#E3F8F6; font-family:monospace; font-size:23px; font-weight:800; }
+        #MetricName { color:#D0E3E9; font-size:17px; font-weight:900; letter-spacing:0.8px; }
+        #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
