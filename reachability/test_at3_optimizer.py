@@ -46,11 +46,11 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(rank_positions(*args,gpu,budget_s=60.)[0],expected)
         self.assertGreater(gpu.gpu_calls,0)
         gpu=backend()
-        original=__import__("AT3_Ranking")._batch_fk
+        original=__import__("Compute_Backend")._batch_fk_prepared
         def broken(xp,*a):
             if xp is not np: raise RuntimeError("Device unavailable")
             return original(xp,*a)
-        with patch("AT3_Ranking._batch_fk",side_effect=broken):
+        with patch("Compute_Backend._batch_fk_prepared",side_effect=broken):
             self.assertEqual(rank_positions(*args,gpu,budget_s=60.)[0],expected)
         self.assertEqual(gpu.name,"CPU")
 

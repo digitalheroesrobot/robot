@@ -1,7 +1,7 @@
 """Bounded CPU/CUDA numerical ordering for AT3; never a feasibility filter."""
 import time
 import numpy as np
-from Compute_Backend import _batch_fk
+from Compute_Backend import _batch_fk, damped_axial_proposals
 
 
 def probe_indices(n, failed, limit=8):
@@ -45,26 +45,19 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
         goal=p[None,:,:]+(np.asarray(xs)-current)[:,None,None]*axis
         goal=np.broadcast_to(goal[:,:,None,:],(*shape,3)).reshape(-1,3)
         direction=np.broadcast_to(a[None,:,None,:],(*shape,3)).reshape(-1,3)
-        third=warm if warm is not None else np.broadcast_to(model.center,(len(p),7))
         if warm is None:
             third=np.broadcast_to(list(model.seeds(joints,3))[2],(len(p),7))
         else:
+            third=warm
             warm_count+=len(xs)*len(p)
         seeds=np.stack((np.broadcast_to(joints,(len(p),7)),
                         np.broadcast_to(model.center,(len(p),7)),third),axis=1)
         seeds=np.broadcast_to(seeds,(len(xs),*seeds.shape)).reshape(-1,7).copy()
         def kernel(xp):
             lo=xp.asarray(model.lower); hi=xp.asarray(model.upper)
-            q=xp.clip(xp.asarray(seeds),lo,hi)
+            q=damped_axial_proposals(xp,model,seeds,goal,direction,
+                                      iterations=24,clip_initial=True)
             g=xp.asarray(goal); d=xp.asarray(direction)
-            damping=1e-4*xp.eye(6,dtype=q.dtype)
-            for _ in range(24):
-                pos,rot,jp,ja=_batch_fk(xp,model.chain,q)
-                j=xp.concatenate((jp,.25*ja),axis=1)
-                err=xp.concatenate((g-pos,.25*(d-rot[:,:,2])),axis=1)
-                jt=j.transpose(0,2,1)
-                dq=(jt@xp.linalg.solve(j@jt+damping,err[:,:,None]))[:,:,0]
-                q=xp.clip(q+xp.clip(dq,-.15,.15),lo,hi)
             pos,rot,_,_=_batch_fk(xp,model.chain,q)
             ep=xp.linalg.norm(g-pos,axis=1)
             ea=xp.linalg.norm(d-rot[:,:,2],axis=1)

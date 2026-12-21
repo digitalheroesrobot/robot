@@ -134,6 +134,36 @@ def complete_result(result, n, x, source_rows=None):
     return covered==list(range(1,n+1))
 
 
+def _rank_alternatives(scene, rows, source_unit, base, remaining, current, axis,
+                       result, report, stopped, log):
+    """Optional numerical ordering, with authoritative scene errors propagated."""
+    model_context = scene.ranking_context()
+    try:
+        from core.compute_backend import get_backend
+        from AT3_Ranking import rank_positions
+        from Axial_IK import AxialIK
+        from scipy.spatial.transform import Rotation
+        from core.trajectory_reachability import _unit_scale_to_meters, _normalized_quaternion
+
+        model = AxialIK(
+            model_context["robot_description"], "openarmx_body_link0",
+            "openarmx_left_hand_tcp", [f"openarmx_left_joint{i}" for i in range(1, 8)])
+        p = np.asarray([r["nozzle_point_product"] for r in rows], float)
+        p = (p * _unit_scale_to_meters(source_unit)) @ base[:3, :3].T + base[:3, 3]
+        orientations = base[:3, :3] @ Rotation.from_quat(
+            [_normalized_quaternion(r["quaternion_product_xyzw"]) for r in rows]).as_matrix()
+        failed = result.get("failed_indices") or [
+            r["index"] for r in result.get("results", []) if r.get("status") != "PASS"]
+        ranked, info = rank_positions(
+            model, model_context["joints"], p, orientations, remaining, current,
+            axis, get_backend(), failed=failed, stopped=stopped, log=log)
+        report["ranking"] = info
+        return ranked
+    except (ValueError, TypeError, KeyError, ImportError, RuntimeError, ArithmeticError) as exc:
+        log(f"[AT3 RANK] Optional ranking unavailable: {exc}; original X order retained.")
+        return remaining
+
+
 def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
@@ -217,27 +247,9 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     report["selected_x_m"]=x
                     break
                 if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
-                    # Read the verified model in the helper. Scene verification
-                    # errors must propagate, not be mistaken for ranking errors.
-                    model_context=scene.ranking_context()
-                    try:
-                        from core.compute_backend import get_backend
-                        from AT3_Ranking import rank_positions
-                        from Axial_IK import AxialIK
-                        from scipy.spatial.transform import Rotation
-                        from core.trajectory_reachability import _unit_scale_to_meters, _normalized_quaternion
-                        model=AxialIK(model_context["robot_description"],"openarmx_body_link0",
-                                      "openarmx_left_hand_tcp",[f"openarmx_left_joint{i}" for i in range(1,8)])
-                        p=np.asarray([r["nozzle_point_product"] for r in rows],float)*_unit_scale_to_meters(source_unit)
-                        p=p@base[:3,:3].T+base[:3,3]
-                        orientations=base[:3,:3]@Rotation.from_quat(
-                            [_normalized_quaternion(r["quaternion_product_xyzw"]) for r in rows]).as_matrix()
-                        failed=result.get("failed_indices") or [r["index"] for r in result.get("results",[])
-                                                             if r.get("status")!="PASS"]
-                        remaining,report["ranking"]=rank_positions(model,model_context["joints"],p,orientations,
-                            remaining,current,axis,get_backend(),failed=failed,stopped=stopped,log=log)
-                    except (ValueError,TypeError,KeyError,ImportError,RuntimeError,ArithmeticError) as exc:
-                        log(f"[AT3 RANK] Optional ranking unavailable: {exc}; original X order retained.")
+                    remaining = _rank_alternatives(
+                        scene, rows, source_unit, base, remaining, current, axis,
+                        result, report, stopped, log)
                     # Only the dedicated hardware-free runtime can be cloned.
                     # Fake-hardware or custom injected scenes stay sequential.
                     if (len(remaining)>1 and getattr(scene,"runtime_mode",None)=="hardware_free"

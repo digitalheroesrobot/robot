@@ -104,6 +104,36 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(report["groups"][1]["ranking"]["ranked"],3)
         self.assertTrue(self.scene.restored)
 
+    def test_optional_ranking_failure_keeps_original_search_order(self):
+        from test_axial_ik import make_model
+        for row in self.records:
+            row["quaternion_product_xyzw"] = [0, 0, 0, 1]
+        self.scene.ranking_context = lambda: {"robot_description": "fixture", "joints": [0]*7}
+        calls = []
+
+        def analyse(rows, *args, **kwargs):
+            x = kwargs["product_world_x_m"]
+            calls.append(x)
+            return result(len(rows), x, x == .5)
+
+        with patch("core.trajectory_reachability.analyze_interactive_trajectory", side_effect=analyse), \
+             patch("Axial_IK.AxialIK", return_value=make_model()), \
+             patch("AT3_Ranking.rank_positions", side_effect=RuntimeError("Unavailable")):
+            report = self.run_search(None)
+        self.assertEqual(calls, [.59, .6, .5, .59, .6, .5])
+        self.assertEqual([g["selected_x_m"] for g in report["groups"]], [.5, .5])
+        self.assertTrue(self.scene.restored)
+
+    def test_scene_verification_error_is_not_optional_ranking_failure(self):
+        def invalid_scene():
+            raise RuntimeError("Scene changed")
+        self.scene.ranking_context = invalid_scene
+        with patch("core.trajectory_reachability.analyze_interactive_trajectory",
+                   side_effect=lambda rows, *a, **k: result(len(rows), k["product_world_x_m"], False)):
+            with self.assertRaisesRegex(RuntimeError, "Scene changed"):
+                self.run_search(None)
+        self.assertTrue(self.scene.restored)
+
     def test_parallel_winner_requires_primary_confirmation_and_reuses_pool(self):
         from test_axial_ik import make_model
         from test_at3_parallel import context

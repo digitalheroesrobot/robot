@@ -171,3 +171,14 @@ python3 -m unittest test_at3_parallel test_at3_optimizer test_trajectory_x_searc
 The CUDA dispatch test uses an emulated device; an actual GPU/ROS benchmark
 must be run on the target Ubuntu workstation. The numerical ranking is not a
 measurement of end-to-end AT3 or physical robot performance.
+
+
+### Shared axial proposal kernel
+
+AT3 numerical X ranking and optional axial IK seed recovery use one FP64
+damped least-squares implementation in `Compute_Backend.damped_axial_proposals`.
+Fixed transforms and Rodrigues constants are prepared once per batch, not
+once per solver iteration. Each caller retains its original iteration count,
+seed initialization, damping, clipping and backend dispatch. No cross-scene
+cache or new admission rule is introduced. Only the original CPU refinement
+and MoveIt/trajectory preflight may admit a result.

@@ -10,7 +10,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from Compute_Backend import (ComputeBackend, candidate_fk_points, triangle_points,
-                             axial_gpu_seeds, _batch_fk, configured_mode, cone_mask, CoverageUnion, optimizer_fk_batch)
+                             axial_gpu_seeds, _batch_fk, configured_mode, cone_mask, CoverageUnion, optimizer_fk_batch,
+                             damped_axial_proposals)
 from benchmark_compute_backend import fixture
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -211,6 +212,35 @@ class BackendTests(unittest.TestCase):
             candidate_fk_points(model,rng.uniform(-2,2,(512,7)),b,stop)
         self.assertEqual(b.name,"GPU")
 
+    def test_shared_axial_kernel_matches_original_iteration_rules(self):
+        model, rng = fixture()
+        targets = rng.uniform(-.5, .5, (16, 7))
+        p, r, _, _ = _batch_fk(np, model.chain, targets)
+        seeds = targets + .15
+        seeds[0, 0] = model.upper[0] + .2
+        direction = r[:, :, 2]
+
+        for iterations, clip_initial in ((24, True), (64, False)):
+            with self.subTest(iterations=iterations):
+                q = np.clip(seeds, model.lower, model.upper) if clip_initial else seeds
+                damping = 1e-4 * np.eye(6, dtype=q.dtype)
+                # The old independent solvers rebuilt the FK constants every step.
+                for _ in range(iterations):
+                    pos, rot, jp, ja = _batch_fk(np, model.chain, q)
+                    jac = np.concatenate((jp, .25*ja), axis=1)
+                    error = np.concatenate((p-pos, .25*(direction-rot[:, :, 2])), axis=1)
+                    jt = jac.transpose(0, 2, 1)
+                    dq = (jt @ np.linalg.solve(jac @ jt+damping, error[:, :, None]))[:, :, 0]
+                    q = np.clip(q + np.clip(dq, -.15, .15), model.lower, model.upper)
+
+                from Compute_Backend import _prepare_batch_chain
+                for xp in (np, EmulatedCuPy()):
+                    with patch("Compute_Backend._prepare_batch_chain", wraps=_prepare_batch_chain) as prepare:
+                        actual = damped_axial_proposals(xp, model, seeds, p, direction,
+                            iterations=iterations, clip_initial=clip_initial)
+                    self.assertEqual(prepare.call_count, 1)
+                    np.testing.assert_array_equal(actual, q)
+
     def test_axial_seed_recovery_cpu_refinement(self):
         model,rng=fixture()
         q=rng.uniform(-.5,.5,7)
@@ -280,7 +310,7 @@ class BackendTests(unittest.TestCase):
         b=backend()
         with patch("Standard_Workspace.fast_axial_solve",return_value=None):
             expected=screen(model,strokes,np.eye(4),robots)
-            with patch("Compute_Backend._batch_fk",side_effect=RuntimeError("CUDA unavailable")):
+            with patch("Compute_Backend._batch_fk_prepared",side_effect=RuntimeError("CUDA unavailable")):
                 actual=screen(model,strokes,np.eye(4),robots,backend=b)
         self.assertEqual(actual,expected)
         self.assertEqual(b.name,"CPU")

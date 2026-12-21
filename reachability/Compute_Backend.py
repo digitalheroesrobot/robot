@@ -107,29 +107,72 @@ def triangle_points(tri, uv, backend):
         size=len(tri)*len(uv),check=lambda x:x.shape==shape and np.isfinite(x).all())
 
 
-def _batch_fk(xp, chain, q):
-    """Batched Rodrigues rotations using the actual loaded seven-joint chain."""
-    n=len(q)
-    p=xp.zeros((n,3),dtype=q.dtype)
-    r=xp.broadcast_to(xp.eye(3,dtype=q.dtype),(n,3,3)).copy()
-    origins=xp.zeros((n,q.shape[1],3),dtype=q.dtype)
-    axes=xp.zeros_like(origins)
-    eye=xp.eye(3,dtype=q.dtype)
-    for xyz,rotation,index,axis in chain:
-        p=p+(r@xp.asarray(xyz)[None,:,None])[:,:,0]
-        r=r@xp.asarray(rotation)
+def _prepare_batch_chain(xp, chain):
+    """Convert immutable FK constants once per numerical proposal batch."""
+    prepared = []
+    for xyz, rotation, index, axis in chain:
+        if index is None:
+            prepared.append((xp.asarray(xyz), xp.asarray(rotation), index, None, None, None))
+            continue
+        ax, ay, az = axis
+        skew = xp.asarray([[0., -az, ay], [az, 0., -ax], [-ay, ax, 0.]])
+        prepared.append((xp.asarray(xyz), xp.asarray(rotation), index,
+                         xp.asarray(axis), skew, skew @ skew))
+    return prepared
+
+
+def _batch_fk_prepared(xp, chain, q):
+    """Batched Rodrigues FK/Jacobians for a prepared numerical chain."""
+    n = len(q)
+    p = xp.zeros((n, 3), dtype=q.dtype)
+    r = xp.broadcast_to(xp.eye(3, dtype=q.dtype), (n, 3, 3)).copy()
+    origins = xp.zeros((n, q.shape[1], 3), dtype=q.dtype)
+    axes = xp.zeros_like(origins)
+    eye = xp.eye(3, dtype=q.dtype)
+    for xyz, rotation, index, axis, skew, skew_squared in chain:
+        p = p + (r @ xyz[None, :, None])[:, :, 0]
+        r = r @ rotation
         if index is not None:
-            a=xp.asarray(axis)
-            origins[:,index]=p
-            axes[:,index]=(r@a[:,None])[:,:,0]
-            # Rodrigues formula for a fixed local joint axis.
-            ax,ay,az=axis
-            k=xp.asarray([[0.,-az,ay],[az,0.,-ax],[-ay,ax,0.]])
-            angle=q[:,index,None,None]
-            r=r@(eye+xp.sin(angle)*k+(1.-xp.cos(angle))*(k@k))
-    jp=xp.cross(axes,p[:,None,:]-origins).transpose(0,2,1)
-    ja=xp.cross(axes,r[:,None,:,2]).transpose(0,2,1)
-    return p,r,jp,ja
+            origins[:, index] = p
+            axes[:, index] = (r @ axis[:, None])[:, :, 0]
+            angle = q[:, index, None, None]
+            r = r @ (eye + xp.sin(angle)*skew + (1.-xp.cos(angle))*skew_squared)
+    jp = xp.cross(axes, p[:, None, :] - origins).transpose(0, 2, 1)
+    ja = xp.cross(axes, r[:, None, :, 2]).transpose(0, 2, 1)
+    return p, r, jp, ja
+
+
+def _batch_fk(xp, chain, q):
+    """Batched FK using the actual loaded seven-joint chain."""
+    return _batch_fk_prepared(xp, _prepare_batch_chain(xp, chain), q)
+
+
+def damped_axial_proposals(xp, model, seeds, goals, directions, *,
+                          iterations, clip_initial):
+    """Shared numerical IK proposal kernel; not a feasibility validator.
+
+    Ranking uses 24 iterations with clipped seeds; axial recovery uses 64
+    without initial clipping. Keep both existing algorithms' parameters.
+    All arrays and fixed chain transforms are prepared only for this batch,
+    never cached across robot descriptions or validation calls.
+    """
+    lo = xp.asarray(model.lower)
+    hi = xp.asarray(model.upper)
+    q = xp.asarray(seeds)
+    if clip_initial:
+        q = xp.clip(q, lo, hi)
+    goal = xp.asarray(goals)
+    direction = xp.asarray(directions)
+    chain = _prepare_batch_chain(xp, model.chain)
+    damping = 1e-4 * xp.eye(6, dtype=q.dtype)
+    for _ in range(iterations):
+        p, r, jp, ja = _batch_fk_prepared(xp, chain, q)
+        jac = xp.concatenate((jp, .25*ja), axis=1)
+        error = xp.concatenate((goal-p, .25*(direction-r[:, :, 2])), axis=1)
+        jt = jac.transpose(0, 2, 1)
+        dq = (jt @ xp.linalg.solve(jac @ jt+damping, error[:, :, None]))[:, :, 0]
+        q = xp.clip(q + xp.clip(dq, -.15, .15), lo, hi)
+    return q
 
 
 def candidate_fk_points(model, points, backend, stop=lambda:None):
@@ -186,18 +229,10 @@ def axial_gpu_seed_batch(model, positions, orientations, seeds, backend, stop=la
         stop()
         batch=seeds[begin:begin+128]
         def gpu(cp):
-            q=cp.asarray(batch)
-            lo=cp.asarray(model.lower); hi=cp.asarray(model.upper)
-            goal=cp.asarray(positions[begin:begin+len(batch)]); axis=cp.asarray(orientations[begin:begin+len(batch),:,2])
-            damping=1e-4*cp.eye(6,dtype=q.dtype)
-            for _ in range(64):
-                p,r,jp,ja=_batch_fk(cp,model.chain,q)
-                J=cp.concatenate((jp,.25*ja),axis=1)
-                error=cp.concatenate((goal-p,.25*(axis-r[:,:,2])),axis=1)
-                jt=J.transpose(0,2,1)
-                dq=(jt@cp.linalg.solve(J@jt+damping,error[:,:,None]))[:,:,0]
-                q=cp.clip(q+cp.clip(dq,-.15,.15),lo,hi)
-            return q
+            return damped_axial_proposals(
+                cp, model, batch, positions[begin:begin+len(batch)],
+                orientations[begin:begin+len(batch), :, 2],
+                iterations=64, clip_initial=False)
         values=backend.run("batched axial IK seeds",lambda:np.empty((0,batch.shape[1])),
                            gpu,size=len(batch),threshold=1,
                            check=lambda x:x.shape==batch.shape and np.isfinite(x).all())
