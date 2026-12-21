@@ -152,10 +152,6 @@ class OperatorHMI(QMainWindow):
         work.addWidget(self.camera_pane, 1)
         work.addWidget(self._vline())
         work.addWidget(self.trajectory_pane, 1)
-        self.page_layout.addWidget(self.work_area, 1)
-
-        self.bottom_line = self._line()
-        self.page_layout.addWidget(self.bottom_line)
         controls = QHBoxLayout()
         controls.setContentsMargins(22, 10, 22, 10)
         controls.setSpacing(20)
@@ -262,8 +258,17 @@ class OperatorHMI(QMainWindow):
         data_layout.addLayout(grid, 1)
         rail.addWidget(self.data_frame, 1)
 
-        self.page_layout.addWidget(self._line())
-        self.page_layout.addWidget(self.right_rail, 1)
+        self.workspace_row = QWidget()
+        workspace_layout = QHBoxLayout(self.workspace_row)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        workspace_layout.addWidget(self.work_area, 1)
+        workspace_layout.addWidget(self._vline())
+        workspace_layout.addWidget(self.right_rail)
+        self.page_layout.addWidget(self.workspace_row, 1)
+
+        self.bottom_line = self._line()
+        self.page_layout.addWidget(self.bottom_line)
 
     def _line(self):
         line = QFrame()
@@ -310,14 +315,12 @@ class OperatorHMI(QMainWindow):
         if page == "REAL":
             if hasattr(self, "other_page"):
                 self.other_page.hide()
-            self.work_area.show()
-            self.right_rail.show()
+            self.workspace_row.show()
             self.bottom_line.show()
             for button in self.control_buttons:
                 button.show()
             return
-        self.work_area.hide()
-        self.right_rail.hide()
+        self.workspace_row.hide()
         self.bottom_line.hide()
         for button in self.control_buttons:
             button.hide()
