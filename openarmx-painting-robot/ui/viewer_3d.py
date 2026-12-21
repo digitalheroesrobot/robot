@@ -1735,6 +1735,8 @@ class ProductViewer(QWidget):
 
         output_rows = []
         has_bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
+        requested=float(self._robot_motion_settings["painting_speed_mm_s"])
+        analysed_sections=(painting_plan or {}).get("sections",[])
         for record_index, (record, output_group_id) in enumerate(export_sequence):
 
             # XYZ is the actual nozzle/spray-exit point in the original CAD frame,
@@ -1788,6 +1790,9 @@ class ProductViewer(QWidget):
             if has_bore:
                 output_rows[-1]["surface_point_source"]=("INTERNAL_BORE_SURFACE"
                     if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else "EXTERIOR")
+                selected=(analysed_sections[output_group_id-1].get("painting_speed_mm_s",requested)
+                          if output_group_id<=len(analysed_sections) else requested)
+                output_rows[-1]["painting_speed_mm_s"]=str(selected)
 
         if not output_rows:
             QMessageBox.warning(
@@ -1824,7 +1829,7 @@ class ProductViewer(QWidget):
             with open(filename, "w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(
                     stream,
-                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source"] if has_bore else []),
+                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"] + (["surface_point_source","painting_speed_mm_s"] if has_bore else []),
                 )
                 writer.writeheader()
                 writer.writerows(output_rows)
@@ -2333,8 +2338,10 @@ class ProductViewer(QWidget):
             distance=float(distances[i-1])
             if distance <= 1e-12:
                 continue
-            bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in (first,second))
-            duration = distance / (min(speed,50.) if bore else speed)
+            selected=min([speed]+[float(r["_analysed_bore_speed_mm_s"]) for r in (first,second)
+                       if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
+                       and r.get("_analysed_bore_configured_mm_s")==speed])
+            duration = distance / selected
             timeline.append({"start_s": elapsed, "end_s": elapsed + duration,
                              "start_record": first, "end_record": second,
                              "spray_on": True, "kind": "SPRAY_ON_ROBOT_SPEED"})
@@ -2399,7 +2406,7 @@ class ProductViewer(QWidget):
         self.recorded_path_time_label.setText(
             f"SPRAY {metrics['spray_distance_mm']:.1f} mm  |  "
             f"SPRAY TIME {self._format_route_time(metrics['estimated_duration_s'])}  |  {speed:.1f} mm/s"
-            + (f" exterior / {min(speed,50.):.1f} mm/s bore" if any(
+            + (" configured; bore fallback to 50 mm/s if required" if any(
                 r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) else "")
         )
         self.recorded_path_status_label.setText(

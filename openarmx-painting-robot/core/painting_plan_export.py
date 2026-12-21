@@ -30,10 +30,19 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed):
         if len(flags)!=1:
             raise ValueError("Mixed internal/exterior CSV group; reanalyse separate groups")
         internal=True in flags
-        expected=min(float(speed),50.) if internal else float(speed)
+        selected=section.get("painting_speed_mm_s",speed)
+        if (isinstance(selected,bool) or not isinstance(selected,(int,float))
+                or not np.isfinite(selected) or not (min(float(speed),50.)<=selected<=float(speed))
+                or (not internal and selected!=float(speed))):
+            raise ValueError("Painting group speed outside approved range")
         if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
-            if section.get("internal_bore") is not internal or section.get("painting_speed_mm_s")!=expected:
-                raise ValueError("Painting group speed or bore provenance differs from analysis; reanalyse")
+            if section.get("internal_bore") is not internal or "painting_speed_mm_s" not in section:
+                raise ValueError("Painting group bore provenance differs from analysis; reanalyse")
+        if internal and candidate.get("internal_bore_speed_policy")!="configured_first_v1":
+            raise ValueError("Old bore analysis; regenerate at configured speed first")
+        if internal or any("painting_speed_mm_s" in row for row in rows):
+            if any(float(row.get("painting_speed_mm_s","nan"))!=selected for row in rows):
+                raise ValueError("CSV painting speed differs from analysed section")
         section["group_id"] = export_id
         # Keep the initial recorded approach, but never export a connector
         # between painting groups. It is a separate live spray-off plan.

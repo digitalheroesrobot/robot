@@ -431,6 +431,7 @@ def load_job(csv_path):
         rows=list(csv.DictReader(f))
     groups={}
     bore_flags={}
+    csv_speeds={}
     previous=None
     for r in rows:
         gid=r["group_id"]
@@ -441,6 +442,12 @@ def load_job(csv_path):
         if source not in ("EXTERIOR","INTERNAL_BORE_SURFACE"):
             raise PlanRejected("Unknown CSV painting group provenance")
         bore_flags.setdefault(gid,set()).add(source=="INTERNAL_BORE_SURFACE")
+        if "painting_speed_mm_s" in r:
+            try:
+                value=float(r["painting_speed_mm_s"])
+            except (ValueError,TypeError) as exc:
+                raise PlanRejected("Invalid CSV painting speed") from exc
+            csv_speeds.setdefault(gid,set()).add(value)
         previous=gid
     sections=data["sections"]
     if not sections or list(groups)!=[str(g["group_id"]) for g in sections]:
@@ -468,10 +475,19 @@ def load_job(csv_path):
         if len(flags)!=1:
             raise PlanRejected("Mixed internal/exterior painting group")
         internal=True in flags
-        expected=min(speed,50.) if internal else speed
+        selected=section.get("painting_speed_mm_s",speed)
+        if (isinstance(selected,bool) or not isinstance(selected,(int,float))
+                or not math.isfinite(selected) or not min(speed,50.)<=selected<=speed
+                or (not internal and selected!=speed)):
+            raise PlanRejected("Painting group speed outside approved range")
         if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
-            if section.get("internal_bore") is not internal or section.get("painting_speed_mm_s")!=expected:
-                raise PlanRejected("Painting group speed or bore provenance mismatch; regenerate and reanalyse")
+            if section.get("internal_bore") is not internal or "painting_speed_mm_s" not in section:
+                raise PlanRejected("Painting group bore provenance mismatch; regenerate and reanalyse")
+        if internal and data.get("internal_bore_speed_policy")!="configured_first_v1":
+            raise PlanRejected("Old bore analysis; regenerate at configured speed first")
+        gid=str(section["group_id"])
+        if (internal or csv_speeds) and csv_speeds.get(gid)!= {selected}:
+            raise PlanRejected("CSV painting speed differs from analysed section")
     if "adaptive_min_paint_speed_mm_s" in data:
         minimum=data["adaptive_min_paint_speed_mm_s"]
         if isinstance(minimum,bool) or not isinstance(minimum,(int,float)) or minimum!=100. or speed!=150.:
@@ -1447,17 +1463,18 @@ class Runtime:
     def prepare_paint(self,points,section):
         internal=section.get("internal_bore",False)
         speed=float(section.get("painting_speed_mm_s",self.speed*1000.))/1000.
-        # Keep the existing cruise tolerance, with headroom below the hard cap.
-        return self.prepare(points,section["poses"],
-            paint_speed=min(speed,.05/1.05) if internal else speed,internal_bore=internal)
+        # The selected speed has already passed the configured-first analysis.
+        # Revalidate it exactly; never silently change a commissioned plan.
+        return self.prepare(points,section["poses"],paint_speed=speed,internal_bore=internal)
 
     def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False):
         checked_lead=None
+        maximum_speed=(paint_speed if paint_speed is not None else self.speed)*1.05 if internal_bore else None
         def check(plan):
             nonlocal checked_lead
             samples=list(validation_samples(plan))
             if poses is not None:
-                validate_paint_geometry(plan,self.model,poses,samples,maximum_speed=.05 if internal_bore else None)
+                validate_paint_geometry(plan,self.model,poses,samples,maximum_speed=maximum_speed)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
@@ -1491,7 +1508,7 @@ class Runtime:
             except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc
         def geometry_check(candidate):
-            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=.05 if internal_bore else None)
+            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=maximum_speed)
         plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,
                           minimum_speed=None if internal_bore else getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
                           short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check)
@@ -1583,7 +1600,8 @@ class Runtime:
             samples=list(validation_samples(plan))
             if kind=="paint":
                 validate_paint_geometry(plan,self.model,by_group[str(gid)]["poses"],samples,
-                    maximum_speed=.05 if by_group[str(gid)].get("internal_bore",False) else None)
+                    maximum_speed=float(by_group[str(gid)]["painting_speed_mm_s"])/1000.*1.05
+                    if by_group[str(gid)].get("internal_bore",False) else None)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()

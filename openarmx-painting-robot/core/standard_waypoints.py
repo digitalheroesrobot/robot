@@ -381,7 +381,7 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
     out=[]; t=0.; previous=None
     for group,stroke in enumerate(strokes,1):
         previous=None
-        stroke_speed=min(speed_mm_s,50.) if stroke.get("pattern","").startswith("internal_") else speed_mm_s
+        stroke_speed=speed_mm_s
         for item in stroke["points"]:
             p=np.asarray(item["nozzle"])/mm_per_unit
             h=np.asarray(item["surface"])/mm_per_unit

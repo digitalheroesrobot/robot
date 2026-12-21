@@ -160,12 +160,12 @@ def run_fixed_x(node, strokes, stopped_error):
     plan_sections = []
     plan_capture_error = None
     dynamics = []
-    from Fixed_X_Candidates import read_cache,write_cache,remember,choose_certified
+    from Fixed_X_Candidates import read_cache,write_cache,remember,choose_certified,choose_bore_speed
     cache_path=getattr(getattr(node,"args",None),"fixed_x_candidate_cache",None)
     cache=read_cache(cache_path)
     configured_speed=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)
     adaptive=configured_speed==150.
-    def record(targets, result, method, *, prevalidated=False,dynamic_error=None):
+    def record(targets, result, method, *, prevalidated=False,dynamic_error=None,selected_speed=None):
         nonlocal current, next_id, all_ok, plan_capture_error
         node.check_stop()
         next_id += 1
@@ -173,10 +173,17 @@ def run_fixed_x(node, strokes, stopped_error):
         # rejected waypoint. It only withholds the validated joint companion.
         if result and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
             if not prevalidated:
-                result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
+                if internal:
+                    from itertools import chain
+                    initial=(result,method)
+                    result,method,dynamic_error,selected_speed=choose_bore_speed(
+                        node,current,targets,lambda:chain([initial],local_candidates(node,current,targets)))
+                else:
+                    result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
             dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
                 source_rows=[t.row_index for t in targets],status="GEOMETRY_ONLY" if dynamic_error else "PREFLIGHT_PASSED",
-                method=method,reason=dynamic_error,timing=getattr(node,"_fixed_x_timing_profile",None)))
+                method=method,reason=dynamic_error,painting_speed_mm_s=(selected_speed if internal else configured_speed),
+                timing=getattr(node,"_fixed_x_timing_profile",None)))
             if dynamic_error:
                 plan_capture_error = dynamic_error
                 node.get_logger().info(f"[FIXED X DYNAMICS] Geometry retained; joint export blocked: {dynamic_error}")
@@ -191,6 +198,8 @@ def run_fixed_x(node, strokes, stopped_error):
                 try:
                     from Painting_Plan import capture_section
                     captured=capture_section(node, targets, result, next_id, method)
+                    if internal and selected_speed is not None:
+                        captured["painting_speed_mm_s"]=selected_speed
                     timing=getattr(node,"_fixed_x_timing_profile",None)
                     if timing is not None:
                         captured["timing"]=timing
@@ -232,7 +241,14 @@ def run_fixed_x(node, strokes, stopped_error):
         if len(targets) == 1:
             record(targets, None, ISOLATED_STATUS)
             return
-        if adaptive:
+        if internal and configured_speed is not None:
+            result,method,error,selected_speed=choose_bore_speed(
+                node,current,targets,lambda:local_candidates(node,current,targets))
+            if result:
+                record(targets,result,method,prevalidated=True,dynamic_error=error,selected_speed=selected_speed)
+                return
+            method=UNSOLVED_STATUS
+        elif adaptive:
             result,method,error=choose_certified(node,current,targets,local_candidates(node,current,targets),cache)
             if result:
                 record(targets,result,method,prevalidated=True,dynamic_error=error)
@@ -304,7 +320,8 @@ def run_fixed_x(node, strokes, stopped_error):
                             except TimeoutError:
                                 node.get_logger().info("[FIXED X RESCUE] Neighbor search timed out; retaining original partition")
                             if recovered:
-                                record(combined,recovered,recovered[3],prevalidated=prevalidated)
+                                record(combined,recovered,recovered[3],prevalidated=prevalidated,
+                                               selected_speed=configured_speed if internal and prevalidated else None)
                                 i=end
                                 continue
                 i+=1
@@ -341,7 +358,7 @@ def run_fixed_x(node, strokes, stopped_error):
                 raise ValueError("Mixed internal/exterior stroke; separate the painting groups")
             internal=True in bore_flags
             if configured_speed is not None:
-                node.args.fixed_x_paint_speed_mm_s=min(configured_speed,50.) if internal else configured_speed
+                node.args.fixed_x_paint_speed_mm_s=configured_speed
             adaptive=configured_speed==150. and not internal
             def reject(t):
                 node.check_stop()

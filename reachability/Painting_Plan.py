@@ -55,6 +55,8 @@ def write_candidate(node, sections, path):
             "robot": "robot1", "frame": node.args.frame, "joint_names": LEFT_JOINTS,
             "model_signature": model_signature(node.axial_model),
             "world_x_m": node.world_x_context.current_x, "sections": sections}
+    if any(section.get("internal_bore") for section in sections):
+        data["internal_bore_speed_policy"]="configured_first_v1"
     # Old companions remain strict; only newly analysed 150 mm/s jobs opt in.
     if getattr(node.args,"fixed_x_paint_speed_mm_s",None)==150.:
         data["adaptive_min_paint_speed_mm_s"]=100.

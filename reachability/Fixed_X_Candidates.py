@@ -224,3 +224,49 @@ def choose_certified(node,current,targets,candidates,cache):
         node.get_logger().info("[FIXED X CANDIDATES] No additional certified result; retaining first geometric result.")
         return first
     return None,None,None
+
+
+def bore_speed_candidates(configured):
+    """Configured cruise first; bounded 25 mm/s steps to the approved floor."""
+    speed=float(configured)
+    if not np.isfinite(speed) or speed<=0.:
+        raise ValueError("Invalid configured bore painting speed")
+    yield speed
+    # A fixed finite ladder is bounded even for an unusually high user setting.
+    for fallback in (150.,125.,100.,75.,50.):
+        if fallback<speed:
+            yield fallback
+
+
+def choose_bore_speed(node,current,targets,candidate_factory,*,choose=choose_certified):
+    """Try the same bounded collision/dynamics-aware search at each speed.
+
+    Only a fully certified result selects a speed. Retain geometry on complete
+    failure, without issuing a joint companion. No cache reuse across speeds.
+    """
+    configured=node.args.fixed_x_paint_speed_mm_s
+    first=None
+    errors=[]
+    scope=f"rows {targets[0].row_index}–{targets[-1].row_index}"
+    try:
+        for speed in bore_speed_candidates(configured):
+            node.check_stop()
+            node.args.fixed_x_paint_speed_mm_s=speed
+            node._fixed_x_timing_profile=None
+            node.get_logger().info(f"[BORE SPEED] {scope}: trying {speed:.1f} mm/s")
+            try:
+                result,method,error=choose(node,current,targets,candidate_factory(),{})
+            except TimeoutError as exc:
+                result,method,error=None,None,f"Search timed out: {exc}"
+            if result and error is None:
+                node.get_logger().info(f"[BORE SPEED] {scope}: certified {speed:.1f} mm/s")
+                return result,method,None,speed
+            if result and first is None:
+                first=(result,method)
+            errors.append(f"{speed:.1f} mm/s: {error or 'no connected geometry'}")
+            node.get_logger().info(f"[BORE SPEED] {scope}: {errors[-1]}")
+        node._fixed_x_timing_profile=None
+        error="No certified bore speed; "+"; ".join(errors)
+        return (*(first or (None,None)),error,None)
+    finally:
+        node.args.fixed_x_paint_speed_mm_s=configured

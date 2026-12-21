@@ -5287,6 +5287,18 @@ class MainWindow(QMainWindow):
             self.viewer._refresh_interactive_recorded_path_actor()
             raise
 
+        # A freshly certified section can display its selected bore cruise.
+        # Until then the route preview uses the configured speed.
+        requested=float(self.robot_settings["painting_speed_mm_s"])
+        candidate=result.get("painting_plan") or {}
+        bore_speeds={int(s["section"]):float(s["painting_speed_mm_s"])
+                     for s in candidate.get("sections",[]) if s.get("internal_bore")}
+        for record in filtered:
+            record.pop("_analysed_bore_speed_mm_s",None)
+            record.pop("_analysed_bore_configured_mm_s",None)
+            if int(record["group_id"]) in bore_speeds and not unresolved:
+                record["_analysed_bore_speed_mm_s"]=bore_speeds[int(record["group_id"])]
+                record["_analysed_bore_configured_mm_s"]=requested
         self.viewer._interactive_spray_records = filtered
         self.viewer._interactive_route_control_groups = {}
         self.viewer._interactive_pending_control_group_ids = set()
@@ -6068,8 +6080,9 @@ class MainWindow(QMainWindow):
                 "group_id": group_id,
                 "draw_order": draw_order,
                 "distance_mm": distance_mm,
-                "duration_s": distance_mm / (min(speed,50.) if any(
-                    r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in group_records) else speed),
+                "duration_s": distance_mm / min([speed]+[float(r["_analysed_bore_speed_mm_s"])
+                    for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
+                    and r.get("_analysed_bore_configured_mm_s")==speed]),
                 "repeat_count": max(
                     1,
                     int(group_records[0].get("_repeat_count", 1)),
