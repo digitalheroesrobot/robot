@@ -80,10 +80,11 @@ class RepeatExportTests(unittest.TestCase):
         self.add_group(np.c_[np.linspace(0.,.3,61),np.zeros((61,2))],3)
         candidate_before=copy.deepcopy(self.candidate)
         rows,job,joint=self.export()
-        self.assertEqual(len(rows),183)
-        self.assertEqual([s["group_id"] for s in job["sections"]],["1","2","3"])
+        self.assertEqual(len(rows),181)
+        self.assertEqual({r["group_id"] for r in rows},{"1"})
+        self.assertEqual([s["group_id"] for s in job["sections"]],["1"])
         q=self.candidate["sections"][0]["segments"][0]["positions"]
-        self.assertEqual([j["joints"] for j in joint],[q,q[::-1],q])
+        self.assertEqual(joint,[dict(group_id="1",velocity="0.15",joints=q+q[::-1][1:]+q[1:])])
         self.assertEqual(self.candidate,candidate_before)
         model=LinearModel(); v=np.ones(7); a=np.ones(7)*2
         def prepare(points,targets):
@@ -92,21 +93,74 @@ class RepeatExportTests(unittest.TestCase):
             validate_paint_geometry(result,model,targets,list(validation_samples(result)))
             return result
         queue=control.make_queue(job,np.zeros(7),lambda *_:self.fail("unexpected transfer"),prepare)
-        self.assertEqual([(k,g) for k,g,_ in queue],[("paint","1"),("paint","2"),("paint","3")])
+        self.assertEqual([(k,g) for k,g,_ in queue],[("paint","1")]*3)
+        for _,_,plan in queue:
+            np.testing.assert_allclose(plan["velocities"][[0,-1]],0.)
+            np.testing.assert_allclose(plan["accelerations"][[0,-1]],0.)
+        runtime=SimpleNamespace(model=model,velocity=v,acceleration=a,jerk=None,
+            args=SimpleNamespace(spray_off_speed_factor=.1),checked=set(),check_cancel=lambda:None,
+            validity=Mock(),real_motion=False)
+        physical=control.Runtime.prepare_physical_queue(runtime,queue,job["sections"])
+        self.assertEqual([gid for _,gid,_ in physical],["1"]*3)
 
     def test_closed_and_mixed_speed_groups(self):
         theta=np.linspace(0,2*np.pi,65)
         self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],3)
         self.add_group([[0,0,.1],[0,0,.2]],2,internal=True)
         rows,job,joint=self.export()
-        self.assertEqual(len(rows),65*3+4)
-        self.assertEqual([j["velocity"] for j in joint],["0.15"]*3+["0.075"]*2)
-        self.assertEqual(joint[0]["joints"],joint[1]["joints"])
-        self.assertEqual(joint[1]["joints"],joint[2]["joints"])
-        self.assertEqual(joint[3]["joints"],joint[4]["joints"][::-1])
+        self.assertEqual(len(rows),65*3-2+3)
+        self.assertEqual([j["velocity"] for j in joint],["0.15","0.075"])
+        q=self.candidate["sections"][0]["segments"][0]["positions"]
+        self.assertEqual(joint[0]["joints"],q+q[1:]+q[1:])
+        self.assertEqual(joint[1]["joints"],self.candidate["sections"][1]["segments"][0]["positions"]+
+                         [self.candidate["sections"][1]["segments"][0]["positions"][0]])
         self.assertTrue(all(s.get("entry_policy")=="plan_at_runtime" for s in job["sections"][1:]))
         self.assertTrue(all(len(s["segments"])==1 for s in job["sections"][1:]))
-        self.assertEqual([s["internal_bore"] for s in job["sections"]],[False]*3+[True]*2)
+        self.assertEqual([s["internal_bore"] for s in job["sections"]],[False,True])
+        self.assertEqual(len(control.painting_passes(job["sections"][0])),1)
+        self.assertEqual(len(control.painting_passes(job["sections"][1])),2)
+
+    def test_closed_3x_continuous_retime(self):
+        theta=np.linspace(0,2*np.pi,201)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],3)
+        rows,job,joint=self.export()
+        self.assertEqual(len(rows),601)
+        self.assertEqual(len(job["sections"]),1)
+        self.assertEqual(len(joint[0]["joints"]),601)
+        model=LinearModel(); v=np.ones(7)*2; a=np.ones(7)*10
+        def prepare(points,targets):
+            result=retime(points,model,v,a,paint_speed=.15)
+            validate_paint_geometry(result,model,targets,list(validation_samples(result)))
+            return result
+        start=job["sections"][0]["segments"][0]["positions"][0]
+        queue=control.make_queue(job,start,lambda *_:self.fail("unexpected transfer"),prepare)
+        self.assertEqual([(kind,gid) for kind,gid,_ in queue],[("paint","1")])
+
+    def test_circular_seam_must_close_in_pose_and_joint_state(self):
+        theta=np.linspace(0,2*np.pi,65)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],3)
+        section=self.candidate["sections"][0]
+        section["segments"][0]["positions"][-1][6]=.01
+        with self.assertRaisesRegex(ValueError,"seam does not close"):
+            expand_fixed_x_repeats(self.candidate,self.records)
+        self.assertFalse(self.viewer_export(self.viewer(),painting_plan=self.candidate))
+        self.assertFalse(self.csv.exists())
+        section["segments"][0]["positions"][-1][6]=0.
+        section["poses"][-1][0]+=.00001
+        with self.assertRaisesRegex(ValueError,"seam does not close"):
+            expand_fixed_x_repeats(self.candidate,self.records)
+
+    def test_reversal_metadata_cannot_hide_unanalysed_motion(self):
+        self.add_group([[0,0,0],[.1,0,0]],3)
+        _,job,_=self.export()
+        section=job["sections"][0]
+        section["segments"][0]["positions"][-1][6]=.1
+        with self.assertRaisesRegex(PlanRejected,"differs from analysed geometry"):
+            control.painting_passes(section)
+        section["segments"][0]["positions"][-1][6]=0.
+        section["repeat_reversal"]["count"]=2
+        with self.assertRaisesRegex(PlanRejected,"count mismatch"):
+            control.painting_passes(section)
 
     def test_changing_repeat_keeps_fixed_x_state_but_not_moving_state(self):
         self.add_group([[0,0,0],[.1,0,0]],1)
@@ -124,7 +178,7 @@ class RepeatExportTests(unittest.TestCase):
         self.assertEqual(fixed_x_route_signature(self.records),state["signature"])
         self.assertNotEqual(route_signature(self.records),moving)
         self.assertTrue(self.main_export(app,offer_revalidation=False))
-        self.assertEqual(len(control.load_job(self.csv)["sections"]),3)
+        self.assertEqual(len(control.load_job(self.csv)["sections"]),1)
         app._export_current_route_csv.assert_not_called()
         # Geometry, repeat inconsistency, changed settings and pose all block reuse.
         self.records[0]["nozzle_point_product"][0]+=1

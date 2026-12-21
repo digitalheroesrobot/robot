@@ -1662,9 +1662,9 @@ class ProductViewer(QWidget):
             )
             return False
 
-        # Fixed-X repeat export uses one complete independently preflighted
-        # execution group per pass. The raw CSV-only workflow keeps its legacy
-        # behavior, including continuous serpentine repetitions.
+        # Fixed-X repeats stay within the original group. The matching
+        # expanded candidate supplies the analysed painting speed. The raw
+        # CSV-only workflow keeps its legacy behavior.
         analysed_sections=(painting_plan or {}).get("sections",[])
         if painting_plan is not None and not unvalidated_reason:
             from core.painting_plan_export import expand_fixed_x_repeats

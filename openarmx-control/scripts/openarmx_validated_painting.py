@@ -419,6 +419,38 @@ def finish_physical_tracking(get_tracking, get_feedback_error, *, duration,
         spin_once(min(.02,deadline-now))
 
 
+
+def painting_passes(section):
+    """Return validated timing chunks of one exported group.
+
+    Only exact alternating copies of the original open paint geometry may
+    request reversal timing. Each chunk shares the previous chunk's exact
+    endpoint; no MoveIt approach or transfer is used within a group.
+    """
+    meta=section.get("repeat_reversal")
+    if meta is None:
+        return [section]
+    if not isinstance(meta,dict) or set(meta)!={"count","pose_points","joint_points"}:
+        raise PlanRejected("Invalid repeated-path reversal metadata")
+    count,pn,qn=(meta[k] for k in ("count","pose_points","joint_points"))
+    if (any(type(x) is not int for x in (count,pn,qn)) or not 2<=count<=99 or min(pn,qn)<2):
+        raise PlanRejected("Invalid repeated-path reversal counts")
+    poses=np.asarray(section["poses"],dtype=float)
+    q=np.asarray(section["segments"][-1]["positions"],dtype=float)
+    if (poses.shape!=(1+count*(pn-1),7) or q.shape!=(1+count*(qn-1),7)
+            or not np.isfinite(poses).all() or not np.isfinite(q).all()):
+        raise PlanRejected("Repeated-path waypoint count mismatch")
+    passes=[]
+    for i in range(count):
+        p=poses[i*(pn-1):i*(pn-1)+pn]
+        points=q[i*(qn-1):i*(qn-1)+qn]
+        if (not np.array_equal(p,poses[:pn][::(-1 if i%2 else 1)])
+                or not np.array_equal(points,q[:qn][::(-1 if i%2 else 1)])):
+            raise PlanRejected("Repeated-path reversal differs from analysed geometry")
+        passes.append({**section,"poses":p.tolist(),
+                       "segments":[{"kind":"paint","positions":points.tolist()}]})
+    return passes
+
 def load_job(csv_path):
     csv_path=Path(csv_path)
     data=json.loads(Path(str(csv_path)+".plan.json").read_text(encoding="utf-8"))
@@ -467,6 +499,7 @@ def load_job(csv_path):
             raise PlanRejected("Invalid inter-group entry policy")
         for segment in segments:
             clean_positions(segment["positions"])
+        painting_passes(section)
     speed=float(data["painting_speed_mm_s"])
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
@@ -1014,26 +1047,29 @@ def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, pa
     """No motion here. Only spray-off approaches/transfers may be replanned."""
     queue=[]
     current=np.asarray(initial)
+    expected_paints=0
     for i,section in enumerate(job["sections"]):
-        segments=section["segments"]
+        if not section["segments"] or section["segments"][-1]["kind"]!="paint":
+            raise PlanRejected("Missing painting segment")
+        passes=painting_passes(section)
+        expected_paints+=len(passes)
         entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0),
                                         intergroup_optimizer=intergroup_optimizer)
         queue.extend(entry)
-        segments=segments[-1:]
-        for segment in segments:
-            points=clean_positions(segment["positions"])
+        for part in passes:
+            points=clean_positions(part["segments"][-1]["positions"])
             if not exact_q(current,points[0]):
                 raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
-            paint=segment["kind"]=="paint"
-            item=(paint_prepare(points,section) if paint and paint_prepare is not None
-                  else prepare(points,section["poses"] if paint else None))
+            item=(paint_prepare(points,part) if paint_prepare is not None
+                  else prepare(points,part["poses"]))
             if item is None:
-                if paint:
-                    raise PlanRejected("Empty painting trajectory")
-                continue
-            queue.append((segment["kind"],section["group_id"],item))
+                raise PlanRejected("Empty painting trajectory")
+            if len(passes)>1 and (not exact_q(item["positions"][0],points[0])
+                                 or not exact_q(item["positions"][-1],points[-1])):
+                raise PlanRejected("Repeated-path reversal timing changed the joint endpoints")
+            queue.append(("paint",section["group_id"],item))
             current=item["positions"][-1]
-    if sum(k=="paint" for k,_,_ in queue)!=len(job["sections"]):
+    if sum(k=="paint" for k,_,_ in queue)!=expected_paints:
         raise PlanRejected("Incomplete painting plan")
     return queue
 
@@ -1590,7 +1626,8 @@ class Runtime:
 
     def prepare_physical_queue(self,queue,sections):
         prepared=[]
-        by_group={str(section["group_id"]):section for section in sections}
+        by_group={str(section["group_id"]):painting_passes(section) for section in sections}
+        pass_index={}
         for kind,gid,original in queue:
             factor=(self.args.spray_off_speed_factor if getattr(self,"real_motion",False)
                     and kind!="paint" else DRY_RUN_MAX_SPEED_FACTOR)
@@ -1599,9 +1636,16 @@ class Runtime:
             # policy. Only cache exact previously validated joint positions.
             samples=list(validation_samples(plan))
             if kind=="paint":
-                validate_paint_geometry(plan,self.model,by_group[str(gid)]["poses"],samples,
-                    maximum_speed=float(by_group[str(gid)]["painting_speed_mm_s"])/1000.*1.05
-                    if by_group[str(gid)].get("internal_bore",False) else None)
+                key=str(gid)
+                parts=by_group[key]
+                index=pass_index.get(key,0)
+                if index>=len(parts):
+                    raise PlanRejected("Unexpected repeated paint segment")
+                part=parts[index]
+                pass_index[key]=index+1
+                validate_paint_geometry(plan,self.model,part["poses"],samples,
+                    maximum_speed=float(part["painting_speed_mm_s"])/1000.*1.05
+                    if part.get("internal_bore",False) else None)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
@@ -1612,6 +1656,9 @@ class Runtime:
             print(f"[{label}] {kind}: {plan['duration']:.3f}s; "
                   f"{plan['dry_run_factor']}x time dilation; {len(samples)} collision samples",flush=True)
             prepared.append((kind,gid,plan))
+        for gid,parts in by_group.items():
+            if pass_index.get(gid,0)!=len(parts):
+                raise PlanRejected("Incomplete physical painting preflight")
         return prepared
 
     def require_real_dry_run_clearance(self):
@@ -1927,7 +1974,7 @@ class Runtime:
             return
         self.emit("RECORD_START","Starting validated simulation recording")
         first=True
-        for kind,gid,plan in queue:
+        for index,(kind,gid,plan) in enumerate(queue):
             self.recheck(plan["positions"][0])
             if kind=="paint":
                 if first:
@@ -1942,9 +1989,10 @@ class Runtime:
                     detail["spray_commands"]=False
                     print(f"[SIMULATION SPRAY WINDOW] Group {gid}: {plan['paint_window']}; "
                           "lead-in/out are spray-off motion; no spray commands.",flush=True)
-                self.emit("GROUP_START",f"Group {gid}",detail)
+                if index==0 or queue[index-1][:2]!=("paint",gid):
+                    self.emit("GROUP_START",f"Group {gid}",detail)
             self.execute(plan)
-            if kind=="paint":
+            if kind=="paint" and (index+1==len(queue) or queue[index+1][:2]!=("paint",gid)):
                 self.emit("GROUP_END",f"Group {gid} completed",{"group_id":gid})
         self.emit("RECORD_STOP","Simulation recording completed")
         self.emit("PROGRAM_END","CSV TCP PATH COMPLETED")

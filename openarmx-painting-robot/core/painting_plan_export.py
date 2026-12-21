@@ -58,12 +58,11 @@ def _stage_json(path, payload, *, compact):
 
 
 def expand_fixed_x_repeats(candidate, records):
-    """Expand exact analyzed geometry into independent spray-on groups.
+    """Repeat the exact selected geometry within its original execution group.
 
-    Keep every knot, even at a shared endpoint. Reverse both the pose and
-    joint sequences for alternating open passes, never synthesize a joint
-    path or a connector. The controller must re-time and preflight each
-    paint segment and every spray-off transfer using the live scene.
+    Closed passes must have a matching pose AND joint seam. Open passes
+    alternate direction; the controller separately times each rest-to-rest
+    reversal without creating new groups or planning spray-off connectors.
     """
     from core.conveyor_group_report import fixed_x_repeat_groups
     if candidate.get("status")!="JOINT_GEOMETRY_ONLY":
@@ -84,30 +83,55 @@ def expand_fixed_x_repeats(candidate, records):
         positions=np.asarray([r["nozzle_point_product"] for r in group],dtype=float)
         if positions.shape!=(len(group),3) or not np.isfinite(positions).all():
             raise ValueError("Invalid recorded CAD-frame spray points")
-        # Match the existing repeat direction convention (near-closed
-        # curves count as closed; any actual seam gap is a runtime transfer).
+        # Preserve the editor's circle/open classification, but never
+        # interpret proximity alone as permission to join two joint paths.
         lengths=np.linalg.norm(np.diff(positions,axis=0),axis=1)
         positive=lengths[lengths>1e-12]
         gap=np.linalg.norm(positions[-1]-positions[0])
         closed=(len(group)>=4 and len(positive)>0
                 and gap<=max(float(np.median(positive))*1.5,1e-9)
                 and gap<=max(float(np.sum(lengths))*.10,1e-9))
+        item=copy.deepcopy(section)
+        gid=len(copies)+1
+        if copies:
+            item["segments"]=[item["segments"][-1]]
+            item["entry_policy"]="plan_at_runtime"
+        item["group_id"]=str(gid)
+        item["section"]=gid
+        if count>1:
+            poses=np.asarray(section["poses"],dtype=float)
+            q=np.asarray(segments[-1]["positions"],dtype=float)
+            if (poses.shape!=(len(group),7) or q.ndim!=2 or q.shape[1]!=7 or len(q)<2
+                    or not np.isfinite(poses).all() or not np.isfinite(q).all()):
+                raise ValueError("Invalid analysed repeat geometry")
+            if closed and (np.linalg.norm(poses[-1,:3]-poses[0,:3])>1e-9
+                    or min(np.linalg.norm(poses[-1,3:]-poses[0,3:]),
+                           np.linalg.norm(poses[-1,3:]+poses[0,3:]))>1e-8
+                    or np.max(np.abs(q[-1]-q[0]))>1e-10):
+                raise ValueError(f"Group {gid}: circular repeat seam does not close in pose and joints; reanalyse a closed joint loop")
+            # The shared junction is represented exactly once in each file;
+            # Cartesian waypoint and dense joint-knot counts may differ.
+            item["poses"]=copy.deepcopy(section["poses"])
+            item["segments"][-1]["positions"]=copy.deepcopy(segments[-1]["positions"])
+            if "source_rows" in item:
+                if len(item["source_rows"])!=len(group):
+                    raise ValueError("Repeat source-row count differs from analysed poses")
+                item["source_rows"]=list(item["source_rows"])
+            if not closed:
+                item["repeat_reversal"]={"count":count,"pose_points":len(poses),"joint_points":len(q)}
         for index in range(count):
             reverse=not closed and index%2==1
-            item=copy.deepcopy(section)
-            gid=len(copies)+1
-            if copies:
-                item["segments"]=[item["segments"][-1]]
-                item["entry_policy"]="plan_at_runtime"
-            if reverse:
-                item["poses"]=list(reversed(item["poses"]))
-                item["segments"][-1]["positions"]=list(reversed(item["segments"][-1]["positions"]))
+            pass_records=list(reversed(group)) if reverse else group
+            sequence.extend((record,gid) for record in pass_records[int(index>0):])
+            if index:
+                pass_poses=section["poses"][::-1] if reverse else section["poses"]
+                pass_joints=segments[-1]["positions"][::-1] if reverse else segments[-1]["positions"]
+                item["poses"].extend(copy.deepcopy(pass_poses[1:]))
+                item["segments"][-1]["positions"].extend(copy.deepcopy(pass_joints[1:]))
                 if "source_rows" in item:
-                    item["source_rows"]=list(reversed(item["source_rows"]))
-            item["group_id"]=str(gid)
-            item["section"]=gid
-            copies.append(item)
-            sequence.extend((record,gid) for record in (reversed(group) if reverse else group))
+                    rows=section["source_rows"][::-1] if reverse else section["source_rows"]
+                    item["source_rows"].extend(rows[1:])
+        copies.append(item)
     return sequence,dict(candidate,sections=copies)
 
 
