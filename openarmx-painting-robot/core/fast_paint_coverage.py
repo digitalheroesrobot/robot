@@ -1,4 +1,4 @@
-"""CPU-only geometric spray reach; no Qt, rendering, or robot execution.
+"""Geometric spray reach; no Qt, rendering, or robot execution.
 
 All geometry is in product-local millimetres. Coverage is estimated by
 equal-area triangle quadrature and first-hit visibility. No coating thickness
@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 from scipy.spatial import cKDTree
+from core.compute_backend import get_backend, triangle_points
 
 
 class CoverageCancelled(Exception):
@@ -89,7 +90,8 @@ def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
     return poses
 
 
-def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
+def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, backend=None):
+    backend=get_backend() if backend is None else backend
     tris = vertices[faces]
     cross = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0])
     areas = np.linalg.norm(cross, axis=1)/2
@@ -121,8 +123,7 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
             _check(cancel)
             f = selected[begin:begin+max(1,50000//(n*n))]
             tri = tris[f]
-            p = (tri[:, None, 0] + uv[None, :, 0, None]*(tri[:, None, 1]-tri[:, None, 0])
-                 + uv[None, :, 1, None]*(tri[:, None, 2]-tri[:, None, 0]))
+            p = triangle_points(tri,uv,backend)
             points.append(p.reshape(-1,3))
             face_ids.append(np.repeat(f,n*n))
             weights.append(np.repeat(areas[f]/(n*n),n*n))

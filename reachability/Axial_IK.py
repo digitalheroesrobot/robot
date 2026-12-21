@@ -100,41 +100,57 @@ class AxialIK:
         poses = [(np.array([t.x,t.y,t.z]),
                   Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()) for t in targets]
         paths = []
-        for reverse in (False, True):
-            ordered = poses[::-1] if reverse else poses
-            initials = []
-            for seed in self.seeds(current, count):
-                stop()
-                sol = self.solve(*ordered[0], seed)
-                if sol is None or abs(sol[1]) > roll_limit + 1e-6:
-                    continue
-                if any(np.max(np.abs(sol[0]-s[0])) < .10 for s in initials):
-                    continue
-                if valid(sol[0]):
-                    initials.append(sol)
-            log(f"Axial IK {'reverse' if reverse else 'forward'} seeds: {len(initials)}")
-            farthest = 0
-            for initial in initials:
-                path = [initial]
-                for p, r in ordered[1:]:
+        # Preserve the original CPU search. CUDA may only propose additional
+        # seeds if both CPU directions fail; the same CPU solve/valid checks
+        # below must accept every proposal and every point on the path.
+        from Compute_Backend import get_backend, axial_gpu_seeds
+        backend = None
+        for gpu_recovery in (False, True):
+            if gpu_recovery:
+                if paths:
+                    break
+                backend = get_backend()
+                if backend.cp is None:
+                    break
+                log("Axial IK: attempting optional GPU seed recovery")
+            for reverse in (False, True):
+                ordered = poses[::-1] if reverse else poses
+                initials = []
+                seeds = self.seeds(current, count)
+                if gpu_recovery:
+                    seeds = axial_gpu_seeds(self, *ordered[0], list(seeds), backend, stop)
+                for seed in seeds:
                     stop()
-                    previous = path[-1][0]
-                    sol = self.solve(p,r,previous)
-                    if (sol is None or abs(sol[1]) > roll_limit + 1e-6
-                            or np.max(np.abs(sol[0]-previous)) > jump_limit
-                            or not valid(sol[0])):
-                        break
-                    path.append(sol)
-                farthest = max(farthest, len(path))
-                if len(path) == len(poses):
-                    if reverse:
-                        path.reverse()
-                    paths.append(path)
-                    if len(paths) >= 4:
-                        break
-            log(f"Axial IK {'reverse' if reverse else 'forward'}: longest={farthest}/{len(poses)}, complete={len(paths)}")
-            if len(paths) >= 4:
-                break
+                    sol = self.solve(*ordered[0], seed)
+                    if sol is None or abs(sol[1]) > roll_limit + 1e-6:
+                        continue
+                    if any(np.max(np.abs(sol[0]-s[0])) < .10 for s in initials):
+                        continue
+                    if valid(sol[0]):
+                        initials.append(sol)
+                log(f"Axial IK {'reverse' if reverse else 'forward'} seeds: {len(initials)}")
+                farthest = 0
+                for initial in initials:
+                    path = [initial]
+                    for p, r in ordered[1:]:
+                        stop()
+                        previous = path[-1][0]
+                        sol = self.solve(p,r,previous)
+                        if (sol is None or abs(sol[1]) > roll_limit + 1e-6
+                                or np.max(np.abs(sol[0]-previous)) > jump_limit
+                                or not valid(sol[0])):
+                            break
+                        path.append(sol)
+                    farthest = max(farthest, len(path))
+                    if len(path) == len(poses):
+                        if reverse:
+                            path.reverse()
+                        paths.append(path)
+                        if len(paths) >= 4:
+                            break
+                log(f"Axial IK {'reverse' if reverse else 'forward'}: longest={farthest}/{len(poses)}, complete={len(paths)}")
+                if len(paths) >= 4:
+                    break
         def score(path):
             jumps = np.diff(np.array([s[0] for s in path]), axis=0)
             return (float(np.max(np.abs(jumps))) if len(jumps) else 0.,

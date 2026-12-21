@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
+    QDialog, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
@@ -14,6 +14,7 @@ DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
     "waypoint_spacing_mm": 5.0,
     "fixed_x_max_tilt_deg": 45.0,
+    "compute_backend": "auto",
 }
 
 
@@ -38,6 +39,10 @@ def load_robot_settings(path: str | Path) -> dict:
                     if value > 0:
                         settings[key] = value
                 settings["fixed_x_max_tilt_deg"] = fixed_x_tilt_limit(payload)
+                mode=payload.get("compute_backend","auto")
+                if mode not in ("auto","cpu","gpu"):
+                    raise ValueError("Unknown computation backend")
+                settings["compute_backend"]=mode
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             raise RuntimeError(f"Could not read robot settings: {config}")
     else:
@@ -52,6 +57,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
         "painting_speed_mm_s": float(settings["painting_speed_mm_s"]),
         "waypoint_spacing_mm": float(settings["waypoint_spacing_mm"]),
         "fixed_x_max_tilt_deg": fixed_x_tilt_limit(settings),
+        "compute_backend": settings.get("compute_backend","auto"),
     }
     temporary = config.with_suffix(config.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -102,6 +108,12 @@ class RobotSettingsDialog(QDialog):
         self.tilt_spin.setToolTip("Analyse Trajectory 2 only; expanded tilt requires confirmation for each analysis.")
         form.addRow("Maximum nozzle tilt (Analyse Trajectory 2)", self.tilt_spin)
 
+        self.compute_combo=QComboBox()
+        for label,mode in (("Automatic (GPU if available)","auto"),("CPU only","cpu"),("NVIDIA GPU (CPU fallback)","gpu")):
+            self.compute_combo.addItem(label,mode)
+        self.compute_combo.setCurrentIndex(max(0,self.compute_combo.findData(self.settings["compute_backend"])))
+        self.compute_combo.setToolTip("Optional CUDA planning kernels; final CPU validation and physical control are unchanged.")
+        form.addRow("Computation backend",self.compute_combo)
         root.addLayout(form)
         note = QLabel(
             "Painting speed determines the estimated route time. Trajectory point spacing "
@@ -139,5 +151,7 @@ class RobotSettingsDialog(QDialog):
             "painting_speed_mm_s": speed,
             "waypoint_spacing_mm": spacing,
             "fixed_x_max_tilt_deg": fixed_x_tilt_limit({"fixed_x_max_tilt_deg": self.tilt_spin.value()}),
+            "compute_backend": self.compute_combo.currentData(),
         }
         self.accept()
+

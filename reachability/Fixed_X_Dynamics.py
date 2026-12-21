@@ -27,12 +27,10 @@ def source_seeds(model, points, poses, stop=lambda:None, log=lambda _:None):
             or not np.isfinite(poses).all()):
         raise PlanRejected("Invalid source geometry for dynamics seeds")
     source=poses[:,:3]
+    from Compute_Backend import get_backend, candidate_fk_points
+    backend=get_backend()
     def fk_points(path):
-        out=[]
-        for x in path:
-            stop()
-            out.append(model.fk(x)[0])
-        return np.asarray(out)
+        return candidate_fk_points(model,path,backend,stop)
     def match(path,xyz):
         indices=[0]
         for i,p in enumerate(source[1:-1],1):
