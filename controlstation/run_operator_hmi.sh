@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eo pipefail
 
 WORKSPACE_ROOT="$HOME/openarmx_ws"
 CONTROLSTATION_DIR="$WORKSPACE_ROOT/controlstation"
