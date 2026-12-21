@@ -228,8 +228,6 @@ class OpenArmXCSVTcpJsonPath(Node):
     # Quaternion / pose utilities
     # ------------------------------------------------------------------
     @staticmethod
-
-    @staticmethod
     def normalize_quaternion(q):
         norm = math.sqrt(sum(v * v for v in q))
         if norm < 1e-12:
@@ -237,16 +235,11 @@ class OpenArmXCSVTcpJsonPath(Node):
         return tuple(v / norm for v in q)
 
     @staticmethod
-
-    @staticmethod
     def quaternion_difference(q1, q2):
         dot = q1.x * q2.x + q1.y * q2.y + q1.z * q2.z + q1.w * q2.w
         dot = max(-1.0, min(1.0, abs(dot)))
         return 2.0 * math.acos(dot)
 
-    @staticmethod
-
-    @staticmethod
     @staticmethod
     def tcp_poses_match(first, second, position_tolerance=0.0005,
                         orientation_tolerance=math.radians(0.5)):
@@ -269,8 +262,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         if value is None or value.strip() == '':
             raise ValueError(f'Missing or empty CSV value: {key}')
         return value.strip()
-
-    @staticmethod
 
     @staticmethod
     def parse_finite_float(value, column_name, row_number):
@@ -432,7 +423,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         return groups, json_path
 
     @staticmethod
-
     def validate_trajectory(self, trajectory, label):
         jt = trajectory.joint_trajectory
         if not jt.points:
