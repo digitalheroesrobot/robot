@@ -486,12 +486,22 @@ class OpenArmXCSVTcpJsonPath(Node):
     def _get_tcp_fk(self, joint_positions, label):
         if not self.fk_client.wait_for_service(timeout_sec=5.0):
             raise RuntimeError(f'{label}: /compute_fk service unavailable.')
-        message = self._joint_state
-        if (
-            message is None or self._joint_state_received_at is None
-            or time.monotonic() - self._joint_state_received_at > 0.5
-        ):
-            raise RuntimeError(f'{label}: fresh joint feedback is unavailable for FK.')
+
+        feedback_deadline = time.monotonic() + 5.0
+        while rclpy.ok():
+            message = self._joint_state
+            received_at = self._joint_state_received_at
+            if (
+                message is not None and received_at is not None
+                and time.monotonic() - received_at <= 0.5
+            ):
+                break
+            if time.monotonic() >= feedback_deadline:
+                raise RuntimeError(
+                    f'{label}: fresh joint feedback was not received within 5 seconds.'
+                )
+            rclpy.spin_once(self, timeout_sec=0.05)
+
         merged = {
             name: float(value) for name, value in zip(message.name, message.position)
             if math.isfinite(float(value))
@@ -501,6 +511,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         state.joint_state.name = list(merged)
         state.joint_state.position = [merged[name] for name in state.joint_state.name]
         state.is_diff = True
+
         request = GetPositionFK.Request()
         request.header.frame_id = self.base_frame
         request.header.stamp = self.get_clock().now().to_msg()
@@ -515,7 +526,6 @@ class OpenArmXCSVTcpJsonPath(Node):
             code = int(response.error_code.val) if response is not None else None
             raise RuntimeError(f'{label}: FK failed; error_code={code}.')
         return response.pose_stamped[0].pose
-
     def _load_joint_velocity_limits(self):
         if self._joint_velocity_limits is not None:
             return
