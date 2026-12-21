@@ -8,6 +8,8 @@ controller writes, ACM changes or non-product object edits are used.
 import copy
 import hashlib
 import json
+import math
+import struct
 from pathlib import Path
 import sys
 import time
@@ -25,6 +27,42 @@ from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
 
 OFFLINE_PUBLISHERS=("robot1_reachability_joint_state_publisher",
                     "robot1_reachability_robot_state_publisher")
+
+
+def _parameter_fingerprint_fields(value):
+    """Canonical typed ROS parameter fields, including IEEE nonfinite doubles.
+
+    MoveIt may expose infinite limits or NaN defaults. These values are hashed
+    as their exact binary64 bits, not coerced to zero/null or omitted. A ROS
+    ParameterValue contains no arbitrary dictionaries inside its primitive
+    fields, so the tagged representation cannot collide with a literal string.
+    This is solely a model fingerprint; scene geometry and planning validation
+    remain strict and no parameter value is changed.
+    """
+    def encode(item):
+        if isinstance(item, float) and not math.isfinite(item):
+            return {"__ros_float64_bits__": struct.pack(">d", item).hex()}
+        if isinstance(item, dict):
+            return {key: encode(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [encode(child) for child in item]
+        return item
+    return encode(_scene_fields(value))
+
+
+def parameter_fingerprint(names, values):
+    if len(names) != len(values):
+        raise RuntimeError("Incomplete MoveIt parameter fingerprint")
+    pairs = []
+    for name, value in zip(names, values):
+        try:
+            fields = _parameter_fingerprint_fields(value)
+            json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Cannot fingerprint MoveIt parameter {name}: {exc}") from exc
+        pairs.append((name, fields))
+    payload = json.dumps(pairs, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def runtime_kind(nodes, services, actions, joint_publishers):
@@ -277,12 +315,12 @@ class Session:
                 response=self.call(client,req).values
                 if len(response)!=len(req.names):
                     raise RuntimeError("Incomplete MoveIt parameter fingerprint")
-                values.extend(_scene_fields(value) for value in response)
+                values.extend(response)
         finally:
             self.node.destroy_client(client)
-        payload=json.dumps(list(zip(names,values)),sort_keys=True,separators=(",",":"),allow_nan=False)
+        digest=parameter_fingerprint(names,values)
         self.verify()
-        return dict(model_sha256=hashlib.sha256(payload.encode()).hexdigest(),
+        return dict(model_sha256=digest,
                     background=self.background, joints=self.arm.tolist(),
                     mode=self.runtime_mode)
 

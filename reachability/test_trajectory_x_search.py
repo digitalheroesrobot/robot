@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
 from core.trajectory_x_search import archive_positions, complete_result, ordered_groups, search
 from AT3_Scene import (rigid, validate_mesh, check_product, Session, FRAME, MESH_ID,
-                       JOINTS, OFFLINE_PUBLISHERS, runtime_kind, check_offline_models)
+                       JOINTS, OFFLINE_PUBLISHERS, runtime_kind, check_offline_models, parameter_fingerprint)
 
 
 def result(n,x,good=True):
@@ -28,6 +28,46 @@ def result(n,x,good=True):
             sections=[dict(section=1,source_rows=ids,poses=[[0]*7]*n,segments=[dict(kind="paint")])]),
         fixed_x_dynamics=dict(sections=[dict(section=1,source_rows=ids,
             status="PREFLIGHT_PASSED" if good else "GEOMETRY_ONLY",reason=None if good else "Dynamic limit",timing={"duration_s":1.})]))
+
+
+class ParameterFingerprintTests(unittest.TestCase):
+    class Parameter:
+        def __init__(self, scalar, array=(), string=""):
+            self.double_value = scalar
+            self.double_array_value = list(array)
+            self.string_value = string
+
+        def get_fields_and_field_types(self):
+            return {"double_value": "double", "double_array_value": "sequence<double>",
+                    "string_value": "string"}
+
+    def test_nonfinite_ros_parameters_are_deterministic_and_distinct(self):
+        values = [self.Parameter(float("inf"), [1., float("-inf"), float("nan")])]
+        digest = parameter_fingerprint(["robot_description_planning.limit"], values)
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(digest, parameter_fingerprint(
+            ["robot_description_planning.limit"], copy.deepcopy(values)))
+        for value in (-float("inf"), float("nan"), 0., 100.):
+            changed = [self.Parameter(value, [1., float("-inf"), float("nan")])]
+            self.assertNotEqual(digest, parameter_fingerprint(
+                ["robot_description_planning.limit"], changed))
+        changed = [self.Parameter(float("inf"), [1., float("inf"), float("nan")])]
+        self.assertNotEqual(digest, parameter_fingerprint(
+            ["robot_description_planning.limit"], changed))
+
+    def test_finite_parameters_keep_existing_fingerprint(self):
+        import hashlib
+        from openarmx_validated_painting import _scene_fields
+        names = ["a", "b"]
+        values = [self.Parameter(1.25, [0., 2.]), self.Parameter(0., string="Infinity")]
+        original = json.dumps(list(zip(names, map(_scene_fields, values))),
+                              sort_keys=True, separators=(",", ":"), allow_nan=False)
+        self.assertEqual(parameter_fingerprint(names, values),
+                         hashlib.sha256(original.encode()).hexdigest())
+
+    def test_incomplete_parameter_snapshot_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            parameter_fingerprint(["a", "b"], [self.Parameter(float("inf"))])
 
 
 class Scene:
