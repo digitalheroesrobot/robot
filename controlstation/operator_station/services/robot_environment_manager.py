@@ -153,7 +153,10 @@ class RobotEnvironmentManager(QObject):
         if self._process is not None and self._process.poll() is not None:
             code = self._process.returncode
             if self._mode is not None:
-                self._fail(f"{self._mode} environment exited (code {code}). See terminal log.")
+                log_path = f"/tmp/operator_station_{self._mode.lower()}.log"
+                self._fail(
+                    f"{self._mode} environment exited (code {code}). Check {log_path}."
+                )
             return
 
     def _on_rviz_embedded(self):
@@ -243,7 +246,13 @@ class RobotEnvironmentManager(QObject):
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and self._group_exists(self._process.pid):
                     time.sleep(0.05)
+        process = self._process
         self._process = None
+        if process is not None:
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.poll()
         if self.rviz.is_running:
             self.rviz.stop()
         log = getattr(self, "_log_file", None)
