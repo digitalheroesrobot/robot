@@ -499,14 +499,52 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     # V3: geometric deficits and later numerical/scheduling deficits use
     # the same physical surface sampling, never a retained-waypoint count.
     from core.conveyor_native_coverage import CoverageTargets, variants
-    protected=bore_patches|{p for p,s in base["patch_summary"].items()
-                            if s["method"]=="planar_circle"}
+    annular_patches={p for p,s in base["patch_summary"].items()
+                     if s["method"]=="planar_circle"}-bore_patches
+    protected=bore_patches|annular_patches
+    from core.conveyor_native_annular import annular_variants, planar_centers
+    annular_centers=planar_centers(v,f,labels,target,areas,annular_patches)
+    annular_targets=CoverageTargets(points,labels[ids],labels[ids],weights,
+        np.isin(labels[ids],list(annular_centers)),max(pitch,resolution)*2)
     eligible=~np.isin(labels[ids],list(protected))
     targets=CoverageTargets(points,labels[ids],sample_groups,weights,eligible,max(pitch,resolution)*2)
     coverage_stats=Counter()
     fingerprints=set()
     catalogue_limit=max_candidates
     pose_limit=150_000
+    def annular_repair(covered,deadline,phase):
+        tag="annular_"+phase
+        if not annular_centers: return
+        coverage_stats[tag+"_rounds"]+=1
+        # Separate fair budget for protected planar rings. Recompute the
+        # deficit after every admission; retain all ordinary bore restrictions.
+        for ind in annular_targets.targets(covered,tag,64):
+            if time.monotonic()>=deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit:
+                break
+            if covered[ind]: continue
+            coverage_stats[tag+"_targets"]+=1
+            patch=int(labels[ids[ind]])
+            stream=annular_variants(points[ind],ids[ind],annular_centers[patch],normals,
+                labels,target,surface,pitch,resolution,profile,tilt,paint,cancel)
+            admitted=0
+            # Bound work per target so another selected annulus still gets a turn.
+            target_deadline=min(deadline,time.monotonic()+.8)
+            for j,item in enumerate(stream):
+                if j>=96 or time.monotonic()>=target_deadline or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: break
+                p,q,mode,speed,gap,patch=item
+                key=(mode,tuple(np.round(p,5).ravel()),tuple(np.round(q,7).ravel()))
+                if key in fingerprints: continue
+                fingerprints.add(key)
+                coverage_stats[tag+"_attempts"]+=1
+                candidate=admit(p,q,int(sample_groups[ind]),mode,speed,gap,
+                    maximum_gap=exterior_repair_limit(profile),primary_patch=int(patch),
+                    exact_gap=gap,required_sample=ind,coverage_phase=tag)
+                if candidate is not None:
+                    admitted+=1; coverage_stats[tag+"_admitted"]+=1
+                    if admitted>=2: break
+        progress_callback(f"[NATIVE ANNULAR V5] {phase}: {coverage_stats[tag+'_targets']} targets; "
+                          f"{coverage_stats[tag+'_admitted']} admitted alternatives")
+
     def coverage_repair(covered,deadline,phase):
         coverage_stats[phase+"_rounds"]+=1
         for ind in targets.targets(covered,phase,20):
@@ -572,6 +610,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     catalogue_limit=max(len(candidates),max_candidates-min(48,max_candidates//20)) if model is not None else max_candidates
     coverage_stats["baseline_candidates"]=len(candidates)
     baseline_area=float(weights[potential].sum())
+    if annular_centers:
+        full_limit=catalogue_limit
+        catalogue_limit=min(full_limit,len(candidates)+max(1,min(64,max_candidates//20)))
+        annular_repair(potential,time.monotonic()+12.,"geometry")
+        catalogue_limit=full_limit
     if inverse_map is not None:
         # Separate phase: even a full geometric union needs IK-friendly short
         # alternatives. One bounded fair round over all eligible surface regions.
@@ -583,7 +626,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         nonlocal feedback_remaining
         if feedback_remaining<=0 or len(candidates)>=catalogue_limit or sampled_poses>=pose_limit: return
         before=time.monotonic()
-        coverage_repair(covered,min(deadline,before+min(2.,feedback_remaining)),phase)
+        end=min(deadline,before+min(2.,feedback_remaining))
+        if annular_centers:
+            annular_repair(covered,min(end,before+.8),phase)
+        coverage_repair(covered,end,phase)
         feedback_remaining-=time.monotonic()-before
     progress_callback(f"[NATIVE] Scheduling {len(candidates)} continuous candidates over {t1-t0:.3f}s")
     def materialize(ordered):
@@ -774,12 +820,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
-        coverage_version="V4",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        coverage_version="V5",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
         protected_target_samples=int(np.sum(~eligible)),
         surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False),
             generation_method=base["patch_summary"].get(p,{}).get("method","unknown"),
             standard_strokes=base["patch_summary"].get(p,{}).get("groups",0),
             protected_recovery=p in protected,
+            annular_recovery_eligible=p in annular_centers,
+            annular_candidates=sum(s.primary_patch==p and s.coverage_phase.startswith("annular_") for s in candidates),
             generation_note=base["patch_summary"].get(p,{}).get("internal",{}).get("reason","") or "",
             group_admitted_candidates=sum(s.group==groups[p] for s in candidates),
             group_geometry_rejections="; ".join(f"{k}:{n}" for k,n in group_rejections.get(groups[p],{}).most_common())
@@ -921,7 +969,7 @@ def save_surface_coverage_csv(path,result):
             "potential_area_mm2","workspace_ik_area_mm2","covered_area_mm2","ik_area_mm2",
             "geometry_percent","workspace_ik_percent","scheduled_percent",
             "no_candidate_samples","ik_uncovered_samples","uncovered_samples","all_samples_covered",
-            "generation_method","standard_strokes","protected_recovery","generation_note",
+            "generation_method","standard_strokes","protected_recovery","annular_recovery_eligible","annular_candidates","generation_note",
             "group_admitted_candidates","group_geometry_rejections"]
     checked=result["schedule_kind"]=="IK_SCREENED"
     with path.open("w",encoding="utf-8",newline="") as stream:

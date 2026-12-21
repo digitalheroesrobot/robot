@@ -223,3 +223,36 @@ of the synthetic seven-joint benchmark. GPU unavailable is reported
 explicitly. Final native exports remain non-executable previews; full
 moving-scene collision, Cartesian, dynamic and transfer validation is
 still required before any controller use.
+
+## V5 — adaptive annular and surface coverage recovery (Robot 1)
+
+Use the existing **Generate Moving-Conveyor Waypoints** button. Exterior
+`planar_circle` patches now have a separate, area-weighted recovery pass even
+if the standard generator emits no strokes. Internal bores remain excluded
+from this pass. Arc centers are geometric guides only. Every sector or short
+radial/tangential strip is clipped to the actual trimmed CAD patch; center
+rays must hit that patch, including at ring boundaries. The same gun,
+nominal/full-mesh and adjacent clearance, configured tilt, visible spray
+footprint and exact moving reach/time checks apply. Only configured exterior
+repair distances may be tried. Sector paths do not inherit the whole-circle
+void-center exemption.
+
+The geometry pass reserves up to 64 candidates (12 seconds of optional
+search) for annular deficits, including separate turns for multiple annuli
+in a merged group. IK and scheduling feedback may generate more alternatives
+under the existing shared budget. The inverse workspace and optional GPU
+batch FK/IK seed generation remain active; geometry admission uses the
+existing CPU/GPU cone mask and CPU CAD visibility/collision queries. Exact
+numerical IK screening remains mandatory before an IK-screened schedule.
+Repeated candidate trials are mildly deprioritized, not removed; exact
+placement refinement considers up to 32 largest free windows across the
+route, and every new time must be screened again.
+
+The coverage CSV adds `annular_recovery_eligible` and `annular_candidates`.
+`protected_recovery` still means excluded from generic exterior repair;
+an exterior annulus can be protected there and eligible for the dedicated
+pass. The dialog reports distinct candidates explored and annular admissions
+by phase. Area percentages remain unique sampled surface area, not waypoint
+retention or coating-thickness certification. This is a bounded preview;
+an uncovered surface is not proof of impossibility. AT2/AT3/AT4 and
+controller certification are not changed.

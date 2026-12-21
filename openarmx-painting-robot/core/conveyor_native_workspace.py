@@ -287,7 +287,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     ranked_groups={}
     queues={g:[] for g in group_ids}; grids={}; queued=set(); tested=set()
     records=[]; placements=[]; hints=defaultdict(list); partial_hints=defaultdict(list); recovered=set()
-    group_pass=Counter(); group_trials=Counter(); recovered_sources=[]
+    group_pass=Counter(); group_trials=Counter(); candidate_trials=Counter(); recovered_sources=[]
     group_samples={g:np.unique(np.concatenate([s.hits for s in candidates if s.group==g]))
                    for g in group_ids}
     record_indices={}; attempts=Counter(); retries={g:[] for g in group_ids}
@@ -325,12 +325,14 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     for g in group_ids:
         cancel()
         ranked_groups[g]=_rank_group([i for i,s in enumerate(candidates) if s.group==g],candidates,weights)
-        if rank_starts is not None:
+        if rank_starts is not None or any(getattr(candidates[i],"coverage_phase","").startswith("annular_") for i in ranked_groups[g]):
             # The surface-first alternatives must receive real trials, not
             # sit behind all large raster strokes. Interleave a few diverse
             # workspace candidates with the original area-based ordering.
             original=ranked_groups[g]
-            focused=[i for i in original if getattr(candidates[i],"coverage_phase","")=="workspace"][:4]
+            annular=[i for i in original if getattr(candidates[i],"coverage_phase","").startswith("annular_")][:4]
+            workspace=[i for i in original if getattr(candidates[i],"coverage_phase","")=="workspace"][:4]
+            focused=annular+workspace
             broad=[i for i in original if i not in focused]
             order=[]
             for j,i in enumerate(focused):
@@ -362,7 +364,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
             priority,i,t=item
             s=candidates[i]; area=float(weights[s.hits].sum())
             novel=float(weights[s.hits[~feasible_union[s.hits]]].sum())
-            return priority-2.*novel/max(area,1e-30),i,t
+            return priority-2.*novel/max(area,1e-30)+min(6.,1.5*candidate_trials[i]),i,t
         best=min(pool,key=key); pool.remove(best)
         for item in pool: heapq.heappush(queues[g],item)
         return best
@@ -382,7 +384,10 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
             for i in ranked[:3]:
                 s=candidates[i]
                 if not np.any(~covered[s.hits]): continue
-                for (now,prev),limit in zip(boundaries[:12],limits[:12]):
+                # Explore gaps across the entire route, not just its beginning.
+                # Prefer longer windows; cap optional refinements per candidate.
+                gaps=sorted(zip(boundaries,limits),key=lambda gap: -(gap[1]-gap[0][0]))
+                for (now,prev),limit in gaps[:32]:
                     interval=_placement_window(s,now,prev,product,conveyor,speed)
                     if interval is None: continue
                     a,b=interval; b=min(b,limit-s.duration)
@@ -452,7 +457,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                     _,i,t=heapq.heappop(retries[g])
                 else:
                     _,i,t=pop_fresh(g); queued.discard((i,t)); tested.add((i,t))
-                tasks.append((i,t))
+                tasks.append((i,t)); candidate_trials[i]+=1
             if not tasks: break
             # Prior successes at nearby X are only warm starts, never reused as
             # feasibility. Seed paths can be safely reused by different workers.
@@ -550,6 +555,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     diag_fields=("group_id","strategy","start_s","ik_status","ik_knots_checked","knots","failed_knot","attempts")
     rejected=[{k:r[k] for k in diag_fields} for r in records if r["ik_status"]!="IK_KNOTS_PASSED"]
     stats=dict(placements_tested=len(records),placements_passed=len(placements),
+               catalogue_candidates=len(candidates),distinct_candidates_tested=len({r["candidate_id"] for r in records}),
                total_attempts=total_attempts,resumed_attempts=resumed,resumed_passed=resumed_passed,
                split_sources=len(split_done),coverage_feedback_calls=feedback_calls,workspace_ranked_candidates=guided,
                workspace_graph_passes=sum(bool(p.detail.get("workspace_graph_recovered")) for p in placements),
