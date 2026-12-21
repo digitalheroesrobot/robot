@@ -60,5 +60,4 @@ def main():
     window.retry_environment.connect(environment.retry)
     app.aboutToQuit.connect(environment.shutdown)
     window.showMaximized()
-    environment.activate(window.active_page)
     return app.exec()
