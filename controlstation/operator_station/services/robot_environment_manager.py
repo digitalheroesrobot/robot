@@ -81,8 +81,17 @@ class RobotEnvironmentManager(QObject):
 
     def retry(self):
         mode = self._mode or self._last_mode
-        if mode:
-            self.activate(mode)
+        if not mode:
+            return
+        if (
+            self._mode == mode and self._process is not None
+            and self._process.poll() is None
+        ):
+            self._rviz_restart_attempts = 0
+            self.rviz.stop_async()
+            self._rviz_restart_timer.start()
+            return
+        self.activate(mode)
 
     def deactivate(self):
         self._pending_mode = None
@@ -184,26 +193,16 @@ class RobotEnvironmentManager(QObject):
                 f"Robot environment exited while RViz was starting. {message}"
             )
             return
-        self._rviz_restart_attempts += 1
-        if self._rviz_restart_attempts > 3:
-            self._rviz_restart_timer.stop()
-            self.state_changed.emit(
-                "WARNING",
-                f"{self._mode} ENVIRONMENT IS RUNNING, BUT 3D VIEW IS UNAVAILABLE. "
-                f"{message} Use Retry to restart only the 3D view.",
-                True,
-                True,
-            )
-            return
+
+        # Keep the existing RViz host alive; only retry when the operator asks.
+        self._rviz_restart_timer.stop()
         self.state_changed.emit(
-            "STARTING",
-            f"{self._mode} ENVIRONMENT IS RUNNING. RESTARTING 3D VIEW "
-            f"({self._rviz_restart_attempts}/3)...",
-            False,
+            "WARNING",
+            f"{self._mode} ENVIRONMENT IS RUNNING, BUT 3D VIEW EMBEDDING FAILED. "
+            f"{message} Use Retry to restart only the 3D view.",
+            True,
             True,
         )
-        self.rviz.stop_async()
-        self._rviz_restart_timer.start()
 
     def _restart_rviz_if_environment_alive(self):
         if self._stopping or self._mode is None:
