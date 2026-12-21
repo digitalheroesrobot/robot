@@ -1,0 +1,111 @@
+"""Read-only scheduled geometry heatmap and time-stamped waypoint preview."""
+import numpy as np
+import pyvista as pv
+from pyvistaqt import QtInteractor
+from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
+    QTableWidget,QTableWidgetItem,QDialogButtonBox,QHeaderView,QAbstractItemView,
+    QPushButton,QFileDialog,QMessageBox)
+from core.standard_waypoints import preview_world_points
+from core.standard_x_coverage import coverage_text
+from ui.standard_waypoints_dialog import _apply_camera
+
+
+class ConveyorNativeReport(QDialog):
+    def __init__(self, vertices, faces, product, camera, result, parent=None):
+        super().__init__(parent)
+        self.result=result
+        self.setWindowTitle("Robot 1 — Conveyor-Native Surface Coverage Planner")
+        self.resize(1200,800)
+        layout=QVBoxLayout(self)
+        note=QLabel("TIMED GEOMETRY PROPOSAL ONLY — not an executable painting plan. "
+            "Estimated inter-stroke transfer gaps only (no certified approach, exit or motion). Sampled coverage and optional numerical IK are not full AT2/AT3/AT4 validation or coating thickness. "
+            "No existing route is modified.")
+        note.setWordWrap(True); layout.addWidget(note)
+        header=QLabel(f"X {result['workspace_min_x_m']:.3f}–{result['workspace_max_x_m']:.3f} m · "
+            f"Window {result['window_end_s']-result['window_start_s']:.2f} s · "
+            f"Conveyor {result['speed_mm_s']:g} mm/s · Paint max {result['paint_speed_mm_s']:g} mm/s · "
+            f"{result['backend']} ({result['gpu_batches']} GPU batches) · {result['elapsed_s']:.1f} s")
+        header.setWordWrap(True); layout.addWidget(header)
+        reach=QLabel(result["reach_reason"]); reach.setWordWrap(True); layout.addWidget(reach)
+        row=QHBoxLayout()
+        self.groups=QComboBox(); self.groups.addItem("All selected groups",None)
+        for g in result["groups"]: self.groups.addItem(f"Group {g['group_id']}",g["group_id"])
+        row.addWidget(self.groups); row.addWidget(QLabel("Scheduled coverage: green / partial: yellow / uncovered: red / other: grey"))
+        layout.addLayout(row)
+        self.plot=QtInteractor(self); layout.addWidget(self.plot.interactor,1)
+        self.reference=preview_world_points(vertices,product)
+        self.mesh=pv.PolyData(self.reference.copy(),np.column_stack((np.full(len(faces),3),faces)).ravel())
+        self.mesh.cell_data["coverage_rgb"]=np.zeros((len(faces),3),np.uint8)
+        self.plot.add_mesh(self.mesh,scalars="coverage_rgb",rgb=True,preference="cell",show_scalar_bar=False,lighting=False)
+        self.plot.add_axes(); _apply_camera(self.plot,camera); self.path_actor=None
+        self.status=QLabel("Select a stroke to see its timed World TCP path."); layout.addWidget(self.status)
+        self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
+        self.table=QTableWidget(0,9)
+        self.table.setHorizontalHeaderLabels(["Group","Strategy","Start X (m)","End X (m)","Start (s)","End (s)",
+            "Reserved gap (s)","Relative speed (mm/s)","Numerical IK"])
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.currentCellChanged.connect(self.show_path)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.setMinimumHeight(185); layout.addWidget(self.table)
+        buttons=QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject)
+        export=QPushButton("Export timed preview CSV (not executable)")
+        export.clicked.connect(self.export); buttons.addButton(export,QDialogButtonBox.ActionRole)
+        export.setEnabled(bool(result["proposals"])); layout.addWidget(buttons)
+        self.groups.currentIndexChanged.connect(self.refresh); self.refresh()
+
+    def refresh(self,*_):
+        gid=self.groups.currentData()
+        data=self.result if gid is None else next(g for g in self.result["groups"] if g["group_id"]==gid)
+        mask=np.asarray(data["target_mask"]); frac=np.asarray(data["face_fraction"])
+        colors=np.tile(np.array([95,105,115],np.uint8),(len(mask),1))
+        colors[mask,0]=np.minimum(255,510*(1-frac[mask])).astype(np.uint8)
+        colors[mask,1]=np.minimum(220,440*frac[mask]).astype(np.uint8); colors[mask,2]=55
+        self.mesh.cell_data["coverage_rgb"][:]=colors
+        self.mesh.GetCellData().GetArray("coverage_rgb").Modified(); self.mesh.Modified()
+        self.proposals=data["proposals"]; self.show_path(-1)
+        total=data["target_area_mm2"]; area=data["covered_area_mm2"]; potential=data["potential_area_mm2"]
+        display=coverage_text(100*area/total,data["all_samples_covered"])
+        reasons=", ".join(f"{k}: {v}" for k,v in sorted(self.result["rejected"].items()) if v)
+        self.summary.setText(f"Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
+            f"Candidate union: {potential:.1f} mm² · IK-knot-passed area: {data['ik_area_mm2']:.1f} mm² · "
+            f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "
+            f"{data['uncovered_samples']-data['no_candidate_samples']} not scheduled. "
+            "Bounded search, not proof of optimality or infeasibility."
+            + (f" Rejections / budgets: {reasons}" if reasons else ""))
+        self.table.blockSignals(True); self.table.clearSelection(); self.table.setRowCount(len(self.proposals))
+        for i,p in enumerate(self.proposals):
+            values=(p["group_id"],p["strategy"],f"{p['start_x_m']:.4f}",f"{p['end_x_m']:.4f}",
+                f"{p['start_s']:.3f}",f"{p['end_s']:.3f}",f"{p['reserved_before_s']:.3f}",
+                f"{p['relative_speed_mm_s']:.1f}",p["ik_status"])
+            for j,v in enumerate(values): self.table.setItem(i,j,QTableWidgetItem(str(v)))
+        self.table.blockSignals(False)
+
+    def show_path(self,row,*_):
+        if self.path_actor is not None:
+            self.plot.remove_actor(self.path_actor,render=False); self.path_actor=None
+        points=self.reference.copy()
+        if 0<=row<len(self.proposals):
+            p=self.proposals[row]
+            points[:,0]+=1000*(p["start_x_m"]-self.result["start_x_m"])
+            xyz=np.asarray(p["world_tcp_m"])*1000.
+            # A stationary TCP deliberately renders as a single point.
+            path=pv.PolyData(xyz[:1]) if np.ptp(xyz,axis=0).max()<1e-7 else pv.lines_from_points(xyz)
+            self.path_actor=self.plot.add_mesh(path,color="#f7e26b",line_width=4,point_size=12,
+                render_points_as_spheres=True,pickable=False)
+            self.status.setText(f"World TCP path, product displayed at stroke start X={p['start_x_m']:.4f} m; "
+                f"{len(xyz)} sampled poses. Heatmap is cumulative.")
+        else: self.status.setText("Select a stroke to see its timed World TCP path.")
+        self.mesh.points=points; self.mesh.Modified(); self.plot.renderer.ResetCameraClippingRange(); self.plot.render()
+
+    def export(self):
+        from core.conveyor_native import save_preview_csv
+        path,_=QFileDialog.getSaveFileName(self,"Save non-executable timed preview","robot1_conveyor_native_preview.csv","CSV (*.csv)")
+        if not path: return
+        if not path.lower().endswith(".csv"): path+=".csv"
+        try: save_preview_csv(path,self.result)
+        except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export preview",str(exc))
+
+    def done(self,value):
+        self.plot.close(); super().done(value)
