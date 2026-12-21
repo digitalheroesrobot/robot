@@ -4,12 +4,39 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QProgressBar, QVBoxLayout,
 )
 
 from .hardware_worker import HardwareInitializationWorker
+
+
+class _SplashArtwork(QLabel):
+    """Show the same bundled artwork used by the original Control Station splash."""
+
+    def __init__(self, image_path, parent=None):
+        super().__init__(parent)
+        self._source = QPixmap(str(image_path))
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumHeight(180)
+        self.setStyleSheet("background:#071018;")
+        if not self._source.isNull():
+            self._refresh_pixmap()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_pixmap()
+
+    def _refresh_pixmap(self):
+        if not self._source.isNull() and self.width() > 0 and self.height() > 0:
+            self.setPixmap(self._source.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
 
 
 class StartupSplash(QDialog):
@@ -18,7 +45,7 @@ class StartupSplash(QDialog):
         self.setWindowTitle("OPERATOR STATION STARTUP")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
-        self.setFixedSize(900, 650)
+        self.setFixedSize(1080, 790)
         self.setObjectName("StartupSplash")
         self._success = False
         self._states = {}
@@ -39,8 +66,17 @@ class StartupSplash(QDialog):
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(44, 34, 44, 30)
-        root.setSpacing(16)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(7)
+
+        # Reuse the original Control Station splash image without modifying its files.
+        artwork_path = (
+            Path(__file__).resolve().parent.parent
+            / "control_station" / "assets" / "splash_screen.webp"
+        )
+        self.artwork = _SplashArtwork(artwork_path)
+        self.artwork.setObjectName("SplashArtwork")
+        root.addWidget(self.artwork, 1)
         brand = QLabel("OPENARMX  /  OPERATOR STATION")
         brand.setObjectName("Brand")
         root.addWidget(brand)
@@ -50,7 +86,7 @@ class StartupSplash(QDialog):
         subtitle = QLabel("Preparing the painting cell. Please wait.")
         subtitle.setObjectName("Sub")
         root.addWidget(subtitle)
-        root.addSpacing(10)
+        root.addSpacing(4)
 
         self.rows = {}
         for key, label in (
