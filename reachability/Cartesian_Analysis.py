@@ -683,7 +683,13 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return None
         settings = getattr(self,"conveyor_settings",None) or (.15,.005)
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        times = relative_times(targets,*settings[:2])
+        if getattr(self.args,"static_geometry_only",False):
+            # Geometry-only candidates retain the absolute jump check. There
+            # is no assigned duration or TCP speed until Analyse Trajectory 2.
+            times = list(range(len(targets)))
+            limits = [float("inf")]*len(LEFT_JOINTS)
+        else:
+            times = relative_times(targets,*settings[:2])
         seed = left_positions(start)
         try:
             candidate = alternative_candidate(self.axial_model, targets,

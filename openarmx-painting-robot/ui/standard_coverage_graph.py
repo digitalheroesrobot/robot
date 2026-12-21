@@ -7,19 +7,19 @@ from core.standard_x_coverage import coverage_text
 
 
 class CoverageTableModel(QAbstractTableModel):
-    headers=("World X (m)","Surface %","Waypoint %","Retained %")
+    headers=("World X (m)","Surface %","Waypoint %","Retained %","Static %")
 
     def __init__(self,parent=None):
-        super().__init__(parent); self.rows=[]
+        super().__init__(parent); self.rows=[]; self.static={}
 
-    def set_rows(self,rows):
-        self.beginResetModel(); self.rows=rows; self.endResetModel()
+    def set_rows(self,rows,static=()):
+        self.beginResetModel(); self.rows=rows; self.static={t["x"]:t for t in static}; self.endResetModel()
 
     def rowCount(self,parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self,parent=QModelIndex()):
-        return 0 if parent.isValid() else 4
+        return 0 if parent.isValid() else 5
 
     def headerData(self,section,orientation,role=Qt.ItemDataRole.DisplayRole):
         if role==Qt.ItemDataRole.DisplayRole and orientation==Qt.Orientation.Horizontal:
@@ -31,6 +31,11 @@ class CoverageTableModel(QAbstractTableModel):
         row=self.rows[index.row()]; col=index.column()
         if col==0: return f"{row[0]:.6f}"
         if col==1: return coverage_text(row[1],row[4])
+        if col==4:
+            trial=self.static.get(row[0])
+            if trial is None: return "Untested"
+            if trial["coverage_percent"] is None: return "Process rejected"
+            return coverage_text(trial["coverage_percent"],trial["complete"])+("" if trial["finished"] else " (partial)")
         return f"{row[col]:.2f}%"
 
 
@@ -82,8 +87,12 @@ class CoveragePlot(QWidget):
         if lo<=x<=hi:
             p.setPen(QPen(QColor("#70a5ff"),1,Qt.PenStyle.DashLine))
             p.drawLine(self.xy(x,0),self.xy(x,100))
-        best=self.xy(self.info["world_x_m"],self.info["search_best_coverage_percent"])
+        best=self.xy(self.info.get("geometric_world_x_m",self.info["world_x_m"]),self.info["search_best_coverage_percent"])
         p.setPen(QPen(foreground,1)); p.setBrush(QColor("#42c3a0")); p.drawEllipse(best,5,5)
+        p.setBrush(QColor("#bd84ff")); p.setPen(QPen(QColor("#bd84ff"),1))
+        for trial in self.info.get("static_curve",[]):
+            if trial["coverage_percent"] is not None:
+                p.drawEllipse(self.xy(trial["x"],trial["coverage_percent"]),4,4)
         p.restore()
 
     def mouseMoveEvent(self,event):
@@ -105,7 +114,7 @@ class StandardCoverageGraph(QWidget):
         super().__init__(parent)
         layout=QVBoxLayout(self); layout.setContentsMargins(5,5,5,5)
         self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
-        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X")
+        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X · Purple points: checked static coverage")
         legend.setWordWrap(True); layout.addWidget(legend)
         self.plot=CoveragePlot(); layout.addWidget(self.plot,2)
         self.model=CoverageTableModel(self)
@@ -117,7 +126,7 @@ class StandardCoverageGraph(QWidget):
 
     def set_group(self,gid,info):
         self.plot.set_info(info)
-        self.model.set_rows(info["coverage_curve"] if info else [])
+        self.model.set_rows(info["coverage_curve"] if info else [],info.get("static_curve",[]) if info else [])
         if not info:
             self.summary.setText("No generated strokes for this group; no X search was performed.")
             return
@@ -126,5 +135,8 @@ class StandardCoverageGraph(QWidget):
         ceiling=coverage_text(info["generated_surface_ceiling_percent"],info["generated_surface_ceiling_complete"])
         self.summary.setText(f"Group {gid} · {info['tested_positions']}/{info['grid_positions']} positions checked (complete grid)\n"
            f"{info['search_min_x_m']:.4f} to {info['search_max_x_m']:.4f} m · step {info['search_step_mm']:g} mm\n"
-           f"Best X {info['world_x_m']:.4f} m: {best} predicted · {final} retained after checks\n"
-           f"Generated-stroke coverage ceiling: {ceiling}")
+           f"Geometric best X {info.get('geometric_world_x_m',info['world_x_m']):.4f} m: {best} predicted\n"
+           f"Recommended X {info['world_x_m']:.4f} m: {final} retained surface coverage\n"
+           f"Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']} (remaining X untested) · "
+           + ("static recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static recommendation")
+           + f"\nGenerated-stroke coverage ceiling: {ceiling}")

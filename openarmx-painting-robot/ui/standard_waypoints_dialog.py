@@ -114,7 +114,7 @@ class StandardProgressDialog(QDialog):
         else:
             label+=" · remaining time not yet known"
         if self._screen_started is not None and self._event.get("stage") not in ("complete","screen"):
-            label+=f" · screen timeout remaining: {max(0.,150.-(time.monotonic()-self._screen_started)):.0f} s"
+            label+=f" · screen timeout remaining: {max(0.,420.-(time.monotonic()-self._screen_started)):.0f} s"
         self.time_label.setText(label)
 
     def request_cancel(self):
@@ -492,11 +492,11 @@ class StandardWaypointReport(QDialog):
         sidebar.addWidget(tabs,1)
         sidebar.addWidget(QLabel(f"Append to active route: {robot.upper()}"))
         self.target_robot=robot
-        all_button=QPushButton("Append all ideal strokes"); sidebar.addWidget(all_button)
+        all_button=QPushButton("Append all proposed strokes (including unvalidated)"); sidebar.addWidget(all_button)
         all_button.clicked.connect(lambda:self.choose("all"))
-        candidate=QPushButton("Append all-point IK candidate strokes"); sidebar.addWidget(candidate)
+        candidate=QPushButton("Append static-validated strokes"); sidebar.addWidget(candidate)
         groups=(result["screen"] or {}).get(robot,[])
-        candidate.setEnabled(any(g and all(x=="IK_CANDIDATE" for x in g) for g in groups))
+        candidate.setEnabled(any(g and all(x=="STATIC_PATH_VALIDATED" for x in g) for g in groups))
         candidate.clicked.connect(lambda:self.choose("candidates"))
         cancel=QPushButton("Cancel"); sidebar.addWidget(cancel); cancel.clicked.connect(self.reject)
         self.actors=[]

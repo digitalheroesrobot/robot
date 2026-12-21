@@ -5815,7 +5815,7 @@ class MainWindow(QMainWindow):
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
-                "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
+                "Robot 1 only — static paths checked in isolated MoveIt where available. Unvalidated geometry is a hypothesis; no timing or dynamic certification."]
             for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
                 report.append(f"Group ID {gid}: best World X {info['world_x_m']:.4f} m · "
                               f"selected surface coverage {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} · "
@@ -5824,6 +5824,8 @@ class MainWindow(QMainWindow):
                               f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) waypoint geometry · "
                               f"{info['retained_percent']:.2f}% retainable continuous samples · "
                               f"{info['tested_positions']}/{info['grid_positions']} X positions (complete grid); GPU batches {info['gpu_batches']}.")
+                report.append(f"  Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']}; "
+                              + ("static path recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static path recommendation; geometry only"))
                 report.append(f"  X scan {info['search_min_x_m']:.4f}–{info['search_max_x_m']:.4f} m at "
                               f"{info['search_step_mm']:g} mm; "
                               f"maximum predicted coverage {coverage_text(info['search_best_coverage_percent'],info['search_best_complete'])}; "
@@ -5871,14 +5873,14 @@ class MainWindow(QMainWindow):
             full=[]
             if screen is not None:
                 for name,groups in screen.items():
-                    passed=sum(g.count("IK_CANDIDATE") for g in groups)
+                    passed=sum(g.count("STATIC_PATH_VALIDATED") for g in groups)
                     untested=sum(g.count("UNTESTED") for g in groups)
-                    complete=[i for i,g in enumerate(groups) if g and all(x=="IK_CANDIDATE" for x in g)]
-                    report.append(f"{name.upper()}: {passed}/{total} numerical IK candidates; {len(complete)}/{len(strokes)} all-point candidate strokes; {untested} untested.")
+                    complete=[i for i,g in enumerate(groups) if g and all(x=="STATIC_PATH_VALIDATED" for x in g)]
+                    report.append(f"{name.upper()}: {passed}/{total} static-path validated samples; {len(complete)}/{len(strokes)} validated continuous strokes; {untested} untested.")
                     for patch in sorted(result["patch_summary"]):
                         indexes=[i for i,s in enumerate(strokes) if s["patch_id"]==patch]
                         if indexes:
-                            num=sum(groups[i].count("IK_CANDIDATE") for i in indexes)
+                            num=sum(groups[i].count("STATIC_PATH_VALIDATED") for i in indexes)
                             den=sum(len(groups[i]) for i in indexes)
                             report.append(f"  Surface {patch}: {num}/{den} samples")
                     if name==robot: full=complete
