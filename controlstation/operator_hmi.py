@@ -275,7 +275,19 @@ class OperatorHMI(QMainWindow):
         self.data_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.data_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.data_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.data_scroll.setStyleSheet(
+            "QScrollArea { background:#07121A; border:0; }"
+            "QScrollArea > QWidget > QWidget { background:#07121A; }"
+            "QScrollBar:vertical { background:#0B1820; width:7px; margin:2px 0; border:0; }"
+            "QScrollBar::handle:vertical { background:#315C68; min-height:30px; border-radius:3px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:#0B1820; }"
+        )
+        self.data_scroll.viewport().setStyleSheet("background:#07121A;")
         data_content = QWidget()
+        data_content.setObjectName("ProductionContent")
+        data_content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        data_content.setStyleSheet("background:#07121A;")
         data_rows = QVBoxLayout(data_content)
         data_rows.setContentsMargins(0, 5, 2, 5)
         data_rows.setSpacing(11)
