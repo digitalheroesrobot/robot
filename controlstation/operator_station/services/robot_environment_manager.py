@@ -37,6 +37,10 @@ class RobotEnvironmentManager(QObject):
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
         self._poll_timer.timeout.connect(self._poll_environment)
+        self._rviz_restart_timer = QTimer(self)
+        self._rviz_restart_timer.setInterval(250)
+        self._rviz_restart_timer.timeout.connect(self._restart_rviz_if_environment_alive)
+        self._rviz_restart_attempts = 0
         self.rviz.embedded.connect(self._on_rviz_embedded)
         self.rviz.failed.connect(self._on_rviz_failed)
 
@@ -62,8 +66,12 @@ class RobotEnvironmentManager(QObject):
         if (
             self._mode == mode and self._process is not None
             and self._process.poll() is None
-            and self.rviz.is_embedded
         ):
+            if self.rviz.is_embedded or self.rviz.is_running:
+                return
+            self._rviz_restart_attempts = 0
+            self._rviz_restart_timer.start()
+            self._restart_rviz_if_environment_alive()
             return
         if self._process is not None or self.rviz.is_running:
             self._pending_mode = mode
@@ -162,14 +170,53 @@ class RobotEnvironmentManager(QObject):
     def _on_rviz_embedded(self):
         if self._stopping or self._mode is None:
             return
+        self._rviz_restart_timer.stop()
+        self._rviz_restart_attempts = 0
         self.state_changed.emit(
             "READY", f"{self._mode} ENVIRONMENT READY", False, True
         )
 
     def _on_rviz_failed(self, message):
-        if self._stopping:
+        if self._stopping or self._mode is None:
             return
-        self._fail(message)
+        if self._process is None or self._process.poll() is not None:
+            self._fail(
+                f"Robot environment exited while RViz was starting. {message}"
+            )
+            return
+        self._rviz_restart_attempts += 1
+        if self._rviz_restart_attempts > 3:
+            self._rviz_restart_timer.stop()
+            self.state_changed.emit(
+                "WARNING",
+                f"{self._mode} ENVIRONMENT IS RUNNING, BUT 3D VIEW IS UNAVAILABLE. "
+                f"{message} Use Retry to restart only the 3D view.",
+                True,
+                True,
+            )
+            return
+        self.state_changed.emit(
+            "STARTING",
+            f"{self._mode} ENVIRONMENT IS RUNNING. RESTARTING 3D VIEW "
+            f"({self._rviz_restart_attempts}/3)...",
+            False,
+            True,
+        )
+        self.rviz.stop_async()
+        self._rviz_restart_timer.start()
+
+    def _restart_rviz_if_environment_alive(self):
+        if self._stopping or self._mode is None:
+            self._rviz_restart_timer.stop()
+            return
+        if self._process is None or self._process.poll() is not None:
+            self._rviz_restart_timer.stop()
+            self._fail("The robot environment exited; the 3D view cannot be restarted.")
+            return
+        if self.rviz.is_running:
+            return
+        self._rviz_restart_timer.stop()
+        self.rviz.start()
 
     def _fail(self, message):
         mode = self._mode or "ROBOT"
@@ -184,6 +231,7 @@ class RobotEnvironmentManager(QObject):
             return
         self._stopping = True
         self._launch_timer.stop()
+        self._rviz_restart_timer.stop()
         self._poll_timer.start()
         self._stop_started = time.monotonic()
         self._stop_stage = 0
@@ -234,6 +282,7 @@ class RobotEnvironmentManager(QObject):
     def shutdown(self):
         self._pending_mode = None
         self._launch_timer.stop()
+        self._rviz_restart_timer.stop()
         self._poll_timer.stop()
         if self._process is not None and self._group_exists(self._process.pid):
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
