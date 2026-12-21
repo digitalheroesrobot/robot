@@ -58,24 +58,48 @@ class BoundarySearch:
                                 np.asarray([e[1] for e in items]),
                                 np.asarray([e[2] for e in items]))
 
-    def nearby(self, seed, patch, radius):
+    def seed_queues(self, points, patches, uncovered, radius, cancel, expired):
+        """Assign uncovered samples to their nearest shared border in batches."""
+        buckets=defaultdict(list)
+        for patch in sorted(self.arrays):
+            origins,axes,lengths=self.arrays[patch]
+            candidates=np.flatnonzero(uncovered&(patches==patch))
+            # Bound the temporary sample-by-segment distance arrays.
+            batch=max(1,min(128,65536//len(origins)))
+            for begin in range(0,len(candidates),batch):
+                cancel()
+                if expired(): return [(k,np.asarray(v,int)) for k,v in sorted(buckets.items())]
+                ids=candidates[begin:begin+batch]
+                delta=points[ids,None,:]-origins[None,:,:]
+                along=np.clip(np.einsum("ijk,jk->ij",delta,axes),0.,lengths)
+                distance=np.linalg.norm(delta-along[:,:,None]*axes,axis=2)
+                nearest=np.argmin(distance,axis=1)
+                for row,edge in enumerate(nearest):
+                    if distance[row,edge]<=radius:
+                        neighbor=int(self.labels[self.by_patch[patch][edge][4]])
+                        buckets[(int(patch),neighbor)].append(int(ids[row]))
+        return [(k,np.asarray(v,int)) for k,v in sorted(buckets.items())]
+
+    def nearby(self, seed, patch, radius, neighbor_patch=None):
         if patch not in self.arrays:
             return []
         origins,axes,lengths=self.arrays[patch]
         offsets=np.clip(np.einsum("ij,ij->i",seed-origins,axes),0.,lengths)
         distances=np.linalg.norm(seed-origins-offsets[:,None]*axes,axis=1)
         candidates=np.flatnonzero(distances<=radius)
+        if neighbor_patch is not None:
+            candidates=[i for i in candidates if self.labels[self.by_patch[patch][i][4]]==neighbor_patch]
         return [(self.by_patch[patch][i],float(offsets[i])) for i in
                 sorted(candidates,key=lambda i:(distances[i],-lengths[i],i))[:2]]
 
     def proposals(self, seed, patch, surface, clearance, d, spacing, pitch,
-                  footprint, tilt_deg, cancel, expired):
+                  footprint, tilt_deg, cancel, expired, *, neighbor_patch=None):
         from core.standard_waypoints import _axis
         if not hasattr(surface,"closest_point") or not hasattr(surface,"first_hit"):
             return
         step=min(spacing,2.)
         minimum_length=min(5.,pitch*.25)
-        for (origin,tangent,length,cell,other),center in self.nearby(seed,patch,footprint):
+        for (origin,tangent,length,cell,other),center in self.nearby(seed,patch,footprint,neighbor_patch):
             neighbor=int(self.labels[other])
             n0,n1=self.normals[cell],self.normals[other]
             inward=self.v[self.f[cell]].mean(axis=0)-origin
@@ -95,8 +119,9 @@ class BoundarySearch:
             # This allows a valid cone to cover the boundary from an adjacent
             # position, rather than forcing an infeasible exact edge target.
             seed_offset=max(0.,float((seed-origin)@inward))
-            offsets=sorted(set((0.,min(footprint,seed_offset),footprint*.25,
-                                footprint*.5,footprint*.75,footprint)))
+            offsets=list(dict.fromkeys((0.,min(footprint,seed_offset),footprint*.25,
+                                footprint*.5,footprint*.75,footprint,
+                                footprint*.125,footprint*.375,footprint*.625,footprint*.875)))
             corner_angle=math.degrees(math.acos(float(np.clip(n0@n1,-1,1))))
             angles=list(dict.fromkeys((min(tilt_deg,corner_angle/2),
                 0.,min(tilt_deg,corner_angle/4),min(tilt_deg,corner_angle),

@@ -121,6 +121,29 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(extra,[])
         self.assertEqual(report["dual_surface_strokes"],0)
 
+    def test_both_borders_of_one_selected_surface(self):
+        # A central panel with two approved but unselected convex neighbours.
+        v=np.array([[0,0,0],[0,60,0],[60,0,0],[60,60,0],
+                    [-40,0,-40],[-40,60,-40],[100,0,-40],[100,60,-40]],float)
+        f=np.array([[0,2,3],[0,3,1],[0,1,5],[0,5,4],[2,6,7],[2,7,3]])
+        labels=np.array([1,1,2,2,3,3]); allowed=np.ones(len(f),bool)
+        surface=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        clearance=AdjacentStandoff(v,f,labels)
+        fixture=(v,f,labels,allowed,surface,clearance)
+        # Supply a central baseline that leaves uncovered strips on each side.
+        points=[dict(surface=np.array([30.,y,0.]),nozzle=np.array([30.,y,50.]),
+                     normal=np.array([0.,0.,1.]),face=0) for y in np.linspace(0,60,13)]
+        baseline=[dict(patch_id=1,points=points)]
+        extra,report=optimize_coverage(v,f,labels,allowed,[1],baseline,PROFILE,5.,23.3,
+            surface,CANCEL,PROGRESS,clearance=clearance,repair_seconds=0,
+            max_repairs=2,max_boundary_attempts=2)
+        self.assertEqual({s["boundary_neighbor_patch"] for s in extra},{2,3})
+        self.assertTrue(all(s["patch_id"]==1 and not s["boundary_dual"] for s in extra))
+        self.assertGreater(report["after_percent"],report["before_percent"]+10.)
+        self.assertFalse(np.any(report["target_mask"][labels!=1]))
+        self.assertFalse(np.any(report["face_fraction"][labels!=1]))
+        self.assert_valid(fixture,extra)
+
     def test_tight_corner_not_falsely_credited_and_collision_blocks(self):
         fixture=self.fixture(90)
         v,f,labels,allowed,surface,clearance=fixture
