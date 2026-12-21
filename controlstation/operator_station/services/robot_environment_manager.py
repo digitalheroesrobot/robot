@@ -142,7 +142,7 @@ class RobotEnvironmentManager(QObject):
             self._fail("The robot environment launch exited before RViz started.")
             return
         self.state_changed.emit(
-            "STARTING", f"STARTING {self._mode} 3D VIEW...\nWaiting for RViz window embedding.", False, False
+            "STARTING", f"STARTING {self._mode} 3D VIEW...\nWaiting for RViz window embedding.", False, True
         )
         self.rviz.start()
 
