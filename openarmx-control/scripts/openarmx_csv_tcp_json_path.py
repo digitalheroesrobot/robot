@@ -229,6 +229,7 @@ class OpenArmXCSVTcpJsonPath(Node):
     # ------------------------------------------------------------------
     @staticmethod
 
+    @staticmethod
     def normalize_quaternion(q):
         norm = math.sqrt(sum(v * v for v in q))
         if norm < 1e-12:
@@ -237,6 +238,7 @@ class OpenArmXCSVTcpJsonPath(Node):
 
     @staticmethod
 
+    @staticmethod
     def quaternion_difference(q1, q2):
         dot = q1.x * q2.x + q1.y * q2.y + q1.z * q2.z + q1.w * q2.w
         dot = max(-1.0, min(1.0, abs(dot)))
@@ -260,6 +262,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         angle = 2.0 * math.acos(max(-1.0, min(1.0, abs(dot))))
         return distance <= position_tolerance and angle <= orientation_tolerance
 
+    @staticmethod
     def get_csv_value(row, key):
         value = row.get(key)
         if value is None or value.strip() == '':
@@ -268,6 +271,7 @@ class OpenArmXCSVTcpJsonPath(Node):
 
     @staticmethod
 
+    @staticmethod
     def parse_finite_float(value, column_name, row_number):
         try:
             result = float(value)
@@ -475,6 +479,7 @@ class OpenArmXCSVTcpJsonPath(Node):
     # MoveGroup pose-goal planning
     # ------------------------------------------------------------------
 
+    @staticmethod
     def _moveit_error_name(code):
         names = {
             1: 'SUCCESS', -1: 'PLANNING_FAILED',
@@ -799,7 +804,7 @@ class OpenArmXCSVTcpJsonPath(Node):
     def execute_trajectory(
         self, trajectory, label,
         timeline_waypoints=None, timeline_start_wp=None,
-        retime=True,
+        retime=False,
     ):
         self.get_logger().info(f'Executing trajectory: {label}')
 
@@ -811,17 +816,11 @@ class OpenArmXCSVTcpJsonPath(Node):
             self.get_logger().error('/execute_trajectory server unavailable.')
             return False
         if retime:
-            try:
-                trajectory = self._retime_trajectory_for_tcp_speed(trajectory, label)
-            except Exception as error:
-                self._emit_status(
-                    'EXEC_FAIL',
-                    f'{label}: TCP/joint time parameterization failed: {error}'
-                )
-                self.get_logger().error(
-                    f'{label}: TCP/joint time parameterization failed: {error}'
-                )
-                return False
+            self._emit_status(
+                'EXEC_FAIL',
+                f'{label}: retiming is not part of this MoveGroup-only controller.'
+            )
+            return False
 
         if not self.validate_trajectory(trajectory, label):
             self._emit_status(
