@@ -4,7 +4,7 @@
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer, QSize, QByteArray
+from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -62,10 +62,18 @@ class ViewPane(QFrame):
         self.view = QLabel(placeholder)
         self.view.setObjectName("ViewPlaceholder")
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.view.setWordWrap(True)
         layout.addWidget(self.view, 1)
+        self.retry_button = QPushButton("RETRY")
+        self.retry_button.setObjectName("ExpandButton")
+        self.retry_button.setFixedSize(150, 48)
+        self.retry_button.hide()
+        layout.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignCenter)
 
 
 class OperatorHMI(QMainWindow):
+    page_selected = Signal(str)
+    retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
             ("ADMIN", "🛠️"), ("GUIDE", "📘"))
 
@@ -179,7 +187,8 @@ class OperatorHMI(QMainWindow):
         work.setSpacing(0)
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
-        self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "RVIZ EMBEDDING AREA")
+        self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
+        self.trajectory_pane.retry_button.clicked.connect(self.retry_environment.emit)
         self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
         self.trajectory_pane.expand_button.clicked.connect(lambda: self._toggle_expand("trajectory"))
         work.addWidget(self.camera_pane, 1)
@@ -377,8 +386,22 @@ class OperatorHMI(QMainWindow):
                 self.selected_product = number
                 self.object_button.setText(number)
 
+    def set_environment_widget(self, widget):
+        self._environment_widget = widget
+        self.trajectory_pane.layout().addWidget(widget, 1)
+        widget.hide()
+
+    def set_environment_state(self, state, message, retry=False, show_rviz=False):
+        self.trajectory_pane.view.setText(message)
+        self.trajectory_pane.retry_button.setVisible(bool(retry))
+        widget = getattr(self, "_environment_widget", None)
+        if widget is not None:
+            widget.setVisible(bool(show_rviz))
+        self.trajectory_pane.view.setVisible(not show_rviz)
+
     def _select_page(self, page):
         self.active_page = page
+        self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
         if page == "REAL":
