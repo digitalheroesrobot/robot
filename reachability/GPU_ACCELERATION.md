@@ -341,3 +341,43 @@ The synthetic benchmark reports per-run rejection reasons and only emits
 the exact-roll batched IK path; actual flange/bore/side-surface validation in
 Robot 1 simulation is necessary to qualify the expanded roll search. No
 physical execution or real controller safety settings have changed.
+
+## GPU-assisted surface alternatives and recovery
+
+After the exact/roll graph search, eligible stationary Robot 1 strokes are
+searched with batched cuRobo IK at the same recorded surface hit point, the
+original per-row permitted standoff interval, and the configured spray-axis
+tilt and tool-roll limits. A coarse grid is followed by targeted refinement
+around missing or disconnected IK rows. Previous roll solutions and forward /
+reverse neighbors seed the GPU batches. The bounded CPU graph retains complete
+joint paths; GPU numerical success alone is never accepted. Each stage has a
+45-second proposal-search budget checked between batches. This is not an AT2
+runtime guarantee; the original recovery algorithms remain available.
+
+The ROS-side admission recalculates actual FK and checks the original surface
+hit, distance, tilt, roll, joint bounds, continuous sampled surface corridor,
+live sampled collisions, approach, and original dynamic preflight. The
+original coupled retiming/numerical recovery can consume the GPU-generated
+geometry if strict preflight rejects the last-stage initial candidate. The
+original common axial-advance fallback is also proposed through cuRobo within
+its existing positive distance budget. Internal-bore frozen-pose and hole
+restrictions on tilted alternatives stay in place. Known neighbor/endpoint
+anchors are preserved exactly during optional GPU gap recovery; original
+partition, local and endpoint recovery remain intact. The GPU hypotheses are
+not exhaustive and are not an independent collision certificate.
+
+Dedicated surface benchmark (synthetic, excludes collision, ROS and dynamics):
+
+```bash
+cd ~/openarmx_ws
+OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 \\
+  reachability/benchmark_curobo_surface.py --backend both --waypoints 21 --repeat 5
+```
+
+Run AT2 in verified Robot 1 simulation with the same 208-waypoint job and
+settings. Compare source rows, selected poses, coating speeds, all validation
+results and elapsed time against the stable branch. Search for
+`[CUROBO SURFACE] stage=`, `[CUROBO STANDOFF]` and
+`Original surface, collision and dynamic preflight passed`. Only the last
+message confirms successful surface proposal admission. The GPU collision
+model still requires actual reviewed Robot 1 geometry before qualification.

@@ -164,6 +164,12 @@ class Primary:
                     if result:return result
                 # Cartesian optimization is costlier: run only after broad IK search.
                 if grid!=angles:continue
+                # Try bounded surface alternatives before expensive exact-
+                # pose Cartesian optimization, which cannot fill missing IK rows.
+                surface=self.try_surface(current,targets,angles=angles)
+                if surface:return surface
+                shifted=self.try_standoff(current,targets,angles)
+                if shifted:return shifted
                 for c in info["cartesian_seeds"]:
                     self.node.check_stop()
                     roll=c["roll"];r=rot@Rotation.from_euler("z",roll,degrees=True).as_matrix()
@@ -183,6 +189,71 @@ class Primary:
             self.close()
         self.node.check_stop()
         self.log("[CUROBO PRIMARY] No certified GPU stroke; original recovery hierarchy retained")
+        return None
+
+    def try_surface(self,current,targets,anchors=None,angles=None):
+        if self.session is None:return None
+        from CuRobo_Surface_Admission import surface_context,try_surface_proposal
+        from Reachability_Search import left_positions
+        context=surface_context(self.node,targets,anchors)
+        if context is None:return None
+        if angles is None:
+            angles=allowed_rolls(self.node.args.orientation_limit_deg,
+                self.node.args.orientation_step_deg,self.node.args.max_candidates)
+        request=dict(**context,positions=[[t.x,t.y,t.z] for t in targets],
+            start=list(left_positions(current)),rolls=angles)
+        for stage in (0,1):
+            self.node.check_stop()
+            data=self.session.request("surface",stage=stage,**request)
+            self.node.check_stop()
+            d=data["diagnostics"]
+            self.log(f"[CUROBO SURFACE] stage={stage}; {data['pose_hypotheses']} pose hypotheses; "
+                     f"{data['searched_rows']} rows searched; {data['seconds']:.3f}s; "
+                     f"IK rows={d['ik_rows']}/{d['rows']}; prefix={d['longest_prefix']}/{d['rows']}; "
+                     f"missing={d['missing_rows'][:16]}; complete={len(data['candidates'])}; anchors={len(context['anchors'])}")
+            for index,proposal in enumerate(data["candidates"]):
+                self.active=True
+                try:
+                    result=try_surface_proposal(self.node,current,targets,proposal,context,
+                        allow_dynamic_recovery=(stage==1 and index==0 and not context["anchors"]))
+                finally:
+                    self.active=False
+                if result:
+                    self.log("[CUROBO SURFACE] Original surface, collision and dynamic preflight passed")
+                    return result
+        return None
+
+    def try_standoff(self,current,targets,angles):
+        # Preserve the original common axial advance fallback for rows that
+        # do not have a complete approved surface-alternative context.
+        from Standoff_Search import offset_candidates,shifted_targets
+        from Reachability_Search import left_positions
+        bounds=getattr(self.node,"standoff_bounds",None)
+        if not isinstance(bounds,dict):return None
+        blocked=set(getattr(self.node,"fixed_x_internal_rows",set()))
+        if any(t.row_index in blocked for t in targets):return None
+        limit=min((bounds.get(t.row_index,0.) for t in targets),default=0.)
+        if limit<=1e-8:return None
+        from CuRobo_Surface_Admission import surface_context
+        if surface_context(self.node,targets) is not None:return None
+        began=time.monotonic()
+        for advance in offset_candidates(limit):
+            if time.monotonic()-began>25.:break
+            self.node.check_stop()
+            poses=shifted_targets(targets,advance)
+            r=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in poses]).as_matrix()
+            data=self.session.request("search",positions=[[t.x,t.y,t.z] for t in poses],
+                orientations=r.tolist(),start=list(left_positions(current)),product_pose=self.pose,rolls=angles)
+            self.log(f"[CUROBO STANDOFF] approved common advance {advance*1000:.3f} mm; "
+                     f"complete proposals={len(data['candidates'])}")
+            for c in data["candidates"]:
+                hints={str(t.row_index):q for t,q in zip(targets,c["joints"])}
+                self.active=True
+                try:
+                    result=try_proposal(self.node,current,targets,hints,rolls=c["rolls"],advance=advance)
+                finally:
+                    self.active=False
+                if result:return result
         return None
 
     def transfer(self,start,goal):

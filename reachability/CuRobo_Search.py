@@ -21,7 +21,7 @@ def allowed_rolls(limit,step,max_candidates):
     return [0.]+angles[:max(0,int(max_candidates))]
 
 
-def graph_paths(q,good,angles,start,jump=math.radians(15),max_paths=3):
+def graph_paths(q,good,angles,start,jump=math.radians(15),max_paths=3,*,node_penalty=None,return_indices=False):
     """Layered shortest paths; retain distinct terminal branches.
 
     All candidates are full length. DP never bridges a missing layer or a
@@ -30,13 +30,15 @@ def graph_paths(q,good,angles,start,jump=math.radians(15),max_paths=3):
     q=np.asarray(q,float);good=np.asarray(good,bool);angles=np.asarray(angles,float)
     if q.ndim!=3 or q.shape[:2]!=good.shape or q.shape[2]!=7 or not len(q) or angles.shape!=good.shape:
         raise ValueError("Invalid IK graph")
-    valid=good&np.isfinite(q).all(axis=-1)&np.isfinite(angles)
+    penalty=np.zeros(good.shape) if node_penalty is None else np.asarray(node_penalty,float)
+    if penalty.shape!=good.shape:raise ValueError("Invalid graph penalty")
+    valid=good&np.isfinite(q).all(axis=-1)&np.isfinite(angles)&np.isfinite(penalty)
     counts=valid.sum(axis=1)
     info={"rows":len(q),"ik_rows":int(np.count_nonzero(counts)),
           "ik_solutions":int(counts.sum()),"missing_rows":(np.flatnonzero(counts==0)+1).tolist(),"longest_prefix":0}
     if not counts[0]:return [],info
     idx=np.flatnonzero(valid[0]);prev=q[0,idx];prev_ang=angles[0,idx]
-    cost=np.sum((prev-start)**2,axis=1)
+    cost=np.sum((prev-start)**2,axis=1)+penalty[0,idx]
     layers=[idx];parents=[];info["longest_prefix"]=1
     for row in range(1,len(q)):
         idx=np.flatnonzero(valid[row])
@@ -54,7 +56,7 @@ def graph_paths(q,good,angles,start,jump=math.radians(15),max_paths=3):
             parent=trial.argmin(axis=0)
             parents_block.append(parent)
             cost_block.append(trial[parent,np.arange(end-begin)])
-        parent=np.concatenate(parents_block);best=np.concatenate(cost_block)
+        parent=np.concatenate(parents_block);best=np.concatenate(cost_block)+penalty[row,idx]
         reachable=np.isfinite(best)
         if not reachable.any():return [],info
         parents.append(parent[reachable]);idx=idx[reachable];layers.append(idx)
@@ -68,7 +70,7 @@ def graph_paths(q,good,angles,start,jump=math.radians(15),max_paths=3):
         indices=indices[::-1]
         values=q[np.arange(len(q)),indices];roll=angles[np.arange(len(q)),indices]
         if any(np.max(np.abs(values-p[0]))<1e-4 for p in paths):continue
-        paths.append((values,roll,float(cost[last])))
+        paths.append((values,roll,float(cost[last]),indices) if return_indices else (values,roll,float(cost[last])))
         if len(paths)>=max_paths:break
     return paths,info
 

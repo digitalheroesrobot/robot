@@ -299,6 +299,8 @@ class Engine:
             add(paths,"CUROBO_ADAPTIVE_ROLL");reports.append(dict(roll="adaptive",**info))
         # Distinct complete alternatives survive to original validation; cap only
         # GPU proposals, never the original recovery hierarchy.
+        self._last_roll_ladder=(p.copy(),r.copy(),q.reshape(len(p),-1,7),
+            ok.reshape(len(p),-1),np.broadcast_to(angles[None,:,None],ok.shape)[0].reshape(-1))
         candidates.sort(key=lambda c:c["cost"])
         chosen=candidates[:6]
         adaptive=next((c for c in candidates if c["method"]=="CUROBO_ADAPTIVE_ROLL"),None)
@@ -306,6 +308,10 @@ class Engine:
         cartesian.sort(key=lambda c:(-c["ik_rows"],-c["longest_prefix"],abs(c["roll"])))
         return dict(candidates=chosen,cartesian_seeds=cartesian[:2],diagnostics=reports,
                     seconds=time.perf_counter()-start,collision_proposal=False)
+
+    def surface(self,job):
+        from CuRobo_Surface import search_surface
+        return search_surface(self,job)
 
     def transfer(self,job):
         """GPU joint-space motion proposal; original CPU controller retimes it."""
@@ -360,7 +366,7 @@ def main(directory):
             continue
         response=directory/(token+".result")
         try:
-            methods={"rank":engine.rank,"propose":engine.propose,"search":engine.search,"transfer":engine.transfer,"ik":engine.ik_candidates}
+            methods={"rank":engine.rank,"propose":engine.propose,"search":engine.search,"surface":engine.surface,"transfer":engine.transfer,"ik":engine.ik_candidates}
             result=methods[job["action"]](job)
             write(response,dict(ok=True,result=result))
         except Exception as exc:

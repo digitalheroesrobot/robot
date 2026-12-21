@@ -295,6 +295,19 @@ class CartesianAnalysis(SequentialPathBuilder):
             self.get_logger().warning(f"[CUROBO PRIMARY] Optional planner unavailable: {exc}; original planning retained")
         return None
 
+    def curobo_anchored_candidate(self,current,targets,anchors):
+        """Optional GPU recovery of a gap while preserving original anchors."""
+        primary=getattr(self,"_curobo_primary",None)
+        if primary is None or primary.session is None:return None
+        try:
+            return primary.try_surface(current,targets,anchors=anchors)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError,
+                ArithmeticError, ImportError, AttributeError) as exc:
+            self.check_stop()
+            self.get_logger().info(f"[CUROBO SURFACE] Anchored recovery unavailable: {exc}; original recovery retained")
+            primary.close()
+            return None
+
     def close_curobo(self):
         if self._curobo_primary is not None:self._curobo_primary.close()
 

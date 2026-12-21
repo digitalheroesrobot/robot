@@ -25,7 +25,7 @@ def exact_path(model,targets,hints,jump,rolls=None,diagnostic=None):
     return path
 
 
-def try_proposal(node,current,targets,hints,rolls=None):
+def try_proposal(node,current,targets,hints,rolls=None,advance=0.):
     old=getattr(node,"_fixed_x_timing_profile",None)
     accepted=False
     try:
@@ -33,17 +33,27 @@ def try_proposal(node,current,targets,hints,rolls=None):
         if rolls is not None and any(not math.isfinite(r) or abs(r)>node.args.orientation_limit_deg for r in rolls):
             node.get_logger().info("[AT3 CUROBO] Proposal rejected: tool-roll bound")
             return None
+        selected=targets
+        if advance:
+            bounds=getattr(node,"standoff_bounds",{})
+            blocked=set(getattr(node,"fixed_x_internal_rows",set()))
+            if (not math.isfinite(advance) or advance<0 or
+                    any(t.row_index in blocked or advance>bounds.get(t.row_index,0.) for t in targets)):
+                raise ValueError("Unapproved common axial advance")
+            from Standoff_Search import shifted_targets
+            selected=shifted_targets(targets,advance)
         diagnostic=[]
-        path=exact_path(node.axial_model,targets,hints,node.MAX_CARTESIAN_JUMP_RAD,rolls,diagnostic)
+        path=exact_path(node.axial_model,selected,hints,node.MAX_CARTESIAN_JUMP_RAD,rolls,diagnostic)
         if path is None:
             node.get_logger().info(f"[AT3 CUROBO] Proposal rejected: {diagnostic}")
             return None
         # Original dense FK, live collision checks, approach and bridge, and
         # final MoveIt checks; then original controller retiming/preflight.
-        result=node.sampled_axial_stroke(current,targets,path,source_knots=True)
+        result=node.sampled_axial_stroke(current,selected,path,source_knots=True)
         if not result:
             node.get_logger().info("[AT3 CUROBO] Proposal rejected: original sampled Cartesian/collision/approach checks")
             return None
+        if advance:result=(*result[:3],"STANDOFF_AXIAL_GRAPH_SAMPLED_COMPLETE",selected)
         result,method,error=node.fixed_x_preflight(current,targets,result,result[3])
         if not result or error:
             node.get_logger().info(f"[AT3 CUROBO] Proposal rejected: original dynamic preflight: {error}")

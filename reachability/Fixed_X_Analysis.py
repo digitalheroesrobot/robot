@@ -337,6 +337,12 @@ def run_fixed_x(node, strokes, stopped_error):
                             recovered=None
                             try:
                                 def candidates():
+                                    # GPU alternative preserves the same known neighbor joints;
+                                    # every existing endpoint/gap fallback remains below.
+                                    if getattr(node,"_curobo_primary_enabled",False) is True:
+                                        gpu=node.curobo_anchored_candidate(current,combined,anchors)
+                                        if gpu:
+                                            yield gpu[0]
                                     # Leading endpoint recovery has its own budget and
                                     # keeps the successful suffix intact. Do not try it
                                     # on interior gaps or across source group boundaries.
