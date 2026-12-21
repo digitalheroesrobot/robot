@@ -777,13 +777,12 @@ class OpenArmXCSVTcpJsonPath(Node):
                 continue
             duration=self._trajectory_duration(trajectory)
             if max_duration is not None and duration>max_duration+1e-6:
-                last_reason=f'planned_duration_{duration:.4f}s_exceeds_csv_interval_{max_duration:.4f}s'
                 self.get_logger().warning(
                     f'{label}: planned duration {duration:.4f}s exceeds CSV interval '
-                    f'{max_duration:.4f}s; trying another planning profile.'
+                    f'{max_duration:.4f}s; keeping the valid MoveGroup trajectory '
+                    'without rejecting or retiming it.'
                 )
-                continue
-            if max_duration is not None:
+            elif max_duration is not None:
                 self._stretch_trajectory_to_duration(trajectory,max_duration,label)
             trajectory.joint_trajectory.points[-1].positions=list(map(float,target_positions))
             trajectory.joint_trajectory.points[0].velocities=[0.0]*7
