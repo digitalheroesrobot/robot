@@ -461,7 +461,6 @@ class OperatorHMI(QMainWindow):
             return
         self._shutdown_started = True
         event.ignore()
-        self.setEnabled(False)
         self.update_shutdown_progress("Preparing to stop RViz and MoveIt...")
         try:
             if self._shutdown_callback is not None:
@@ -470,5 +469,4 @@ class OperatorHMI(QMainWindow):
                 self.finish_shutdown()
         except Exception as exc:
             self._shutdown_started = False
-            self.setEnabled(True)
             print(f"Operator HMI shutdown failed: {exc}", file=sys.stderr, flush=True)
