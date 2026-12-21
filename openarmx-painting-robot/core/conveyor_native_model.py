@@ -39,46 +39,92 @@ def read_model(directory, cancel_event):
                         except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 
 
-def screen_proposal(proposal, model, world_robot, backend, cancel, deadline):
-    """Numerical moving-knot axial IK; exact CPU FK acceptance and bounds.
+def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, details=None):
+    """Screen moving axial IK knots. Retry branches and reverse tracing.
 
-    Neither axial orientation/roll proposals nor knot connectivity certify
-    Cartesian interpolation, collision, joint dynamics or transfers.
+    GPU results are seed proposals only. Exact CPU FK, joint bounds and the
+    original 15-degree knot continuity limit apply to all accepted solutions.
     """
     inverse=np.linalg.inv(world_robot)
     positions=np.asarray(proposal["world_tcp_m"])@inverse[:3,:3].T+inverse[:3,3]
     orientations=inverse[:3,:3]@Rotation.from_quat(proposal["world_quat_xyzw"]).as_matrix()
-    # Warm-start every knot; GPU batch seeds are only optional recovery.
-    q=model.center.copy()
-    checked=0; proposals={}
-    for i,(p,r) in enumerate(zip(positions,orientations)):
-        cancel()
-        if time.monotonic()>deadline: return "UNTESTED_BUDGET",checked
-        result=model.solve(p,r,q)
-        if result is None and getattr(backend,"cp",None) is not None:
-            if i not in proposals:
-                end=min(len(positions),i+64)
-                if end-i>=8:
-                    batch=axial_gpu_seed_batch(model,positions[i:end],orientations[i:end],
-                        np.broadcast_to(q,(end-i,len(q))),backend,cancel)
-                    proposals.update(zip(range(i,end),batch))
-            seed=proposals.pop(i,None)
-            if seed is not None: result=model.solve(p,r,seed)
-        if result is None:
-            for seed in model.seeds(q,6):
-                cancel()
-                if time.monotonic()>deadline: return "UNTESTED_BUDGET",checked
-                result=model.solve(p,r,seed)
-                if result is not None: break
-        if result is None: return "IK_UNRESOLVED",checked
+    best_count=0; reason="IK_UNRESOLVED"
+    n=len(positions)
+    if details is not None: details.clear()
+
+    def valid(result,p,r,previous):
+        if result is None: return None,"IK_UNRESOLVED"
         candidate=np.asarray(result[0],float)
-        if not (np.isfinite(candidate).all() and np.all(candidate>=model.lower) and np.all(candidate<=model.upper)):
-            return "IK_UNRESOLVED",checked
+        if not (candidate.shape==model.center.shape and np.isfinite(candidate).all()
+                and np.all(candidate>=model.lower) and np.all(candidate<=model.upper)):
+            return None,"IK_UNRESOLVED"
         actual,rotation,*_=model.fk(candidate)
-        if np.linalg.norm(actual-p)>1e-5 or np.linalg.norm(rotation[:,2]-r[:,2])>1e-4:
-            return "IK_UNRESOLVED",checked
-        if i and np.max(np.abs(candidate-q))>np.deg2rad(15):
-            return "IK_DISCONTINUITY",checked
-        q=candidate
-        checked+=1
-    return "IK_KNOTS_PASSED",checked
+        if (not np.isfinite(actual).all() or not np.isfinite(rotation).all()
+                or np.linalg.norm(actual-p)>1e-5 or np.linalg.norm(rotation[:,2]-r[:,2])>1e-4):
+            return None,"IK_UNRESOLVED"
+        if previous is not None and np.max(np.abs(candidate-previous))>np.deg2rad(15):
+            return None,"IK_DISCONTINUITY"
+        return candidate,"IK_KNOTS_PASSED"
+
+    def trace(order,initial):
+        q=initial.copy(); path=[]; failure="IK_UNRESOLVED"; lookahead={}
+        for i in order:
+            cancel()
+            if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
+            p,r=positions[i],orientations[i]
+            previous=q if path else None
+            candidate,failure=valid(model.solve(p,r,q),p,r,previous)
+            if candidate is None:
+                prior=lookahead.pop(i,None)
+                if prior is not None:
+                    candidate,status=valid(model.solve(p,r,prior),p,r,previous)
+                    if status=="IK_DISCONTINUITY": failure=status
+                seeds=list(model.seeds(q,6)) if hasattr(model,"seeds") else []
+                # Parallel branches at this knot plus independent proposals
+                # for the next knots. The CPU traces only connected solutions.
+                if candidate is None and seeds and getattr(backend,"cp",None) is not None:
+                    future=[j for j in order[len(path)+1:len(path)+65] if j not in lookahead]
+                    batch_positions=np.vstack([np.broadcast_to(p,(len(seeds),3)),positions[future]])
+                    batch_orientations=np.concatenate([np.broadcast_to(r,(len(seeds),3,3)),orientations[future]])
+                    batch_seeds=np.vstack([seeds,np.broadcast_to(q,(len(future),len(q)))])
+                    batch=axial_gpu_seed_batch(model,batch_positions,batch_orientations,batch_seeds,backend,cancel)
+                    if len(batch)==len(batch_seeds):
+                        lookahead.update(zip(future,batch[len(seeds):]))
+                        seeds=list(batch[:len(seeds)])+seeds
+                for seed in seeds if candidate is None else []:
+                    cancel()
+                    if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
+                    if np.array_equal(seed,q): continue
+                    candidate,status=valid(model.solve(p,r,seed),p,r,previous)
+                    if candidate is not None: break
+                    if status=="IK_DISCONTINUITY": failure=status
+            if candidate is None: return path,failure,i
+            if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
+            path.append(candidate.copy()); q=candidate
+        return path,"IK_KNOTS_PASSED",None
+
+    # Fast warm-start trace first; reverse and alternative initial branches
+    # recover from local minima without treating any failure as infeasibility.
+    attempts=[(False,model.center),(True,model.center)]
+    if hasattr(model,"seeds"):
+        seeds=list(model.seeds(model.center,6))
+        attempts.extend((False,seed) for seed in seeds if not np.array_equal(seed,model.center))
+    for reverse,seed in attempts:
+        order=range(n-1,-1,-1) if reverse else range(n)
+        path,status,failed=trace(order,seed)
+        if len(path)>best_count or best_count==0:
+            best_count=len(path); reason=status
+            if details is not None: details.update(failed_knot=failed,trace_direction="reverse" if reverse else "forward")
+        if status=="IK_KNOTS_PASSED":
+            joints=np.asarray(path[::-1] if reverse else path)
+            if details is not None:
+                actual=[model.fk(q)[:2] for q in joints]
+                xyz=np.asarray([p for p,r in actual])@world_robot[:3,:3].T+world_robot[:3,3]
+                rot=world_robot[:3,:3]@np.asarray([r for p,r in actual])
+                details.update(joint_positions_rad=joints,actual_world_tcp_m=xyz,
+                    actual_world_quat_xyzw=Rotation.from_matrix(rot).as_quat(),
+                    failed_knot=None,trace_direction="reverse" if reverse else "forward",
+                    joint_names=list(getattr(model,"names",[])))
+            return status,n
+        if status=="UNTESTED_BUDGET": return status,best_count
+    return reason,best_count

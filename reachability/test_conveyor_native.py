@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
-from core.conveyor_native import generate, reach_interval, schedule, Stroke, save_preview_csv
+from core.conveyor_native import generate, reach_interval, schedule, Stroke, save_preview_csv, schedule_ik, _placement_window, save_ik_diagnostics_csv
 from test_conveyor_assisted import plate, PROFILE, MOTION, CPU, HAS_VTK
 
 class NativeTests(unittest.TestCase):
@@ -143,6 +143,161 @@ class NativeTests(unittest.TestCase):
                     Stroke(2,"B",p,q,t,np.array([1,2]),0.,0.,100.)]
         result=schedule(candidates,np.array([20.,2.,2.]),np.eye(4),30.,150.,0.,1.)
         self.assertEqual(len(result),1); self.assertEqual(result[0][0].group,1)
+
+    def test_ik_schedule_retries_later_x_and_never_credits_failed_stroke(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3)); t=np.array([0.,1.])
+        candidates=[Stroke(1,"fails",p,q,t,np.array([0]),0.,4.,100.),
+                    Stroke(2,"later",p,q,t,np.array([1]),0.,4.,100.),
+                    Stroke(3,"good",p,q,t,np.array([2]),0.,4.,100.)]
+        def screen(s,start,deadline):
+            passed=s.group==3 or (s.group==2 and start>=1.)
+            return ("IK_KNOTS_PASSED",2,{}) if passed else ("IK_UNRESOLVED",0,{"failed_knot":0})
+        r,d,stats=schedule_ik(candidates,np.array([100.,20.,5.]),np.eye(4),
+            30.,150.,0.,6.,30.,screen,lambda:None,time.monotonic()+5.)
+        self.assertEqual({p[0].group for p in r},{2,3})
+        self.assertGreaterEqual(next(p[1] for p in r if p[0].group==2),1.)
+        self.assertTrue(all(a[1]+a[0].duration<=b[1] for a,b in zip(r,r[1:])))
+        self.assertTrue(any(x["group_id"]==1 for x in d))
+        self.assertGreater(stats["placements_passed"],0)
+
+    def test_exact_transfer_window_for_fast_conveyor(self):
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.tile([-100.,0.,0.],(2,1))
+        stroke=Stroke(1,"A",p,q,np.array([0.,1.]),np.array([0]),0.,10.,100.)
+        a,b=_placement_window(stroke,0.,np.zeros(3),np.eye(4),200.,100.)
+        self.assertAlmostEqual(a,1/3); self.assertAlmostEqual(b,1.)
+        a,b=_placement_window(stroke,0.,np.zeros(3),np.eye(4),100.,100.)
+        self.assertAlmostEqual(a,.5); self.assertAlmostEqual(b,10.)
+
+    def test_ik_deadline_never_admits_untested(self):
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3))
+        stroke=Stroke(1,"A",p,q,np.array([0.,1.]),np.array([0]),0.,1.,100.)
+        r,d,stats=schedule_ik([stroke],np.ones(1),np.eye(4),30.,150.,0.,2.,5.,
+            lambda *args: ("UNTESTED_BUDGET",0,{}),lambda:None,10.,clock=lambda:0.)
+        self.assertFalse(r); self.assertTrue(d); self.assertEqual(stats["placements_passed"],0)
+        self.assertTrue(all(x["ik_status"]=="UNTESTED_BUDGET" for x in d))
+
+    def test_recovery_candidate_is_screened_before_credit(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3))
+        stroke=Stroke(1,"A",p,q,np.array([0.,1.]),np.array([0]),0.,1.,100.)
+        candidates=[stroke]
+        def recover(s,deadline):
+            if len(candidates)==1:
+                candidates.append(Stroke(1,"IK_POSE_ALTERNATIVE",p,q,s.offsets,s.hits,0.,1.,100.))
+        def screen(s,*_):
+            return ("IK_KNOTS_PASSED",2,{}) if s.strategy!="A" else ("IK_UNRESOLVED",0,{})
+        r,d,_=schedule_ik(candidates,np.ones(1),np.eye(4),30.,150.,0.,2.,5.,screen,
+            lambda:None,time.monotonic()+3.,recover=recover)
+        self.assertEqual(r[0][0].strategy,"IK_POSE_ALTERNATIVE")
+        self.assertEqual(d[0]["strategy"],"A")
+
+    def test_numerical_model_fk_and_joint_export(self):
+        import time
+        from core.conveyor_native_model import screen_proposal
+        from Axial_IK import AxialIK
+        # Real numerical solver on a synthetic seven-revolute-joint URDF.
+        joints=[]
+        for i in range(7):
+            joints.append(f'<joint name="j{i}" type="revolute"><parent link="l{i}"/><child link="l{i+1}"/>'
+                '<origin xyz="0.1 0 0"/><axis xyz="0 0 1"/><limit lower="-2" upper="2"/></joint>')
+        model=AxialIK("<robot>"+"".join(joints)+"</robot>","l0","l7",[f"j{i}" for i in range(7)])
+        targets=[model.fk(np.linspace(.01,.07,7)+t)[:2] for t in np.linspace(0,.025,10)]
+        proposal=dict(world_tcp_m=np.asarray([p for p,r in targets]),
+            world_quat_xyzw=Rotation.from_matrix([r for p,r in targets]).as_quat())
+        details={}; status,count=screen_proposal(proposal,model,np.eye(4),CPU,
+            lambda:None,time.monotonic()+5.,details=details)
+        self.assertEqual((status,count),("IK_KNOTS_PASSED",10))
+        np.testing.assert_allclose(details["actual_world_tcp_m"],proposal["world_tcp_m"],atol=1e-5)
+        self.assertEqual(details["joint_positions_rad"].shape,(10,7))
+
+    @unittest.skipUnless(HAS_VTK,"VTK required")
+    def test_integrated_ik_filtered_area_and_export(self):
+        # Stubbed model only: known feasibility interval and exact FK.
+        # Headless geometry still uses the real CAD ray/clearance checks.
+        class Model:
+            names=[f"openarmx_left_joint{i}" for i in range(1,8)]
+            center=np.zeros(7); lower=-np.ones(7); upper=np.ones(7)
+            def solve(self,p,r,q):
+                if p[0]<-.2: return None
+                return np.r_[p,np.zeros(4)],0.,0.,0.
+            def fk(self,q): return q[:3],Rotation.from_euler("x",180,degrees=True).as_matrix()
+        r=self.case(model_loader=Model,reach=(np.zeros(3),2.,0.))
+        self.assertEqual(r["schedule_kind"],"IK_SCREENED")
+        self.assertGreater(r["ik_area_mm2"],0.)
+        self.assertEqual(r["covered_area_mm2"],r["ik_area_mm2"])
+        self.assertTrue(all(p["ik_status"]=="IK_KNOTS_PASSED" for p in r["proposals"]))
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"p.csv"; save_preview_csv(path,r)
+            with path.open() as f: rows=list(csv.DictReader(f))
+            knots=[x for x in rows if x["row_kind"]=="STROKE_KNOT"]
+            self.assertTrue(knots)
+            self.assertTrue(all(x["stroke_id"] and x["surface_ids"] and x["openarmx_left_joint1_rad"] for x in knots))
+            self.assertTrue(all(x["validation_scope"]=="AXIAL_IK_KNOTS_ONLY" for x in knots))
+            self.assertTrue(all(not x["preview_world_tcp_x_m"] and x["preview_spray_intent"]=="OFF"
+                for x in rows if x["row_kind"]=="TRANSFER_GAP"))
+            path=Path(td)/"diagnostics.csv"; save_ik_diagnostics_csv(path,r)
+            with path.open() as f: diagnostics=list(csv.DictReader(f))
+            self.assertTrue(all(x["record_type"]=="REJECTED_TRIAL_NOT_SCHEDULED" for x in diagnostics))
+
+    def test_gpu_seed_proposal_is_rechecked_on_cpu(self):
+        import time
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from core.conveyor_native_model import screen_proposal
+        class Model:
+            center=np.zeros(7); lower=-np.ones(7); upper=np.ones(7)
+            def seeds(self,q,count): return [q,np.full(7,.1)]
+            def solve(self,p,r,q):
+                if q[0]<.4: return None
+                return np.r_[p,np.zeros(4)],0.,0.,0.
+            def fk(self,q): return q[:3],np.eye(3)
+        proposal=dict(world_tcp_m=np.array([[.5,0.,0.],[.51,0.,0.]]),
+            world_quat_xyzw=np.tile([0.,0.,0.,1.],(2,1)))
+        def seeds(model,positions,orientations,seeds,backend,cancel):
+            return [np.full(7,.5) for _ in seeds]
+        with patch("core.conveyor_native_model.axial_gpu_seed_batch",side_effect=seeds) as gpu:
+            status,count=screen_proposal(proposal,Model(),np.eye(4),
+                SimpleNamespace(cp=object()),lambda:None,time.monotonic()+2.)
+            self.assertEqual((status,count),("IK_KNOTS_PASSED",2))
+            self.assertGreater(gpu.call_count,0)
+        # Invalid CPU FK still cannot be accepted after a GPU proposal.
+        class Invalid(Model):
+            def fk(self,q): return q[:3]+.01,np.eye(3)
+        with patch("core.conveyor_native_model.axial_gpu_seed_batch",side_effect=seeds):
+            status,count=screen_proposal(proposal,Invalid(),np.eye(4),
+                SimpleNamespace(cp=object()),lambda:None,time.monotonic()+2.)
+            self.assertNotEqual(status,"IK_KNOTS_PASSED")
+            self.assertEqual(count,0)
+
+    def test_csv_marks_transfer_as_unplanned_not_a_joint_path(self):
+        def stroke(i,start):
+            return dict(stroke_id=i,group_id=i,strategy="FULL_TRACKING",surface_ids=(i,),
+                start_s=start,end_s=start+1.,times_s=np.array([start,start+1]),
+                relative_speed_mm_s=150.,world_tcp_m=np.zeros((2,3)),
+                world_quat_xyzw=np.tile([0.,0.,0.,1.],(2,1)),
+                ik_status="IK_KNOTS_PASSED",ik_knots_checked=2,
+                joint_names=[f"openarmx_left_joint{j}" for j in range(1,8)],
+                joint_positions_rad=np.zeros((2,7)),actual_world_tcp_m=np.ones((2,3))*.001,
+                actual_world_quat_xyzw=np.tile([0.,0.,0.,1.],(2,1)))
+        result=dict(status="TIMED_GEOMETRY_PROPOSAL_ONLY",start_x_m=.59,speed_mm_s=30.,
+            proposals=[stroke(1,0.),stroke(2,2.)],transfers=[
+                dict(from_stroke=1,to_stroke=2,start_s=1.,end_s=2.,duration_s=1.)])
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"preview.csv"; save_preview_csv(path,result)
+            with path.open() as f: rows=list(csv.DictReader(f))
+            self.assertEqual(len(rows),5)
+            gap=rows[2]
+            self.assertEqual(gap["row_kind"],"TRANSFER_GAP")
+            self.assertEqual(gap["preview_spray_intent"],"OFF")
+            self.assertEqual(gap["validation_scope"],"UNPLANNED_TRANSFER_GAP")
+            self.assertEqual(gap["native_preview_time_s"],"1.5")
+            self.assertFalse(gap["preview_world_tcp_x_m"])
+            self.assertFalse(gap["openarmx_left_joint1_rad"])
+            self.assertEqual(rows[0]["ik_fk_world_tcp_x_m"],"0.001")
+            self.assertEqual(rows[0]["openarmx_left_joint1_rad"],"0.0")
+            times=[float(r["native_preview_time_s"]) for r in rows]
+            self.assertEqual(times,sorted(times))
 
     def test_invalid_settings_cancel_and_isolated_button(self):
         for motion in (dict(MOTION,workspace_conveyor_speed_mm_s=0.),dict(MOTION,workspace_x_max_m=-.1)):

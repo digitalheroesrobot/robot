@@ -38,7 +38,7 @@ class ConveyorNativeReport(QDialog):
         row=QHBoxLayout()
         self.groups=QComboBox(); self.groups.addItem("All selected groups",None)
         for g in result["groups"]: self.groups.addItem(f"Group {g['group_id']}",g["group_id"])
-        row.addWidget(self.groups); row.addWidget(QLabel("Scheduled coverage: green / partial: yellow / uncovered: red / other: grey"))
+        row.addWidget(self.groups); row.addWidget(QLabel("Scheduled sampled coverage: green / partial: yellow / uncovered: red / other: grey"))
         layout.addLayout(row)
         self.plot=QtInteractor(self); layout.addWidget(self.plot.interactor,1)
         self.reference=preview_world_points(vertices,product)
@@ -48,8 +48,8 @@ class ConveyorNativeReport(QDialog):
         self.plot.add_axes(); _apply_camera(self.plot,camera); self.path_actor=None
         self.status=QLabel("Select a stroke to see its timed World TCP path."); layout.addWidget(self.status)
         self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
-        self.table=QTableWidget(0,9)
-        self.table.setHorizontalHeaderLabels(["Group","Strategy","Start X (m)","End X (m)","Start (s)","End (s)",
+        self.table=QTableWidget(0,11)
+        self.table.setHorizontalHeaderLabels(["Stroke","Group","Surface IDs","Strategy","Start X (m)","End X (m)","Start (s)","End (s)",
             "Reserved gap (s)","Relative speed (mm/s)","Numerical IK"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -60,7 +60,12 @@ class ConveyorNativeReport(QDialog):
         buttons=QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(self.reject)
         export=QPushButton("Export timed preview CSV (not executable)")
         export.clicked.connect(self.export); buttons.addButton(export,QDialogButtonBox.ActionRole)
-        export.setEnabled(bool(result["proposals"])); layout.addWidget(buttons)
+        export.setEnabled(bool(result["proposals"]))
+        diagnostics=QPushButton("Export failed IK trials CSV")
+        diagnostics.clicked.connect(self.export_diagnostics)
+        diagnostics.setEnabled(bool(result.get("ik_diagnostics")))
+        buttons.addButton(diagnostics,QDialogButtonBox.ActionRole)
+        layout.addWidget(buttons)
         self.groups.currentIndexChanged.connect(self.refresh); self.refresh()
 
     def refresh(self,*_):
@@ -76,7 +81,14 @@ class ConveyorNativeReport(QDialog):
         total=data["target_area_mm2"]; area=data["covered_area_mm2"]; potential=data["potential_area_mm2"]
         display=coverage_text(100*area/total,data["all_samples_covered"])
         reasons=", ".join(f"{k}: {v}" for k,v in sorted(self.result["rejected"].items()) if v)
-        self.summary.setText(f"Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
+        kind=self.result.get("schedule_kind","GEOMETRY_ONLY")
+        search=self.result.get("ik_search",{})
+        mode=("IK-screened strokes only" if kind=="IK_SCREENED" else "GEOMETRY ONLY — IK not checked")
+        timing=f"Global painting {self.result.get('paint_time_s',0):.2f}s; estimated transfer gaps {self.result.get('transfer_gap_s',0):.2f}s."
+        trial=(f" IK placements: {search['placements_passed']}/{search['placements_tested']} passed; "
+               f"{len(self.result.get('ik_diagnostics',[]))} failed/untested."
+               + (" Search time budget reached." if search.get("deadline_reached") else "")) if search else ""
+        self.summary.setText(f"{mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
             f"Candidate union: {potential:.1f} mm² · IK-knot-passed area: {data['ik_area_mm2']:.1f} mm² · "
             f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "
             f"{data['uncovered_samples']-data['no_candidate_samples']} not scheduled. "
@@ -84,7 +96,7 @@ class ConveyorNativeReport(QDialog):
             + (f" Rejections / budgets: {reasons}" if reasons else ""))
         self.table.blockSignals(True); self.table.clearSelection(); self.table.setRowCount(len(self.proposals))
         for i,p in enumerate(self.proposals):
-            values=(p["group_id"],p["strategy"],f"{p['start_x_m']:.4f}",f"{p['end_x_m']:.4f}",
+            values=(p["stroke_id"],p["group_id"],";".join(map(str,p["surface_ids"])),p["strategy"],f"{p['start_x_m']:.4f}",f"{p['end_x_m']:.4f}",
                 f"{p['start_s']:.3f}",f"{p['end_s']:.3f}",f"{p['reserved_before_s']:.3f}",
                 f"{p['relative_speed_mm_s']:.1f}",p["ik_status"])
             for j,v in enumerate(values): self.table.setItem(i,j,QTableWidgetItem(str(v)))
@@ -115,5 +127,15 @@ class ConveyorNativeReport(QDialog):
         try: save_preview_csv(path,self.result)
         except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export preview",str(exc))
 
+    def export_diagnostics(self):
+        from core.conveyor_native import save_ik_diagnostics_csv
+        path,_=QFileDialog.getSaveFileName(self,"Save unscheduled trial diagnostics",
+            "robot1_conveyor_native_failed_ik.csv","CSV (*.csv)")
+        if not path: return
+        if not path.lower().endswith(".csv"): path+=".csv"
+        try: save_ik_diagnostics_csv(path,self.result)
+        except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export diagnostics",str(exc))
+
     def done(self,value):
         self.plot.close(); super().done(value)
+

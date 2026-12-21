@@ -7,7 +7,7 @@ a substitute for AT2/3/4 joint, dynamic, or moving-scene certification.
 import math
 import time
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation, Slerp
@@ -17,7 +17,7 @@ from core.conveyor_preview import rigid_transform
 from core.conveyor_assisted import _anchors
 from core.internal_bore import detect_bore
 from core.fast_paint_coverage import VTKSurface, _triangle_samples
-from core.standard_adaptive_standoff import stroke_distance
+from core.standard_adaptive_standoff import stroke_distance, repair_distances, exterior_repair_limit
 from core.standard_clearance import AdjacentStandoff, internal_neighbor_standoff
 from core.standard_waypoints import generate as standard_generate, validate_surface_groups, progress_event, _axis
 from core.standard_coverage import refine_tcp_spacing, optimize_group_coverage
@@ -33,6 +33,10 @@ class Stroke:
     earliest: float
     latest: float
     relative_speed: float
+    patch_ids: tuple = ()
+    internal: bool = False
+    circular: bool = False
+    standoff: float = 0.
 
     @property
     def duration(self):
@@ -157,6 +161,148 @@ def schedule(candidates, weights, product, conveyor, transfer_speed, first_time,
     return best
 
 
+def _placement_window(stroke, now, prev, product, conveyor, transfer_speed):
+    """Find exact feasible start interval for the straight-distance proxy.
+
+    In elapsed time u after now, |delta + conveyor*u*ex| <= transfer_speed*u.
+    Solving this quadratic avoids repeated fixed-point iteration and also
+    handles conveyor speed equal to or greater than the transfer proxy.
+    """
+    lo=max(stroke.earliest,now)-now; hi=stroke.latest-now
+    if lo>hi: return None
+    if prev is None: return now+lo,now+hi
+    delta=_world(stroke.local[0],now,product,conveyor)-prev
+    a=conveyor**2-transfer_speed**2
+    b=2*conveyor*delta[0]; c=float(delta@delta)
+    eps=1e-12*max(conveyor**2,transfer_speed**2,1.)
+    if abs(a)<=eps:
+        if b<0: lo=max(lo,-c/b)
+        elif b>0: hi=min(hi,-c/b)
+        elif c>0: return None
+    else:
+        disc=b*b-4*a*c
+        if disc<0:
+            if a>0: return None
+            # With a<0 and c>=0, discriminant is nonnegative.
+            return None
+        else:
+            root=math.sqrt(disc)
+            # Stable roots even if cancellation would destroy the small root.
+            q=-.5*(b+math.copysign(root,b))
+            roots=sorted((q/a,c/q)) if q else (0.,0.)
+            if a>0: lo=max(lo,roots[0]); hi=min(hi,roots[1])
+            else: lo=max(lo,roots[1])
+    if lo>hi: return None
+    return now+lo,now+hi
+
+
+def _alternative_starts(first,last,step):
+    """Bounded coarse-to-fine sampling; never imply exhaustive feasibility."""
+    raw=[first,first+step,(first+last)/2,last,first+(last-first)/4,
+         first+3*(last-first)/4, last-step,first+2*step]
+    values=[]
+    for t in raw:
+        if first<=t<=last and not any(abs(t-v)<1e-9 for v in values):
+            values.append(float(t))
+    return values
+
+
+def schedule_ik(candidates, weights, product, conveyor, transfer_speed, first_time, last_time,
+                xstep, screen, cancel, deadline, *, policies=3, clock=time.monotonic, recover=None):
+    """Joint coverage/time/IK search with exact-time memoization.
+
+    Each policy commits only verified placements. Failed positions are not
+    forbidden globally; other start X, directions and short strokes remain
+    eligible. Round-robin search prevents a single difficult stroke from
+    monopolizing the budget. This is bounded and not an infeasibility proof.
+    """
+    cache={}; diagnostics=[]; best=[]; best_score=(-1.,-math.inf,-math.inf)
+    exhausted=False; recovered=set()
+    for policy in range(policies):
+        now=first_time; prev=None; used=set(); covered=np.zeros(len(weights),bool); placed=[]
+        for _ in range(len(candidates)+24):
+            cancel()
+            if clock()>=deadline: exhausted=True; break
+            ranked=[]
+            for i,s in enumerate(candidates):
+                if i in used: continue
+                gain=float(weights[s.hits[~covered[s.hits]]].sum())
+                if gain<=0: continue
+                interval=_placement_window(s,now,prev,product,conveyor,transfer_speed)
+                if interval is None: continue
+                first,last=interval; last=min(last,last_time-s.duration)
+                if first>last: continue
+                cost=max(first-now+s.duration,1e-9)
+                priority=(gain/cost if policy==0 else gain/math.sqrt(cost) if policy==1
+                          else gain/(cost*(1+(last-first)/max(last_time-first_time,.001))))
+                ranked.append((-priority,i,gain,_alternative_starts(first,last,xstep/conveyor)))
+            ranked.sort(key=lambda vals:(vals[0],vals[1]))
+            chosen=None
+            # Try the best candidates at earliest X first; then alternate X.
+            # Include smaller fallback strokes in the initial priority list.
+            for block in range(0,len(ranked),8):
+                short=ranked[block:block+8]
+                for k in range(max((len(v[3]) for v in short),default=0)):
+                    for _,i,gain,starts in short:
+                        cancel()
+                        if clock()>=deadline: exhausted=True; break
+                        if k>=len(starts): continue
+                        s=candidates[i]; start=starts[k]
+                        if prev is not None and (start-now)+1e-8 < np.linalg.norm(
+                                _world(s.local[0],start,product,conveyor)-prev)/transfer_speed:
+                            continue
+                        key=(i,start)
+                        if key not in cache:
+                            status,count,detail=screen(s,start,deadline)
+                            cache[key]=(status,count,detail)
+                            if status!="IK_KNOTS_PASSED":
+                                diagnostics.append(dict(group_id=s.group,strategy=s.strategy,
+                                    start_s=start,ik_status=status,ik_knots_checked=count,
+                                    knots=len(s.local),failed_knot=detail.get("failed_knot")))
+                        status,count,detail=cache[key]
+                        if status=="IK_KNOTS_PASSED":
+                            chosen=(i,s,start,gain,detail); break
+                        if recover is not None and i not in recovered and status!="UNTESTED_BUDGET":
+                            recovered.add(i)
+                            # New geometry-screened candidates are appended;
+                            # try the current X immediately, then allow later
+                            # policies to search their other time placements.
+                            old_count=len(candidates)
+                            recover(s,deadline)
+                            for j in range(old_count,len(candidates)):
+                                v=candidates[j]
+                                win=_placement_window(v,now,prev,product,conveyor,transfer_speed)
+                                if win is None or not win[0]<=start<=min(win[1],last_time-v.duration): continue
+                                if prev is not None and (start-now)+1e-8 < np.linalg.norm(
+                                        _world(v.local[0],start,product,conveyor)-prev)/transfer_speed: continue
+                                if clock()>=deadline: exhausted=True; break
+                                marginal=float(weights[v.hits[~covered[v.hits]]].sum())
+                                if marginal<=0: continue
+                                result=screen(v,start,deadline); cache[(j,start)]=result
+                                vstatus,vcount,vdetail=result
+                                if vstatus=="IK_KNOTS_PASSED":
+                                    chosen=(j,v,start,marginal,vdetail); break
+                                diagnostics.append(dict(group_id=v.group,strategy=v.strategy,start_s=start,
+                                    ik_status=vstatus,ik_knots_checked=vcount,knots=len(v.local),
+                                    failed_knot=vdetail.get("failed_knot")))
+                            if chosen is not None or exhausted: break
+                    if chosen is not None or exhausted: break
+                if chosen is not None or exhausted: break
+            if chosen is None: break
+            i,s,start,gain,detail=chosen
+            placed.append((s,start,gain,start-now,detail))
+            used.add(i); covered[s.hits]=True; now=start+s.duration
+            prev=_world(s.local[-1],now,product,conveyor)
+            if covered.all(): break
+        area=float(weights[covered].sum())
+        total_gap=sum(p[3] for p in placed)
+        score=(area,-now,-total_gap)
+        if score>best_score: best,best_score=placed,score
+        if exhausted: break
+    return best,diagnostics,dict(placements_tested=len(cache),
+        placements_passed=sum(v[0]=="IK_KNOTS_PASSED" for v in cache.values()),
+        deadline_reached=exhausted)
+
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, world_product,
              world_robot, motion, painting_speed_mm_s, cancel_event, *, surface_groups=None,
              methods=None, tilt_deg=10., progress_callback=lambda _:None, backend=None,
@@ -197,17 +343,17 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     progress_callback(f"[NATIVE COMPUTE] {backend.name}: {backend.device}; {backend.reason}")
     reach_reason="No Robot 1 model provided; X range only"
     model=None
-    if model_loader is not None and reach is None:
+    if model_loader is not None:
         try:
             from core.conveyor_native_model import hand_reach_bound
             model=model_loader()
-            reach=hand_reach_bound(model)
+            if reach is None: reach=hand_reach_bound(model)
         except (OSError,RuntimeError,TimeoutError,ValueError) as exc:
             cancel()
             model=None
             reach_reason=f"Reach envelope unavailable: {exc}"
             progress_callback(reach_reason)
-    if reach is not None: reach_reason="Live URDF outer reach envelope; not IK"
+    if reach is not None: reach_reason="Robot 1 outer reach envelope; not IK"
     surface=VTKSurface(v,f,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(v,f,labels)
     sampling={}
@@ -227,7 +373,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     candidates=[]; potential=np.zeros(len(weights),bool)
     sampled_poses=0
 
-    def admit(local,quat,gid,strategy,speed,actual_d,*,internal=False,circular=False):
+    def admit(local,quat,gid,strategy,speed,actual_d,*,internal=False,circular=False,maximum_gap=None):
         nonlocal sampled_poses
         cancel()
         if len(candidates)>=max_candidates:
@@ -263,6 +409,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                 rejected["center_ray"]+=1; return
             center_gap=np.linalg.norm(center-p)
             if (center_gap<d-1e-6 or center_gap>actual_d*1.15+.25
+                    or (maximum_gap is not None and center_gap>maximum_gap+1e-6)
                     or normals[face]@-direction<cosine-1e-10):
                 rejected["spray_distance_or_tilt"]+=1; return
             minimum=internal_neighbor_standoff(profile) if internal else d
@@ -282,7 +429,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             if len(near): seen[near[surface.visible(p,points[near])]]=True
         if seen.any():
             potential[:] |= seen
-            candidates.append(Stroke(gid,strategy,local,quat,offsets,np.flatnonzero(seen),first,last,speed))
+            candidates.append(Stroke(gid,strategy,local,quat,offsets,np.flatnonzero(seen),first,last,speed,
+                tuple(sorted(set(map(int,labels[ids[seen]])))),internal,circular,actual_d))
 
     # Reuse complete standard patterns + its boundary and approved exterior
     # offset repairs. No changes to the existing generator or rejection rules.
@@ -299,6 +447,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     rejected["standard_interpolated_rejects"]+=len(blocked)
     rejected["tcp_spacing_split"]+=splits
     strokes=[s for i,s in enumerate(raw) if i not in blocked]+repairs
+    quarter_paths=[]
     for i,s in enumerate(strokes):
         cancel()
         if len(candidates)>=max_candidates or sampled_poses>150_000:
@@ -319,7 +468,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         # holes without requiring an entire long pass to fit at one X interval.
         if not internal and len(local)>=8:
             mid=len(local)//2
-            for a,b in ((0,mid+1),(mid,len(local))):
+            segments=[(0,mid+1),(mid,len(local))]
+            if model is not None and len(local)>=32:
+                cuts=np.linspace(0,len(local)-1,5,dtype=int)
+                quarter_paths.append((s,local,quat,list(zip(cuts,cuts[1:]))))
+            for a,b in segments:
                 for p,q in ((local[a:b],quat[a:b]),(local[a:b][::-1],quat[a:b][::-1])):
                     admit(p,q,groups[int(s["patch_id"])],"PARTIAL_TRACKING",paint,stroke_distance(s,profile),
                           circular=s["pattern"]=="planar_circle")
@@ -382,6 +535,16 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     else:
         rejected["station_speed_exceeds_paint_max"]+=1
 
+    # Quarter strokes are optional recovery candidates; don't spend the
+    # geometry catalogue budget on them before all normal modes have run.
+    for s,local,quat,segments in quarter_paths:
+        cancel()
+        if len(candidates)>=max_candidates or sampled_poses>150_000: break
+        for a,b in segments:
+            a,b=int(a),int(b)+1
+            for p,q in ((local[a:b],quat[a:b]),(local[a:b][::-1],quat[a:b][::-1])):
+                admit(p,q,groups[int(s["patch_id"])],"PARTIAL_TRACKING",paint,stroke_distance(s,profile),
+                      circular=s["pattern"]=="planar_circle")
     progress_callback(f"[NATIVE] Scheduling {len(candidates)} continuous candidates over {t1-t0:.3f}s")
     def materialize(ordered):
         proposals=[]
@@ -397,47 +560,83 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                 world_quat_xyzw=world_q,times_s=ts,ik_status="NOT_CHECKED",ik_knots_checked=0))
         return proposals
 
-    # Replan after numerical failures rather than treating the first start X
-    # as final. Failed placements are hypotheses, not proof of unreachability.
-    # A bounded alternative search preserves the best IK-covered area found.
-    catalogue=list(candidates); cache={}; best_score=(-1.,-1.)
-    deadline=time.monotonic()+60.
-    ordered=[]; proposals=[]; covered=np.zeros(len(weights),bool)
-    ik_covered=np.zeros(len(weights),bool)
-    for attempt in range(4 if model is not None else 1):
-        cancel()
-        if attempt and time.monotonic()>deadline: break
-        trial=schedule(catalogue,weights,wp,conveyor,paint,t0,t1,cancel)
-        trial_proposals=materialize(trial)
-        hits=np.zeros(len(weights),bool); ik_hits=np.zeros(len(weights),bool); failed=[]
-        for (s,start,_,_),proposal in zip(trial,trial_proposals):
+    # Model unavailable: retain explicitly labelled geometry-only preview.
+    # With a model, unresolved placements never enter the final schedule.
+    def screen(s,start,deadline):
+        from core.conveyor_native_model import screen_proposal
+        proposal=materialize([(s,start,0.,0.)])[0]
+        detail={}
+        # Bound expensive branch recovery per placement, including long paths.
+        budget=max(2.,min(10.,len(s.local)*.06))
+        status,count=screen_proposal(proposal,model,wr,backend,cancel,
+            min(deadline,time.monotonic()+budget),details=detail)
+        progress_callback(f"[NATIVE IK] Group {s.group} X={x0+conveyor*start/1000.:.5f}: "
+            f"{status} ({count}/{len(s.local)} knots)")
+        detail.update(ik_status=status,ik_knots_checked=count)
+        return status,count,detail
+    # Recover geometry at a failed IK placement only. Preserve the center
+    # ray target; every modified pose goes through the same dense admission.
+    # Internal bore entry/clearance semantics and fixed-world strips are not
+    # changed. Only the configured exterior distance cap can extend standoff.
+    recovery_attempts=0
+    def recover(s,deadline):
+        nonlocal recovery_attempts
+        if (s.internal or s.circular or s.strategy in {"STATIONARY_TCP","IK_POSE_ALTERNATIVE"}
+                or recovery_attempts>=24 or len(candidates)>=max_candidates
+                or time.monotonic()+.5>=deadline): return
+        rotations=Rotation.from_quat(s.quat)
+        axes=rotations.apply([0.,0.,1.])
+        centers=[]; gaps=[]
+        for p,axis in zip(s.local,axes):
             cancel()
-            hits[s.hits]=True
-            if model is not None:
-                from core.conveyor_native_model import screen_proposal
-                # Clones share unchanged path arrays; cache only exact starts.
-                key=(id(s.local),id(s.quat),round(start,9))
-                if key not in cache:
-                    cache[key]=screen_proposal(proposal,model,wr,backend,cancel,deadline)
-                status,count=cache[key]
-                proposal.update(ik_status=status,ik_knots_checked=count)
-                if status=="IK_KNOTS_PASSED": ik_hits[s.hits]=True
-                elif status!="UNTESTED_BUDGET": failed.append((s,start))
-                progress_callback(f"[NATIVE IK] Group {s.group}: {status} ({count}/{len(s.local)} knots)")
-        score=(float(weights[ik_hits].sum()),float(weights[hits].sum()))
-        if score>best_score:
-            best_score=score; ordered,proposals,covered,ik_covered=trial,trial_proposals,hits,ik_hits
-        if not failed or time.monotonic()>deadline: break
-        for s,start in failed:
-            # Advance over the tested X and explore a different part of this
-            # candidate window; alternate paths/reversals remain available.
-            # This finite search is not an exhaustive inverse-kinematic proof.
-            catalogue=[c for c in catalogue if c is not s]
-            step=max(xstep/conveyor,(s.latest-start)/3.)
-            next_start=start+step
-            if next_start<=s.latest+1e-9:
-                catalogue.append(replace(s,earliest=min(next_start,s.latest)))
-        progress_callback(f"[NATIVE IK] Alternative time placement search {attempt+2}/4")
+            hit=surface.first_hit(p,p+axis*(s.standoff*1.15+.25))
+            if hit is None: return
+            centers.append(hit[0]); gaps.append(np.linalg.norm(hit[0]-p))
+        centers=np.asarray(centers); gaps=np.asarray(gaps)
+        changes=[]
+        if tilt>1e-8:
+            angle=min(10.,tilt/2)
+            # Tilt toward either local X direction; configured tilt is
+            # still checked against the actual surface normal in admit.
+            changes.extend([(angle,0.),(-angle,0.)])
+        distances=repair_distances(profile)
+        if distances and distances[-1]>s.standoff+1e-8:
+            changes.append((0.,distances[-1]-s.standoff))
+        for angle,extra in changes:
+            cancel()
+            if recovery_attempts>=24 or time.monotonic()+.5>=deadline: break
+            recovery_attempts+=1
+            r=rotations*Rotation.from_euler("y",angle,degrees=True)
+            gap=gaps+extra
+            if extra and np.any(gap>exterior_repair_limit(profile)+1e-6): continue
+            local=centers-gap[:,None]*r.apply([0.,0.,1.])
+            p,q=_dense(local,r.as_quat(),resolution)
+            admit(p,q,s.group,"IK_POSE_ALTERNATIVE",s.relative_speed,s.standoff+extra,
+                  maximum_gap=exterior_repair_limit(profile) if extra else None)
+    diagnostics=[]; search={}
+    if model is not None:
+        search_start=time.monotonic()
+        ordered,diagnostics,search=schedule_ik(candidates,weights,wp,conveyor,paint,t0,t1,
+            xstep,screen,cancel,time.monotonic()+60.,recover=recover)
+        search["elapsed_s"]=time.monotonic()-search_start
+        proposals=materialize([p[:4] for p in ordered])
+        for proposal,placement in zip(proposals,ordered):
+            proposal.update(placement[4])
+        progress_callback(f"[NATIVE IK SCHEDULE] {search['placements_tested']} placements tested; "
+            f"{search['placements_passed']} passed; {len(proposals)} scheduled strokes")
+    else:
+        ordered=schedule(candidates,weights,wp,conveyor,paint,t0,t1,cancel)
+        proposals=materialize(ordered)
+    covered=np.zeros(len(weights),bool); ik_covered=np.zeros(len(weights),bool)
+    for index,(placement,proposal) in enumerate(zip(ordered,proposals),1):
+        s=placement[0]; covered[s.hits]=True
+        proposal.update(stroke_id=index,surface_ids=s.patch_ids)
+        if proposal["ik_status"]=="IK_KNOTS_PASSED": ik_covered[s.hits]=True
+    transfers=[]
+    for a,b in zip(proposals,proposals[1:]):
+        transfers.append(dict(from_stroke=a["stroke_id"],to_stroke=b["stroke_id"],
+            start_s=a["end_s"],end_s=b["start_s"],duration_s=b["start_s"]-a["end_s"],
+            status="UNPLANNED_TRANSFER_GAP"))
     def stats(mask):
         subset=mask[ids]
         full=covered&subset; possible=potential&subset
@@ -449,7 +648,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             uncovered_samples=int(np.sum(subset&~covered)),
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
-    result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",groups=[
+    result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
+        schedule_kind="IK_SCREENED" if model is not None else "GEOMETRY_ONLY",
+        ik_search=search,ik_diagnostics=diagnostics,transfers=transfers,ik_pose_recovery_attempts=recovery_attempts,
+        paint_time_s=sum(p["end_s"]-p["start_s"] for p in proposals),
+        transfer_gap_s=sum(p["duration_s"] for p in transfers),
+        groups=[
         dict(group_id=gid,**stats(target&np.isin(labels,[p for p,g in groups.items() if g==gid])),
              proposals=[p for p in proposals if p["group_id"]==gid])
         for gid in sorted(set(groups.values()))],proposals=proposals,
@@ -477,14 +681,58 @@ def save_preview_csv(path,result):
     try:
         with os.fdopen(fd,"w",newline="",encoding="utf-8") as stream:
             writer=csv.writer(stream)
-            writer.writerow(["native_preview_time_s","status","group","strategy","product_world_x_m",
+            fields=["native_preview_time_s","status","group","strategy","product_world_x_m",
                 "relative_speed_mm_s","ik_status","preview_world_tcp_x_m","preview_world_tcp_y_m",
-                "preview_world_tcp_z_m","preview_world_qx","preview_world_qy","preview_world_qz","preview_world_qw"])
-            for p in result["proposals"]:
-                for t,xyz,q in zip(p["times_s"],p["world_tcp_m"],p["world_quat_xyzw"]):
-                    writer.writerow([t,result["status"],p["group_id"],p["strategy"],
+                "preview_world_tcp_z_m","preview_world_qx","preview_world_qy","preview_world_qz","preview_world_qw",
+                "stroke_id","surface_ids","row_kind","preview_spray_intent","interval_start_s","interval_end_s",
+                "ik_knots_checked","ik_knots_total","validation_scope","from_stroke","to_stroke",
+                "ik_fk_world_tcp_x_m","ik_fk_world_tcp_y_m","ik_fk_world_tcp_z_m",
+                "ik_fk_world_qx","ik_fk_world_qy","ik_fk_world_qz","ik_fk_world_qw"]
+            joint_names=[f"openarmx_left_joint{i}" for i in range(1,8)]
+            writer=csv.DictWriter(stream,fieldnames=fields+[name+"_rad" for name in joint_names])
+            writer.writeheader()
+            transfers={t["to_stroke"]:t for t in result.get("transfers",[])}
+            for index,p in enumerate(result["proposals"],1):
+                stroke_id=p.get("stroke_id",index)
+                gap=transfers.get(stroke_id)
+                if gap and gap["end_s"]>gap["start_s"]+1e-9:
+                    t=(gap["start_s"]+gap["end_s"])/2
+                    writer.writerow(dict(native_preview_time_s=t,status=result["status"],
+                        product_world_x_m=result["start_x_m"]+t*result["speed_mm_s"]/1000.,
+                        row_kind="TRANSFER_GAP",preview_spray_intent="OFF",
+                        interval_start_s=gap["start_s"],interval_end_s=gap["end_s"],
+                        from_stroke=gap["from_stroke"],to_stroke=stroke_id,
+                        ik_status="NOT_CHECKED",validation_scope="UNPLANNED_TRANSFER_GAP"))
+                for i,(t,xyz,q) in enumerate(zip(p["times_s"],p["world_tcp_m"],p["world_quat_xyzw"])):
+                    row=dict(zip(fields[:14],[t,result["status"],p["group_id"],p["strategy"],
                         result["start_x_m"]+t*result["speed_mm_s"]/1000.,
-                        p["relative_speed_mm_s"],p["ik_status"],*xyz,*q])
+                        p["relative_speed_mm_s"],p["ik_status"],*xyz,*q]))
+                    row.update(stroke_id=stroke_id,surface_ids=";".join(map(str,p.get("surface_ids",[]))),
+                        row_kind="STROKE_KNOT",preview_spray_intent="ON_PROPOSAL",
+                        interval_start_s=p["start_s"],interval_end_s=p["end_s"],
+                        ik_knots_checked=p["ik_knots_checked"],ik_knots_total=len(p["times_s"]),
+                        validation_scope="AXIAL_IK_KNOTS_ONLY" if p["ik_status"]=="IK_KNOTS_PASSED" else "GEOMETRY_ONLY")
+                    if "joint_positions_rad" in p:
+                        row.update(zip(fields[25:32], [*p["actual_world_tcp_m"][i],*p["actual_world_quat_xyzw"][i]]))
+                        row.update({name+"_rad":value for name,value in zip(p["joint_names"],p["joint_positions_rad"][i])
+                            if name in joint_names})
+                    writer.writerow(row)
         os.replace(temp,path)
     finally:
         if os.path.exists(temp): os.unlink(temp)
+
+def save_ik_diagnostics_csv(path,result):
+    """Failed trial placements are not part of the timed schedule."""
+    import csv
+    from pathlib import Path
+    path=Path(path)
+    if any(Path(str(path)+suffix).exists() for suffix in (".plan.json",".joints.json")):
+        raise ValueError("Choose a new filename with no controller companion")
+    fields=["record_type","group_id","strategy","start_s","product_world_x_m",
+            "ik_status","ik_knots_checked","knots","failed_knot"]
+    with path.open("w",encoding="utf-8",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=fields)
+        writer.writeheader()
+        for d in result.get("ik_diagnostics",[]):
+            writer.writerow(dict(d,record_type="REJECTED_TRIAL_NOT_SCHEDULED",
+                product_world_x_m=result["start_x_m"]+d["start_s"]*result["speed_mm_s"]/1000.))

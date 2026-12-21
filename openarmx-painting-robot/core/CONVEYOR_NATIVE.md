@@ -23,11 +23,23 @@ The planner:
   with a conservative reach envelope from the live Robot 1 URDF if available;
 - selects a shared non-overlapping time schedule using bounded weighted coverage
   search, accounting for estimated inter-stroke transfer time;
-- if the running Robot 1 model is available, screens scheduled moving knots
-  using the existing axial IK solver, independent CPU FK and joint bounds,
-  optionally GPU seed batches, then searches alternate start placements;
+- if the running Robot 1 model is available, jointly searches coverage, time
+  and IK. It admits a stroke into the shared clock only after all of its
+  moving knots pass the existing axial IK, CPU FK, joint bounds and
+  15-degree adjacent-knot continuity check. It retries other start X,
+  reverse numerical traces, alternative seed branches, shorter strokes and
+  geometrically rechecked exterior pose alternatives. The latter preserve
+  the original ray targets and obey the configured tilt, approved exterior
+  standoff envelope, full-mesh clearance, visibility and gun checks.
+  GPU seed proposals are optional; the same CPU acceptance applies.
 - keeps candidate-union, scheduled geometry and IK-knot-passed coverage
-  distinct. The heatmap shows scheduled geometry, not joint-certified coverage.
+  distinct. With a model, the heatmap credits only scheduled IK-screened
+  strokes; without a model it is explicitly geometry-only. Failed/untested
+  placements are excluded from the IK-screened schedule, not declared
+  unreachable. The search uses exact-start caching, area/time priorities,
+  a bounded alternate-X grid, and a 60-second numerical search budget.
+  The straight-distance transfer proxy uses an analytic time window.
+  Neither the heatmap nor IK-knot success constitutes full path validation.
  
 The configured painting speed is the maximum. Tracking proposals use that
 speed; stationary TCP sweep proposals use conveyor speed (only if it is no
@@ -68,3 +80,25 @@ No mesh simplification, waypoint spacing adjustment or collision/visibility
 pose-check resolution change is performed. Coarser coverage is less precise;
 even 100% sampled coverage is not proof of complete physical coverage.
 Other workflows retain their existing strict sampling budgets.
+
+## Export and review
+
+The timed preview CSV includes stable stroke IDs, the selected surface IDs
+whose sampled area each stroke contributes to, proposed spray intent,
+interval bounds, checked knot count and validation scope.
+For screened strokes it also records the actual numerical joint solutions
+(in rad) and their independent FK World poses separately from requested
+World poses (axial IK permits free tool roll). Transfer-gap records have
+spray intent OFF and an explicitly unplanned time interval, with blank
+TCP and joint fields: no transfer motion is fabricated. Initial approach
+and final exit remain unplanned. Failed and budget-limited trial placements
+are available in a separate diagnostic CSV; they are not schedule rows.
+No native CSV can be used for controller execution, and no existing route
+or AT2/3/4 validation is changed.
+
+The search is bounded, not exhaustive over all continuous X positions.
+The final report separates proposed painting time and reserved transfer gaps.
+A higher coverage value is not proof of spray deposition or full moving-scene
+feasibility. A dedicated full moving-scene Cartesian, collision, dynamics,
+transfer and controller preflight remains required before promoting these
+proposals to executable trajectories.
