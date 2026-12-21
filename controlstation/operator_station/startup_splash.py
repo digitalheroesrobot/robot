@@ -21,7 +21,8 @@ class _SplashArtwork(QLabel):
         self._source = QPixmap(str(image_path))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(250)
+        self.setMaximumHeight(300)
         self.setStyleSheet("background:#071018;")
         if not self._source.isNull():
             self._refresh_pixmap()
@@ -32,11 +33,16 @@ class _SplashArtwork(QLabel):
 
     def _refresh_pixmap(self):
         if not self._source.isNull() and self.width() > 0 and self.height() > 0:
-            self.setPixmap(self._source.scaled(
+            # Fill the artwork area and crop excess edges rather than leaving
+            # empty margins around the original image.
+            scaled = self._source.scaled(
                 self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation,
-            ))
+            )
+            x = max(0, (scaled.width() - self.width()) // 2)
+            y = max(0, (scaled.height() - self.height()) // 2)
+            self.setPixmap(scaled.copy(x, y, self.width(), self.height()))
 
 
 class StartupSplash(QDialog):
@@ -52,11 +58,9 @@ class StartupSplash(QDialog):
         self.setStyleSheet("""
             QDialog#StartupSplash { background:#071018; }
             QLabel { color:#D8E7ED; font-family:'DejaVu Sans'; }
-            QLabel#Brand { color:#55E6D2; font-size:18px; font-weight:900; letter-spacing:2px; }
-            QLabel#Headline { color:#F0F7FA; font-size:30px; font-weight:900; }
-            QLabel#Sub { color:#8FA8B5; font-size:13px; }
-            QLabel#Item { color:#DCEAF0; font-size:18px; font-weight:800; }
-            QLabel#State { color:#8FA8B5; font-size:13px; font-weight:800; }
+            QLabel#Sub { color:#8FA8B5; font-size:11px; }
+            QLabel#Item { color:#DCEAF0; font-size:15px; font-weight:800; }
+            QLabel#State { color:#8FA8B5; font-size:11px; font-weight:800; }
             QFrame#Step { background:#0C202A; border:1px solid #284754; border-radius:5px; }
             QProgressBar { background:#15232D; border:0; min-height:7px; max-height:7px; }
             QProgressBar::chunk { background:#36D9D0; }
@@ -66,8 +70,8 @@ class StartupSplash(QDialog):
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(7)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(4)
 
         # Reuse the original Control Station splash image without modifying its files.
         artwork_path = (
@@ -76,17 +80,10 @@ class StartupSplash(QDialog):
         )
         self.artwork = _SplashArtwork(artwork_path)
         self.artwork.setObjectName("SplashArtwork")
-        root.addWidget(self.artwork, 1)
-        brand = QLabel("OPENARMX  /  OPERATOR STATION")
-        brand.setObjectName("Brand")
-        root.addWidget(brand)
-        title = QLabel("SYSTEM INITIALIZATION")
-        title.setObjectName("Headline")
-        root.addWidget(title)
+        root.addWidget(self.artwork, 0)
         subtitle = QLabel("Preparing the painting cell. Please wait.")
         subtitle.setObjectName("Sub")
         root.addWidget(subtitle)
-        root.addSpacing(4)
 
         self.rows = {}
         for key, label in (
@@ -99,7 +96,7 @@ class StartupSplash(QDialog):
             frame = QFrame()
             frame.setObjectName("Step")
             row = QHBoxLayout(frame)
-            row.setContentsMargins(18, 12, 18, 12)
+            row.setContentsMargins(14, 7, 14, 7)
             name = QLabel(label)
             name.setObjectName("Item")
             state = QLabel("WAITING")
@@ -110,7 +107,6 @@ class StartupSplash(QDialog):
             root.addWidget(frame)
             self.rows[key] = state
 
-        root.addStretch(1)
         self.progress = QProgressBar()
         self.progress.setRange(0, 5)
         self.progress.setValue(0)
