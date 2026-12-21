@@ -4,10 +4,10 @@
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QSize
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QListWidget, QLineEdit, QMainWindow, QPushButton, QVBoxLayout, QWidget,
+    QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QStyle, QVBoxLayout, QWidget,
 )
 
 
@@ -117,10 +117,21 @@ class OperatorHMI(QMainWindow):
         menu_layout.setSpacing(7)
         self.menu_buttons = {}
         for name, glyph in self.MENU:
-            button = QPushButton(f"{glyph}\n{name}")
+            button = QToolButton()
             button.setObjectName("MenuButton")
+            button.setText(name)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(54, 54))
+            icon_names = {
+                "REAL": QStyle.StandardPixmap.SP_ComputerIcon,
+                "SIMULATION": QStyle.StandardPixmap.SP_MediaPlay,
+                "ANALYSIS": QStyle.StandardPixmap.SP_FileDialogDetailedView,
+                "ADMIN": QStyle.StandardPixmap.SP_ComputerIcon,
+                "GUIDE": QStyle.StandardPixmap.SP_DialogHelpButton,
+            }
+            button.setIcon(self.style().standardIcon(icon_names[name]))
             button.setCheckable(True)
-            button.setMinimumHeight(102)
+            button.setMinimumHeight(104)
             button.clicked.connect(lambda checked=False, page=name: self._select_page(page))
             menu_layout.addWidget(button)
             self.menu_buttons[name] = button
@@ -350,7 +361,7 @@ def main():
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
         #Menu { background:#0B1118; }
-        #MenuButton { color:#D2E0E8; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:32px; font-weight:800; padding:5px 1px; }
+        #MenuButton { color:#D2E0E8; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:12px; font-weight:800; padding:5px 1px; }
         #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
         #PageHost { background:#0B1118; }
         #Boundary { background:#24404C; border:0; }
