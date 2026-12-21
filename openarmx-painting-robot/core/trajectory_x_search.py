@@ -166,6 +166,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     if stopped():
         return {"trajectory_x_search":True,"stopped":True,"groups":[],"product_world_x_m":current}
     with scene_factory(reachability_dir,vertices,faces,base) as scene:
+        log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
         for key,rows in ordered_groups(records).items():
             if stopped(): break
             candidates,note=archive_positions(key,rows,**context)
@@ -202,7 +203,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
 
 
 class SceneSession:
-    """Persistent ROS helper; a verified fake-hardware scene only, no motion."""
+    """Persistent ROS helper; verified hardware-free or fake-hardware planning only."""
     def __init__(self, reachability_dir, vertices, faces, base):
         self.directory=Path(reachability_dir)
         self.vertices=vertices; self.faces=faces; self.base=base
@@ -219,7 +220,7 @@ class SceneSession:
             self.log=open(Path(self.temp.name)/"stderr.log","w+")
             self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                 stderr=self.log,text=True,bufsize=1)
-            self._response()
+            self.runtime_mode=self._response().get("mode")
             return self
         except BaseException:
             # No scene placement command has been issued yet.
@@ -244,7 +245,7 @@ class SceneSession:
                     data=json.loads(line.split("=",1)[1])
                     if not data.get("ok"):
                         raise RuntimeError(data.get("error","Scene verification failed"))
-                    return
+                    return data
         raise RuntimeError("AT3 scene helper did not respond; verify simulator scene before continuing.")
 
     def _send(self, data):

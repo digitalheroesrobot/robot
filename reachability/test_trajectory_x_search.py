@@ -15,7 +15,8 @@ from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
 from core.trajectory_x_search import archive_positions, complete_result, ordered_groups, search
-from AT3_Scene import rigid, validate_mesh, check_product, Session, FRAME, MESH_ID
+from AT3_Scene import (rigid, validate_mesh, check_product, Session, FRAME, MESH_ID,
+                       JOINTS, OFFLINE_PUBLISHERS, runtime_kind, check_offline_models)
 
 
 def result(n,x,good=True):
@@ -120,6 +121,55 @@ class SearchTest(unittest.TestCase):
             bad=copy.deepcopy(r); edit(bad); self.assertFalse(complete_result(bad,3,.59))
 
 
+class RuntimeTest(unittest.TestCase):
+    def setUp(self):
+        self.nodes=[("move_group","/"),*((name,"/") for name in OFFLINE_PUBLISHERS)]
+        self.publishers=[(OFFLINE_PUBLISHERS[0],"/")]
+        self.description=('<robot name="openarmx"><link name="world"/><link name="'+FRAME+'"/>'
+            '<joint name="world_joint" type="fixed"><parent link="world"/><child link="'+FRAME+'"/>'
+            '<origin xyz="0 0 0" rpy="0 0 0"/></joint>'
+            +''.join(f'<joint name="{j}" type="revolute"/>' for j in JOINTS)+'</robot>')
+    def test_normal_hardware_free_launch(self):
+        self.assertEqual(runtime_kind(self.nodes,[],[],self.publishers),"hardware_free")
+        self.assertIn("world",check_offline_models([self.description]*3))
+        self.assertEqual(runtime_kind([("move_group","/"),("controller_manager","/")],
+                                      [],[],[]),"fake_hardware")
+    def test_no_controller_is_not_enough(self):
+        self.assertIsNone(runtime_kind([("move_group","/")],[],[],[]))
+        self.assertIsNone(runtime_kind(self.nodes,[],[],self.publishers+[("other","/")]))
+        for nodes,services,actions in (
+                (self.nodes+[("move_group","/")],[],[]),
+                (self.nodes+[("controller_manager","/")],[],[]),
+                (self.nodes,[("/other/list_controllers",["controller_manager_msgs/srv/ListControllers"])],[]),
+                (self.nodes,[],[("/arm/follow_joint_trajectory",["control_msgs/action/FollowJointTrajectory"])])):
+            with self.assertRaises(RuntimeError):
+                runtime_kind(nodes,services,actions,self.publishers)
+    def test_mismatched_or_hardware_models_blocked(self):
+        hardware=self.description.replace("</robot>","<ros2_control name='real'/></robot>")
+        for descriptions in ([hardware]*3,[self.description,self.description,hardware],
+                             [self.description.replace(JOINTS[0],"other")]*3):
+            with self.assertRaises(RuntimeError):
+                check_offline_models(descriptions)
+        shifted=self.description.replace('xyz="0 0 0"','xyz="1 0 0"')
+        self.assertNotIn("world",check_offline_models([shifted]*3))
+    def test_verification_without_controller_service(self):
+        from unittest.mock import Mock
+        s=Session.__new__(Session)
+        s.runtime_mode=None
+        s.node=Mock()
+        s.graph_mode=Mock(return_value="hardware_free")
+        s.read_description=Mock(return_value=self.description)
+        s.call=Mock(side_effect=AssertionError("unexpected controller request"))
+        with patch.dict(sys.modules,{"controller_manager_msgs.srv":M(ListHardwareComponents=Mock()),
+                                     "rclpy":Mock()}):
+            s.verify_fake()
+            self.assertEqual(s.runtime_mode,"hardware_free")
+            self.assertIn("world",s.identity_frames)
+            s.call.assert_not_called()
+            s.graph_mode.return_value="fake_hardware"
+            with self.assertRaisesRegex(RuntimeError,"runtime changed"): s.verify_fake()
+
+
 class GeometryTest(unittest.TestCase):
     def test_mesh_and_pose_verification(self):
         vertices=np.array([[0.,0.,0.],[1,0,0],[0,1,0]])
@@ -130,6 +180,10 @@ class GeometryTest(unittest.TestCase):
         t=np.eye(4); t[:3,3]=[.5,.2,.1]
         check_product(obj,vertices,faces,t)
         with self.assertRaises(RuntimeError): check_product(obj,vertices,faces,np.eye(4))
+        obj.header.frame_id="world"
+        with self.assertRaises(RuntimeError): check_product(obj,vertices,faces,t)
+        check_product(obj,vertices,faces,t,(FRAME,"world"))
+        obj.header.frame_id=FRAME
         with self.assertRaises(ValueError): validate_mesh(vertices,np.array([[0,0,1]]))
         t[0,0]=2.
         with self.assertRaises(ValueError): rigid(t)

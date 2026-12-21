@@ -5054,7 +5054,7 @@ class MainWindow(QMainWindow):
                 "Prepare the Robot 1 simulation with RETRY first, then run Analyse Trajectory 3.")
             return
         if QMessageBox.question(self,"Analyse Trajectory 3",
-                "Use an idle, dedicated Robot 1 fake-hardware MoveIt simulation. "
+                "Use the idle, dedicated Robot 1 hardware-free or verified fake-hardware MoveIt planning runtime. "
                 "The selected CAD collision object will be temporarily placed at each candidate X "
                 "and its original scene placement restored. No robot or conveyor motion is requested. "
                 "Results are independent stationary group preflights, not a combined execution plan. Continue?",

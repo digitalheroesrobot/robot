@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Temporary Robot 1 collision-scene transaction for offline AT3 planning.
 
-Only active verified fake hardware is allowed. No action clients, robot motion,
+Only the verified hardware-free Robot 1 planner or active verified fake hardware
+is allowed. No action clients, robot motion,
 controller writes, ACM changes or non-product object edits are used.
 """
 import copy
@@ -9,6 +10,7 @@ import json
 from pathlib import Path
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -17,6 +19,76 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
     scene_fingerprints, verify_fake_hardware_components)
+
+
+
+OFFLINE_PUBLISHERS=("robot1_reachability_joint_state_publisher",
+                    "robot1_reachability_robot_state_publisher")
+
+
+def runtime_kind(nodes, services, actions, joint_publishers):
+    """Classify the live graph, never infer offline mode from missing hardware alone."""
+    if nodes.count(("move_group","/"))>1:
+        raise RuntimeError("Duplicate global MoveIt nodes; AT3 blocked")
+    managers=[(n,ns) for n,ns in nodes if n=="controller_manager"]
+    if len(managers)>1 or (managers and managers!=[("controller_manager","/")]):
+        raise RuntimeError("Ambiguous controller manager graph; AT3 blocked")
+    if nodes.count(("move_group","/"))!=1:
+        return None
+    offline_counts=[nodes.count((n,"/")) for n in OFFLINE_PUBLISHERS]
+    if any(c>1 for c in offline_counts):
+        raise RuntimeError("Duplicate Robot 1 reachability publishers; AT3 blocked")
+    if managers:
+        if any(offline_counts):
+            raise RuntimeError("Mixed controller and hardware-free reachability runtimes; AT3 blocked")
+        return "fake_hardware"
+    control_services=any(t.startswith("controller_manager_msgs/srv/") or
+        "FollowJointTrajectory" in t for _,types in services for t in types)
+    control_actions=any(t=="control_msgs/action/FollowJointTrajectory"
+        for _,types in actions for t in types)
+    if control_services or control_actions:
+        raise RuntimeError("Controller services/actions found without a verified controller manager; AT3 blocked")
+    if offline_counts!=[1,1] or joint_publishers!=[(OFFLINE_PUBLISHERS[0],"/")]:
+        return None
+    return "hardware_free"
+
+
+def check_offline_models(descriptions):
+    """The shipped offline launch passes one identical hardware-free URDF to all three nodes."""
+    if len(descriptions)!=3 or any(not isinstance(d,str) or not d for d in descriptions):
+        raise RuntimeError("Missing hardware-free Robot 1 robot_description")
+    try:
+        roots=[ET.fromstring(d) for d in descriptions]
+    except ET.ParseError as exc:
+        raise RuntimeError("Invalid offline Robot 1 robot_description") from exc
+    model=roots[0]
+    if (model.tag!="robot" or any(ET.tostring(r)!=ET.tostring(model) for r in roots[1:])
+            or any(e.tag.rsplit("}",1)[-1] in ("ros2_control","hardware") for e in model.iter())
+            or not set(JOINTS)<={j.get("name") for j in model.findall("joint")}
+            or FRAME not in {l.get("name") for l in model.findall("link")}):
+        raise RuntimeError("Robot 1 models disagree, lack required joints/frame, or contain hardware control")
+    # MoveIt may normalize collision object headers to its planning frame.
+    # Accept an alias only if the live URDF proves an identity fixed-joint
+    # connection to the explicit Robot 1 base. Do not assume world==base.
+    identity={FRAME}
+    edges=[]
+    for joint in model.findall("joint"):
+        parent,child=joint.find("parent"),joint.find("child")
+        if joint.get("type")!="fixed" or parent is None or child is None: continue
+        origin=joint.find("origin")
+        try:
+            xyz=np.array([float(v) for v in (origin.get("xyz","0 0 0") if origin is not None else "0 0 0").split()])
+            rpy=np.array([float(v) for v in (origin.get("rpy","0 0 0") if origin is not None else "0 0 0").split()])
+        except ValueError:
+            continue
+        if xyz.shape==(3,) and rpy.shape==(3,) and np.all(xyz==0.) and np.all(rpy==0.):
+            edges.append((parent.get("link"),child.get("link")))
+    while True:
+        found=identity|{b for a,b in edges if a in identity}|{a for a,b in edges if b in identity}
+        if found==identity: break
+        identity=found
+    return frozenset(identity)
+
 
 
 def rigid(matrix):
@@ -56,8 +128,8 @@ def product_object(scene):
     return objects[0] if objects else None
 
 
-def check_product(obj,vertices,faces,matrix):
-    if (obj is None or obj.header.frame_id!=FRAME or len(obj.meshes)!=1
+def check_product(obj,vertices,faces,matrix,identity_frames=(FRAME,)):
+    if (obj is None or obj.header.frame_id not in identity_frames or len(obj.meshes)!=1
             or len(obj.mesh_poses)!=1 or obj.primitives or obj.planes
             or getattr(obj,"subframe_names",[])):
         raise RuntimeError("Product collision geometry/frame cannot be verified")
@@ -86,13 +158,16 @@ class Session:
         self.hardware_client=node.create_client(ListHardwareComponents,"/controller_manager/list_hardware_components")
         self.dirty=False
         self.target=None
+        self.runtime_mode=None
+        self.identity_frames=frozenset((FRAME,))
+        self.model_clients={}
         self.verify_fake()
         self.original=self.read()
         self.original_product=copy.deepcopy(product_object(self.original))
         self.background=self.fingerprint(self.original)
         self.arm=self.arm_state(self.original)
         if self.original_product is not None:
-            check_product(self.original_product,self.vertices,self.faces,self.base)
+            self.check_product(self.original_product,self.base)
 
     def call(self,client,request):
         import rclpy
@@ -104,20 +179,55 @@ class Session:
             raise RuntimeError(f"Service timeout: {client.srv_name}")
         return future.result()
 
+    def graph_mode(self):
+        from rclpy.action.graph import get_action_names_and_types
+        return runtime_kind(self.node.get_node_names_and_namespaces(),
+            self.node.get_service_names_and_types(),get_action_names_and_types(self.node),
+            [(p.node_name,p.node_namespace) for p in self.node.get_publishers_info_by_topic("/joint_states")])
+
+    def read_description(self,name):
+        from rcl_interfaces.srv import GetParameters
+        from rcl_interfaces.msg import ParameterType
+        if name not in self.model_clients:
+            self.model_clients[name]=self.node.create_client(GetParameters,f"/{name}/get_parameters")
+        req=GetParameters.Request(); req.names=["robot_description"]
+        values=self.call(self.model_clients[name],req).values
+        if len(values)!=1 or values[0].type!=ParameterType.PARAMETER_STRING:
+            raise RuntimeError(f"AT3 cannot verify live robot_description on /{name}")
+        return values[0].string_value
+
     def verify_fake(self):
+        """Verify either supported offline runtime, before any scene write."""
         from controller_manager_msgs.srv import ListHardwareComponents
         import rclpy
-        deadline=time.monotonic()+5.
+        deadline=time.monotonic()+8.
         while True:
-            names=self.node.get_node_names_and_namespaces()
-            counts=[names.count((n,"/")) for n in ("move_group","controller_manager")]
-            if any(c>1 for c in counts):
-                raise RuntimeError("Duplicate MoveIt/controller manager nodes; AT3 blocked")
-            if counts==[1,1]: break
+            mode=self.graph_mode()
+            if mode is not None: break
             if time.monotonic()>=deadline:
-                raise RuntimeError("AT3 requires a unique Robot 1 fake-hardware planning runtime")
+                nodes=self.node.get_node_names_and_namespaces()
+                raise RuntimeError("AT3 cannot identify the Robot 1 planning runtime. "
+                    "Expected one /move_group and the two dedicated reachability publishers, "
+                    "or one verified fake-hardware controller manager. "
+                    f"Discovered nodes: {nodes}. Use the painting app's Robot 1 reachability launch.")
             rclpy.spin_once(self.node,timeout_sec=.1)
-        verify_fake_hardware_components(self.call(self.hardware_client,ListHardwareComponents.Request()).component)
+        if self.runtime_mode is not None and mode!=self.runtime_mode:
+            raise RuntimeError("AT3 planning runtime changed during analysis")
+        if mode=="fake_hardware":
+            verify_fake_hardware_components(self.call(self.hardware_client,ListHardwareComponents.Request()).component)
+        else:
+            models=[self.read_description(name) for name in ("move_group",*OFFLINE_PUBLISHERS)]
+            frames=check_offline_models(models)
+            if self.runtime_mode is not None and models!=self.offline_models:
+                raise RuntimeError("Hardware-free Robot 1 model changed during AT3")
+            self.offline_models=models
+            self.identity_frames=frames
+        if self.graph_mode()!=mode:
+            raise RuntimeError("Robot 1 planning graph changed during AT3 verification")
+        self.runtime_mode=mode
+
+    def check_product(self,obj,matrix):
+        check_product(obj,self.vertices,self.faces,matrix,getattr(self,"identity_frames",(FRAME,)))
 
     def read(self):
         from moveit_msgs.msg import PlanningSceneComponents as C
@@ -185,9 +295,9 @@ class Session:
         live=self.read(); self.check_background(live)
         previous=product_object(live)
         if self.target is not None:
-            check_product(previous,self.vertices,self.faces,self.target)
+            self.check_product(previous,self.target)
         elif self.original_product is not None:
-            check_product(previous,self.vertices,self.faces,self.base)
+            self.check_product(previous,self.base)
         elif previous is not None:
             raise RuntimeError("Unexpected external product appeared")
         if previous is not None and np.allclose(t,self.target if self.target is not None else self.base,
@@ -203,7 +313,7 @@ class Session:
     def verify(self):
         self.verify_fake()
         live=self.read(); self.check_background(live)
-        check_product(product_object(live),self.vertices,self.faces,self.target)
+        self.check_product(product_object(live),self.target)
 
     def restore(self):
         if not self.dirty: return
@@ -215,10 +325,10 @@ class Session:
         obj=product_object(live)
         if obj is not None:
             try:
-                check_product(obj,self.vertices,self.faces,self.target)
+                self.check_product(obj,self.target)
             except RuntimeError:
                 if self.original_product is None: raise
-                check_product(obj,self.vertices,self.faces,self.base)
+                self.check_product(obj,self.base)
         if self.original_product is None:
             restore=CollisionObject(); restore.id=MESH_ID; restore.header.frame_id=FRAME
             restore.operation=CollisionObject.REMOVE
@@ -229,13 +339,13 @@ class Session:
         if self.original_product is None:
             if restored is not None: raise RuntimeError("Temporary product removal not verified")
         else:
-            check_product(restored,self.vertices,self.faces,self.base)
+            self.check_product(restored,self.base)
         self.dirty=False
         self.check_background(live)
 
 
-def respond(ok,error=None):
-    print("AT3_SCENE_JSON="+json.dumps(dict(ok=ok,error=error)),flush=True)
+def respond(ok,error=None,mode=None):
+    print("AT3_SCENE_JSON="+json.dumps(dict(ok=ok,error=error,mode=mode)),flush=True)
 
 
 def main():
@@ -246,7 +356,7 @@ def main():
     try:
         with np.load(sys.argv[1],allow_pickle=False) as data:
             session=Session(node,data["vertices"],data["faces"],data["base"])
-        respond(True)
+        respond(True,mode=session.runtime_mode)
         for line in sys.stdin:
             request=json.loads(line)
             action=request.get("action")

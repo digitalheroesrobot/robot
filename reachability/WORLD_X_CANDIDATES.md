@@ -54,8 +54,12 @@ possibly edited records; every current row is independently validated.
 If no sample passes, the report shows the attempted positions and failures.
 There is no interpolation or claim that untested positions cannot pass.
 
-AT3 requires a dedicated, idle, verified Robot 1 **fake-hardware** MoveIt
-runtime. It temporarily registers the selected CAD mesh at the exact
+AT3 requires the dedicated idle Robot 1 **hardware-free reachability**
+MoveIt runtime (the normal painting-app launch), or verified fake hardware.
+The hardware-free launch deliberately has no controller manager: AT3 verifies
+one global MoveIt node, both named reachability publishers, exclusive joint-state
+publisher, identical live hardware-free URDFs and no controller services or
+trajectory actions. Real, mixed or ambiguous runtimes remain blocked. It temporarily registers the selected CAD mesh at the exact
 candidate pose in the Robot 1 frame, reads back and verifies every mesh
 triangle and vertex, and checks the remainder of the collision scene and
 robot state before and after each AT2 analysis. If a pump_collision object
