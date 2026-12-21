@@ -163,18 +163,23 @@ def main():
             group_x=optimize_group_x(model,request["strokes"],product,robots["robot1"],
                 request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress,
                 coverage_index=load_coverage_index(request["world_x_coverage_index"]))
-        static_groups=None
-        if group_x is not None and "static_mesh_path" in request:
+        if group_x is not None:
+            # Strict mode: the geometric envelope only orders candidates.
+            # No separate numerical-only pass can substitute for MoveIt.
+            static_error=None
             try:
+                if "static_mesh_path" not in request:
+                    raise RuntimeError("Selected CAD collision mesh missing")
                 from Standard_Static_X import run_private
                 static_groups=run_private(node,executor,sys.argv[1],group_x,progress)
-            except (RuntimeError,ValueError,OSError,TimeoutError) as exc:
-                progress(f"[STATIC X] Unavailable: {exc}; geometry remains a hypothesis")
+            except Exception as exc:
+                static_error=f"{type(exc).__name__}: {exc}"
+                progress(f"[STATIC X] BLOCKED: {static_error}; no unvalidated recommendation")
                 static_groups={gid:[] for gid in group_x}
-        result=screen(model,request["strokes"],product,robots,progress=progress,
-            geometry_filter=True,tilt_deg=tilt,backend=backend,group_x=group_x)
-        if group_x is not None:
-            result=dict(screen=result,world_x_groups=group_x,static_groups=static_groups)
+            result=dict(world_x_groups=group_x,static_groups=static_groups,static_error=static_error)
+        else:
+            result=screen(model,request["strokes"],product,robots,progress=progress,
+                geometry_filter=True,tilt_deg=tilt,backend=backend)
         with open(sys.argv[2],"w") as stream: json.dump(result,stream)
     finally:
         executor.shutdown(); node.destroy_node(); rclpy.shutdown()

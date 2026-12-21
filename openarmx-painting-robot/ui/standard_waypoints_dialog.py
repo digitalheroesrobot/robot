@@ -474,7 +474,10 @@ class StandardWaypointReport(QDialog):
         from core.standard_x_coverage import coverage_text
         recommendations=result.get("world_x_groups",{})
         for gid,info in sorted(recommendations.items(),key=lambda item:int(item[0])):
-            self.group.addItem(f"Group {gid} — X {info['world_x_m']:.4f} m · {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} surface coverage",gid)
+            x=info.get("world_x_m")
+            label=(f"X {x:.4f} m · {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} validated coverage"
+                   if x is not None else "No static-validated X")
+            self.group.addItem(f"Group {gid} — {label}",gid)
         for gid in sorted(set(result.get("group_coverage",{}))-set(recommendations),key=int):
             self.group.addItem(f"Group {gid} — 0% surface coverage · no strokes",gid)
         if not self.group.count():
@@ -492,8 +495,10 @@ class StandardWaypointReport(QDialog):
         sidebar.addWidget(tabs,1)
         sidebar.addWidget(QLabel(f"Append to active route: {robot.upper()}"))
         self.target_robot=robot
-        all_button=QPushButton("Append all proposed strokes (including unvalidated)"); sidebar.addWidget(all_button)
-        all_button.clicked.connect(lambda:self.choose("all"))
+        if not recommendations:
+            all_button=QPushButton("Append all ideal strokes"); sidebar.addWidget(all_button)
+            all_button.setEnabled(bool(result["strokes"]))
+            all_button.clicked.connect(lambda:self.choose("all"))
         candidate=QPushButton("Append static-validated strokes"); sidebar.addWidget(candidate)
         groups=(result["screen"] or {}).get(robot,[])
         candidate.setEnabled(any(g and all(x=="STATIC_PATH_VALIDATED" for x in g) for g in groups))
@@ -514,7 +519,8 @@ class StandardWaypointReport(QDialog):
         pose=self.world_product.copy()
         if gid is not None:
             recommendation=self.result.get("world_x_groups",{}).get(gid)
-            if recommendation is not None: pose[0,3]=recommendation["world_x_m"]
+            if recommendation is not None and recommendation.get("world_x_m") is not None:
+                pose[0,3]=recommendation["world_x_m"]
             coverage=self.result.get("group_coverage",{}).get(gid)
             if coverage is not None:
                 fraction=np.asarray(coverage["face_fraction"])

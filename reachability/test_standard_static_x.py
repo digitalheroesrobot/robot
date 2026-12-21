@@ -4,8 +4,8 @@ from pathlib import Path
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
-from Standard_Static_X import ranked_positions, choose_trial
-from core.standard_static_review import review_trials
+from Standard_Static_X import ranked_positions, choose_trial, retained_ranges
+from core.standard_static_review import review_trials, select_static_routes, corrected_strokes
 
 
 def group(x=0.):
@@ -66,6 +66,42 @@ class TestStaticX(unittest.TestCase):
             spacing=10,footprint=20,evaluate=lambda *a:self.fail("unexpected check"),cancel=lambda:None)
         self.assertEqual(chosen,{})
         self.assertEqual(traces,{"1":[]})
+
+    def test_strict_selection_has_no_geometry_fallback(self):
+        groups={"1":group(),"2":group()}
+        data={"1":[trial(1.,[0])],"2":[]}
+        chosen,traces=review_trials([stroke(1),stroke(2)],groups,data,
+            spacing=10,footprint=20,evaluate=lambda *_:dict(after_percent=80.,
+                all_samples_covered=False,blocked_stroke_indices=[]),cancel=lambda:None)
+        retained,status=select_static_routes(groups,chosen,traces)
+        self.assertEqual([s["surface_group_id"] for s in retained],[1])
+        self.assertEqual(status,{"robot1":[["STATIC_PATH_VALIDATED"]*2]})
+        self.assertEqual(groups["1"]["world_x_m"],1.)
+        self.assertIsNone(groups["2"]["world_x_m"])
+        self.assertEqual(groups["2"]["geometric_world_x_m"],0.)
+    def test_entire_ranked_grid_not_limited_to_eight(self):
+        info=dict(world_x_m=0.,reference_x_m=0.,coverage_curve=[
+            [float(x),100.,100.,100.,True] for x in range(-15,16)])
+        ranked=ranked_positions(info)
+        self.assertEqual(ranked[0],0.)
+        self.assertEqual(set(ranked),set(range(-15,16)))
+        self.assertEqual(len(ranked),31)
+    def test_geometry_gap_and_internal_bore(self):
+        s=stroke(1); s["points"]*=4
+        self.assertEqual(retained_ranges(s,[False,False,True,False,False,False,True,False]),[(0,2),(3,6)])
+        s["pattern"]="internal_ring"
+        self.assertEqual(retained_ranges(s,[False,False,True,False,False,False,True,False]),[])
+        data=trial(0.,[0]); data["strokes"][0].update(point_start=0,point_end=2)
+        with self.assertRaises(ValueError):
+            corrected_strokes([s],data,"1",10,20)
+    def test_total_static_failure_cannot_enable_any_stroke(self):
+        groups={"1":group()}
+        chosen,traces=review_trials([stroke(1)],groups,{},spacing=10,footprint=20,
+            evaluate=lambda *_:self.fail("unexpected process check"),cancel=lambda:None)
+        retained,status=select_static_routes(groups,chosen,traces)
+        self.assertEqual(retained,[])
+        self.assertEqual(status,{"robot1":[]})
+        self.assertIsNone(groups["1"]["world_x_m"])
 
 
 if __name__=="__main__":

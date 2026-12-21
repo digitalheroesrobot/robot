@@ -104,9 +104,14 @@ class CoveragePlot(QWidget):
         idx=min(len(self.rows)-1,max(0,idx))
         if idx and abs(self.rows[idx-1,0]-x)<abs(self.rows[idx,0]-x): idx-=1
         row=self.info["coverage_curve"][idx]
+        trial=next((t for t in self.info.get("static_curve",[]) if t["x"]==row[0]),None)
+        static="Untested" if trial is None else (
+            "Process rejected" if trial["coverage_percent"] is None else
+            coverage_text(trial["coverage_percent"],trial["complete"]))
+        if trial and trial.get("reason"): static+=" · "+trial["reason"]
         QToolTip.showText(event.globalPosition().toPoint(),
             f"X = {row[0]:.6f} m\nSurface: {coverage_text(row[1],row[4])}\n"
-            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%",self)
+            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%\nStatic: {static}",self)
 
 
 class StandardCoverageGraph(QWidget):
@@ -133,10 +138,14 @@ class StandardCoverageGraph(QWidget):
         best=coverage_text(info["search_best_coverage_percent"],info["search_best_complete"])
         final=coverage_text(info["coverage_percent"],info["all_surface_samples_covered"])
         ceiling=coverage_text(info["generated_surface_ceiling_percent"],info["generated_surface_ceiling_complete"])
+        x=info.get("world_x_m")
+        recommendation=(f"Recommended X {x:.4f} m: {final} static-validated surface coverage"
+                        if x is not None else "No static-validated World X; no strokes available to append")
         self.summary.setText(f"Group {gid} · {info['tested_positions']}/{info['grid_positions']} positions checked (complete grid)\n"
            f"{info['search_min_x_m']:.4f} to {info['search_max_x_m']:.4f} m · step {info['search_step_mm']:g} mm\n"
            f"Geometric best X {info.get('geometric_world_x_m',info['world_x_m']):.4f} m: {best} predicted\n"
-           f"Recommended X {info['world_x_m']:.4f} m: {final} retained surface coverage\n"
+           f"{recommendation}\n"
            f"Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']} (remaining X untested) · "
            + ("static recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static recommendation")
-           + f"\nGenerated-stroke coverage ceiling: {ceiling}")
+           + f"\nGenerated-stroke coverage ceiling: {ceiling}"
+           + ("\nSTATIC ANALYSIS BLOCKED: "+info["static_error"] if info.get("static_error") else ""))

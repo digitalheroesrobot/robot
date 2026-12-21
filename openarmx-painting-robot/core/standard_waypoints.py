@@ -608,15 +608,10 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         for info in recommendations.values():
                             verify_coverage_trace(info,world_x_search,float(world_product[0][3]))
                         result["world_x_groups"]=recommendations
-                        for stroke in result["strokes"]:
-                            x=float(recommendations[str(stroke["surface_group_id"])]["world_x_m"])
-                            if not np.isfinite(x) or not world_x_search["workspace_x_min_m"]<=x<=world_x_search["workspace_x_max_m"]:
-                                raise RuntimeError("Invalid group World X recommendation")
-                            stroke["recommended_world_x_m"]=x
-                        result["screen"]=response["screen"]
-                        # Reuse the application's original gun/neighbor/occlusion
-                        # checks on every accepted corrected path before credit.
-                        from core.standard_static_review import review_trials
+                        result["static_error"]=response.get("static_error")
+                        # Only complete, connected MoveIt-validated strokes
+                        # may be credited after the original CAD checks.
+                        from core.standard_static_review import review_trials,select_static_routes
                         from core.standard_coverage import optimize_coverage
                         def evaluate(gid,strokes):
                             patches=[p for p in selected if assignments[int(p)]==int(gid)]
@@ -627,38 +622,22 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                             response.get("static_groups") or {},spacing=spacing,
                             footprint=result["footprint_mm"],evaluate=evaluate,cancel=cancel)
                         result["static_groups"]=traces
-                        for gid,info in recommendations.items():
-                            info["static_curve"]=traces[gid]
-                            info["geometric_world_x_m"]=info["world_x_m"]
-                            info["static_recommended_world_x_m"]=None
-                            if gid in chosen:
-                                info["static_recommended_world_x_m"]=chosen[gid]["x"]
-                                info["world_x_m"]=chosen[gid]["x"]
-                        if chosen:
-                            old=result["strokes"]; old_status=result["screen"]["robot1"]
-                            new=[]; statuses=[]; emitted=set()
-                            for stroke,status in zip(old,old_status):
-                                gid=str(stroke["surface_group_id"])
-                                if gid not in chosen:
-                                    new.append(stroke); statuses.append(status)
-                                elif gid not in emitted:
-                                    for validated in chosen[gid]["strokes"]:
-                                        new.append(validated)
-                                        statuses.append(["STATIC_PATH_VALIDATED"]*len(validated["points"]))
-                                    emitted.add(gid)
-                            result["strokes"]=new; result["screen"]["robot1"]=statuses
-                            _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,new,
-                                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,
-                                max_repairs=0,clearance=clearance)
-                            if coverage["blocked_stroke_indices"]:
-                                raise RuntimeError("Selected static or ideal stroke failed final process recheck")
-                            result["coverage"]=coverage
-                            indexes=build_index(vertices,faces,labels,allowed,assignments,new,
-                                profile,spacing,surface,cancel,progress_callback)
-                            for patch,summary in result["patch_summary"].items():
-                                matching=[s for s in new if s["patch_id"]==patch]
-                                summary["groups"]=len(matching)
-                                summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
+                        new,statuses=select_static_routes(recommendations,chosen,traces)
+                        for info in recommendations.values():
+                            info["static_error"]=result["static_error"]
+                        result["strokes"]=new; result["screen"]=statuses
+                        _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,new,
+                            profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,
+                            max_repairs=0,clearance=clearance)
+                        if coverage["blocked_stroke_indices"]:
+                            raise RuntimeError("Selected static stroke failed final process recheck")
+                        result["coverage"]=coverage
+                        indexes=build_index(vertices,faces,labels,allowed,assignments,new,
+                            profile,spacing,surface,cancel,progress_callback)
+                        for patch,summary in result["patch_summary"].items():
+                            matching=[s for s in new if s["patch_id"]==patch]
+                            summary["groups"]=len(matching)
+                            summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
                     else:
                         result["screen"]=response
                 finally:

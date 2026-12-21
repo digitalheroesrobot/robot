@@ -205,3 +205,30 @@ def axial_gpu_seed_batch(model, positions, orientations, seeds, backend, stop=la
             return []
         out.extend(values)
     return out
+
+
+def cone_proposal_mask(delta, axis, tangent, max_axial, backend):
+    """Conservative numerical shortlist; exact cone/facing checks stay on CPU.
+
+    Large independent projection batches can use CUDA. Boundaries are padded
+    outwards (double precision); malformed inputs or CUDA failure retain all
+    candidates for the unchanged CPU checks.
+    """
+    delta=np.asarray(delta,dtype=np.float64)
+    axis=np.asarray(axis,dtype=np.float64)
+    if (backend.cp is None or len(delta)<4096 or not np.isfinite(delta).all()
+            or not np.isfinite(axis).all() or not np.isfinite([tangent,max_axial]).all()):
+        return np.ones(len(delta),bool)
+    def gpu(cp):
+        d=cp.asarray(delta); a=cp.asarray(axis)
+        axial=cp.sum(d*a,axis=1)
+        length2=cp.sum(d*d,axis=1)
+        radial2=cp.maximum(0.,length2-axial*axial)
+        # Scale the margin with the actual arithmetic magnitudes. It is only
+        # for broad-phase selection, never a relaxation of the exact checks.
+        guard=1e-9*(1.+cp.sqrt(length2)+abs(max_axial))
+        radial_guard=1e-9*(1.+length2+(axial*tangent)**2)
+        return ((axial>=-guard)&(axial<=max_axial+guard)
+                &(radial2<=(axial*tangent)**2+radial_guard))
+    return backend.run("spray cone broadphase",lambda:np.ones(len(delta),bool),gpu,
+                       size=len(delta),check=lambda x:x.shape==(len(delta),) and x.dtype==np.bool_)

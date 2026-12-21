@@ -92,7 +92,7 @@ class AxialIK:
 
     def candidates(self, targets, current, *, count=24, roll_limit=180.,
                    jump_limit=math.radians(15), stop=lambda: None,
-                   valid=lambda q: True, log=lambda msg: None):
+                   valid=lambda q: True, log=lambda msg: None, gpu_first=False):
         """Trace diverse continuous paths in either direction; preserve exact XYZ.
         Each accepted state is independently checked by the caller. Never bridge
         a dead end. Return complete paths only, ordered by max and total motion.
@@ -100,19 +100,19 @@ class AxialIK:
         poses = [(np.array([t.x,t.y,t.z]),
                   Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()) for t in targets]
         paths = []
-        # Preserve the original CPU search. CUDA may only propose additional
-        # seeds if both CPU directions fail; the same CPU solve/valid checks
-        # below must accept every proposal and every point on the path.
+        # Default: preserve the original CPU search. Static planning may
+        # prioritize GPU seeds, but every proposal uses the same CPU solve
+        # and caller validity checks. If no GPU path is found, try CPU seeds.
         from Compute_Backend import get_backend, axial_gpu_seeds
         backend = None
-        for gpu_recovery in (False, True):
+        for gpu_recovery in ((True,False) if gpu_first else (False,True)):
+            if paths:
+                break
             if gpu_recovery:
-                if paths:
-                    break
                 backend = get_backend()
                 if backend.cp is None:
-                    break
-                log("Axial IK: attempting optional GPU seed recovery")
+                    continue
+                log("Axial IK: GPU seed proposals (CPU refinement and collision checks required)")
             for reverse in (False, True):
                 ordered = poses[::-1] if reverse else poses
                 initials = []

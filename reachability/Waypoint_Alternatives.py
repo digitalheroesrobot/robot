@@ -316,8 +316,8 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
 
 
 def alternative_candidate(model, targets, relative_s, seed, velocity, constraints,
-                          roll_limit, jump_limit, stop, deadline, seed_count=12):
-    """Trace continuous, timed replacement poses; try both numerical directions."""
+                          roll_limit, jump_limit, stop, deadline, seed_count=12, gpu_first=False):
+    """Trace continuous replacement poses; optional CUDA endpoint proposals."""
     if any(t.row_index not in constraints for t in targets):
         return None
     velocity=np.asarray(velocity,dtype=float)
@@ -358,7 +358,16 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
     endpoints={}
     for index in dict.fromkeys((0,len(targets)-1)):
         initial=[]
-        for q in model.seeds(seed,seed_count):
+        seeds=list(model.seeds(seed,seed_count))
+        if gpu_first:
+            from Compute_Backend import get_backend,axial_gpu_seeds
+            backend=get_backend()
+            if backend.cp is not None:
+                t=targets[index]
+                position=np.array([t.x,t.y,t.z])
+                rotation=Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()
+                seeds=list(axial_gpu_seeds(model,position,rotation,seeds,backend,check))+seeds
+        for q in seeds:
             check()
             sol=solve(index,None,initial_seed=q)
             if sol is not None and not any(np.max(np.abs(sol[1]-x[1]))<.1 for x in initial):
@@ -389,3 +398,4 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
             if validate_alternative_path(model,targets,constraints,selected,stop=check):
                 return selected,[_audit(t,constraints[t.row_index],v) for t,v in zip(targets,selected)]
     return None
+

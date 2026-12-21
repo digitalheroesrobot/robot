@@ -6,12 +6,21 @@ from scipy.spatial.transform import Rotation
 
 def corrected_strokes(original, trial, gid, spacing, footprint):
     from core.standard_drafts import control_indices
-    result=[]; previous=-1
+    result=[]; previous=(-1,0)
     for record in trial["strokes"]:
         i=record["stroke_index"]
-        if type(i) is not int or not previous<i<len(original):
+        if type(i) is not int or not 0<=i<len(original):
             raise ValueError("Invalid static stroke sequence")
-        previous=i; stroke=copy.deepcopy(original[i])
+        start=record.get("point_start",0); end=record.get("point_end",len(original[i]["points"]))
+        if (type(start) is not int or type(end) is not int
+                or not 0<=start<end<=len(original[i]["points"]) or end-start<2
+                or i<previous[0] or (i==previous[0] and start<=previous[1])):
+            raise ValueError("Invalid or overlapping static stroke range")
+        previous=(i,end)
+        stroke=copy.deepcopy(original[i])
+        if stroke.get("pattern","").startswith("internal_") and (start!=0 or end!=len(stroke["points"])):
+            raise ValueError("Internal pass cannot be split")
+        stroke["points"]=stroke["points"][start:end]
         if str(stroke["surface_group_id"])!=gid:
             raise ValueError("Static stroke belongs to another group")
         poses=np.asarray(record["poses"],float)
@@ -30,7 +39,7 @@ def corrected_strokes(original, trial, gid, spacing, footprint):
 
 
 def review_trials(original, groups, trial_groups, *, spacing, footprint, evaluate, cancel):
-    """Rank actual checked coverage; keep untouched geometry if no trial passes.
+    """Rank actual checked coverage; never recommend untouched geometry.
 
     A failed process check invalidates the entire connected chain because
     later approach paths depend on the preceding accepted endpoint.
@@ -55,9 +64,33 @@ def review_trials(original, groups, trial_groups, *, spacing, footprint, evaluat
             else:
                 percent=0.; complete=False
             trials.append(dict(x=x,coverage_percent=percent,complete=complete,
-                               finished=bool(trial["finished"]),strokes=strokes))
+                               finished=bool(trial["finished"]),strokes=strokes,
+                               reason=trial.get("reason",""),geometry_rejected=trial.get("geometry_rejected",0)))
         best=choose_trial(trials,info["reference_x_m"])
         traces[gid]=[{k:v for k,v in t.items() if k!="strokes"} for t in trials]
         if best is not None and best["strokes"] and best["coverage_percent"]>0:
             chosen[gid]=best
     return chosen,traces
+
+
+def select_static_routes(groups, chosen, traces):
+    """No geometry-only recommendation or append path, even on total failure."""
+    strokes=[]; statuses=[]
+    for gid,info in groups.items():
+        info["geometric_world_x_m"]=info["world_x_m"]
+        info["static_curve"]=traces[gid]
+        info["world_x_m"]=None
+        info["static_recommended_world_x_m"]=None
+        if gid not in chosen:
+            continue
+        best=chosen[gid]
+        info["world_x_m"]=info["static_recommended_world_x_m"]=best["x"]
+        row=next(row for row in info["coverage_curve"] if row[0]==best["x"])
+        info["percent"],info["retained_percent"]=row[2],row[3]
+        if "total" in info:
+            info["geometric_count"]=round(row[2]*info["total"]/100.)
+            info["retained_count"]=round(row[3]*info["total"]/100.)
+        for stroke in best["strokes"]:
+            strokes.append(stroke)
+            statuses.append(["STATIC_PATH_VALIDATED"]*len(stroke["points"]))
+    return strokes,{"robot1":statuses}

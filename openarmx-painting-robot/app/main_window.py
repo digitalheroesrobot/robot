@@ -5790,7 +5790,7 @@ class MainWindow(QMainWindow):
                     or not np.allclose(product,self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during generation; run again.")
             strokes=result["strokes"]
-            if not strokes:
+            if not strokes and not result.get("world_x_groups"):
                 internal_reasons=[f"Surface {patch}: {summary['internal'].get('reason') or 'no retained internal pass after validation'}; "
                     f"neighboring-surface gap: {summary['internal'].get('neighbor_standoff_mm', 'unavailable')} mm; "
                     f"rejections: {summary['internal'].get('rejections', {})}"
@@ -5815,9 +5815,13 @@ class MainWindow(QMainWindow):
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
-                "Robot 1 only — static paths checked in isolated MoveIt where available. Unvalidated geometry is a hypothesis; no timing or dynamic certification."]
+                "Robot 1 only — only static paths checked in isolated MoveIt and CAD checks can be appended. No timing or dynamic certification."]
+            if result.get("static_error"):
+                report.append("STATIC ANALYSIS BLOCKED: "+result["static_error"])
             for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
-                report.append(f"Group ID {gid}: best World X {info['world_x_m']:.4f} m · "
+                x=info.get("world_x_m")
+                label=f"static-validated World X {x:.4f} m" if x is not None else "no static-validated World X"
+                report.append(f"Group ID {gid}: {label} · "
                               f"selected surface coverage {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} · "
                               f"{info['covered_area_mm2']:.1f}/{info['target_area_mm2']:.1f} mm² · "
                               f"{info['uncovered_samples']} uncovered samples · "
@@ -5825,7 +5829,7 @@ class MainWindow(QMainWindow):
                               f"{info['retained_percent']:.2f}% retainable continuous samples · "
                               f"{info['tested_positions']}/{info['grid_positions']} X positions (complete grid); GPU batches {info['gpu_batches']}.")
                 report.append(f"  Static trials: {len(info.get('static_curve',[]))}/{info['grid_positions']}; "
-                              + ("static path recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static path recommendation; geometry only"))
+                              + ("static path recommendation available" if info.get("static_recommended_world_x_m") is not None else "no static path recommendation; no strokes retained"))
                 report.append(f"  X scan {info['search_min_x_m']:.4f}–{info['search_max_x_m']:.4f} m at "
                               f"{info['search_step_mm']:g} mm; "
                               f"maximum predicted coverage {coverage_text(info['search_best_coverage_percent'],info['search_best_complete'])}; "
@@ -5833,7 +5837,7 @@ class MainWindow(QMainWindow):
             absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
             for gid in sorted(absent):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
-            report.append("World X recommendations are static planning hypotheses, not a conveyor schedule. "
+            report.append("World X recommendations are statically validated positions, not a conveyor schedule. "
                           "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
             geometry=result.get("geometry_filter")
             if geometry is None:
@@ -5895,7 +5899,9 @@ class MainWindow(QMainWindow):
                 return
             if dialog.choice=="candidates":
                 strokes=[strokes[i] for i in full]
-            elif dialog.choice!="all":
+            elif dialog.choice!="all" or result.get("world_x_groups"):
+                return
+            if not strokes:
                 return
             if not self.viewer._interactive_spray_active:
                 self._start_interactive_spray_path(resume_existing=True)

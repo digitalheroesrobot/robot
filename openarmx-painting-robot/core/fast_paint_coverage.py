@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 from scipy.spatial import cKDTree
-from core.compute_backend import get_backend, triangle_points
+from core.compute_backend import get_backend, triangle_points, cone_proposal_mask
 
 
 class CoverageCancelled(Exception):
@@ -137,6 +137,12 @@ def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axi
     if not len(candidates):
         return candidates
     delta=points[candidates]-origin
+    if len(candidates)>=4096:
+        cancel()
+        proposal=cone_proposal_mask(delta,axis,tangent,max_axial,get_backend())
+        candidates=candidates[proposal]
+        delta=delta[proposal]
+    # Keep the original exact CPU cone, facing and VTK visibility checks.
     axial=np.einsum('ij,j->i',delta,axis)
     length=np.linalg.norm(delta,axis=1)
     radial2=np.maximum(0.,length**2-axial**2)
