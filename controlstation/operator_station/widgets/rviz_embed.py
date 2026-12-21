@@ -136,35 +136,23 @@ class RvizRenderPanelWidget(QWidget):
             return None
 
     def _find_host_window(self):
-        # The Qt winId file can contain a stale native handle after Qt/RViz
-        # creates the actual top-level X11 window. Validate it before use.
         try:
             value = open(self.WINDOW_ID_FILE, "r", encoding="ascii").read().strip()
             if value.isdigit():
-                candidate = int(value)
-                if self._window_info(candidate) is not None:
-                    return candidate
+                return int(value)
         except (OSError, ValueError):
             pass
 
-        # Match the real top-level window by its WM_CLASS/title. The process
-        # window title is rviz_renderpanel_host, not WINDOW_TITLE.
-        for search_args in (
-            ["xdotool", "search", "--onlyvisible", "--name", "rviz_renderpanel_host"],
-            ["xdotool", "search", "--onlyvisible", "--class", "Rviz_renderpanel_host"],
-        ):
-            result = self._run_x11_command(search_args)
-            if result is None or result.returncode != 0:
-                continue
-            window_ids = [
-                value.strip() for value in result.stdout.splitlines()
-                if value.strip().isdigit()
-            ]
-            for value in reversed(window_ids):
-                candidate = int(value)
-                if self._window_info(candidate) is not None:
-                    return candidate
-        return None
+        result = self._run_x11_command(
+            ["xdotool", "search", "--name", self.WINDOW_TITLE]
+        )
+        if result is None or result.returncode != 0:
+            return None
+        window_ids = [
+            value.strip() for value in result.stdout.splitlines()
+            if value.strip().isdigit()
+        ]
+        return int(window_ids[-1]) if window_ids else None
 
     def _window_info(self, window_id):
         result = self._run_x11_command(
