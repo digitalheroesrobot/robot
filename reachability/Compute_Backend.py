@@ -288,3 +288,47 @@ class CoverageUnion:
         if self.backend.cp is None:
             self.device_matrix=None
         return result.astype(bool,copy=False)
+
+
+def optimizer_fk_batch(model, points, backend, stop=lambda:None):
+    """Full FK/Jacobians for numerical proposals, never final certification.
+
+    For the actual URDF AxialIK model, use the same Rodrigues chain in NumPy
+    or CUDA batches. Custom models retain their exact scalar implementation.
+    All final FK, geometry, limits and collision validators remain scalar/live.
+    """
+    from Axial_IK import AxialIK
+    q=np.asarray(points,dtype=np.float64)
+    if q.ndim!=2 or q.shape[1]!=7:
+        raise ValueError("Invalid optimizer joint batch")
+    # Do not bypass custom or overridden FK implementations.
+    supported=(type(model) is AxialIK and getattr(model.fk,"__func__",None) is AxialIK.fk
+               and hasattr(model,"chain"))
+    out=[]
+    for start in range(0,len(q),512):
+        stop()
+        batch=q[start:start+512]
+        def pack(xp,values):
+            p,r,jp,ja=_batch_fk(xp,model.chain,values)
+            return xp.concatenate((p,r.reshape(-1,9),jp.reshape(-1,21),ja.reshape(-1,21)),axis=1)
+        def scalar():
+            rows=[]
+            for joints in batch:
+                stop()
+                p,r,jp,ja=model.fk(joints)
+                rows.append(np.r_[p,r.ravel(),jp.ravel(),ja.ravel()])
+            return np.asarray(rows)
+        if not supported or len(batch)<16:
+            values=scalar()
+        else:
+            def cpu():
+                result=pack(np,batch)
+                # Preserve the original solver's scalar behavior on invalid
+                # intermediate arithmetic; never hide a failed evaluation.
+                return result if np.isfinite(result).all() else scalar()
+            values=backend.run("optimizer FK/Jacobians",cpu,lambda cp:pack(cp,cp.asarray(batch)),
+                size=len(batch),threshold=256,
+                check=lambda a:a.shape==(len(batch),54) and np.isfinite(a).all())
+        out.append(values)
+    data=np.concatenate(out,axis=0) if out else np.empty((0,54))
+    return data[:,:3],data[:,3:12].reshape(-1,3,3),data[:,12:33].reshape(-1,3,7),data[:,33:].reshape(-1,3,7)

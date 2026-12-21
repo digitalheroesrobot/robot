@@ -20,6 +20,61 @@ class LinearModel:
 
 
 class DynamicsTests(unittest.TestCase):
+    def test_sparse_pose_jacobian_preserves_every_original_entry(self):
+        from scipy.sparse import csr_matrix
+        from scipy.interpolate import BSpline
+        from Painting_Dynamics import sparse_pose_jacobian
+        count=40; n=257
+        knots=np.r_[[0.]*4,np.linspace(0.,1.,count-2)[1:-1],[1.]*4]
+        B=BSpline(knots,np.eye(count),3)(np.linspace(0,1,n))
+        deriv=np.random.default_rng(42).normal(size=(n,7,7))
+        deriv[:,2,:]=0.
+        basis=csr_matrix(B)
+        rows=np.repeat(np.arange(n),np.diff(basis.indptr))
+        old=csr_matrix(np.einsum("nkj,nc->nkcj",deriv,B).reshape(n*7,count*7))
+        actual=sparse_pose_jacobian(basis,rows,deriv)
+        np.testing.assert_array_equal(actual.indptr,old.indptr)
+        np.testing.assert_array_equal(actual.indices,old.indices)
+        np.testing.assert_array_equal(actual.data,old.data)
+
+    def test_chord_chain_rule_uses_all_original_derivatives(self):
+        from Integrated_Painting import chord_chain_rule
+        rng=np.random.default_rng(21)
+        n=40; m=200
+        derivatives=rng.normal(size=(m,n-1))
+        jac=np.zeros((n-1,n,7))
+        for i in range(n-1):
+            jac[i,i:i+2]=rng.normal(size=(2,7))
+        jac=jac.reshape(n-1,n*7)
+        expected=derivatives@jac
+        actual=chord_chain_rule(derivatives,jac).toarray()
+        np.testing.assert_allclose(actual,expected,rtol=1e-14,atol=1e-14)
+
+    def test_surface_validator_reuses_fk_and_preserves_all_rejections(self):
+        from Fixed_X_Dynamics import surface_sample_validator
+        from Waypoint_Alternatives import SurfaceConstraint
+        from scipy.spatial.transform import Rotation
+        model=LinearModel()
+        targets=[SimpleNamespace(row_index=i,x=x,y=0.,z=0.,qx=0.,qy=0.,qz=0.,qw=1.)
+                 for i,x in enumerate((0.,.1))]
+        constraints={i:SurfaceConstraint((0.,0.,.05),.05,.05,"PICKED_SURFACE") for i in range(2)}
+        node=SimpleNamespace(check_stop=lambda:None,args=SimpleNamespace(fixed_x_max_tilt_deg=10.,orientation_limit_deg=10.))
+        check=surface_sample_validator(node,targets,constraints,model,[.05,.05])
+        q=np.zeros(7); q[0]=.05
+        p,r,*_=model.fk(q)
+        with patch.object(model,"fk",wraps=model.fk) as fk:
+            check(0,.5,q,p,r)
+            self.assertEqual(fk.call_count,0)
+        for invalid,xyz,rotation in [(q+np.array([0,0,0,0,0,0,3]),p,r),
+                (q,p+np.array([.001,0.,0.]),r),
+                (q,p, Rotation.from_euler("z",20,degrees=True).as_matrix()),
+                (q,p, Rotation.from_euler("x",20,degrees=True).as_matrix())]:
+            with self.assertRaises(PlanRejected):
+                check(0,.5,invalid,xyz,rotation)
+        bad=surface_sample_validator(node,targets,constraints,model,[.06,.06])
+        with self.assertRaises(PlanRejected):
+            bad(0,.5,q,p,r)
+
     def test_asymmetric_high_speed_profile_has_continuous_ramps_and_exact_distance(self):
         from Painting_Timing import asymmetric_paint_profile,_paint_knot_times
         length,speed=.45,.25

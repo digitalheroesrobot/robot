@@ -8,8 +8,9 @@ from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions
                              validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
-from Waypoint_Alternatives import (pose_geometry, valid_replacement, SurfaceConstraint,
-                                   axial_roll_deg, validate_alternative_path)
+from Waypoint_Alternatives import (pose_geometry, SurfaceConstraint,
+                                   axial_roll_deg, validate_alternative_path,
+                                   _valid_joint_distance, _valid_surface_pose)
 
 
 def source_seeds(model, points, poses, stop=lambda:None, log=lambda _:None):
@@ -177,6 +178,7 @@ def hole_sample_validator(reference,allowance):
 
 def surface_sample_validator(node,targets,constraints,model,distance,hole_check=None):
     """Apply the same original surface/roll constraints to retimed samples."""
+    edge_cache={}
     def check_surface(i,alpha,joints,p,r):
         node.check_stop()
         ta,tb=targets[i:i+2]
@@ -187,13 +189,22 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
             if hole_check is not None:
                 hole_check(i,alpha,joints,p,r)
             return
-        ha,ra=pose_geometry(ta,ca); hb,rb=pose_geometry(tb,cb)
+        # Immutable source-edge geometry/interpolator reused for every dense
+        # validation sample. No scene result or validity outcome is cached.
+        if i not in edge_cache:
+            ha,ra=pose_geometry(ta,ca); hb,rb=pose_geometry(tb,cb)
+            edge_cache[i]=(ha,hb,Slerp([0.,1.],Rotation.from_matrix([ra,rb])))
+        ha,hb,interpolate=edge_cache[i]
         hit=(1-alpha)*ha+alpha*hb
-        orientation=Slerp([0.,1.],Rotation.from_matrix([ra,rb]))(alpha).as_matrix()
+        orientation=interpolate(alpha).as_matrix()
         d=(1-alpha)*distance[i]+alpha*distance[i+1]
         c=SurfaceConstraint((0.,0.,d),(1-alpha)*ca.minimum_m+alpha*cb.minimum_m,
                             (1-alpha)*ca.maximum_m+alpha*cb.maximum_m,"INTERPOLATED")
-        if (valid_replacement(model,joints,d,hit,orientation,c,node.args.fixed_x_max_tilt_deg) is None
+        # validate_paint_geometry supplies the original scalar FK p/r for
+        # these exact joints. Apply the identical joint, standoff, source-hit,
+        # tilt and roll predicates without recomputing the same FK.
+        if (not _valid_joint_distance(model,joints,d,c)
+                or _valid_surface_pose(p,r,d,hit,orientation,node.args.fixed_x_max_tilt_deg) is None
                 or abs(axial_roll_deg(orientation,r))>node.args.orientation_limit_deg+1e-6):
             raise PlanRejected(f"Retimed spray geometry violates source surface on edge {i+1}")
     return check_surface

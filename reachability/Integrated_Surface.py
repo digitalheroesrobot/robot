@@ -10,6 +10,7 @@ from scipy.spatial.transform import Rotation
 from Waypoint_Alternatives import (pose_geometry, valid_replacement, axial_roll_deg,
                                    MAX_FIXED_X_TILT_DEG, AIM_TOL_M)
 from Painting_Timing import PlanRejected
+from Compute_Backend import get_backend, optimizer_fk_batch
 
 
 def corner_weights(xyz):
@@ -71,13 +72,14 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
     weights=np.maximum(weights,corner_weights(np.array([[t.x,t.y,t.z] for t in targets])))
     deadline=time.monotonic()+budget
     seen=[]
+    backend=get_backend()
     for trial,corner_gain in enumerate((.2,1.,4.)):
         stop()
         if time.monotonic()>=deadline:
             break
         trial_deadline=time.monotonic()+(deadline-time.monotonic())/(3-trial)
         # Recompute the actual FK TCP arc length after each optimization.
-        p0=np.array([model.fk(q)[0] for q in x.reshape(n,7)])
+        p0,_,_,_=optimizer_fk_batch(model,x.reshape(n,7),backend,stop)
         dt=np.maximum(np.linalg.norm(np.diff(p0,axis=0),axis=1)/.10,1e-3)
         D=np.diff(np.eye(n),axis=0)/dt[:,None]
         A=np.diff(D,axis=0)/(.5*(dt[:-1]+dt[1:]))[:,None]
@@ -89,9 +91,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
                 raise TimeoutError("integrated surface budget")
             if 'x' not in cache or not np.array_equal(cache['x'],flat):
                 q=flat.reshape(n,7)
-                f=[model.fk(z) for z in q]
-                p=np.array([z[0] for z in f]); r=np.array([z[1] for z in f])
-                jp=np.array([z[2] for z in f]); ja=np.array([z[3] for z in f])
+                p,r,jp,ja=optimizer_fk_batch(model,q,backend,stop)
                 cache.update(x=flat.copy(),q=q,p=p,r=r,jp=jp,ja=ja)
             return cache
         def block(values):
@@ -118,15 +118,25 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
         def roll_jac(flat):
             z=evaluate(flat); rows=np.zeros((n,1,7))
             b=roll_constraint(flat)
+            def check():
+                stop()
+                if time.monotonic()>trial_deadline:
+                    raise TimeoutError("integrated surface roll budget")
+            # Same one-sided finite differences, bounds and evaluation order.
+            # Only independent FK hypotheses are batched.
+            perturbed=[]; steps=[]
             for i,q in enumerate(z['q'][:free]):
                 for j in range(7):
-                    stop()
-                    if time.monotonic()>trial_deadline:
-                        raise TimeoutError("integrated surface roll budget")
+                    check()
                     zz=q.copy(); h=1e-6 if q[j]+1e-6<=model.upper[j] else -1e-6
                     zz[j]+=h
-                    value=np.cos(np.radians(axial_roll_deg(original[i],model.fk(zz)[1])))-cos_roll
-                    rows[i,0,j]=(value-b[i])/h
+                    perturbed.append(zz); steps.append(h)
+            _,rotations,_,_=optimizer_fk_batch(model,perturbed,backend,check)
+            for k,(r,h) in enumerate(zip(rotations,steps)):
+                check()
+                i,j=divmod(k,7)
+                value=np.cos(np.radians(axial_roll_deg(original[i],r)))-cos_roll
+                rows[i,0,j]=(value-b[i])/h
             return block(rows)[:free]
         def objective(flat):
             z=evaluate(flat); q=z['q']; p=z['p']

@@ -48,6 +48,18 @@ class AxialTests(unittest.TestCase):
         self.assertTrue(np.all(recovered>=self.m.lower) and np.all(recovered<=self.m.upper))
         self.assertAlmostEqual(roll,-35,delta=5)
 
+    def test_solve_reuses_only_exact_iterate_and_still_checks_final_fk(self):
+        p,r,_,_=self.m.fk(self.q)
+        def solver(residual,seed,jac,**kwargs):
+            residual(seed); jac(seed.copy())
+            moved=seed.copy(); moved[0]+=1e-6
+            residual(moved); jac(moved.copy())
+            return SimpleNamespace(x=seed.copy())
+        with patch("Axial_IK.least_squares",side_effect=solver):
+            with patch.object(self.m,"fk",wraps=self.m.fk) as fk:
+                self.assertIsNotNone(self.m.solve(p,r,self.q))
+                self.assertEqual(fk.call_count,3) # two distinct iterates + final check
+
     def test_unreachable_point_not_accepted(self):
         self.assertIsNone(self.m.solve(np.array([10.,10.,10.]),np.eye(3),self.q))
 
@@ -96,3 +108,4 @@ class AxialTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+

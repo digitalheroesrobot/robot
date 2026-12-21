@@ -67,3 +67,33 @@ export the three files and run the original CSV in simulation. Compare elapsed
 time, result status, spray path and coverage, and confirm all final collision,
 joint/dynamic and seam validation checks pass. Do not use a physical robot for
 this benchmark. A kernel speedup alone is not an end-to-end speedup.
+
+## Analyse Trajectory 2 optimizer
+
+The existing trajectory recovery methods use bounded batches of full-chain
+FP64 forward kinematics and geometric Jacobians for numerical optimizer
+proposals. Small batches remain scalar; medium batches use vectorized NumPy;
+larger batches can use the selected CUDA backend (256 poses or more, at most
+512 per batch). A CUDA failure uses the CPU implementation. The optimizer
+also reuses identical residual/Jacobian iterates, constructs spline Jacobians
+directly as sparse blocks, and exploits the two-neighbor structure of chord
+length derivatives. Fixed-X surface validation reuses immutable edge geometry
+and the same scalar FK results rather than evaluating the same pose twice.
+
+Existing candidate methods, search ordering, tolerances, configured speeds,
+and complete final CPU geometric, dynamic and MoveIt collision validation
+are retained. The physical controller is not changed. FP64 batch operations
+can differ from scalar operations by floating-point roundoff, so numerical
+optimizer proposals need not be bit-identical; independent certification is
+still mandatory.
+
+Measure optimizer kernels separately from the complete workflow:
+
+    python3 reachability/benchmark_at2_optimizer.py --repeat 5
+
+This reports the original scalar FK and new batched implementations, dense
+versus sparse spline Jacobian assembly, and dense versus structured chord
+chain rule. CUDA measurements are included only on a functioning CUDA
+installation. These are kernel measurements, not complete Analyse Trajectory 2
+cycle times. Use the same input and settings in fake-hardware MoveIt to
+measure complete workflow time and confirm final validation results.

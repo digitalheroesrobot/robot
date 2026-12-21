@@ -7,10 +7,11 @@ import time
 import numpy as np
 from scipy.interpolate import BSpline, make_interp_spline
 from scipy.optimize import least_squares, brentq
-from scipy.sparse import csr_matrix, kron, eye, vstack
+from scipy.sparse import csr_matrix, bsr_matrix, kron, eye, vstack
 from scipy.spatial.transform import Rotation
 from Painting_Timing import PlanRejected, STANDARD_PAINT_SPEED_M_S, _profile
 from Waypoint_Alternatives import pose_geometry, valid_replacement, axial_roll_deg
+from Compute_Backend import get_backend, optimizer_fk_batch
 
 
 def hole_corner_allowance(poses, max_deviation=.002, window=.008, min_angle_deg=20.):
@@ -229,6 +230,18 @@ def _recover_high_speed_hole(model, poses, seed, integrated_seed, roll_limit,
     return None
 
 
+def sparse_pose_jacobian(basis, rows, derivatives):
+    """Exact nonzero 7x7 spline blocks, rather than a dense four-axis tensor."""
+    if not np.isfinite(derivatives).all() or not np.isfinite(basis.data).all():
+        dense=derivatives[:,None,:, :]*basis.toarray()[:,:,None,None]
+        return csr_matrix(dense.transpose(0,2,1,3).reshape(basis.shape[0]*7,basis.shape[1]*7))
+    blocks=derivatives[rows]*basis.data[:,None,None]
+    out=bsr_matrix((blocks,basis.indices,basis.indptr),
+                   shape=(basis.shape[0]*7,basis.shape[1]*7)).tocsr()
+    out.eliminate_zeros()
+    return out
+
+
 def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
                    speed,tilt_deg,roll_limit,stop,deadline,count,adaptive,
                    priority,allowance,ramp_fraction=0.):
@@ -267,6 +280,9 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
         knots=np.r_[[0.]*4,np.linspace(0,t[-1],count-2)[1:-1],[t[-1]]*4]
     basis=BSpline(knots,np.eye(count),3)
     B=basis(t)
+    sparse_basis=csr_matrix(B)
+    block_rows=np.repeat(np.arange(n),np.diff(sparse_basis.indptr))
+    backend=get_backend()
     grid=np.unique(np.r_[t,np.linspace(0,t[-1],max(4,count*4))])
     D=basis(grid,1); A=basis(grid,2)
     if ramp_fraction:
@@ -313,9 +329,8 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
             return cache['r'],cache['j']
         coeff=flat.reshape(count,7)
         q=B@coeff
-        fk=[model.fk(x) for x in q]
-        p=np.array([x[0] for x in fk]); axis=np.array([x[1][:,2] for x in fk])
-        jp=np.array([x[2] for x in fk]); ja=np.array([x[3] for x in fk])
+        p,rotations,jp,ja=optimizer_fk_batch(model,q,backend,stop)
+        axis=rotations[:,:,2]
         error=p+distance[:,None]*axis-hits
         j_error=jp+distance[:,None,None]*ja
         aim=error*(priority/.000025)
@@ -344,7 +359,7 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
         cone=np.where(active,tilt_error*20000.,0.)
         j_cone=-np.einsum('ni,nij->nj',axis0,ja)*active[:,None]*20000.
         j_pose=np.concatenate((j_aim,j_axis,j_cone[:,None,:]),axis=1)
-        j_pose=csr_matrix(np.einsum('nkj,nc->nkcj',j_pose,B).reshape(n*7,count*7))
+        j_pose=sparse_pose_jacobian(sparse_basis,block_rows,j_pose)
         v=(D@coeff).ravel()/vscale
         a=(A@coeff).ravel()/ascale
         # Penalize deviations before the hard bound to leave ramp headroom.

@@ -66,12 +66,23 @@ class AxialIK:
         seed = np.clip(seed, self.lower + 1e-9, self.upper - 1e-9)
         direction = orientation[:, 2]
         weight = regularization
+        # SciPy evaluates residual and analytic Jacobian at the same iterate.
+        # Cache only that exact vector within this solve (not between targets).
+        # The final FK acceptance below remains an independent calculation.
+        last_q=None
+        last_fk=None
+        def evaluate(q):
+            nonlocal last_q,last_fk
+            if last_q is None or not np.array_equal(q,last_q):
+                last_fk=self.fk(q)
+                last_q=np.array(q,copy=True)
+            return last_fk
         def residual(q):
-            p, r, _, _ = self.fk(q)
+            p, r, _, _ = evaluate(q)
             return np.r_[p-position, .25*(r[:, 2]-direction),
                          weight*(q-seed)/self.span]
         def jac(q):
-            _, _, jp, ja = self.fk(q)
+            _, _, jp, ja = evaluate(q)
             return np.vstack([jp, .25*ja, np.diag(weight/self.span)])
         result = least_squares(residual, seed, jac=jac, bounds=(self.lower, self.upper),
                                max_nfev=80, ftol=1e-8, xtol=1e-8, gtol=1e-9)

@@ -13,6 +13,7 @@ from scipy.sparse import csr_matrix, kron, eye, block_diag, vstack
 from scipy.spatial.transform import Rotation
 from Painting_Timing import PlanRejected, STANDARD_PAINT_SPEED_M_S, _profile
 from Waypoint_Alternatives import axial_roll_deg
+from Compute_Backend import get_backend, optimizer_fk_batch
 
 
 def _profile_inverse(fraction):
@@ -37,6 +38,27 @@ def _timed_derivatives(lengths,speed,ramp_fraction,values,inverse):
     path=CubicSpline(s,values,axis=0,bc_type="natural")
     d=path(u,1)
     return d*v[:,None],path(u,2)*v[:,None]**2+d*a[:,None]
+
+
+def chord_chain_rule(derivatives, length_jacobian):
+    """Exploit the exact two-neighbor block structure of chord derivatives.
+
+    Every chord depends only on its two adjacent seven-joint knots. This is
+    the same chain-rule product as derivatives @ length_jacobian, without
+    multiplying the many mathematically zero blocks.
+    """
+    if not np.isfinite(derivatives).all() or not np.isfinite(length_jacobian).all():
+        return csr_matrix(derivatives@length_jacobian)
+    m,n_minus_one=derivatives.shape
+    n=n_minus_one+1
+    idx=np.arange(n_minus_one)
+    blocks=length_jacobian.reshape(n_minus_one,n,7)
+    left=blocks[idx,idx]
+    right=blocks[idx,idx+1]
+    out=np.zeros((m,n,7),dtype=np.float64)
+    out[:,:-1]=derivatives[:,:,None]*left[None,:,:]
+    out[:,1:]+=derivatives[:,:,None]*right[None,:,:]
+    return csr_matrix(out.reshape(m,n*7))
 
 
 def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration,
@@ -104,6 +126,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
                     q0[i]=q1
                     log(f"Integrated endpoint {targets[i].row_index}: strict axial IK seed restored")
     errors=[]
+    backend=get_backend()
     # Stronger geometry penalties on subsequent passes; warm-start the actual
     # coupled solver, rather than discarding the improved dynamic solution.
     current=q0.ravel()
@@ -129,11 +152,8 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             if 'x' in cache and np.array_equal(flat,cache['x']):
                 return cache['r'],cache['j']
             q=flat.reshape(n,7)
-            fk=[model.fk(x) for x in q]
-            xyz=np.array([x[0] for x in fk])
-            jp=np.array([x[2] for x in fk])
-            ja=np.array([x[3] for x in fk])
-            axis=np.array([x[1][:,2] for x in fk])
+            xyz,rotations,jp,ja=optimizer_fk_batch(model,q,backend,stop)
+            axis=rotations[:,:,2]
             e=xyz-p[:,:3]
             aim=e*100.
             j_aim=jp*100.
@@ -181,8 +201,8 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
                 da[:,i]=(ap-aa).ravel()/eps
                 if dense_corridor:
                     dmid[:,i]=(interior_path(trial,q)-mid).ravel()/eps
-            Jv=Jv+csr_matrix(dv@j_len)
-            Ja=Ja+csr_matrix(da@j_len)
+            Jv=Jv+chord_chain_rule(dv,j_len)
+            Ja=Ja+chord_chain_rule(da,j_len)
             def excess(x): return np.sign(x)*np.maximum(np.abs(x)-.85,0.)
             vs=10.; accs=20.
             rv=vs*excess(v).ravel(); ra=accs*excess(a).ravel()
@@ -198,10 +218,9 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
                 # corridor between poses. Penalize actual natural-cubic FK
                 # at interior collocation points with a strict shaping margin.
                 # Independent dense certification remains authoritative.
-                mfk=[model.fk(x) for x in mid]
-                mid_error=np.asarray([x[0] for x in mfk])-arc_target
-                mid_j=np.asarray([x[2] for x in mfk])
-                M=kron(csr_matrix(mid_basis),eye(7),format="csr")+csr_matrix(dmid@j_len)
+                mid_xyz,_,mid_j,_=optimizer_fk_batch(model,mid,backend,stop)
+                mid_error=mid_xyz-arc_target
+                M=kron(csr_matrix(mid_basis),eye(7),format="csr")+chord_chain_rule(dmid,j_len)
                 residual=mid_error*100.
                 jacobians=mid_j*100.
                 for k,e in enumerate(mid_error):
@@ -248,3 +267,4 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             errors.append(str(exc))
             log(f"Integrated weight {weight:g}: {exc}; sampled acceleration ratio {cache.get('max_a',float('nan')):.3f}")
     raise PlanRejected("Integrated hole candidate not certified: "+"; ".join(errors))
+

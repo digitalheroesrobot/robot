@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from Compute_Backend import (ComputeBackend, candidate_fk_points, triangle_points,
-                             axial_gpu_seeds, _batch_fk, configured_mode, cone_mask, CoverageUnion)
+                             axial_gpu_seeds, _batch_fk, configured_mode, cone_mask, CoverageUnion, optimizer_fk_batch)
 from benchmark_compute_backend import fixture
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -152,6 +152,37 @@ class BackendTests(unittest.TestCase):
             exact=model.fk(x)
             np.testing.assert_allclose(result[i],exact[0],rtol=0,atol=1e-12)
             for v,e in zip(full,exact): np.testing.assert_allclose(v[i],e,rtol=0,atol=1e-12)
+
+    def test_optimizer_full_fk_cpu_gpu_and_failure_parity(self):
+        model,rng=fixture()
+        q=rng.uniform(model.lower,model.upper,(777,7))
+        expected=tuple(np.asarray(x) for x in zip(*(model.fk(z) for z in q)))
+        gpu=backend()
+        for b in (ComputeBackend("cpu",log=lambda _:None),gpu):
+            actual=optimizer_fk_batch(model,q,b)
+            for a,e in zip(actual,expected):
+                np.testing.assert_allclose(a,e,atol=1e-12,rtol=0)
+        self.assertEqual(gpu.gpu_calls,2)
+        gpu=backend()
+        original=_batch_fk
+        with patch("Compute_Backend._batch_fk",side_effect=lambda xp,*args:
+                original(xp,*args) if xp is np else (_ for _ in ()).throw(RuntimeError("CUDA failure"))):
+            actual=optimizer_fk_batch(model,q,gpu)
+        self.assertEqual(gpu.name,"CPU")
+        for a,e in zip(actual,expected):
+            np.testing.assert_allclose(a,e,atol=1e-12,rtol=0)
+
+    def test_optimizer_fk_does_not_bypass_custom_fk_or_cancel(self):
+        model,rng=fixture()
+        q=rng.uniform(model.lower,model.upper,(512,7))
+        gpu=backend()
+        with patch.object(model,"fk",wraps=model.fk) as fk:
+            optimizer_fk_batch(model,q,gpu)
+            self.assertEqual(fk.call_count,len(q))
+        self.assertEqual(gpu.gpu_calls,0)
+        def stop(): raise InterruptedError("cancel")
+        with self.assertRaises(InterruptedError):
+            optimizer_fk_batch(model,q,gpu,stop)
 
     def test_source_matching_parity(self):
         from Fixed_X_Dynamics import source_seeds
