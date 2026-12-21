@@ -1,0 +1,1 @@
+"""Standalone Operator Station application."""
