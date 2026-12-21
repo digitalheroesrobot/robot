@@ -187,6 +187,7 @@ class OperatorHMI(QMainWindow):
         work = QHBoxLayout(self.work_area)
         work.setContentsMargins(0, 0, 0, 0)
         work.setSpacing(0)
+        self.work_layout = work
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
         self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
@@ -367,15 +368,26 @@ class OperatorHMI(QMainWindow):
             self.expanded_view = None
         else:
             self.expanded_view = view_name
+
+        # Keep both native widget hierarchies mapped while changing pane width.
+        # Hiding the RViz parent can invalidate its X11 native-window relationship.
         if self.expanded_view == "camera":
-            self.trajectory_pane.hide()
+            self.trajectory_pane.setMaximumWidth(1)
+            self.work_layout.setStretch(0, 1)
+            self.work_layout.setStretch(2, 0)
             self.camera_pane.expand_button.setText("RESTORE BOTH")
+            self.trajectory_pane.expand_button.setText("EXPAND")
         elif self.expanded_view == "trajectory":
-            self.camera_pane.hide()
+            self.camera_pane.setMaximumWidth(1)
+            self.work_layout.setStretch(0, 0)
+            self.work_layout.setStretch(2, 1)
             self.trajectory_pane.expand_button.setText("RESTORE BOTH")
+            self.camera_pane.expand_button.setText("EXPAND")
         else:
-            self.camera_pane.show()
-            self.trajectory_pane.show()
+            self.camera_pane.setMaximumWidth(16777215)
+            self.trajectory_pane.setMaximumWidth(16777215)
+            self.work_layout.setStretch(0, 1)
+            self.work_layout.setStretch(2, 1)
             self.camera_pane.expand_button.setText("EXPAND")
             self.trajectory_pane.expand_button.setText("EXPAND")
 
