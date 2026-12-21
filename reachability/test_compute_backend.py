@@ -137,41 +137,6 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(model.candidates([t],np.zeros(7),count=2,valid=lambda _:False),[])
         self.assertGreater(b.gpu_calls,0)
 
-
-    def test_gpu_first_axial_still_requires_cpu_validity(self):
-        model,_=fixture()
-        p,r,_,_=model.fk(np.zeros(7))
-        target=SimpleNamespace(**dict(zip(("x","y","z","qx","qy","qz","qw"),[*p,*Rotation.from_matrix(r).as_quat()])))
-        b=backend()
-        with patch("Compute_Backend.get_backend",return_value=b):
-            self.assertEqual(model.candidates([target],np.zeros(7),count=2,
-                valid=lambda _:False,gpu_first=True),[])
-        self.assertGreater(b.gpu_calls,0)
-
-    def test_gpu_cone_shortlist_preserves_cpu_decisions(self):
-        from Compute_Backend import cone_proposal_mask
-        from core.fast_paint_coverage import cone_hit_indices
-        from scipy.spatial import cKDTree
-        rng=np.random.default_rng(31)
-        points=rng.uniform(-100,100,(12000,3))
-        points[:4]=[[0,0,0],[0,0,100],[50,0,100],[50+1e-10,0,100]]
-        axis=np.array([0.,0.,1.]); tangent=.5
-        b=backend()
-        broad=cone_proposal_mask(points,axis,tangent,100.,b)
-        axial=points[:,2]; length=np.linalg.norm(points,axis=1)
-        exact=(axial>0)&(axial<=100.)&(np.maximum(0.,length**2-axial**2)<=(axial*tangent)**2)
-        self.assertTrue(np.all(broad[exact]))
-        self.assertGreater(b.gpu_calls,0)
-        normals=np.broadcast_to([0.,0.,-1.],points.shape)
-        surface=SimpleNamespace(visible=lambda origin,targets:np.ones(len(targets),bool))
-        args=(np.zeros(3),axis,points,np.arange(len(points)),normals,cKDTree(points),
-              np.zeros(len(points),bool),tangent,100.,200.,surface,lambda:None)
-        with patch("core.fast_paint_coverage.get_backend",return_value=ComputeBackend("cpu",log=lambda _:None)):
-            cpu=cone_hit_indices(*args)
-        with patch("core.fast_paint_coverage.get_backend",return_value=b):
-            gpu=cone_hit_indices(*args)
-        np.testing.assert_array_equal(cpu,gpu)
-
     def test_standard_screen_gpu_proposals_cpu_certified(self):
         from Standard_Workspace import screen
         from Painting_Workspace import fast_axial_solve

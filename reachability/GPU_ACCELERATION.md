@@ -25,26 +25,9 @@ to install CUDA; use a compatible CuPy release.
 
 - Equal-area surface quadrature: same triangle order, subdivisions and weights.
 - Fixed-X dynamics source FK seed matching: same chain and chronological matcher.
-- World X geometry: batched conservative candidate screening over the entire configured grid.
-- Spray cone coverage: large batches use a conservative CUDA shortlist; the original
-  CPU cone/facing checks and VTK visibility checks still decide every retained hit.
-- Axial IK: Analyse Trajectory 2 keeps its original CPU-first search. Standard
-  Waypoints can try batched GPU seeds before discrete roll search, including
-  alternative-orientation endpoints, and falls back to CPU. Every candidate
-  still needs CPU IK refinement and dense Cartesian checks. Full MoveIt path checks remain in Analyse Trajectory 2.
-
-## Strict Robot 1 Waypoint selection
-
-Generate Standard Waypoints ranks X positions by geometric coverage, then
-checks numerical IK and sampled Cartesian continuity with all seven live
-joint position bounds (URDF intersected with explicit MoveIt overrides).
-No planning scene, collision service, approach/transfer planner, or fake
-MoveIt launch is used. Original CAD spray clearance/coverage checks remain.
-Only kinematically checked strokes can be appended. The 150-second search
-budget leaves untested X positions explicitly untested. This is not a
-collision-free trajectory or execution authorization: all robot collision,
-approach, transfer, conveyor compensation, joint limits and dynamic checks
-remain mandatory in Analyse Trajectory 2.
+- Optional axial IK recovery: batched proposals only after the existing CPU
+  search fails. Every proposal must pass the existing CPU solve, roll, joint
+  jump and validity checks. This recovery can increase search time.
 
 Small geometry/FK batches remain on CPU to avoid transfer overhead; larger
 batches are bounded and use FP64. GPU failures retry the CPU numerical kernel.

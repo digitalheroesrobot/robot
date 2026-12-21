@@ -487,8 +487,6 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     import json
     from pathlib import Path
     import subprocess
-    import os
-    import signal
     import tempfile
     import time
     def cancel():
@@ -572,11 +570,10 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
         try:
             with log.open("w") as stream, log.open("r",errors="replace") as reader:
-                process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+                process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
                 try:
-                    timeout=420 if world_x_search is not None else 150
-                    deadline=time.monotonic()+timeout
-                    progress_event(progress_callback,"model",f"Reading Robot 1 model ({timeout} s analysis process timeout)")
+                    deadline=time.monotonic()+150
+                    progress_event(progress_callback,"model","Reading Robot 1 model (150 s numerical-screen process timeout)")
                     pending=""
                     def drain(final=False):
                         nonlocal pending
@@ -605,49 +602,19 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         for info in recommendations.values():
                             verify_coverage_trace(info,world_x_search,float(world_product[0][3]))
                         result["world_x_groups"]=recommendations
-                        result["static_error"]=response.get("static_error")
-                        # Only complete, bounded numerical Cartesian strokes
-                        # may be credited after the original CAD checks.
-                        from core.standard_static_review import review_trials,select_static_routes
-                        from core.standard_coverage import optimize_coverage
-                        def evaluate(gid,strokes):
-                            patches=[p for p in selected if assignments[int(p)]==int(gid)]
-                            return optimize_coverage(vertices,faces,labels,allowed,patches,strokes,
-                                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,
-                                max_repairs=0,clearance=clearance)[1]
-                        chosen,traces=review_trials(result["strokes"],recommendations,
-                            response.get("static_groups") or {},spacing=spacing,
-                            footprint=result["footprint_mm"],evaluate=evaluate,cancel=cancel)
-                        result["static_groups"]=traces
-                        new,statuses=select_static_routes(recommendations,chosen,traces)
-                        for info in recommendations.values():
-                            info["static_error"]=result["static_error"]
-                        # Full original CAD-checked route is an explicit recovery
-                        # draft, never a kinematic recommendation. The final
-                        # analyser can try its original recovery methods on it.
-                        result["recovery_strokes"]=result["strokes"]
-                        result["strokes"]=new; result["screen"]=statuses
-                        _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,new,
-                            profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,
-                            max_repairs=0,clearance=clearance)
-                        if coverage["blocked_stroke_indices"]:
-                            raise RuntimeError("Selected static stroke failed final process recheck")
-                        result["coverage"]=coverage
-                        indexes=build_index(vertices,faces,labels,allowed,assignments,new,
-                            profile,spacing,surface,cancel,progress_callback)
-                        for patch,summary in result["patch_summary"].items():
-                            matching=[s for s in new if s["patch_id"]==patch]
-                            summary["groups"]=len(matching)
-                            summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
+                        for stroke in result["strokes"]:
+                            x=float(recommendations[str(stroke["surface_group_id"])]["world_x_m"])
+                            if not np.isfinite(x) or not world_x_search["workspace_x_min_m"]<=x<=world_x_search["workspace_x_max_m"]:
+                                raise RuntimeError("Invalid group World X recommendation")
+                            stroke["recommended_world_x_m"]=x
+                        result["screen"]=response["screen"]
                     else:
                         result["screen"]=response
                 finally:
                     if process.poll() is None:
-                        try: os.killpg(process.pid,signal.SIGINT)
-                        except ProcessLookupError: pass
-                        try: process.wait(timeout=10)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(process.pid,signal.SIGKILL); process.wait()
+                        process.terminate()
+                        try: process.wait(timeout=3)
+                        except subprocess.TimeoutExpired: process.kill(); process.wait()
         except (OSError,TimeoutError,RuntimeError) as exc:
             cancel()
             if world_x_search is not None:

@@ -107,11 +107,7 @@ class TestStandardWorldX(unittest.TestCase):
                 "assert all(s['surface_group_id']==9 for s in r['strokes'])\n"
                 "n=sum(len(s['points']) for s in r['strokes'])\n"
                 "curve=[[i*.005,100. if i==50 else 0.,100. if i==50 else 0.,100. if i==50 else 0.,i==50] for i in range(-400,401)]\n"
-                "import os\n"
-                "fail=os.environ.get('MOCK_STATIC_FAIL')=='1'\n"
-                "accepted=[dict(stroke_index=i,method='CARTESIAN_COMPLETE',poses=[p['nozzle']+p['quat'] for p in s['points']]) for i,s in enumerate(r['strokes'])]\n"
-                "result={'static_groups':{'9':[] if fail else [dict(x=.25,finished=True,strokes=accepted)]},"
-                "'static_error':'Mock MoveIt unavailable' if fail else None,"
+                "result={'screen':{'robot1':[['IK_CANDIDATE']*len(s['points']) for s in r['strokes']]},"
                 "'world_x_groups':{'9':dict(world_x_m=.25,total=n,geometric_count=n,retained_count=n,"
                 "percent=100.,retained_percent=100.,tested_positions=801,gpu_batches=0,search_complete=True,"
                 "grid_positions=801,search_min_x_m=-2.,search_max_x_m=2.,search_step_mm=5.,reference_x_m=0.,"
@@ -123,24 +119,7 @@ class TestStandardWorldX(unittest.TestCase):
                 result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
                     np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),
                     surface_groups={1:9},world_x_search=settings())
-                with patch.dict("os.environ",{"MOCK_STATIC_FAIL":"1"}):
-                    blocked=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
-                        np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),
-                        surface_groups={1:9},world_x_search=settings())
-        self.assertEqual(blocked["strokes"],[])
-        self.assertEqual(blocked["screen"],{"robot1":[]})
-        self.assertTrue(blocked["recovery_strokes"])
-        recovery=draft_route_records(blocked["recovery_strokes"],1.,np.eye(4),150.,20.)
-        recovery_dense=expand_standard_drafts(recovery,1.,np.eye(4),20.)
-        self.assertEqual(len(recovery_dense),sum(len(s["points"]) for s in blocked["recovery_strokes"]))
-        self.assertTrue(all("recommended_world_x_m" not in s and "static_path_method" not in s
-                            for s in blocked["recovery_strokes"]))
-        self.assertTrue(all("_standard_recommended_world_x_m" not in r for r in recovery_dense))
-        self.assertIsNone(blocked["world_x_groups"]["9"]["world_x_m"])
-        self.assertEqual(blocked["static_error"],"Mock MoveIt unavailable")
-        self.assertEqual(blocked["world_x_groups"]["9"]["coverage_percent"],0.)
         self.assertEqual(result["world_x_groups"]["9"]["world_x_m"],.25)
-        self.assertTrue(all(g and all(x=="STATIC_PATH_VALIDATED" for x in g) for g in result["screen"]["robot1"]))
         self.assertTrue(all(s["recommended_world_x_m"]==.25 for s in result["strokes"]))
         records=draft_route_records(result["strokes"],1.,np.eye(4),150.,20.)
         dense=expand_standard_drafts(records,1.,np.eye(4),20.)

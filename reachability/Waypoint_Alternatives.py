@@ -316,8 +316,8 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
 
 
 def alternative_candidate(model, targets, relative_s, seed, velocity, constraints,
-                          roll_limit, jump_limit, stop, deadline, seed_count=12, gpu_first=False, tilt_deg=MAX_TILT_DEG):
-    """Trace continuous replacement poses; optional CUDA endpoint proposals."""
+                          roll_limit, jump_limit, stop, deadline, seed_count=12):
+    """Trace continuous, timed replacement poses; try both numerical directions."""
     if any(t.row_index not in constraints for t in targets):
         return None
     velocity=np.asarray(velocity,dtype=float)
@@ -340,7 +340,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
             admissible=(abs(roll)<=roll_limit+1e-6 and
                         (previous is None or np.all(np.abs(q-previous)<=previous_limit+1e-9)))
             if admissible:
-                checked=valid_replacement(model,q,c.maximum_m,surface,r,c,tilt_deg=tilt_deg)
+                checked=valid_replacement(model,q,c.maximum_m,surface,r,c)
                 if checked is not None:
                     p,rotation,error,tilt=checked
                     quat=Rotation.from_matrix(rotation).as_quat()
@@ -348,7 +348,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
                                  qx=float(quat[0]),qy=float(quat[1]),qz=float(quat[2]),qw=float(quat[3]))
                     return pose,q,c.maximum_m,error,tilt
         result=solve_replacement(model,t,c,seed_value,previous=previous,delta_limit=delta,
-                                 stop=check,deadline=deadline,tilt_deg=tilt_deg)
+                                 stop=check,deadline=deadline)
         if result is not None and abs(_audit(t,c,result)["roll_deg"])<=roll_limit+1e-6:
             return result
         return None
@@ -358,16 +358,7 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
     endpoints={}
     for index in dict.fromkeys((0,len(targets)-1)):
         initial=[]
-        seeds=list(model.seeds(seed,seed_count))
-        if gpu_first:
-            from Compute_Backend import get_backend,axial_gpu_seeds
-            backend=get_backend()
-            if backend.cp is not None:
-                t=targets[index]
-                position=np.array([t.x,t.y,t.z])
-                rotation=Rotation.from_quat([t.qx,t.qy,t.qz,t.qw]).as_matrix()
-                seeds=list(axial_gpu_seeds(model,position,rotation,seeds,backend,check))+seeds
-        for q in seeds:
+        for q in model.seeds(seed,seed_count):
             check()
             sol=solve(index,None,initial_seed=q)
             if sol is not None and not any(np.max(np.abs(sol[1]-x[1]))<.1 for x in initial):
@@ -395,7 +386,6 @@ def alternative_candidate(model, targets, relative_s, seed, velocity, constraint
                 continue
             if reverse:
                 selected.reverse()
-            if validate_alternative_path(model,targets,constraints,selected,stop=check,tilt_deg=tilt_deg):
+            if validate_alternative_path(model,targets,constraints,selected,stop=check):
                 return selected,[_audit(t,constraints[t.row_index],v) for t,v in zip(targets,selected)]
     return None
-

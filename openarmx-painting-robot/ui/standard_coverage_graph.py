@@ -7,19 +7,19 @@ from core.standard_x_coverage import coverage_text
 
 
 class CoverageTableModel(QAbstractTableModel):
-    headers=("World X (m)","Surface %","Waypoint %","Retained %","Kinematic %")
+    headers=("World X (m)","Surface %","Waypoint %","Retained %")
 
     def __init__(self,parent=None):
-        super().__init__(parent); self.rows=[]; self.static={}
+        super().__init__(parent); self.rows=[]
 
-    def set_rows(self,rows,static=()):
-        self.beginResetModel(); self.rows=rows; self.static={t["x"]:t for t in static}; self.endResetModel()
+    def set_rows(self,rows):
+        self.beginResetModel(); self.rows=rows; self.endResetModel()
 
     def rowCount(self,parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self,parent=QModelIndex()):
-        return 0 if parent.isValid() else 5
+        return 0 if parent.isValid() else 4
 
     def headerData(self,section,orientation,role=Qt.ItemDataRole.DisplayRole):
         if role==Qt.ItemDataRole.DisplayRole and orientation==Qt.Orientation.Horizontal:
@@ -31,11 +31,6 @@ class CoverageTableModel(QAbstractTableModel):
         row=self.rows[index.row()]; col=index.column()
         if col==0: return f"{row[0]:.6f}"
         if col==1: return coverage_text(row[1],row[4])
-        if col==4:
-            trial=self.static.get(row[0])
-            if trial is None: return "Untested"
-            if trial["coverage_percent"] is None: return "Process rejected"
-            return coverage_text(trial["coverage_percent"],trial["complete"])+("" if trial["finished"] else " (partial)")
         return f"{row[col]:.2f}%"
 
 
@@ -87,12 +82,8 @@ class CoveragePlot(QWidget):
         if lo<=x<=hi:
             p.setPen(QPen(QColor("#70a5ff"),1,Qt.PenStyle.DashLine))
             p.drawLine(self.xy(x,0),self.xy(x,100))
-        best=self.xy(self.info.get("geometric_world_x_m",self.info["world_x_m"]),self.info["search_best_coverage_percent"])
+        best=self.xy(self.info["world_x_m"],self.info["search_best_coverage_percent"])
         p.setPen(QPen(foreground,1)); p.setBrush(QColor("#42c3a0")); p.drawEllipse(best,5,5)
-        p.setBrush(QColor("#bd84ff")); p.setPen(QPen(QColor("#bd84ff"),1))
-        for trial in self.info.get("static_curve",[]):
-            if trial["coverage_percent"] is not None:
-                p.drawEllipse(self.xy(trial["x"],trial["coverage_percent"]),4,4)
         p.restore()
 
     def mouseMoveEvent(self,event):
@@ -104,14 +95,9 @@ class CoveragePlot(QWidget):
         idx=min(len(self.rows)-1,max(0,idx))
         if idx and abs(self.rows[idx-1,0]-x)<abs(self.rows[idx,0]-x): idx-=1
         row=self.info["coverage_curve"][idx]
-        trial=next((t for t in self.info.get("static_curve",[]) if t["x"]==row[0]),None)
-        static="Untested" if trial is None else (
-            "Process rejected" if trial["coverage_percent"] is None else
-            coverage_text(trial["coverage_percent"],trial["complete"]))
-        if trial and trial.get("reason"): static+=" · "+trial["reason"]
         QToolTip.showText(event.globalPosition().toPoint(),
             f"X = {row[0]:.6f} m\nSurface: {coverage_text(row[1],row[4])}\n"
-            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%\nKinematic: {static}",self)
+            f"Waypoint geometry: {row[2]:.2f}%\nRetained continuous: {row[3]:.2f}%",self)
 
 
 class StandardCoverageGraph(QWidget):
@@ -119,7 +105,7 @@ class StandardCoverageGraph(QWidget):
         super().__init__(parent)
         layout=QVBoxLayout(self); layout.setContentsMargins(5,5,5,5)
         self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
-        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X · Purple points: checked kinematic coverage")
+        legend=QLabel("Green: selected surface · Gray dashed: waypoint geometry\nAmber dotted: continuous samples · Blue vertical: configured X")
         legend.setWordWrap(True); layout.addWidget(legend)
         self.plot=CoveragePlot(); layout.addWidget(self.plot,2)
         self.model=CoverageTableModel(self)
@@ -131,21 +117,14 @@ class StandardCoverageGraph(QWidget):
 
     def set_group(self,gid,info):
         self.plot.set_info(info)
-        self.model.set_rows(info["coverage_curve"] if info else [],info.get("static_curve",[]) if info else [])
+        self.model.set_rows(info["coverage_curve"] if info else [])
         if not info:
             self.summary.setText("No generated strokes for this group; no X search was performed.")
             return
         best=coverage_text(info["search_best_coverage_percent"],info["search_best_complete"])
         final=coverage_text(info["coverage_percent"],info["all_surface_samples_covered"])
         ceiling=coverage_text(info["generated_surface_ceiling_percent"],info["generated_surface_ceiling_complete"])
-        x=info.get("world_x_m")
-        recommendation=(f"Recommended X {x:.4f} m: {final} kinematically feasible surface coverage"
-                        if x is not None else "No kinematically feasible World X; no strokes available to append")
         self.summary.setText(f"Group {gid} · {info['tested_positions']}/{info['grid_positions']} positions checked (complete grid)\n"
            f"{info['search_min_x_m']:.4f} to {info['search_max_x_m']:.4f} m · step {info['search_step_mm']:g} mm\n"
-           f"Geometric best X {info.get('geometric_world_x_m',info['world_x_m']):.4f} m: {best} predicted\n"
-           f"{recommendation}\n"
-           f"Kinematic trials: {len(info.get('static_curve',[]))}/{info['grid_positions']} (remaining X untested) · "
-           + ("kinematic recommendation available" if info.get("static_recommended_world_x_m") is not None else "no kinematic recommendation")
-           + f"\nGenerated-stroke coverage ceiling: {ceiling}"
-           + ("\nKINEMATIC ANALYSIS BLOCKED: "+info["static_error"] if info.get("static_error") else ""))
+           f"Best X {info['world_x_m']:.4f} m: {best} predicted · {final} retained after checks\n"
+           f"Generated-stroke coverage ceiling: {ceiling}")
