@@ -23,22 +23,30 @@ The planner:
   with a conservative reach envelope from the live Robot 1 URDF if available;
 - selects a shared non-overlapping time schedule using bounded weighted coverage
   search, accounting for estimated inter-stroke transfer time;
-- if the running Robot 1 model is available, jointly searches coverage, time
-  and IK. It admits a stroke into the shared clock only after all of its
-  moving knots pass the existing axial IK, CPU FK, joint bounds and
-  15-degree adjacent-knot continuity check. It retries other start X,
-  reverse numerical traces, alternative seed branches, shorter strokes and
-  geometrically rechecked exterior pose alternatives. The latter preserve
-  the original ray targets and obey the configured tilt, approved exterior
-  standoff envelope, full-mesh clearance, visibility and gun checks.
-  GPU seed proposals are optional; the same CPU acceptance applies.
-- keeps candidate-union, scheduled geometry and IK-knot-passed coverage
-  distinct. With a model, the heatmap credits only scheduled IK-screened
-  strokes; without a model it is explicitly geometry-only. Failed/untested
-  placements are excluded from the IK-screened schedule, not declared
-  unreachable. The search uses exact-start caching, area/time priorities,
-  a bounded alternate-X grid, and a 60-second numerical search budget.
-  The straight-distance transfer proxy uses an analytic time window.
+- if the running Robot 1 model is available, maps the geometry-screened
+  candidate catalogue independently of any final schedule. Round-robin
+  numerical workers distribute trials across groups; broad start-X sampling
+  covers each candidate's available time window, with exact-time refinement
+  at the configured X resolution and in promising schedule gaps.
+  A successful neighbour path and optional GPU-batched seed proposals are
+  warm starts only. Every moving knot still passes the existing axial IK,
+  independent CPU FK, joint bounds and 15-degree continuity check.
+  Geometry recovery preserves the earlier clearance, tilt and approved
+  exterior standoff rules; CAD queries stay on the owning thread.
+- globally optimizes the union of weighted sampled surface area across
+  tested placements using a chronological compatibility graph. Multiple
+  route histories are compared by area, end time and stroke count. When
+  supported by the installed SciPy, a bounded mixed-integer path-flow solve
+  also competes with the deterministic DAG beam incumbent. Older SciPy
+  versions use the beam without changing any acceptance rule.
+- separates the geometry union, all exact IK-tested feasible placement
+  coverage, and the final scheduled IK coverage. Failed or untested trials
+  never enter the screened schedule. The available X range is sampled, not
+  a proof of continuous feasible intervals; bounded defaults are 120 seconds,
+  up to 8 numerical workers, 768 trials and 256 passed placements.
+  For diagnosis, launch the app with e.g.
+  `OPENARMX_NATIVE_IK_SECONDS=180 OPENARMX_NATIVE_IK_WORKERS=4 bash run.sh`
+  to adjust the compute-time budget or worker count (1–8), not process limits.
   Neither the heatmap nor IK-knot success constitutes full path validation.
  
 The configured painting speed is the maximum. Tracking proposals use that
@@ -95,6 +103,13 @@ and final exit remain unplanned. Failed and budget-limited trial placements
 are available in a separate diagnostic CSV; they are not schedule rows.
 No native CSV can be used for controller execution, and no existing route
 or AT2/3/4 validation is changed.
+
+Use **Export IK workspace map CSV** to inspect every tested placement
+independently of the chosen schedule, including group/surface IDs, candidate
+ID, exact start/end X, full-knot status, candidate area and scheduled flag.
+The three area metrics distinguish missing geometric candidates, IK search
+losses and schedule conflicts. Candidate area may overlap other strokes;
+do not sum the per-placement area column as unique coverage.
 
 The search is bounded, not exhaustive over all continuous X positions.
 The final report separates proposed painting time and reserved transfer gaps.

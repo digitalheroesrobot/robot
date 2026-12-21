@@ -39,7 +39,7 @@ def read_model(directory, cancel_event):
                         except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 
 
-def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, details=None):
+def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, details=None, seed_hint=None):
     """Screen moving axial IK knots. Retry branches and reverse tracing.
 
     GPU results are seed proposals only. Exact CPU FK, joint bounds and the
@@ -51,6 +51,13 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
     best_count=0; reason="IK_UNRESOLVED"
     n=len(positions)
     if details is not None: details.clear()
+    knot_hints={}
+    if isinstance(seed_hint,dict):
+        knot_hints=seed_hint.get("knots",{})
+    elif seed_hint is not None:
+        values=np.asarray(seed_hint,float)
+        if values.shape==(n,len(model.center)):
+            knot_hints=dict(enumerate(values))
 
     def valid(result,p,r,previous):
         if result is None: return None,"IK_UNRESOLVED"
@@ -75,7 +82,11 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             previous=q if path else None
             candidate,failure=valid(model.solve(p,r,q),p,r,previous)
             if candidate is None:
-                prior=lookahead.pop(i,None)
+                hinted=knot_hints.get(i)
+                if hinted is not None and not np.array_equal(hinted,q):
+                    candidate,status=valid(model.solve(p,r,hinted),p,r,previous)
+                    if status=="IK_DISCONTINUITY": failure=status
+                prior=lookahead.pop(i,None) if candidate is None else None
                 if prior is not None:
                     candidate,status=valid(model.solve(p,r,prior),p,r,previous)
                     if status=="IK_DISCONTINUITY": failure=status
@@ -105,7 +116,22 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
 
     # Fast warm-start trace first; reverse and alternative initial branches
     # recover from local minima without treating any failure as infeasibility.
-    attempts=[(False,model.center),(True,model.center)]
+    attempts=[]
+    if seed_hint is not None:
+        # Workspace mapping supplies exact-neighbour or GPU seed proposals.
+        # Every seed still goes through the original CPU FK and limits.
+        if isinstance(seed_hint,dict):
+            initial=seed_hint.get("first"); final=seed_hint.get("last")
+        else:
+            values=np.asarray(seed_hint,float)
+            initial=values[0] if values.ndim==2 and len(values) else None
+            final=values[-1] if values.ndim==2 and len(values) else None
+        for reverse,seed in ((False,initial),(True,final)):
+            if seed is not None:
+                seed=np.asarray(seed,float)
+                if seed.shape==model.center.shape and np.isfinite(seed).all():
+                    attempts.append((reverse,seed))
+    attempts.extend([(False,model.center),(True,model.center)])
     if hasattr(model,"seeds"):
         seeds=list(model.seeds(model.center,6))
         attempts.extend((False,seed) for seed in seeds if not np.array_equal(seed,model.center))

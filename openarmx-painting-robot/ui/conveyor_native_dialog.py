@@ -65,6 +65,10 @@ class ConveyorNativeReport(QDialog):
         diagnostics.clicked.connect(self.export_diagnostics)
         diagnostics.setEnabled(bool(result.get("ik_diagnostics")))
         buttons.addButton(diagnostics,QDialogButtonBox.ActionRole)
+        workspace=QPushButton("Export IK workspace map CSV")
+        workspace.clicked.connect(self.export_workspace)
+        workspace.setEnabled(bool(result.get("workspace_records")))
+        buttons.addButton(workspace,QDialogButtonBox.ActionRole)
         layout.addWidget(buttons)
         self.groups.currentIndexChanged.connect(self.refresh); self.refresh()
 
@@ -85,11 +89,16 @@ class ConveyorNativeReport(QDialog):
         search=self.result.get("ik_search",{})
         mode=("IK-screened strokes only" if kind=="IK_SCREENED" else "GEOMETRY ONLY — IK not checked")
         timing=f"Global painting {self.result.get('paint_time_s',0):.2f}s; estimated transfer gaps {self.result.get('transfer_gap_s',0):.2f}s."
-        trial=(f" IK placements: {search['placements_passed']}/{search['placements_tested']} passed; "
-               f"{len(self.result.get('ik_diagnostics',[]))} failed/untested."
-               + (" Search time budget reached." if search.get("deadline_reached") else "")) if search else ""
+        group_search=search.get("groups",{}).get(gid,{}) if gid is not None else {}
+        trial=(f" Workspace IK: {search['placements_passed']}/{search['placements_tested']} placements passed; "
+               f"{search.get('workers',1)} workers; {search.get('optimizer','')}. "
+               + (f"Selected group: {group_search['passed']}/{group_search['tested']} passed at "
+                  f"{group_search['distinct_x']} tested X points. " if group_search else "")
+               + (" Time/trial budget reached." if any(search.get(k) for k in
+                  ("deadline_reached","trial_budget_reached","placement_budget_reached")) else "")) if search else ""
         self.summary.setText(f"{mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
-            f"Candidate union: {potential:.1f} mm² · IK-knot-passed area: {data['ik_area_mm2']:.1f} mm² · "
+            f"Geometry union: {potential:.1f} mm² · Workspace IK union: {data.get('workspace_ik_area_mm2',0):.1f} mm² · "
+            f"Scheduled IK area: {data['ik_area_mm2']:.1f} mm² · "
             f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "
             f"{data['uncovered_samples']-data['no_candidate_samples']} not scheduled. "
             "Bounded search, not proof of optimality or infeasibility."
@@ -135,6 +144,15 @@ class ConveyorNativeReport(QDialog):
         if not path.lower().endswith(".csv"): path+=".csv"
         try: save_ik_diagnostics_csv(path,self.result)
         except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export diagnostics",str(exc))
+
+    def export_workspace(self):
+        from core.conveyor_native import save_workspace_csv
+        path,_=QFileDialog.getSaveFileName(self,"Save exact tested IK workspace placements",
+            "robot1_conveyor_native_workspace.csv","CSV (*.csv)")
+        if not path: return
+        if not path.lower().endswith(".csv"): path+=".csv"
+        try: save_workspace_csv(path,self.result)
+        except (OSError,ValueError) as exc: QMessageBox.warning(self,"Export workspace",str(exc))
 
     def done(self,value):
         self.plot.close(); super().done(value)

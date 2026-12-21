@@ -10,7 +10,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
-from core.conveyor_native import generate, reach_interval, schedule, Stroke, save_preview_csv, schedule_ik, _placement_window, save_ik_diagnostics_csv
+from core.conveyor_native import generate, reach_interval, schedule, Stroke, save_preview_csv, _placement_window, save_ik_diagnostics_csv, save_workspace_csv
+from core.conveyor_native_workspace import map_workspace, optimize, Placement
 from test_conveyor_assisted import plate, PROFILE, MOTION, CPU, HAS_VTK
 
 class NativeTests(unittest.TestCase):
@@ -150,11 +151,11 @@ class NativeTests(unittest.TestCase):
         candidates=[Stroke(1,"fails",p,q,t,np.array([0]),0.,4.,100.),
                     Stroke(2,"later",p,q,t,np.array([1]),0.,4.,100.),
                     Stroke(3,"good",p,q,t,np.array([2]),0.,4.,100.)]
-        def screen(s,start,deadline):
+        def screen(s,start,deadline,**kwargs):
             passed=s.group==3 or (s.group==2 and start>=1.)
             return ("IK_KNOTS_PASSED",2,{}) if passed else ("IK_UNRESOLVED",0,{"failed_knot":0})
-        r,d,stats=schedule_ik(candidates,np.array([100.,20.,5.]),np.eye(4),
-            30.,150.,0.,6.,30.,screen,lambda:None,time.monotonic()+5.)
+        r,d,stats,records,union=map_workspace(candidates,np.array([100.,20.,5.]),np.eye(4),
+            30.,150.,0.,6.,30.,screen,lambda:None,time.monotonic()+5.,workers=2)
         self.assertEqual({p[0].group for p in r},{2,3})
         self.assertGreaterEqual(next(p[1] for p in r if p[0].group==2),1.)
         self.assertTrue(all(a[1]+a[0].duration<=b[1] for a,b in zip(r,r[1:])))
@@ -172,8 +173,8 @@ class NativeTests(unittest.TestCase):
     def test_ik_deadline_never_admits_untested(self):
         q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3))
         stroke=Stroke(1,"A",p,q,np.array([0.,1.]),np.array([0]),0.,1.,100.)
-        r,d,stats=schedule_ik([stroke],np.ones(1),np.eye(4),30.,150.,0.,2.,5.,
-            lambda *args: ("UNTESTED_BUDGET",0,{}),lambda:None,10.,clock=lambda:0.)
+        r,d,stats,records,union=map_workspace([stroke],np.ones(1),np.eye(4),30.,150.,0.,2.,5.,
+            lambda *args,**kwargs: ("UNTESTED_BUDGET",0,{}),lambda:None,10.,clock=lambda:0.,workers=1)
         self.assertFalse(r); self.assertTrue(d); self.assertEqual(stats["placements_passed"],0)
         self.assertTrue(all(x["ik_status"]=="UNTESTED_BUDGET" for x in d))
 
@@ -185,12 +186,86 @@ class NativeTests(unittest.TestCase):
         def recover(s,deadline):
             if len(candidates)==1:
                 candidates.append(Stroke(1,"IK_POSE_ALTERNATIVE",p,q,s.offsets,s.hits,0.,1.,100.))
-        def screen(s,*_):
+        def screen(s,*_,**kwargs):
             return ("IK_KNOTS_PASSED",2,{}) if s.strategy!="A" else ("IK_UNRESOLVED",0,{})
-        r,d,_=schedule_ik(candidates,np.ones(1),np.eye(4),30.,150.,0.,2.,5.,screen,
-            lambda:None,time.monotonic()+3.,recover=recover)
+        r,d,_,records,union=map_workspace(candidates,np.ones(1),np.eye(4),30.,150.,0.,2.,5.,screen,
+            lambda:None,time.monotonic()+3.,recover=recover,workers=1)
         self.assertEqual(r[0][0].strategy,"IK_POSE_ALTERNATIVE")
         self.assertEqual(d[0]["strategy"],"A")
+
+    def test_workspace_round_robin_all_groups_before_repeats(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3)); t=np.array([0.,.1])
+        candidates=[Stroke(g,"A",p,q,t,np.array([g-1]),0.,2.,100.) for g in range(1,13)]
+        def screen(s,*args,**kwargs):
+            return ("IK_UNRESOLVED",0,{}) if s.group==1 else ("IK_KNOTS_PASSED",2,{})
+        r,d,stats,records,union=map_workspace(candidates,np.ones(12),np.eye(4),30.,150.,0.,3.,5.,
+            screen,lambda:None,time.monotonic()+5.,workers=4,max_trials=12)
+        self.assertEqual({x["group_id"] for x in records},set(range(1,13)))
+        self.assertEqual(stats["placements_tested"],12)
+        self.assertEqual(stats["placements_passed"],11)
+        self.assertFalse(union[0]); self.assertTrue(union[1:].all())
+        self.assertTrue(all(x["group_id"]!=1 for x in records if x["scheduled"]))
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"workspace.csv"
+            save_workspace_csv(path,dict(workspace_records=records,start_x_m=.59,speed_mm_s=30.))
+            with path.open() as f: rows=list(csv.DictReader(f))
+            self.assertEqual(len(rows),12)
+            self.assertTrue(all(x["record_type"]=="EXACT_TESTED_PLACEMENT_NOT_EXECUTABLE" for x in rows))
+            self.assertTrue(all(float(x["product_world_x_m"])>=.59 for x in rows))
+
+    def test_parallel_workspace_workers_really_overlap(self):
+        import time
+        q=np.tile([0.,0.,0.,1.],(2,1)); p=np.zeros((2,3)); t=np.array([0.,.1])
+        candidates=[Stroke(i,"A",p,q,t,np.array([i]),0.,0.,100.) for i in range(3)]
+        barrier=threading.Barrier(3)
+        def screen(s,*args,**kwargs):
+            barrier.wait(timeout=3.)
+            return "IK_KNOTS_PASSED",2,{}
+        r,d,stats,records,union=map_workspace(candidates,np.ones(3),np.eye(4),30.,150.,0.,1.,5.,
+            screen,lambda:None,time.monotonic()+5.,workers=3,max_trials=3)
+        self.assertEqual(stats["placements_passed"],3)
+        self.assertTrue(union.all())
+        self.assertEqual(len(r),1)  # competing times cannot overlap
+
+    def test_global_optimizer_beats_late_short_stroke_regression(self):
+        q=np.tile([0.,0.,0.,1.],(2,1))
+        def place(i,t,d,hits,x=0.):
+            # Product coordinates chosen so all endpoint World TCPs match.
+            p=np.array([[x-30*t,0.,0.],[x-30*(t+d),0.,0.]])
+            return Placement(i,Stroke(i,"A",p,q,np.array([0.,d]),np.array(hits),
+                t,t,100.),t,{"ik_status":"IK_KNOTS_PASSED"})
+        placements=[place(0,4.,.05,[0]),place(1,0.,2.,[0,1,2]),
+                    place(2,2.1,1.5,[2,3,4]),place(3,3.7,.2,[4,5])]
+        weights=np.array([1.,20.,20.,20.,20.,20.])
+        for use_milp in (False,True):
+            r,method=optimize(placements,weights,np.eye(4),30.,150.,0.,5.,
+                lambda:None,use_milp=use_milp)
+            self.assertEqual([s.group for s,*_ in r],[1,2,3])
+            self.assertAlmostEqual(sum(gain for _,_,gain,_,_ in r),weights.sum())
+            self.assertTrue(all(a[1]+a[0].duration<=b[1] for a,b in zip(r,r[1:])))
+
+    def test_global_optimizer_checks_consecutive_not_all_pair_transfers(self):
+        q=np.tile([0.,0.,0.,1.],(2,1))
+        def place(i,t,d,start_world,end_world):
+            p=np.array([[start_world-30*t,0.,0.],[end_world-30*(t+d),0.,0.]])
+            return Placement(i,Stroke(i,"A",p,q,np.array([0.,d]),np.array([i]),
+                t,t,100.),t,{})
+        # The middle painting stroke itself travels quickly. It is not a
+        # transfer; pairwise conflict between non-neighbour strokes is false.
+        placements=[place(0,0.,.1,0.,0.),place(1,.1,1.,0.,200.),place(2,1.1,.1,200.,200.)]
+        for use_milp in (False,True):
+            r,_=optimize(placements,np.ones(3),np.eye(4),30.,150.,0.,2.,
+                         lambda:None,use_milp=use_milp)
+            self.assertEqual(len(r),3)
+
+    def test_workspace_partial_pass_is_not_a_feasible_placement(self):
+        import time
+        p=np.zeros((2,3)); q=np.tile([0.,0.,0.,1.],(2,1))
+        s=Stroke(1,"A",p,q,np.array([0.,.1]),np.array([0]),0.,0.,100.)
+        r,d,stats,records,union=map_workspace([s],np.ones(1),np.eye(4),30.,150.,0.,1.,5.,
+            lambda *args,**kwargs: ("IK_KNOTS_PASSED",1,{}),lambda:None,time.monotonic()+2.,workers=1)
+        self.assertFalse(r); self.assertFalse(union.any()); self.assertEqual(d[0]["ik_status"],"IK_INCOMPLETE")
 
     def test_numerical_model_fk_and_joint_export(self):
         import time
