@@ -16,10 +16,11 @@ def search_grid(lo, hi, step_mm, reference):
     count=int(math.floor((hi-lo)/step))+1
     if count>100000:
         raise ValueError("World X search exceeds 100,000 positions; increase configured resolution")
-    grid=np.minimum(hi,lo+np.arange(count)*step)
-    extra=[hi]
-    if lo<=reference<=hi: extra.append(reference)
-    return np.unique(np.r_[grid,extra])
+    low=math.ceil((lo-reference)/step); high=math.floor((hi-reference)/step)
+    grid=reference+np.arange(low,high+1)*step
+    grid=grid[(grid>=lo)&(grid<=hi)]
+    grid=np.unique(np.r_[grid,lo,hi])
+    return grid[np.lexsort((grid,np.abs(grid-reference)))]
 
 
 def _geometry(strokes, transform, reach, tilt_deg):
@@ -76,9 +77,53 @@ def _scores(mask, strokes):
     return raw,retained
 
 
+def load_coverage_index(path):
+    from scipy.sparse import csr_matrix
+    result={}
+    with np.load(path,allow_pickle=False) as data:
+        for key in data.files:
+            if not key.endswith("_weights"): continue
+            prefix=key[:-8]; gid=prefix[1:]
+            weights=data[key]; indices=data[prefix+"_indices"]; indptr=data[prefix+"_indptr"]
+            matrix=csr_matrix((np.ones(len(indices),np.uint8),indices,indptr),
+                              shape=(len(indptr)-1,len(weights)))
+            if not len(weights) or not np.all(np.isfinite(weights)&(weights>0)):
+                raise ValueError("Invalid surface area weights")
+            result[gid]=(matrix,weights)
+    return result
+
+
+def active_units(mask, strokes):
+    parts=[]; start=0
+    for stroke in strokes:
+        end=start+len(stroke["points"]); m=mask[:,start:end]
+        if stroke.get("pattern","").startswith("internal_"):
+            parts.append(m.all(axis=1)[:,None] & (end-start>=2))
+        else:
+            parts.append(m[:,:-1]&m[:,1:])
+        start=end
+    return np.concatenate(parts,axis=1) if parts else np.empty((len(mask),0),bool)
+
+
+def coverage_scores(mask, strokes, index, cache):
+    matrix,weights=index
+    active=active_units(mask,strokes)
+    if active.shape[1]!=matrix.shape[0]:
+        raise ValueError("Coverage index does not match generated strokes")
+    scores=[]
+    for row in active:
+        key=np.packbits(row).tobytes()
+        if key not in cache:
+            covered=np.zeros(len(weights),bool)
+            if row.any(): covered[matrix[row].indices]=True
+            cache[key]=(float(weights[covered].sum()),bool(covered.all()))
+        scores.append(cache[key])
+    return scores
+
+
 def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
-                     tilt_deg=MAX_FIXED_X_TILT_DEG, backend, stop=lambda:None, progress=lambda _:None):
-    """Exhaust configured grid, maximize geometric count, then retainable waypoints and nearest X."""
+                     tilt_deg=MAX_FIXED_X_TILT_DEG, backend, stop=lambda:None, progress=lambda _:None, coverage_index=None):
+    """Search around current X; prioritize union of sampled selected surface area."""
     from Standard_Workspace import standard_geometry_diagnostics
     if not np.isfinite(tilt_deg) or not 0<=tilt_deg<=MAX_FIXED_X_TILT_DEG:
         raise ValueError("Invalid standard geometry tilt limit")
@@ -103,6 +148,9 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
         geom=_geometry(group,transform,reach,tilt_deg)
         batch=max(1,min(128,1_000_000//len(points)))
         best=None
+        index=coverage_index[str(gid)] if coverage_index is not None else None
+        cache={}
+        tested=0
         before=backend.gpu_calls
         for start in range(0,len(grid),batch):
             stop()
@@ -116,12 +164,20 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
                 d=standard_geometry_diagnostics(points[col],shifted,reach,tilt_deg)
                 mask[row,col]=int(d is None or not d["outside"])
             raw,retained=_scores(mask.astype(bool),group)
-            # Prefer geometrically nonexcluded points, then retainable continuous
-            # strokes, then the nearest configured position (lower X breaks ties).
-            for x,r,k in zip(xs,raw,retained):
+            area_scores=coverage_scores(mask.astype(bool),group,index,cache) if index is not None else None
+            tested+=len(xs)
+            for j,(x,r,k) in enumerate(zip(xs,raw,retained)):
                 key=(int(r),int(k),-abs(float(x)-reference),-float(x))
+                if index is not None:
+                    area,complete=area_scores[j]
+                    key=(bool(complete),area,int(r),int(k),-abs(float(x)-reference),-float(x))
+                    # Among complete area candidates prefer the nearest X.
+                    if complete:
+                        key=(True,area,-abs(float(x)-reference),-float(x),int(r),int(k))
                 if best is None or key>best[0]:
                     best=(key,float(x))
+            # Grid is ordered nearest-first; a full-area solution cannot be improved.
+            if index is not None and best[0][0]: break
         _,x=best
         shifted=product.copy(); shifted[0,3]=x
         exact=inverse@shifted
@@ -132,14 +188,22 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
             d=standard_geometry_diagnostics(point,exact,reach,tilt_deg)
             mask.append(d is None or not d["outside"])
         raw,retained=_scores(np.asarray([mask],bool),group)
-        if (int(raw[0]),int(retained[0]))!=best[0][:2]:
-            raise RuntimeError("World X numerical score disagrees with original geometry validation")
+        if index is None:
+            if (int(raw[0]),int(retained[0]))!=best[0][:2]:
+                raise RuntimeError("World X numerical score disagrees with original geometry validation")
+        else:
+            area,complete=coverage_scores(np.asarray([mask],bool),group,index,{})[0]
+            if (complete,area)!=best[0][:2]:
+                raise RuntimeError("World X area score disagrees with original geometry validation")
         info=dict(world_x_m=x,total=len(points),geometric_count=int(raw[0]),
                   retained_count=int(retained[0]),percent=100.*int(raw[0])/len(points),
-                  retained_percent=100.*int(retained[0])/len(points),tested_positions=len(grid),
+                  retained_percent=100.*int(retained[0])/len(points),tested_positions=tested,
                   gpu_batches=backend.gpu_calls-before)
+        if index is not None:
+            info.update(coverage_percent=100.*area/float(index[1].sum()),all_surface_samples_covered=complete,
+                        covered_area_mm2=area,target_area_mm2=float(index[1].sum()))
         results[str(gid)]=info
         progress("STANDARD_PROGRESS_JSON="+json.dumps(dict(stage="world_x",done=len(results),total=len(grouped),
-            remaining_s=None,message=f"Group {gid}: World X {x:.4f} m · {info['percent']:.2f}% geometric · "
-            f"{info['retained_percent']:.2f}% retained continuous samples · {len(grid)} positions · GPU batches {info['gpu_batches']}")))
+            remaining_s=None,message=f"Group {gid}: World X {x:.4f} m · {info['percent']:.2f}% waypoint geometry · "+(f"{100. if complete else min(99.99,info['coverage_percent']):.2f}% selected surface coverage · " if index is not None else "")+
+            f"{info['retained_percent']:.2f}% retained continuous samples · {tested} positions · GPU batches {info['gpu_batches']}")))
     return results

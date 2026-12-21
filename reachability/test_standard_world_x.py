@@ -124,6 +124,48 @@ class TestStandardWorldX(unittest.TestCase):
         for r in dense:
             np.testing.assert_array_equal(r["nozzle_point_product"],r["nozzle_point_world"])
 
+    def test_full_waypoint_reach_does_not_mean_complete_surface(self):
+        from scipy.sparse import csr_matrix
+        from core.standard_x_coverage import coverage_text
+        model,_=fixture()
+        strokes=[stroke(2,[point(-1500),point(-1510)])]
+        index={"2":(csr_matrix([[1,0]],dtype=np.uint8),np.array([1.,3.]))}
+        result=optimize_group_x(model,strokes,np.eye(4),np.eye(4),settings(),
+                                backend=ComputeBackend("cpu"),coverage_index=index)["2"]
+        self.assertEqual(result["percent"],100.)
+        self.assertEqual(result["coverage_percent"],25.)
+        self.assertFalse(result["all_surface_samples_covered"])
+        self.assertEqual(coverage_text(99.999999,False),"99.99%")
+
+    def test_area_priority_over_waypoint_count(self):
+        from scipy.sparse import csr_matrix
+        model,_=fixture()
+        strokes=[stroke(1,[point(-1500),point(-1510)]*20),
+                 stroke(1,[point(1500),point(1510)])]
+        hits=np.zeros((40,3),np.uint8)
+        hits[:39,0]=1; hits[39,1:]=1
+        index={"1":(csr_matrix(hits),np.array([1.,3.,3.]))}
+        for backend in (ComputeBackend("cpu"),emulated_gpu()):
+            result=optimize_group_x(model,strokes,np.eye(4),np.eye(4),settings(),
+                                    backend=backend,coverage_index=index)["1"]
+            self.assertLess(result["world_x_m"],0.)
+            self.assertAlmostEqual(result["coverage_percent"],600./7.)
+            self.assertLess(result["percent"],10.)
+
+    def test_full_area_search_chooses_nearest_x_and_grid_both_directions(self):
+        from scipy.sparse import csr_matrix
+        model,_=fixture()
+        strokes=[stroke(1,[point(0),point(10)])]
+        index={"1":(csr_matrix([[1,1]],dtype=np.uint8),np.array([1.,3.]))}
+        grid=search_grid(-.3,.4,50.,.02)
+        self.assertAlmostEqual(grid[0],.02)
+        self.assertTrue(np.any(grid<.02) and np.any(grid>.02))
+        result=optimize_group_x(model,strokes,np.eye(4),np.eye(4),settings(),
+                                backend=ComputeBackend("cpu"),coverage_index=index)["1"]
+        self.assertEqual(result["world_x_m"],0.)
+        self.assertTrue(result["all_surface_samples_covered"])
+        self.assertLess(result["tested_positions"],len(search_grid(-2,2,5,0)))
+
     def test_gpu_failure_and_cancel(self):
         model,_=fixture()
         strokes=[stroke(1,[point(-1500),point(-1510)]*20)]

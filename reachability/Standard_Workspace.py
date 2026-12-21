@@ -159,9 +159,10 @@ def main():
         if "world_x_search" in request:
             if set(robots)!={"robot1"}:
                 raise ValueError("Standard World X search supports Robot 1 only")
-            from Standard_World_X import optimize_group_x
+            from Standard_World_X import optimize_group_x, load_coverage_index
             group_x=optimize_group_x(model,request["strokes"],product,robots["robot1"],
-                request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress)
+                request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress,
+                coverage_index=load_coverage_index(request["world_x_coverage_index"]))
         result=screen(model,request["strokes"],product,robots,progress=progress,
             geometry_filter=True,tilt_deg=tilt,backend=backend,group_x=group_x)
         if group_x is not None:

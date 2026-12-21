@@ -493,7 +493,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         if cancel_event.is_set():
             raise RuntimeError("Standard waypoint generation cancelled")
     from core.fast_paint_coverage import VTKSurface
-    from core.standard_coverage import optimize_coverage,refine_tcp_spacing
+    from core.standard_coverage import optimize_coverage,refine_tcp_spacing,optimize_group_coverage
     from core.compute_backend import get_backend
     from core.standard_drafts import control_indices
     from core.standard_clearance import AdjacentStandoff
@@ -510,7 +510,11 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         result["rejected"]["tcp_spacing_split"]=splits
     for patch,summary in result["patch_summary"].items():
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
-    repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
+    coverage_optimizer=optimize_coverage
+    if world_x_search is not None:
+        from functools import partial
+        coverage_optimizer=partial(optimize_group_coverage,assignments=assignments)
+    repairs,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,result["strokes"],
         profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
         circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"},
         internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")})
@@ -538,7 +542,13 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         summary["surface_group_id"]=assignments[int(patch)]
     for stroke in result["strokes"]:
         stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
+    indexes=None
+    if world_x_search is not None:
+        from core.standard_x_coverage import build_index,write_index,final_group_coverage
+        indexes=build_index(vertices,faces,labels,allowed,assignments,result["strokes"],
+                            profile,spacing,surface,cancel,progress_callback)
     if not result["strokes"]:
+        if indexes is not None: result["group_coverage"]=final_group_coverage(indexes,[])
         return result
     progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -552,6 +562,9 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                      world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg))
         if world_x_search is not None:
             request["world_x_search"]=dict(world_x_search)
+            index_path=src.with_suffix(".coverage.npz")
+            write_index(index_path,indexes)
+            request["world_x_coverage_index"]=str(index_path)
         src.write_text(json.dumps(request,default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
@@ -615,7 +628,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 f"Removed {filter_info['rejected']} geometrically unreachable samples; "
                 f"{filter_info['isolated']} isolated samples withheld. Rechecking retained coverage.")
             # Recalculate actual coverage, without introducing any unscreened repairs.
-            _,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,kept,
+            _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,kept,
                 profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance)
             blocked=set(coverage["blocked_stroke_indices"])
             if blocked:
@@ -634,5 +647,10 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             result["coverage"]=coverage
     for stroke in result["strokes"]:
         stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
+    if indexes is not None:
+        result["group_coverage"]=final_group_coverage(indexes,result["strokes"])
+        for gid,info in result["world_x_groups"].items():
+            stats=result["group_coverage"][gid]
+            info.update({k:v for k,v in stats.items() if k not in ("face_fraction","target_mask")})
     progress_event(progress_callback,"complete","Standard waypoint generation finished",done=1,total=1,remaining_s=0.)
     return result

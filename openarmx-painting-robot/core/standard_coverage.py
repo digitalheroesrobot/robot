@@ -291,3 +291,36 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
         stop_reason=stop_reason,
         )
+
+
+def optimize_group_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
+                            surface,cancel,progress,*,assignments,**kwargs):
+    """Repair each group's own selected area, without borrowing other groups' strokes."""
+    groups=sorted(set(assignments.values()))
+    if len(groups)==1:
+        return optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
+            surface,cancel,progress,**kwargs)
+    repairs=[]; reports=[]; blocked=[]
+    for gid in groups:
+        cancel()
+        patches=[p for p in selected if assignments[int(p)]==gid]
+        indices=[i for i,s in enumerate(strokes) if assignments[int(s["patch_id"])]==gid]
+        added,report=optimize_coverage(vertices,faces,labels,allowed,patches,[strokes[i] for i in indices],
+            profile,spacing,pitch,surface,cancel,progress,**kwargs)
+        repairs.extend(added); reports.append(report)
+        blocked.extend(indices[i] for i in report["blocked_stroke_indices"])
+    if sum(len(s["points"]) for i,s in enumerate(strokes) if i not in set(blocked))+sum(len(s["points"]) for s in repairs)>30000:
+        raise ValueError("Standard coverage repair exceeds 30,000 waypoint budget")
+    combined=dict(reports[0])
+    for key in ("target_area_mm2","uncovered_area_mm2","repair_strokes","attempts","blocked_baseline_strokes",
+                "blocked_gun_strokes","blocked_standoff_strokes","blocked_occluded_strokes"):
+        combined[key]=sum(r[key] for r in reports)
+    for key in ("before_percent","after_percent"):
+        combined[key]=sum(r[key]*r["target_area_mm2"] for r in reports)/combined["target_area_mm2"]
+    combined["all_samples_covered"]=all(r["all_samples_covered"] for r in reports)
+    combined["blocked_stroke_indices"]=sorted(blocked)
+    combined["target_mask"]=np.logical_or.reduce([r["target_mask"] for r in reports])
+    combined["face_fraction"]=np.maximum.reduce([r["face_fraction"] for r in reports])
+    combined["patches"]={p:stats for r in reports for p,stats in r["patches"].items()}
+    combined["stop_reason"]="; ".join(f"Group {gid}: {r['stop_reason']}" for gid,r in zip(groups,reports))
+    return repairs,combined

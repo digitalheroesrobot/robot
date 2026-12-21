@@ -456,6 +456,7 @@ class StandardWaypointReport(QDialog):
         vertices=preview_world_points(vertices,world_product)
         self.preview_vertices=vertices.copy()
         mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
+        self.coverage_mesh=mesh
         coverage=result.get("coverage")
         if coverage is not None:
             fraction=np.asarray(coverage["face_fraction"])
@@ -470,10 +471,13 @@ class StandardWaypointReport(QDialog):
         self.robot.setEnabled(self.robot.count()>1)
         sidebar.addWidget(QLabel("Preview robot")); sidebar.addWidget(self.robot)
         self.group=QComboBox()
+        from core.standard_x_coverage import coverage_text
         recommendations=result.get("world_x_groups",{})
         for gid,info in sorted(recommendations.items(),key=lambda item:int(item[0])):
-            self.group.addItem(f"Group {gid} — X {info['world_x_m']:.4f} m · {info['percent']:.1f}%",gid)
-        if not recommendations:
+            self.group.addItem(f"Group {gid} — X {info['world_x_m']:.4f} m · {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} surface coverage",gid)
+        for gid in sorted(set(result.get("group_coverage",{}))-set(recommendations),key=int):
+            self.group.addItem(f"Group {gid} — 0% surface coverage · no strokes",gid)
+        if not self.group.count():
             self.group.addItem("All strokes — configured X",None)
         sidebar.addWidget(QLabel("Product World X / surface group")); sidebar.addWidget(self.group)
         tabs=QTabWidget()
@@ -504,7 +508,13 @@ class StandardWaypointReport(QDialog):
         gid=self.group.currentData()
         pose=self.world_product.copy()
         if gid is not None:
-            pose[0,3]=self.result["world_x_groups"][gid]["world_x_m"]
+            recommendation=self.result.get("world_x_groups",{}).get(gid)
+            if recommendation is not None: pose[0,3]=recommendation["world_x_m"]
+            coverage=self.result.get("group_coverage",{}).get(gid)
+            if coverage is not None:
+                fraction=np.asarray(coverage["face_fraction"])
+                target=np.asarray(coverage["target_mask"],bool)
+                self.coverage_mesh.cell_data["coverage"]=np.where(target,np.where(fraction>=1.-1e-9,2,1),0)
         shift=1000.*(pose[0,3]-self.world_product[0,3])
         delta=1000.*(pose[0,3]-self.preview_x)
         self.mesh_actor.SetPosition(float(shift),0.,0.)

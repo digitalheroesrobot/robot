@@ -5802,9 +5802,10 @@ class MainWindow(QMainWindow):
             controls=sum(len(s["control_indices"]) for s in strokes)
             coverage=result["coverage"]
             screen=result["screen"]
+            from core.standard_x_coverage import coverage_text
             report=[f"Configured World X: {product[0,3]:.4f} m · independent group recommendations",
                 f"{controls} visible control waypoints; {total} guide samples after Finish Spray; {len(strokes)} separate strokes",
-                f"Selected-surface geometric coverage: {coverage['before_percent']:.2f}% → {coverage['after_percent']:.2f}%"
+                f"Selected-surface geometric coverage: {coverage_text(coverage['before_percent'],coverage['before_percent']==100.)} → {coverage_text(coverage['after_percent'],coverage['all_samples_covered'])}"
                 + ("" if coverage["all_samples_covered"] else " (remaining uncovered samples)"),
                 f"Nominal spray footprint: {result['footprint_mm']:.2f} mm; control spacing up to {result['control_spacing_mm']:.2f} mm (curves may need closer controls).",
                 f"Continuous circular hole-crossing guide samples: {sum(p['face']<0 for s in strokes for p in s['points'])} (spray stays on; no surface area credited to the void).",
@@ -5817,12 +5818,15 @@ class MainWindow(QMainWindow):
                 "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
             for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
                 report.append(f"Group ID {gid}: best World X {info['world_x_m']:.4f} m · "
-                              f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) not geometrically excluded · "
+                              f"selected surface coverage {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} · "
+                              f"{info['covered_area_mm2']:.1f}/{info['target_area_mm2']:.1f} mm² · "
+                              f"{info['uncovered_samples']} uncovered samples · "
+                              f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) waypoint geometry · "
                               f"{info['retained_percent']:.2f}% retainable continuous samples · "
                               f"{info['tested_positions']} X positions; GPU batches {info['gpu_batches']}.")
             absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
             for gid in sorted(absent):
-                report.append(f"Group ID {gid}: no generated strokes; no X recommendation.")
+                report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
             report.append("World X recommendations are static planning hypotheses, not a conveyor schedule. "
                           "Appended routes remain product-local; Analyse Trajectory 2 validates the configured pose.")
             geometry=result.get("geometry_filter")
