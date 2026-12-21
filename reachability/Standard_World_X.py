@@ -1,6 +1,7 @@
 """Robot 1 standard-waypoint World-X geometric search (not motion certification)."""
 import json
 import math
+import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 from Fixed_X_Analysis import MARGIN_M
@@ -151,6 +152,11 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
         index=coverage_index[str(gid)] if coverage_index is not None else None
         cache={}
         tested=0
+        trace=[]
+        last_report=-float("inf")
+        area_total=float(index[1].sum()) if index is not None else None
+        if index is not None:
+            ceiling_area,ceiling_full=coverage_scores(np.ones((1,len(points)),bool),group,index,cache)[0]
         before=backend.gpu_calls
         for start in range(0,len(grid),batch):
             stop()
@@ -174,10 +180,22 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
                     # Among complete area candidates prefer the nearest X.
                     if complete:
                         key=(True,area,-abs(float(x)-reference),-float(x),int(r),int(k))
+                trace.append([float(x),100.*area/area_total if index is not None else None,
+                              100.*int(r)/len(points),100.*int(k)/len(points),
+                              bool(complete) if index is not None else None])
                 if best is None or key>best[0]:
                     best=(key,float(x))
-            # Grid is ordered nearest-first; a full-area solution cannot be improved.
-            if index is not None and best[0][0]: break
+            # Retain the complete curve even after finding 100%. In particular,
+            # a later post-filter coverage reduction must not hide untested Xs.
+            now=time.monotonic()
+            if now-last_report>=.5 or tested==len(grid):
+                last_report=now
+                progress("STANDARD_PROGRESS_JSON="+json.dumps(dict(stage="world_x",done=tested,total=len(grid),
+                    remaining_s=None,message=f"Group {gid}: checked {tested}/{len(grid)} X positions "
+                    f"({float(grid.min()):.4f} to {float(grid.max()):.4f} m)")))
+        trace.sort(key=lambda row:row[0])
+        if tested!=len(grid) or not np.array_equal(np.array([row[0] for row in trace]),np.sort(grid)):
+            raise RuntimeError("Incomplete World X grid evaluation; refusing to recommend a position")
         _,x=best
         shifted=product.copy(); shifted[0,3]=x
         exact=inverse@shifted
@@ -198,12 +216,48 @@ def optimize_group_x(model, strokes, world_product, world_robot, settings, *,
         info=dict(world_x_m=x,total=len(points),geometric_count=int(raw[0]),
                   retained_count=int(retained[0]),percent=100.*int(raw[0])/len(points),
                   retained_percent=100.*int(retained[0])/len(points),tested_positions=tested,
-                  gpu_batches=backend.gpu_calls-before)
+                  gpu_batches=backend.gpu_calls-before,search_complete=True,grid_positions=len(grid),
+                  search_min_x_m=float(grid.min()),search_max_x_m=float(grid.max()),
+                  search_step_mm=float(settings["workspace_x_resolution_mm"]),reference_x_m=reference,
+                  coverage_curve=trace)
         if index is not None:
             info.update(coverage_percent=100.*area/float(index[1].sum()),all_surface_samples_covered=complete,
-                        covered_area_mm2=area,target_area_mm2=float(index[1].sum()))
+                        covered_area_mm2=area,target_area_mm2=area_total,
+                        search_best_coverage_percent=100.*area/area_total,search_best_complete=complete,
+                        generated_surface_ceiling_percent=100.*ceiling_area/area_total,
+                        generated_surface_ceiling_complete=ceiling_full)
         results[str(gid)]=info
         progress("STANDARD_PROGRESS_JSON="+json.dumps(dict(stage="world_x",done=len(results),total=len(grouped),
             remaining_s=None,message=f"Group {gid}: World X {x:.4f} m · {info['percent']:.2f}% waypoint geometry · "+(f"{100. if complete else min(99.99,info['coverage_percent']):.2f}% selected surface coverage · " if index is not None else "")+
-            f"{info['retained_percent']:.2f}% retained continuous samples · {tested} positions · GPU batches {info['gpu_batches']}")))
+            f"{info['retained_percent']:.2f}% retained continuous samples · {tested}/{len(grid)} positions (complete grid) · GPU batches {info['gpu_batches']}")))
     return results
+
+
+
+def verify_coverage_trace(info, settings, reference):
+    """Check the child supplied an actual score for every configured grid point."""
+    grid=np.sort(search_grid(settings["workspace_x_min_m"],settings["workspace_x_max_m"],
+                             settings["workspace_x_resolution_mm"],reference))
+    rows=info["coverage_curve"]
+    if (info.get("search_complete") is not True or info.get("grid_positions")!=len(grid)
+            or info.get("tested_positions")!=len(grid) or len(rows)!=len(grid)
+            or any(len(row)!=5 for row in rows)):
+        raise ValueError("Incomplete World X coverage graph")
+    if not np.array_equal(np.asarray([row[0] for row in rows],float),grid):
+        raise ValueError("World X coverage graph does not match the configured grid")
+    values=np.asarray([row[1:4] for row in rows],float)
+    if not np.isfinite(values).all() or np.any(values<0) or np.any(values>100.000000001):
+        raise ValueError("Invalid World X coverage graph scores")
+    if any(type(row[4]) is not bool for row in rows):
+        raise ValueError("Missing per-position surface completion flag")
+    if (info["search_min_x_m"]!=grid[0] or info["search_max_x_m"]!=grid[-1]
+            or info["reference_x_m"]!=reference or info["search_step_mm"]!=settings["workspace_x_resolution_mm"]):
+        raise ValueError("Inconsistent World X coverage graph settings")
+    best=max(rows,key=lambda row:(row[4],row[1],
+        -abs(row[0]-reference) if row[4] else row[2],
+        -row[0] if row[4] else row[3],
+        row[2] if row[4] else -abs(row[0]-reference),
+        row[3] if row[4] else -row[0]))
+    if (best[0]!=info["world_x_m"] or best[1]!=info["search_best_coverage_percent"]
+            or best[4]!=info["search_best_complete"]):
+        raise ValueError("World X recommendation is not the best recorded grid score")

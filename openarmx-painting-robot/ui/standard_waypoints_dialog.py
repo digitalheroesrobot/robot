@@ -485,6 +485,10 @@ class StandardWaypointReport(QDialog):
         tabs.addTab(text,"Results")
         terminal=QPlainTextEdit(); terminal.setReadOnly(True); terminal.setPlainText(progress_log)
         tabs.addTab(terminal,"Progress log")
+        from ui.standard_coverage_graph import StandardCoverageGraph
+        self.coverage_graph=StandardCoverageGraph(self)
+        tabs.addTab(self.coverage_graph,"Coverage graph")
+        if recommendations: tabs.setCurrentWidget(self.coverage_graph)
         sidebar.addWidget(tabs,1)
         sidebar.addWidget(QLabel(f"Append to active route: {robot.upper()}"))
         self.target_robot=robot
@@ -506,6 +510,7 @@ class StandardWaypointReport(QDialog):
         self.actors=[]
         from core.waypoint_display import UNANALYZED_COLOR
         gid=self.group.currentData()
+        self.coverage_graph.set_group(gid,self.result.get("world_x_groups",{}).get(gid))
         pose=self.world_product.copy()
         if gid is not None:
             recommendation=self.result.get("world_x_groups",{}).get(gid)

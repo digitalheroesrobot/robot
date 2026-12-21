@@ -598,6 +598,9 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                         expected={str(s["surface_group_id"]) for s in result["strokes"]}
                         if set(recommendations)!=expected:
                             raise RuntimeError("Incomplete group World X recommendations")
+                        from Standard_World_X import verify_coverage_trace
+                        for info in recommendations.values():
+                            verify_coverage_trace(info,world_x_search,float(world_product[0][3]))
                         result["world_x_groups"]=recommendations
                         for stroke in result["strokes"]:
                             x=float(recommendations[str(stroke["surface_group_id"])]["world_x_m"])

@@ -7,7 +7,7 @@ from Compute_Backend import ComputeBackend
 from test_compute_backend import backend as emulated_gpu
 from benchmark_compute_backend import fixture
 from Standard_Workspace import standard_geometry_diagnostics, screen
-from Standard_World_X import optimize_group_x, search_grid, _scores
+from Standard_World_X import optimize_group_x, search_grid, _scores, verify_coverage_trace
 from World_X_Search import hand_reach_bound
 
 def point(x,y=0,z=0):
@@ -106,9 +106,13 @@ class TestStandardWorldX(unittest.TestCase):
                 "assert r['world_x_search']['workspace_x_min_m']==-2.\n"
                 "assert all(s['surface_group_id']==9 for s in r['strokes'])\n"
                 "n=sum(len(s['points']) for s in r['strokes'])\n"
+                "curve=[[i*.005,100. if i==50 else 0.,100. if i==50 else 0.,100. if i==50 else 0.,i==50] for i in range(-400,401)]\n"
                 "result={'screen':{'robot1':[['IK_CANDIDATE']*len(s['points']) for s in r['strokes']]},"
                 "'world_x_groups':{'9':dict(world_x_m=.25,total=n,geometric_count=n,retained_count=n,"
-                "percent=100.,retained_percent=100.,tested_positions=5,gpu_batches=0)}}\n"
+                "percent=100.,retained_percent=100.,tested_positions=801,gpu_batches=0,search_complete=True,"
+                "grid_positions=801,search_min_x_m=-2.,search_max_x_m=2.,search_step_mm=5.,reference_x_m=0.,"
+                "search_best_coverage_percent=100.,search_best_complete=True,generated_surface_ceiling_percent=100.,"
+                "generated_surface_ceiling_complete=True,coverage_curve=curve)}}\n"
                 "json.dump(result,open(sys.argv[2],'w'))\n")
             def command(_self,args): return [sys.executable,*args[1:]]
             with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
@@ -135,6 +139,9 @@ class TestStandardWorldX(unittest.TestCase):
         self.assertEqual(result["percent"],100.)
         self.assertEqual(result["coverage_percent"],25.)
         self.assertFalse(result["all_surface_samples_covered"])
+        self.assertEqual(result["tested_positions"],len(search_grid(-2,2,5,0)))
+        self.assertEqual(result["generated_surface_ceiling_percent"],25.)
+        verify_coverage_trace(result,settings(),0.)
         self.assertEqual(coverage_text(99.999999,False),"99.99%")
 
     def test_area_priority_over_waypoint_count(self):
@@ -164,7 +171,37 @@ class TestStandardWorldX(unittest.TestCase):
                                 backend=ComputeBackend("cpu"),coverage_index=index)["1"]
         self.assertEqual(result["world_x_m"],0.)
         self.assertTrue(result["all_surface_samples_covered"])
-        self.assertLess(result["tested_positions"],len(search_grid(-2,2,5,0)))
+        self.assertEqual(result["tested_positions"],len(search_grid(-2,2,5,0)))
+        verify_coverage_trace(result,settings(),0.)
+
+    def test_graph_exhausts_both_directions_and_finds_better_x_far_from_current(self):
+        from scipy.sparse import csr_matrix
+        import copy
+        model,_=fixture()
+        product=np.eye(4); product[0,3]=5.9
+        robot=np.eye(4); robot[0,3]=4.5
+        strokes=[stroke(2,[point(0),point(10)])]
+        bounds=settings(4.,6.,10.)
+        index={"2":(csr_matrix([[1,0]],dtype=np.uint8),np.array([89.,11.]))}
+        a=optimize_group_x(model,strokes,product,robot,bounds,
+                          backend=ComputeBackend("cpu"),coverage_index=index)["2"]
+        b=optimize_group_x(model,strokes,product,robot,bounds,
+                          backend=emulated_gpu(),coverage_index=index)["2"]
+        self.assertEqual(a["coverage_curve"],b["coverage_curve"])
+        self.assertLess(a["world_x_m"],5.9)
+        self.assertEqual(a["coverage_percent"],89.)
+        verify_coverage_trace(a,bounds,5.9)
+        rows=a["coverage_curve"]
+        self.assertEqual(rows[0][0],4.)
+        self.assertEqual(rows[-1][0],6.)
+        for x in (4.,5.,5.9):
+            self.assertTrue(any(abs(row[0]-x)<1e-9 for row in rows))
+        self.assertEqual(len(rows),a["grid_positions"])
+        for mutate in (lambda v:v["coverage_curve"].pop(),
+                       lambda v:v["coverage_curve"].__setitem__(0,v["coverage_curve"][1]),
+                       lambda v:v.__setitem__("world_x_m",6.)):
+            broken=copy.deepcopy(a); mutate(broken)
+            with self.assertRaises(ValueError): verify_coverage_trace(broken,bounds,5.9)
 
     def test_gpu_failure_and_cancel(self):
         model,_=fixture()

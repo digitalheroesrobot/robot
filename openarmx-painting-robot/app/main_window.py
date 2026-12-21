@@ -5823,7 +5823,11 @@ class MainWindow(QMainWindow):
                               f"{info['uncovered_samples']} uncovered samples · "
                               f"{info['geometric_count']}/{info['total']} ({info['percent']:.2f}%) waypoint geometry · "
                               f"{info['retained_percent']:.2f}% retainable continuous samples · "
-                              f"{info['tested_positions']} X positions; GPU batches {info['gpu_batches']}.")
+                              f"{info['tested_positions']}/{info['grid_positions']} X positions (complete grid); GPU batches {info['gpu_batches']}.")
+                report.append(f"  X scan {info['search_min_x_m']:.4f}–{info['search_max_x_m']:.4f} m at "
+                              f"{info['search_step_mm']:g} mm; "
+                              f"maximum predicted coverage {coverage_text(info['search_best_coverage_percent'],info['search_best_complete'])}; "
+                              f"generated-stroke coverage ceiling {coverage_text(info['generated_surface_ceiling_percent'],info['generated_surface_ceiling_complete'])}.")
             absent=set(result["surface_groups"].values())-{int(g) for g in result.get("world_x_groups",{})}
             for gid in sorted(absent):
                 report.append(f"Group ID {gid}: no generated strokes; 0% selected surface coverage; no X recommendation.")
