@@ -57,12 +57,69 @@ def _stage_json(path, payload, *, compact):
     return tmp
 
 
+def expand_fixed_x_repeats(candidate, records):
+    """Expand exact analyzed geometry into independent spray-on groups.
+
+    Keep every knot, even at a shared endpoint. Reverse both the pose and
+    joint sequences for alternating open passes, never synthesize a joint
+    path or a connector. The controller must re-time and preflight each
+    paint segment and every spray-off transfer using the live scene.
+    """
+    from core.conveyor_group_report import fixed_x_repeat_groups
+    if candidate.get("status")!="JOINT_GEOMETRY_ONLY":
+        raise ValueError("No fixed-X joint candidate")
+    if any(not bool(r.get("spray_on",True)) for r in records):
+        raise ValueError("Explicit spray-OFF rows are not supported")
+    groups=fixed_x_repeat_groups(records)
+    sections=candidate["sections"]
+    if len(groups)!=len(sections):
+        raise ValueError("Recorded group count differs from analysed sections")
+    copies=[]; sequence=[]
+    for (count,group),section in zip(groups,sections):
+        if len(group)<2 or len(group)!=len(section["poses"]):
+            raise ValueError("Recorded waypoint count differs from analysed section")
+        segments=section["segments"]
+        if not segments or [s["kind"] for s in segments]!=["transfer"]*(len(segments)-1)+["paint"]:
+            raise ValueError("Missing painting or invalid transfer sequence")
+        positions=np.asarray([r["nozzle_point_product"] for r in group],dtype=float)
+        if positions.shape!=(len(group),3) or not np.isfinite(positions).all():
+            raise ValueError("Invalid recorded CAD-frame spray points")
+        # Match the existing repeat direction convention (near-closed
+        # curves count as closed; any actual seam gap is a runtime transfer).
+        lengths=np.linalg.norm(np.diff(positions,axis=0),axis=1)
+        positive=lengths[lengths>1e-12]
+        gap=np.linalg.norm(positions[-1]-positions[0])
+        closed=(len(group)>=4 and len(positive)>0
+                and gap<=max(float(np.median(positive))*1.5,1e-9)
+                and gap<=max(float(np.sum(lengths))*.10,1e-9))
+        for index in range(count):
+            reverse=not closed and index%2==1
+            item=copy.deepcopy(section)
+            gid=len(copies)+1
+            if copies:
+                item["segments"]=[item["segments"][-1]]
+                item["entry_policy"]="plan_at_runtime"
+            if reverse:
+                item["poses"]=list(reversed(item["poses"]))
+                item["segments"][-1]["positions"]=list(reversed(item["segments"][-1]["positions"]))
+                if "source_rows" in item:
+                    item["source_rows"]=list(reversed(item["source_rows"]))
+            item["group_id"]=str(gid)
+            item["section"]=gid
+            copies.append(item)
+            sequence.extend((record,gid) for record in (reversed(group) if reverse else group))
+    return sequence,dict(candidate,sections=copies)
+
+
 def write_plan(csv_path, output_rows, candidate, records, transform, speed):
     if candidate.get("status") != "JOINT_GEOMETRY_ONLY":
         raise ValueError("No fixed-X joint candidate")
-    if any(int(r.get("_repeat_count", 1)) != 1 or not bool(r.get("spray_on", True))
-           for r in records):
-        raise ValueError("Record repeat passes as separate analysed groups")
+    from core.conveyor_group_report import fixed_x_repeat_groups
+    repeat_groups = fixed_x_repeat_groups(records)
+    if any(not bool(r.get("spray_on", True)) for r in records):
+        raise ValueError("Explicit spray-OFF rows are not supported")
+    if any(count!=1 for count,_ in repeat_groups):
+        _,candidate=expand_fixed_x_repeats(candidate,records)
     sections = copy.deepcopy(candidate["sections"])
     ids = list(dict.fromkeys(str(r["group_id"]) for r in output_rows))
     if len(ids) != len(sections):

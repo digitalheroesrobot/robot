@@ -1662,81 +1662,93 @@ class ProductViewer(QWidget):
             )
             return False
 
-        # Repeat each source group continuously. Closed paths keep their
-        # original direction; open paths alternate forward and reverse passes.
-        # A source group keeps one CSV group_id across all passes so no
-        # artificial SPRAY-OFF transfer is inserted at a reversal point.
-        grouped_records = {}
-        for record in records:
-            source_group_id = int(
-                record.get("group_id", int(record.get("stroke_id", 0)) + 1)
-            )
-            grouped_records.setdefault(source_group_id, []).append(record)
-
-        export_sequence = []
-        output_group_id = 0
-        for source_group_id, group_records in grouped_records.items():
-            repeat_count = max(
-                1, min(99, int(group_records[0].get("_repeat_count", 1)))
-            )
-            positions = np.asarray([
-                record["nozzle_point_product"] for record in group_records
-            ], dtype=np.float64)
-            closed_path = False
-            if len(positions) >= 4 and np.all(np.isfinite(positions)):
-                segment_lengths = np.linalg.norm(
-                    np.diff(positions, axis=0), axis=1
+        # Fixed-X repeat export uses one complete independently preflighted
+        # execution group per pass. The raw CSV-only workflow keeps its legacy
+        # behavior, including continuous serpentine repetitions.
+        analysed_sections=(painting_plan or {}).get("sections",[])
+        if painting_plan is not None and not unvalidated_reason:
+            from core.painting_plan_export import expand_fixed_x_repeats
+            try:
+                export_sequence,expanded=expand_fixed_x_repeats(painting_plan,records)
+                analysed_sections=expanded["sections"]
+            except (ValueError,TypeError,KeyError) as exc:
+                QMessageBox.critical(self,"Export trajectory",str(exc))
+                return False
+        else:
+            # Repeat each source group continuously. Closed paths keep their
+            # original direction; open paths alternate forward and reverse passes.
+            # A source group keeps one CSV group_id across all passes so no
+            # artificial SPRAY-OFF transfer is inserted at a reversal point.
+            grouped_records = {}
+            for record in records:
+                source_group_id = int(
+                    record.get("group_id", int(record.get("stroke_id", 0)) + 1)
                 )
-                positive_segments = segment_lengths[segment_lengths > 1e-12]
-                if positive_segments.size:
-                    median_spacing = float(np.median(positive_segments))
-                    path_length = float(np.sum(segment_lengths))
-                    endpoint_gap = float(np.linalg.norm(
-                        positions[-1] - positions[0]
-                    ))
-                    closed_path = (
-                        endpoint_gap <= max(median_spacing * 1.5, 1e-9)
-                        and endpoint_gap <= max(path_length * 0.10, 1e-9)
+                grouped_records.setdefault(source_group_id, []).append(record)
+
+            export_sequence = []
+            output_group_id = 0
+            for source_group_id, group_records in grouped_records.items():
+                repeat_count = max(
+                    1, min(99, int(group_records[0].get("_repeat_count", 1)))
+                )
+                positions = np.asarray([
+                    record["nozzle_point_product"] for record in group_records
+                ], dtype=np.float64)
+                closed_path = False
+                if len(positions) >= 4 and np.all(np.isfinite(positions)):
+                    segment_lengths = np.linalg.norm(
+                        np.diff(positions, axis=0), axis=1
                     )
+                    positive_segments = segment_lengths[segment_lengths > 1e-12]
+                    if positive_segments.size:
+                        median_spacing = float(np.median(positive_segments))
+                        path_length = float(np.sum(segment_lengths))
+                        endpoint_gap = float(np.linalg.norm(
+                            positions[-1] - positions[0]
+                        ))
+                        closed_path = (
+                            endpoint_gap <= max(median_spacing * 1.5, 1e-9)
+                            and endpoint_gap <= max(path_length * 0.10, 1e-9)
+                        )
 
-            output_group_id += 1
-            previous_pass_endpoint = None
-            for repeat_index in range(repeat_count):
-                if closed_path or repeat_index % 2 == 0:
-                    pass_records = group_records
-                else:
-                    pass_records = list(reversed(group_records))
+                output_group_id += 1
+                previous_pass_endpoint = None
+                for repeat_index in range(repeat_count):
+                    if closed_path or repeat_index % 2 == 0:
+                        pass_records = group_records
+                    else:
+                        pass_records = list(reversed(group_records))
 
-                # Do not write the same reversal/closure endpoint twice.
-                if previous_pass_endpoint is not None and pass_records:
-                    first_position = np.asarray(
-                        pass_records[0]["nozzle_point_product"],
-                        dtype=np.float64,
-                    )
-                    scale = max(
-                        float(np.linalg.norm(previous_pass_endpoint)),
-                        float(np.linalg.norm(first_position)),
-                        1.0,
-                    )
-                    endpoint_tolerance = max(1e-9, scale * 1e-10)
-                    if float(np.linalg.norm(
-                        first_position - previous_pass_endpoint
-                    )) <= endpoint_tolerance:
-                        pass_records = pass_records[1:]
+                    # Do not write the same reversal/closure endpoint twice.
+                    if previous_pass_endpoint is not None and pass_records:
+                        first_position = np.asarray(
+                            pass_records[0]["nozzle_point_product"],
+                            dtype=np.float64,
+                        )
+                        scale = max(
+                            float(np.linalg.norm(previous_pass_endpoint)),
+                            float(np.linalg.norm(first_position)),
+                            1.0,
+                        )
+                        endpoint_tolerance = max(1e-9, scale * 1e-10)
+                        if float(np.linalg.norm(
+                            first_position - previous_pass_endpoint
+                        )) <= endpoint_tolerance:
+                            pass_records = pass_records[1:]
 
-                for record in pass_records:
-                    export_sequence.append((record, output_group_id))
+                    for record in pass_records:
+                        export_sequence.append((record, output_group_id))
 
-                if pass_records:
-                    previous_pass_endpoint = np.asarray(
-                        pass_records[-1]["nozzle_point_product"],
-                        dtype=np.float64,
-                    ).copy()
+                    if pass_records:
+                        previous_pass_endpoint = np.asarray(
+                            pass_records[-1]["nozzle_point_product"],
+                            dtype=np.float64,
+                        ).copy()
 
         output_rows = []
         has_bore=any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r,_ in export_sequence)
         requested=float(self._robot_motion_settings["painting_speed_mm_s"])
-        analysed_sections=(painting_plan or {}).get("sections",[])
         for record_index, (record, output_group_id) in enumerate(export_sequence):
 
             # XYZ is the actual nozzle/spray-exit point in the original CAD frame,

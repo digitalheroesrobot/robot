@@ -629,7 +629,7 @@ class MainWindow(QMainWindow):
         if self._operation_running:
             return self._export_current_route_csv("Analysis is in progress.")
         if getattr(self, "_fixed_x_export_requested", False):
-            from core.conveyor_group_report import route_signature
+            from core.conveyor_group_report import fixed_x_route_signature
             state = getattr(self, "_fixed_x_export_state", None)
             try:
                 matches = bool(state
@@ -637,7 +637,7 @@ class MainWindow(QMainWindow):
                     and state["robot"] == self.selected_robot
                     and state["settings"] == self._conveyor_motion_settings_snapshot()
                     and state["tilt_setting"] == fixed_x_tilt_limit(self.robot_settings)
-                    and route_signature(self.viewer._interactive_spray_records) == state["signature"]
+                    and fixed_x_route_signature(self.viewer._interactive_spray_records) == state["signature"]
                     and np.allclose(self._get_selected_robot_product_transform(), state["transform"], atol=1e-9, rtol=0))
             except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
                 matches = False
@@ -5095,13 +5095,18 @@ class MainWindow(QMainWindow):
 
         fixed_x_max_tilt_deg = 10.
         if fixed_x:
-            # The existing exporter expands repeats and merges equal group IDs;
-            # do not certify extra unplanned passes or legacy explicit OFF rows.
-            if any(not bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0)) or int(r.get("_repeat_count", 1)) != 1 for r in records):
-                QMessageBox.warning(self, "Analyse trajectory 2",
-                    "Use one pass per recorded group and implicit spray-off transfers. "
-                    "Record required repeat passes as separate groups before fixed-X analysis.")
+            # Analyze each original group exactly once. Repeat metadata is
+            # expanded only at export; legacy explicit OFF rows remain blocked.
+            from core.conveyor_group_report import fixed_x_repeat_groups
+            try:
+                fixed_x_repeat_groups(records)
+                if any(not bool(r.get("spray_on", int(r.get("stroke_id",0)) >= 0)) for r in records):
+                    raise ValueError("Use implicit spray-off transfers, not explicit OFF rows.")
+            except ValueError as exc:
+                QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
                 return
+            for record in records:
+                record["_repeat_count"]=1
             # A legacy/mixed pose-only CSV or edited route can lack hole
             # provenance. Do not infer hole method from a short gap alone.
             # Confirm whole groups on the analysis copy only, so cancellation
@@ -5256,7 +5261,7 @@ class MainWindow(QMainWindow):
     def _apply_fixed_x_result(self, result, current_records):
         from core.fixed_x_route import filter_fixed_x_route
         from core.trajectory_reachability import format_nearest_waypoint
-        from core.conveyor_group_report import route_signature
+        from core.conveyor_group_report import fixed_x_route_signature
         export_after = getattr(self, "_export_after_fixed_x_analysis", False)
         self._export_after_fixed_x_analysis = False
         if result.get("stopped"):
@@ -5323,7 +5328,7 @@ class MainWindow(QMainWindow):
             "unresolved_count": len(unresolved),
             "painting_plan": result.get("painting_plan"),
             "painting_plan_error": result.get("painting_plan_error"),
-            "signature": route_signature(filtered),
+            "signature": fixed_x_route_signature(filtered),
             "mesh": self.current_mesh, "robot": self.selected_robot,
             "settings": self._conveyor_motion_settings_snapshot(),
             "tilt_setting": self._reachability_fixed_x_tilt_setting,
@@ -6181,7 +6186,8 @@ class MainWindow(QMainWindow):
                 repeat_spin.setFixedWidth(62)
                 repeat_spin.setToolTip(
                     "Number of passes. Closed paths repeat in the same direction; "
-                    "open paths alternate forward and reverse."
+                    "open paths alternate forward and reverse. Analyse Trajectory 2 reuses the "
+                    "analysed geometry for each pass; live preflight checks each repeat."
                 )
                 repeat_spin.valueChanged.connect(
                     lambda value, gid=int(metric["group_id"]):

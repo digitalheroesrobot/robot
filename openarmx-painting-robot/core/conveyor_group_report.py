@@ -9,7 +9,7 @@ def _group_id(record):
     return str(int(record.get("group_id", int(record.get("stroke_id", 0))+1)))
 
 
-def route_signature(records):
+def route_signature(records, *, include_repeats=True):
     """Fingerprint the edited route, including geometry and spray method/repeats."""
     def vector(record,key):
         value=record.get(key)
@@ -21,9 +21,36 @@ def route_signature(records):
                surface_source=str(r.get("surface_point_source","")),
                hole=bool(r.get("_hole_route",False)),
                face_index=None if r.get("face_index") is None else int(r["face_index"]),
-               spray_on=bool(r.get("spray_on",True)), repeats=int(r.get("_repeat_count",1)))
+               spray_on=bool(r.get("spray_on",True)), repeats=int(r.get("_repeat_count",1)) if include_repeats else 1)
           for r in records]
     return hashlib.sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def fixed_x_repeat_groups(records):
+    """Validate uniform 1..99 repeat counts on contiguous spray groups."""
+    groups=OrderedDict()
+    previous=None
+    for record in records:
+        group=_group_id(record)
+        count=record.get("_repeat_count",1)
+        if (isinstance(count,(bool,np.bool_)) or not isinstance(count,(int,np.integer))
+                or not 1<=count<=99):
+            raise ValueError("Invalid fixed-X repeat count (expected integer 1–99)")
+        if group!=previous:
+            if group in groups:
+                raise ValueError("Non-contiguous fixed-X spray group")
+            groups[group]=(int(count),[])
+        elif groups[group][0]!=count:
+            raise ValueError("Inconsistent repeat count within a fixed-X spray group")
+        groups[group][1].append(record)
+        previous=group
+    return list(groups.values())
+
+
+def fixed_x_route_signature(records):
+    """Fixed-X geometry freshness does not depend on the number of copies."""
+    fixed_x_repeat_groups(records)
+    return route_signature(records,include_repeats=False)
 
 
 def unsupported_moving_route(records):
