@@ -51,9 +51,6 @@ class RvizRenderPanelWidget(QWidget):
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
         self._poll_timer.timeout.connect(self._try_embed)
-        self._parent_sync_timer = QTimer(self)
-        self._parent_sync_timer.setInterval(500)
-        self._parent_sync_timer.timeout.connect(self._sync_viewport_parent)
         self._deadline = 0.0
 
     @staticmethod
@@ -203,17 +200,15 @@ class RvizRenderPanelWidget(QWidget):
             self._close_log()
             return
 
-        self._viewport_window_id = int(self.winId())
         if self._window_id is None:
             self._window_id = self._find_host_window()
-        if self._window_id is not None:
-            info = self._window_info(self._window_id)
-            if info is not None and info["parent"] != self._viewport_window_id:
+            if self._window_id is not None:
                 result = self._run_x11_command([
                     "xdotool", "windowreparent",
                     hex(self._window_id), hex(self._viewport_window_id),
                 ])
                 if result is None or result.returncode != 0:
+                    self._window_id = None
                     return
                 self._run_x11_command([
                     "xdotool", "windowmap", hex(self._window_id),
@@ -256,49 +251,18 @@ class RvizRenderPanelWidget(QWidget):
             )
             if self._placeholder is not None:
                 self._placeholder.setText(
-                    "3D RENDERER COULD NOT BE EMBEDDED. CHECK /tmp/openarmx_rviz_renderpanel_host.log."
+                    "3D RENDERER COULD NOT BE EMBEDDED. CHECK THE CONTROL STATION LOG."
                 )
             self.failed.emit(message)
 
-    def _sync_viewport_parent(self):
-        if not self.isVisible() or self._window_id is None or not self.is_running:
-            return
-        viewport_id = int(self.winId())
-        info = self._window_info(self._window_id)
-        if info is None:
-            return
-        if info["parent"] != viewport_id:
-            result = self._run_x11_command([
-                "xdotool", "windowreparent",
-                hex(self._window_id), hex(viewport_id),
-            ])
-            if result is None or result.returncode != 0:
-                return
-            info = self._window_info(self._window_id)
-            if info is None:
-                return
-        if not info["mapped"]:
-            self._run_x11_command(["xdotool", "windowmap", hex(self._window_id)])
-        self._viewport_window_id = viewport_id
-        self._fit_host_window()
-
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._sync_viewport_parent()
-
-    def hideEvent(self, event):
-        self._parent_sync_timer.stop()
-        super().hideEvent(event)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._parent_sync_timer.start()
-        QTimer.singleShot(50, self._sync_viewport_parent)
+        if self._window_id is not None:
+            self._fit_host_window()
 
     def stop_async(self):
         """Stop the RViz host without blocking the Control Station UI."""
         self._poll_timer.stop()
-        self._parent_sync_timer.stop()
         if getattr(self, "_async_stop_timer", None) is not None:
             if self._async_stop_timer.isActive():
                 return
@@ -387,7 +351,6 @@ class RvizRenderPanelWidget(QWidget):
     def stop(self):
         """Synchronous shutdown for final application teardown only."""
         self._poll_timer.stop()
-        self._parent_sync_timer.stop()
         if getattr(self, "_async_stop_timer", None) is not None:
             self._async_stop_timer.stop()
         process = self._process
