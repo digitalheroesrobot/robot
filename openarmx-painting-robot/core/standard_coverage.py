@@ -66,7 +66,7 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None,collect_stroke_hits=False):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
     from core.standard_waypoints import _axis,progress_event,generate
     from core.standard_spray_patterns import circular_pattern
@@ -95,11 +95,10 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                       stroke_id=0,group_id=0) for p in stroke["points"]]
         return route_samples(records,min(resolution,spacing/2),angle_deg=2.5)
     patch_masks={}
-    stroke_hits=[]
     def evaluate(stroke):
         # Collision check all sampled poses, including between guide knots.
         # Do not credit a partially blocked stroke or an untested transfer.
-        trial=np.zeros_like(covered) if collect_stroke_hits else covered.copy()
+        trial=covered.copy()
         patch=stroke["patch_id"]
         planar_circle=stroke.get("pattern")=="planar_circle"
         internal=stroke.get("pattern","").startswith("internal_")
@@ -132,9 +131,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
             blocked_gun+=reason=="gun"
             blocked_standoff+=reason=="standoff"
             blocked_occluded+=reason=="occluded"
-        else: covered |= trial
-        if collect_stroke_hits:
-            stroke_hits.append(None if trial is None else np.packbits(trial).tobytes())
+        else: covered[:]=trial
         if time.monotonic()-last>=.5 or i==len(strokes):
             progress_event(progress,"coverage",f"Coverage baseline: {percent():.2f}% · stroke {i}/{len(strokes)}",
                            done=i,total=len(strokes))
@@ -266,9 +263,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                 best=(stroke,trial); best_gain=gain
         if best is not None:
             stroke,trial=best
-            covered |= trial; repairs.append(stroke); count+=len(stroke["points"])
-            if collect_stroke_hits:
-                stroke_hits.append(np.packbits(trial).tobytes())
+            covered[:]=trial; repairs.append(stroke); count+=len(stroke["points"])
         now=time.monotonic()
         if now-last>=.5:
             progress_event(progress,"coverage",f"Coverage repair: {percent():.2f}% · {len(repairs)} added strokes · {attempts} attempts")
@@ -289,8 +284,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         if area>0:
             patch_stats[patch]=dict(area_mm2=area,covered_mm2=float(weights[mask&covered].sum()))
     progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes · {len(blocked)} blocked baseline strokes",done=1,total=1)
-    evidence=dict(stroke_hits=stroke_hits,sample_weights=weights,sample_patches=labels[ids]) if collect_stroke_hits else {}
-    return repairs,dict(**evidence,before_percent=before,after_percent=after,all_samples_covered=all_covered,
+    return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
         target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
         attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,blocked_gun_strokes=blocked_gun,
         blocked_standoff_strokes=blocked_standoff,blocked_occluded_strokes=blocked_occluded,resolution_mm=resolution,

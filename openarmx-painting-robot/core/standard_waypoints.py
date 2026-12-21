@@ -381,6 +381,29 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 internal_neighbor_standoff_mm=bore_neighbor_gap)
 
 
+def default_surface_groups(patches):
+    """Stable, unique positive default IDs in ascending CAD surface order."""
+    return {patch:index for index,patch in enumerate(sorted(set(map(int,patches))),1)}
+
+
+def validate_surface_groups(selected, assignments=None):
+    selected=set(map(int,selected))
+    if assignments is None:
+        return default_surface_groups(selected)
+    if not isinstance(assignments,dict):
+        raise ValueError("Invalid surface Group ID assignments")
+    result={}
+    for patch,gid in assignments.items():
+        patch=int(patch)
+        if (patch in result or isinstance(gid,(bool,np.bool_)) or
+                not isinstance(gid,(int,np.integer)) or not 1<=gid<=2147483647):
+            raise ValueError("Group IDs must be positive integers")
+        result[patch]=int(gid)
+    if set(result)!=selected:
+        raise ValueError("Assign a Group ID to every selected surface")
+    return result
+
+
 def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
     """Create native surface-provenance records, not pose-only CSV imports."""
     transform=np.asarray(actor_transform,float); r=transform[:3,:3]; shift=transform[:3,3]
@@ -402,6 +425,9 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                     "INTERNAL_BORE_SURFACE" if stroke.get("pattern","").startswith("internal_") else "PICKED_SURFACE"),_hole_route=False,face_index=int(item["face"]),
                 stroke_id=group-1,group_id=group,spray_on=True,timestamp=t,t_product_s=t,
                 _is_control_point=True,_control_group_id=None,_control_point_index=None))
+            if "surface_group_id" in stroke:
+                out[-1]["surface_group_id"]=int(stroke["surface_group_id"])
+                out[-1]["surface_id"]=int(stroke["patch_id"])
             previous=p
         t+=.01
     return out
@@ -443,14 +469,11 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None,geometry_tilt_deg=45.,automatic_conveyor=None):
+                        methods=None,geometry_tilt_deg=45.,surface_groups=None):
     """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
     # Keep all installations configured elsewhere; this workflow is Robot 1 only.
-    if automatic_conveyor is not None and "painting_groups" in automatic_conveyor:
-        assignments=automatic_conveyor["painting_groups"]
-        if (not isinstance(assignments,dict) or set(map(int,assignments))!=set(map(int,selected))
-                or any(isinstance(g,bool) or not isinstance(g,int) or not 1<=g<=9999 for g in assignments.values())):
-            raise ValueError("Assign every selected surface to a positive painting group ID")
+    selected=list(selected)
+    assignments=validate_surface_groups(selected,surface_groups)
     if "robot1" not in world_robots:
         raise ValueError("Standard waypoint generation requires the configured Robot 1 pose.")
     world_robots={"robot1":world_robots["robot1"]}
@@ -480,19 +503,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     repairs,coverage=optimize_coverage(vertices,faces,labels,allowed,selected,result["strokes"],
         profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
         circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"},
-        internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")},
-        collect_stroke_hits=automatic_conveyor is not None and "painting_groups" in automatic_conveyor)
+        internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")})
     blocked=set(coverage["blocked_stroke_indices"])
-    coverage_evidence=None
-    if "stroke_hits" in coverage:
-        import base64,zlib
-        def pack(data):
-            return base64.b64encode(zlib.compress(data)).decode("ascii")
-        weights=np.asarray(coverage.pop("sample_weights"),dtype="<f8")
-        patches=np.asarray(coverage.pop("sample_patches"),dtype="<i8")
-        hits=coverage.pop("stroke_hits")
-        coverage_evidence=dict(weights=pack(weights.tobytes()),patches=pack(patches.tobytes()),
-            hits=[pack(h) for i,h in enumerate(hits) if i not in blocked])
     if blocked:
         result["rejected"]["interpolated_collision_strokes"]=coverage["blocked_gun_strokes"]
         result["rejected"]["interpolated_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
@@ -510,12 +522,14 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     for stroke in result["strokes"]:
         stroke["control_indices"]=control_indices(stroke["points"],spacing,result["footprint_mm"])
     result["screen"]=None
-    if automatic_conveyor is not None:
-        result["automatic_conveyor"]=None
+    result["surface_groups"]=dict(assignments)
+    for patch,summary in result["patch_summary"].items():
+        summary["surface_group_id"]=assignments[int(patch)]
+    for stroke in result["strokes"]:
+        stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
     if not result["strokes"]:
         return result
-    progress_event(progress_callback,"screen","Preparing Robot 1 automatic conveyor X search" if automatic_conveyor is not None
-                   else "Preparing Robot 1 numerical workspace request")
+    progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     root=Path(reachability_dir)
     def encode(value):
@@ -525,10 +539,6 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         src,dst,log=[Path(tmp)/name for name in ("request.json","result.json","screen.log")]
         request=dict(strokes=result["strokes"],world_product=world_product,
                      world_robots=world_robots,geometry_tilt_deg=float(geometry_tilt_deg))
-        if automatic_conveyor is not None:
-            request["automatic_conveyor"]=dict(automatic_conveyor)
-            if coverage_evidence is not None:
-                request["automatic_conveyor"]["coverage_evidence"]=coverage_evidence
         src.write_text(json.dumps(request,default=encode))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
@@ -556,14 +566,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                     drain(final=True)
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
-                    response=json.loads(dst.read_text())
-                    if automatic_conveyor is None:
-                        result["screen"]=response
-                    else:
-                        if (response.get("robot")!="robot1" or response.get("analysis_only") is not True
-                                or response.get("status")!="MOVING_NUMERICAL_PREVIEW_ONLY"):
-                            raise RuntimeError("Invalid automatic conveyor preview response")
-                        result["automatic_conveyor"]=response
+                    result["screen"]=json.loads(dst.read_text())
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -573,69 +576,6 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             cancel()
             result["screen_error"]=str(exc)
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
-    if automatic_conveyor is not None:
-        # No stationary-X rejection is allowed to remove moving-product
-        # candidates. Recompute geometric coverage for the scheduled subset.
-        # This is NOT motion-validated coating coverage.
-        preview=result["automatic_conveyor"]
-        if preview is not None:
-            selected_strokes=[]
-            for group in preview["groups"]:
-                stroke=result["strokes"][group["stroke_index"]]
-                first,last=group["first"],group["last"]
-                if not 0<=first<last<len(stroke["points"]):
-                    raise ValueError("Invalid candidate source range")
-                selected_strokes.append(dict(stroke,points=stroke["points"][first:last+1]))
-            _,planned_coverage=optimize_coverage(vertices,faces,labels,allowed,selected,selected_strokes,
-                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance,
-                collect_stroke_hits="painting_group_summaries" in preview)
-            blocked=set(planned_coverage["blocked_stroke_indices"])
-            original_plan=list(preview["groups"])
-            if blocked:
-                # A blocked geometry recheck cannot leave a complete schedule.
-                preview["complete_numerical_schedule"]=False
-                for i in sorted(blocked):
-                    group=preview["groups"][i]
-                    preview["unresolved"].append({**group,"reason":"POST_SEARCH_GEOMETRY_RECHECK_REJECTED"})
-                preview["groups"]=[g for i,g in enumerate(preview["groups"]) if i not in blocked]
-                preview["scheduled_source_waypoints"]=len({(g["stroke_index"],j) for g in preview["groups"]
-                    for j in range(g["first"],g["last"]+1)})
-                preview["planned_edges"]=sum(g["last"]-g["first"] for g in preview["groups"])
-            if "painting_group_summaries" in preview:
-                weights=planned_coverage["sample_weights"]
-                patches=planned_coverage["sample_patches"]
-                hits=planned_coverage["stroke_hits"]
-                previous_end=0.
-                for summary in preview["painting_group_summaries"]:
-                    gid=summary["group_id"]
-                    mask=np.isin(patches,summary["surface_ids"])
-                    union=np.zeros((len(weights)+7)//8,dtype=np.uint8)
-                    for i,g in enumerate(original_plan):
-                        if i not in blocked and g["painting_group_id"]==gid:
-                            union |= np.frombuffer(hits[i],dtype=np.uint8)
-                    covered=np.unpackbits(union,count=len(weights)).astype(bool)&mask
-                    area=float(weights[mask].sum()); coated=float(weights[covered].sum())
-                    retained=[g for g in preview["groups"] if g["painting_group_id"]==gid]
-                    summary.update(selected_area_mm2=area,geometric_covered_area_mm2=coated,
-                        geometric_coverage_percent=100*coated/area if area else None,
-                        scheduled_strokes=len(retained),scheduled_waypoints=sum(g["waypoint_count"] for g in retained))
-                    if any(original_plan[i]["painting_group_id"]==gid for i in blocked):
-                        # Removing a stroke invalidates the group's transfer sequence.
-                        # Keep surviving numerical strokes visible but do not claim timing.
-                        summary["geometry_recheck_rejected"]=True
-                        for key in ("start_x","end_x","start_s","end_s","duration_s","paint_time_s",
-                                    "transfer_lower_bound_s","available_transfer_s","internal_transfer_lower_bound_s","distance_m",
-                                    "available_group_time_s","available_paint_time_s","minimum_average_speed_mm_s",
-                                    "distance_from_previous_end_m","min_selected_speed_mm_s","max_selected_speed_mm_s","paint_path_length_mm"):
-                            summary[key]=None
-                if blocked:
-                    for summary in preview["painting_group_summaries"]:
-                        summary["schedule_requires_revalidation"]=True
-            preview["geometric_candidate_coverage_percent"]=float(planned_coverage["after_percent"])
-            preview["geometric_candidate_all_samples_covered"]=bool(planned_coverage["all_samples_covered"])
-            preview["geometric_candidate_uncovered_area_mm2"]=float(planned_coverage["uncovered_area_mm2"])
-        progress_event(progress_callback,"complete","Automatic conveyor numerical preview finished",done=1,total=1,remaining_s=0.)
-        return result
     groups=(result["screen"] or {}).get("robot1")
     if groups is not None:
         kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing,result["footprint_mm"])
@@ -663,5 +603,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             coverage["repair_strokes"]=sum(bool(s.get("coverage_repair")) for s in result["strokes"])
             coverage["stop_reason"]="coverage recomputed after geometric filtering; no unscreened repairs added"
             result["coverage"]=coverage
+    for stroke in result["strokes"]:
+        stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
     progress_event(progress_callback,"complete","Standard waypoint generation finished",done=1,total=1,remaining_s=0.)
     return result

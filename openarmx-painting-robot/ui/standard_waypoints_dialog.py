@@ -149,12 +149,12 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, painting_groups=False):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot):
         super().__init__(parent)
-        self.setWindowTitle("Generate conveyor waypoints — assign painting groups" if painting_groups else "Generate standard waypoints — select surfaces")
-        self.group_assignments={}
-        self.grouping_enabled=painting_groups
+        self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
+        from core.standard_waypoints import default_surface_groups
+        self.group_assignments=default_surface_groups(self.labels[self.allowed])
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
         self.method_overrides={}
@@ -165,10 +165,9 @@ class StandardWaypointDialog(QDialog):
         self._checking_visibility=False
         self._closing=False
         self.plot=QtInteractor(self)
-        layout=build_surface_selection_layout(self,self.plot,METHOD_LABELS,painting_groups=painting_groups)
+        layout=build_surface_selection_layout(self,self.plot,METHOD_LABELS)
         self.group_id=layout.group_id
-        if self.group_id is not None:
-            self.group_id.valueChanged.connect(self.change_group_id)
+        self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
         self.mesh.cell_data["selection"]=np.zeros(len(faces),dtype=np.uint8)
@@ -281,9 +280,9 @@ class StandardWaypointDialog(QDialog):
                 item=self.items[patch]; item.rank=rank
                 suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
-                group_suffix=(f" · Group {self.group_assignments[patch]}" if patch in self.group_assignments else " · Unassigned") if self.grouping_enabled else ""
+                group_suffix=f" · Group {self.group_assignments[patch]}"
                 item.setText(f"Surface {patch}"+group_suffix+f" · {METHOD_LABELS[method]}"+suffix)
-                item.setToolTip(item.description+" · "+METHOD_LABELS[method]+suffix)
+                item.setToolTip(item.description+group_suffix+" · "+METHOD_LABELS[method]+suffix)
                 item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
             self.list.sortItems()
             for patch,_,shown in states:
@@ -321,10 +320,7 @@ class StandardWaypointDialog(QDialog):
         current=self.list.currentItem()
         if current is None or current.isHidden():
             return
-        if value>0:
-            self.group_assignments[current.patch]=int(value)
-        else:
-            self.group_assignments.pop(current.patch,None)
+        self.group_assignments[current.patch]=int(value)
         self.refresh()
 
     def change_patch_method(self,*_):
@@ -359,15 +355,13 @@ class StandardWaypointDialog(QDialog):
             colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
         self.mesh.cell_data["selection"]=colors
         self.mesh.Modified(); self.plot.render()
-        if self.group_id is not None:
-            blocked=self.group_id.blockSignals(True)
-            self.group_id.setEnabled(highlighted)
-            self.group_id.setValue(self.group_assignments.get(current.patch,0) if highlighted else 0)
-            self.group_id.blockSignals(blocked)
-        missing=selected-self.group_assignments.keys() if self.grouping_enabled else set()
-        assigned={self.group_assignments[p] for p in selected if p in self.group_assignments}
-        self.summary.setText(f"{len(selected)} surfaces selected"+(f" · {len(assigned)} groups · {len(missing)} unassigned" if self.grouping_enabled else ""))
-        self.ok.setEnabled(bool(selected) and not missing)
+        blocked=self.group_id.blockSignals(True)
+        self.group_id.setEnabled(highlighted)
+        self.group_id.setValue(self.group_assignments[current.patch] if highlighted else 1)
+        self.group_id.blockSignals(blocked)
+        assigned={self.group_assignments[p] for p in selected}
+        self.summary.setText(f"{len(selected)} surfaces selected · {len(assigned)} groups")
+        self.ok.setEnabled(bool(selected))
 
     def on_list_highlight(self,*_):
         self._last_viewer_item=None
@@ -481,152 +475,6 @@ class StandardWaypointReport(QDialog):
 
     def choose(self,choice):
         self.choice=choice; self.accept()
-
-    def done(self,result):
-        self.plot.close()
-        super().done(result)
-
-
-class ConveyorWaypointReport(QDialog):
-    """Read-only Robot 1 group preview at each candidate's actual starting X."""
-    def __init__(self,vertices,faces,result,parent=None,*,world_product,camera,robot_bases,progress_log=""):
-        super().__init__(parent)
-        from PySide6.QtWidgets import QComboBox,QTabWidget
-        self.setWindowTitle("Robot 1 — automatic conveyor X-window preview")
-        self.resize(1180,760)
-        self.result=result
-        self.preview=result["automatic_conveyor"]
-        self.product=np.asarray(world_product,float).copy()
-        self.vertices=np.asarray(vertices,float)
-        self.faces=np.column_stack((np.full(len(faces),3),faces)).ravel()
-        self.camera=camera; self.robot_bases=robot_bases
-        root=QVBoxLayout(self)
-        note=QLabel("NUMERICAL PREVIEW ONLY — Moving-scene collision, continuous controller timing, "
-                    "and spray-off transfers have not passed Analyse Trajectory 2. No export or motion is enabled.")
-        note.setStyleSheet("color: #D97706; font-weight: bold;")
-        note.setWordWrap(True); root.addWidget(note)
-        row=QHBoxLayout(); root.addLayout(row,1)
-        self.plot=QtInteractor(self); row.addWidget(self.plot,3)
-        sidebar=QVBoxLayout(); row.addLayout(sidebar,2)
-        p=self.preview
-        self.group=QComboBox()
-        self.group_summaries=p.get("painting_group_summaries")
-        if self.group_summaries is not None:
-            for g in self.group_summaries:
-                x="No complete window" if g["start_x"] is None else f"X {g['start_x']*1000:.1f} mm"
-                self.group.addItem(f"Group {g['group_id']} · {x}")
-        else:
-            for n,g in enumerate(p["groups"],1):
-                self.group.addItem(f"Group {n} · Surface {g['patch_id']} · X {g['start_x']*1000:.1f} mm")
-        if not (self.group_summaries or p["groups"]):
-            self.group.addItem("No scheduled numerical group")
-            self.group.setEnabled(False)
-        sidebar.addWidget(QLabel("Preview at starting product X")); sidebar.addWidget(self.group)
-        self.details=QLabel(); self.details.setWordWrap(True); sidebar.addWidget(self.details)
-        tabs=QTabWidget(); sidebar.addWidget(tabs,1)
-        lines=[
-            "Robot 1 only · hypothetical new product at configured entry X",
-            f"Conveyor: {p['conveyor_speed_mm_s']:.1f} mm/s, +World X",
-            f"Configured painting speed: {p['painting_speed_mm_s']:.1f} mm/s",
-            f"Entry/exit: {p['entry_x_m']*1000:.1f} / {p['exit_x_m']*1000:.1f} mm",
-            f"Source waypoints scheduled: {p['scheduled_source_waypoints']}/{p['source_waypoints']}",
-            f"Source edges scheduled: {p['planned_edges']}/{p['source_edges']}",
-            f"Numerical schedule complete: {'YES' if p['complete_numerical_schedule'] else 'NO'}",
-            f"Ideal selected-surface coverage: {result['coverage']['after_percent']:.2f}%",
-            f"Scheduled candidate geometric coverage (not motion certified): "
-            f"{p.get('geometric_candidate_coverage_percent',0) if p.get('geometric_candidate_all_samples_covered') else min(99.99,p.get('geometric_candidate_coverage_percent',0)):.2f}%",
-            f"Search {p['elapsed_s']:.1f}s · backend {p['backend']} · {p['gpu_calls']} GPU calls",
-            "Transfer durations are joint-rate lower bounds only. Actual cycle time is not validated.",
-            "", "User-defined painting groups:" if self.group_summaries is not None else "Candidate strokes:"]
-        if self.group_summaries is not None:
-            for g in self.group_summaries:
-                area=g.get("geometric_coverage_percent")
-                percent="not measured" if area is None else f"{area:.2f}%"
-                lines.append(f"Group {g['group_id']} · surfaces {g['surface_ids']} · "
-                    f"{g['scheduled_waypoints']}/{g['source_waypoints']} waypoints · "
-                    f"{g['scheduled_strokes']}/{g['source_strokes']} strokes · geometric coverage {percent}")
-                if g["start_x"] is not None:
-                    lines.append(f"  X {g['start_x']*1000:.1f}–{g['end_x']*1000:.1f} mm · "
-                        f"t {g['start_s']:.3f}–{g['end_s']:.3f} s · paint {g['paint_time_s']:.3f}s · "
-                        f"transfer lower bound {g['transfer_lower_bound_s']:.3f}s / available {g['available_transfer_s']:.3f}s")
-                    lines.append(f"  Product travel {g['distance_m']*1000:.1f} mm · internal transfer lower bound {g['internal_transfer_lower_bound_s']:.3f}s")
-                    lines.append(f"  Gap from previous end {g['distance_from_previous_end_m']*1000:.1f} mm · "
-                        f"selected speed {g['min_selected_speed_mm_s']:.1f}–{g['max_selected_speed_mm_s']:.1f} mm/s")
-                    if g["available_paint_time_s"] is not None:
-                        required=g["minimum_average_speed_mm_s"]
-                        speed_text="unavailable" if required is None else f"{required:.1f} mm/s"
-                        lines.append(f"  Available group time {g['available_group_time_s']:.3f}s · paint time budget "
-                            f"{g['available_paint_time_s']:.3f}s · minimum average speed {speed_text} (optimistic)")
-                    else:
-                        lines.append("  Stationary product: no conveyor-imposed paint deadline.")
-                if g["missing_geometry_surfaces"]:
-                    lines.append(f"  No generated stroke for surfaces {g['missing_geometry_surfaces']}")
-                if g.get("schedule_requires_revalidation"):
-                    lines.append("  Timing invalidated by post-search geometric rejection.")
-            lines.append("\nContinuous spray strokes (separate, never joined):")
-        for n,g in enumerate(p["groups"],1):
-            lines.append(f"{n}. Group {g.get('painting_group_id',n)} · Surface {g['patch_id']} · {g['waypoint_count']} samples · "
-                         f"X {g['start_x']*1000:.1f}–{g['end_x']*1000:.1f} mm · "
-                         f"{g['duration_s']:.3f}s · {g['speed_mm_s']:.1f} mm/s · t {g['start_s']:.3f}–{g['end_s']:.3f}s")
-        lines.append("\nUnscheduled source strokes (not discarded):")
-        lines.extend(f"Surface {g['patch_id']} · source stroke {g['stroke_index']+1}, "
-                     f"points {g['first']+1}–{g['last']+1}: {g['reason']}" for g in p["unresolved"])
-        report=QPlainTextEdit(); report.setReadOnly(True); report.setPlainText("\n".join(lines))
-        tabs.addTab(report,"Schedule")
-        terminal=QPlainTextEdit(); terminal.setReadOnly(True); terminal.setPlainText(progress_log)
-        tabs.addTab(terminal,"Progress log")
-        close=QPushButton("Close preview"); sidebar.addWidget(close); close.clicked.connect(self.reject)
-        self.group.currentIndexChanged.connect(self.refresh)
-        self.refresh(0)
-
-    def refresh(self,index):
-        self.plot.clear()
-        product=self.product.copy()
-        groups=self.preview["groups"]
-        if self.group_summaries is not None:
-            summary=self.group_summaries[index] if 0<=index<len(self.group_summaries) else None
-            strokes=[g for g in groups if summary and g.get("painting_group_id")==summary["group_id"]]
-        else:
-            summary=None
-            strokes=[groups[index]] if 0<=index<len(groups) else []
-        if strokes:
-            product[0,3]=strokes[0]["start_x"]
-        vertices=preview_world_points(self.vertices,product)
-        mesh=pv.PolyData(vertices,self.faces)
-        self.plot.add_mesh(mesh,color="#8291a2",opacity=.65)
-        for group in strokes:
-            stroke=self.result["strokes"][group["stroke_index"]]
-            points=stroke["points"][group["first"]:group["last"]+1]
-            # The yellow paths share the displayed group start pose, so all
-            # group geometry is visible. Cyan paths are time-shifted separately.
-            surface=preview_world_points([p["surface"] for p in points],product)
-            nozzle=preview_world_points([p["nozzle"] for p in points],product)
-            line=pv.PolyData(nozzle)
-            line.lines=np.asarray([len(nozzle),*range(len(nozzle))],dtype=np.int64)
-            self.plot.add_mesh(line,color="#fbbf24",line_width=3)
-            self.plot.add_points(surface,color="#fbbf24",point_size=7,render_points_as_spheres=True)
-            length=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(nozzle,axis=0),axis=1))]
-            if length[-1]>0.:
-                moving=nozzle.copy()
-                moving[:,0]+=1000.*(group["start_x"]-product[0,3]+(group["end_x"]-group["start_x"])*length/length[-1])
-                trace=pv.PolyData(moving)
-                trace.lines=line.lines.copy()
-                self.plot.add_mesh(trace,color="#22d3ee",line_width=2)
-        if summary:
-            area=summary.get("geometric_coverage_percent")
-            text="not measured" if area is None else f"{area:.2f}%"
-            self.details.setText(f"Group {summary['group_id']}: {summary['scheduled_waypoints']}/{summary['source_waypoints']} "
-                f"waypoints, geometric coverage {text}. Yellow: group geometry at start X; cyan: nominal moving TCP traces. "
-                "Disconnected strokes are not joined.")
-        elif strokes:
-            self.details.setText(f"{strokes[0]['waypoint_count']} connected numerical candidates. Yellow: start-pose path; cyan: nominal moving TCP trace.")
-        else:
-            self.details.setText("No complete numerical group found; all selected geometry remains available in the original workflow.")
-        base=np.asarray(self.robot_bases["robot1"])[:3,3]*1000.
-        self.plot.add_points(np.asarray([base]),color="#22d3ee",point_size=11,render_points_as_spheres=True)
-        self.plot.add_axes()
-        _robot_view(self.plot,vertices,self.robot_bases["robot1"])
-        self.plot.render()
 
     def done(self,result):
         self.plot.close()

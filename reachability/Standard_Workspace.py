@@ -115,36 +115,6 @@ def main():
         if value.type!=ParameterType.PARAMETER_STRING or not value.string_value:
             raise RuntimeError("No live robot model")
         model=AxialIK(value.string_value,BASE,TIP,JOINTS)
-        if request.get("automatic_conveyor") is not None:
-            # Read-only ROS services. Never touch the planning scene or controllers.
-            from moveit_msgs.srv import GetPlanningScene
-            from moveit_msgs.msg import PlanningSceneComponents
-            from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
-            from Automatic_Conveyor import plan
-            if set(request["world_robots"])!={"robot1"}:
-                raise ValueError("Automatic conveyor planning supports Robot 1 only")
-            req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS]
-            values=read_ros_service(client,req,executor.spin_until_future_complete,
-                name="/move_group/get_parameters",stage="Automatic conveyor live joint limits").values
-            options=dict(request["automatic_conveyor"])
-            velocity_scale=float(options.pop("velocity_scale",1.))
-            acceleration_scale=float(options.pop("acceleration_scale",.8))
-            velocity,acceleration,jerk,_=resolve_joint_limits(model,values,ParameterType,velocity_scale,acceleration_scale)
-            scene_client=node.create_client(GetPlanningScene,"/get_planning_scene")
-            scene_req=GetPlanningScene.Request()
-            scene_req.components.components=PlanningSceneComponents.ROBOT_STATE
-            scene=read_ros_service(scene_client,scene_req,executor.spin_until_future_complete,
-                name="/get_planning_scene",stage="Automatic conveyor initial robot state")
-            state=scene.scene.robot_state.joint_state
-            if len(state.name)!=len(state.position) or len(set(state.name))!=len(state.name):
-                raise RuntimeError("Invalid Robot 1 joint state")
-            positions=dict(zip(state.name,state.position))
-            seed=[positions[j] for j in JOINTS]
-            result=plan(model,request["strokes"],request["world_product"],
-                request["world_robots"]["robot1"],seed,velocity,acceleration,
-                **options,jerk=jerk,progress=lambda line:print(line,flush=True))
-            with open(sys.argv[2],"w") as stream: json.dump(result,stream,allow_nan=False)
-            return
         result=screen(model,request["strokes"],np.asarray(request["world_product"]),
             {k:np.asarray(v) for k,v in request["world_robots"].items()},progress=lambda line:print(line,flush=True),
             geometry_filter=True,tilt_deg=float(request.get("geometry_tilt_deg",MAX_FIXED_X_TILT_DEG)))

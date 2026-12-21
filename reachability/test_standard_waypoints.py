@@ -149,6 +149,54 @@ class StandardTests(unittest.TestCase):
         self.assertEqual(coverage["blocked_stroke_indices"],[0])
         self.assertLessEqual(coverage["attempts"],5)
 
+    def test_surface_group_defaults_and_shared_ids_remain_labels(self):
+        from core.standard_waypoints import default_surface_groups,validate_surface_groups
+        self.assertEqual(default_surface_groups([20,4,11,4]),{4:1,11:2,20:3})
+        self.assertEqual(validate_surface_groups([4,11,20],{4:7,11:7,20:9}),{4:7,11:7,20:9})
+        for bad in ({4:1},{4:0,11:2},{4:True,11:2},{4:1.2,11:2},{4:1,11:2,20:3}):
+            with self.assertRaises(ValueError):
+                validate_surface_groups([4,11],bad)
+        stroke=generate(V,F,[1,1],[1,1],[1],PROFILE,5.,surface=Clear())["strokes"][0]
+        strokes=[dict(stroke,patch_id=4,surface_group_id=7),
+                 dict(stroke,patch_id=11,surface_group_id=7),
+                 dict(stroke,patch_id=20,surface_group_id=9)]
+        drafts=draft_route_records(strokes,1.,np.eye(4),150.,5.)
+        self.assertEqual({r["surface_group_id"] for r in drafts},{7,9})
+        self.assertEqual({r["group_id"] for r in drafts},{1,2,3})
+        self.assertEqual({r["stroke_id"] for r in drafts},{0,1,2})
+        finished=expand_standard_drafts(drafts,1.,np.eye(4),5.)
+        self.assertEqual({(r["surface_id"],r["surface_group_id"],r["group_id"]) for r in finished},
+                         {(4,7,1),(11,7,2),(20,9,3)})
+        merged=append_route_records(finished,drafts,gap_s=.01)
+        expanded=expand_standard_drafts(merged,1.,np.eye(4),5.)
+        self.assertEqual({r["group_id"] for r in expanded},set(range(1,7)))
+        self.assertEqual({r["surface_group_id"] for r in expanded},{7,9})
+
+    def test_standard_worker_carries_surface_groups_without_moving_workflow(self):
+        try: import vtkmodules
+        except ImportError: self.skipTest("VTK unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            child=Path(tmp)/"Standard_Workspace.py"
+            child.write_text("import sys,json\n"
+                "r=json.load(open(sys.argv[1]))\n"
+                "assert 'automatic_conveyor' not in r\n"
+                "assert {s['surface_group_id'] for s in r['strokes']}=={3}\n"
+                "g=[['IK_CANDIDATE']*len(s['points']) for s in r['strokes']]\n"
+                "json.dump({'robot1':g},open(sys.argv[2],'w'))\n")
+            def command(_self,args): return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                    np.eye(4),{"robot1":np.eye(4)},tmp,threading.Event(),surface_groups={1:3})
+        self.assertIsNotNone(result["screen"],result.get("screen_error"))
+        self.assertEqual(result["surface_groups"],{1:3})
+        self.assertEqual(result["patch_summary"][1]["surface_group_id"],3)
+        self.assertTrue(result["strokes"])
+        self.assertTrue(all(s["surface_group_id"]==3 for s in result["strokes"]))
+        self.assertNotIn("automatic_conveyor",result)
+        drafts=draft_route_records(result["strokes"],1.,np.eye(4),150.,20.)
+        self.assertTrue(all(r["surface_group_id"]==3 for r in drafts))
+        self.assertEqual(len({r["group_id"] for r in drafts}),len(result["strokes"]))
+
     def test_sparse_preview_and_finish_exact_dense_guides_independent_groups(self):
         v,f=self.annulus()
         generated=generate(v,f,[1]*len(f),[1]*len(f),[1],PROFILE,5.,surface=Clear(),methods={1:"circular"})

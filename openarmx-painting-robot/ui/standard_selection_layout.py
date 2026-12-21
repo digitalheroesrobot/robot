@@ -36,7 +36,7 @@ def apply_surface_click(surface_list, item, group_items, previous_item):
     return item
 
 
-def build_surface_selection_layout(dialog, plot, methods, *, painting_groups=False):
+def build_surface_selection_layout(dialog, plot, methods):
     """Keep the checklist tall regardless of the number of settings controls."""
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
     dialog.setSizeGripEnabled(True)
@@ -108,15 +108,13 @@ def build_surface_selection_layout(dialog, plot, methods, *, painting_groups=Fal
         column.addWidget(label); column.addWidget(combo)
         method_row.addLayout(column,1)
     settings.addLayout(method_row)
-    group_id=None
-    if painting_groups:
-        group_row=QHBoxLayout()
-        group_row.addWidget(QLabel("Group ID for highlighted surface"))
-        group_id=QSpinBox(); group_id.setRange(0,9999)
-        group_id.setSpecialValueText("Unassigned")
-        group_id.setToolTip("Assign a positive group ID to every selected surface. Surfaces with the same ID are planned together.")
-        group_row.addWidget(group_id,1)
-        settings.addLayout(group_row)
+    group_row=QHBoxLayout()
+    group_row.addWidget(QLabel("Group ID for highlighted surface"))
+    group_id=QSpinBox(); group_id.setRange(1,2147483647)
+    group_id.setKeyboardTracking(False)
+    group_id.setToolTip("Each surface starts with a separate Group ID. Enter the same ID on multiple surfaces to label them together; independent spray strokes stay separate.")
+    group_row.addWidget(group_id,1)
+    settings.addLayout(group_row)
     connected=QCheckBox("Include connected approved patches")
     settings.addWidget(connected)
     splitter.addWidget(right)
