@@ -222,8 +222,8 @@ class RvizRenderPanelWidget(QWidget):
                 info is not None
                 and info["parent"] == self._viewport_window_id
                 and info["mapped"]
-                and info["width"] >= max(1, round(self.width() * self.devicePixelRatioF()) - 4)
-                and info["height"] >= max(1, round(self.height() * self.devicePixelRatioF()) - 4)
+                and info["width"] > 0
+                and info["height"] > 0
             ):
                 self._verified_embedded = True
                 self._poll_timer.stop()
