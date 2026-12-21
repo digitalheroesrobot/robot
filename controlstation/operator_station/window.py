@@ -223,7 +223,7 @@ class ObjectSelectDialog(QDialog):
         from PySide6.QtWidgets import QScrollArea
         self.view_mode=mode
         self.column_btn.setChecked(mode=="column"); self.grid_btn.setChecked(mode=="grid")
-        self._clear(); self.buttons={}
+        self._clear(); self.buttons={}; self.cards={}
         if mode=="column":
             from PySide6.QtWidgets import QScrollArea
             listing_scroll=QScrollArea()
