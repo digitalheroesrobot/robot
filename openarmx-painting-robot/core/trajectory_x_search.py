@@ -295,9 +295,10 @@ class SceneSession:
             np.savez(mesh,vertices=self.vertices,faces=self.faces,base=self.base)
             command=Robot1ReachabilityRuntime(self.directory.parent).sourced_command(
                 ["/usr/bin/python3","-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
-            self.log=open(Path(self.temp.name)/"stderr.log","w+")
+            self.log=open(Path(self.temp.name)/"stderr.log","w+",encoding="utf-8")
             self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                stderr=self.log,text=True,bufsize=1)
+                stderr=self.log)
+            self._stdout_buffer=b""
             self.runtime_mode=self._response().get("mode")
             return self
         except BaseException:
@@ -307,27 +308,39 @@ class SceneSession:
                 try: self.process.wait(timeout=30)
                 except subprocess.TimeoutExpired:
                     self.process.kill(); self.process.wait()
+                self.process.stdout.close()
             if hasattr(self,"log"): self.log.close()
             self.temp.cleanup()
             raise
 
     def _response(self):
+        # Read raw bytes and parse only complete protocol lines. ROS logs
+        # may include non-ASCII text, and TextIOWrapper can buffer multiple
+        # lines while selectors sees no new bytes on the underlying pipe.
+        prefix=b"AT3_SCENE_JSON="
         with selectors.DefaultSelector() as sel:
             sel.register(self.process.stdout,selectors.EVENT_READ)
             deadline=time.monotonic()+90.
             while time.monotonic()<deadline:
-                if not sel.select(min(1.,max(0.,deadline-time.monotonic()))): continue
-                line=self.process.stdout.readline()
-                if not line: break
-                if line.startswith("AT3_SCENE_JSON="):
-                    data=json.loads(line.split("=",1)[1])
+                while b"\n" in self._stdout_buffer:
+                    line,self._stdout_buffer=self._stdout_buffer.split(b"\n",1)
+                    if not line.startswith(prefix):
+                        continue
+                    try:
+                        data=json.loads(line[len(prefix):].decode("utf-8"))
+                    except UnicodeDecodeError as exc:
+                        raise RuntimeError("Invalid UTF-8 in AT3 scene response") from exc
                     if not data.get("ok"):
                         raise RuntimeError(data.get("error","Scene verification failed"))
                     return data
+                if not sel.select(min(1.,max(0.,deadline-time.monotonic()))): continue
+                chunk=os.read(self.process.stdout.fileno(),65536)
+                if not chunk: break
+                self._stdout_buffer+=chunk
         raise RuntimeError("AT3 scene helper did not respond; verify simulator scene before continuing.")
 
     def _send(self, data):
-        self.process.stdin.write(json.dumps(data,allow_nan=False)+"\n")
+        self.process.stdin.write((json.dumps(data,allow_nan=False)+"\n").encode("utf-8"))
         self.process.stdin.flush()
         return self._response()
 
@@ -356,6 +369,7 @@ class SceneSession:
                     except subprocess.TimeoutExpired:
                         self.process.kill(); self.process.wait()
                         raise RuntimeError("AT3 scene restoration was not verified; restart/check simulation before continuing.")
+                    self.process.stdout.close()
                     if code:
                         raise RuntimeError("AT3 scene helper failed; verify simulator scene before continuing.")
         finally:

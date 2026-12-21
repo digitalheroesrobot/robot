@@ -10,5 +10,9 @@ if [[ ! -x "$PYTHON" ]]; then
     exit 1
 fi
 
+# ROS, MoveIt and the analysis UI emit UTF-8 diagnostic text even when the
+# desktop or terminal inherited an ASCII locale.
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+
 cd "$SCRIPT_DIR"
 exec "$PYTHON" -m app.main

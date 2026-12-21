@@ -452,7 +452,8 @@ def analyze_interactive_trajectory(
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
@@ -508,6 +509,9 @@ def analyze_interactive_trajectory(
                     process.kill()
                     process.wait()
             raise
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
 
         stopped = stop_file.is_file() or (fixed_x_filter and stop_event is not None and stop_event.is_set())
         if return_code not in (0, 2):

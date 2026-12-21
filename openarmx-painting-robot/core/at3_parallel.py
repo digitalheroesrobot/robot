@@ -74,6 +74,7 @@ def isolated_env(directory,number):
     # mandatory even if the chosen domain already exists on the host.
     env.update(ROS_DOMAIN_ID=str(70+number),ROS_LOCALHOST_ONLY="1",
                ROS_LOG_DIR=str(directory/"ros_logs"),PYTHONUNBUFFERED="1",
+               PYTHONUTF8="1",PYTHONIOENCODING="utf-8",
                OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1")
     return env
 
@@ -90,7 +91,7 @@ class Worker:
         self.cancel_file=None
 
     def start(self,stopped):
-        with self.log_path.open("w") as output:
+        with self.log_path.open("w",encoding="utf-8") as output:
             self.process=subprocess.Popen(isolated_command(Path(__file__).with_name("at3_worker.py"),self.directory),
                 env=isolated_env(self.directory,self.number),stdout=output,stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,start_new_session=True,close_fds=True)

@@ -47,6 +47,7 @@ class Robot1ReachabilityRuntime:
             f"source {shlex.quote(str(self.ros_setup))}; "
             f"source {shlex.quote(str(self.install_setup))}; "
             + domain_export + localhost_export
+            + "export PYTHONUTF8=1 PYTHONIOENCODING=utf-8; "
         )
 
     def sourced_command(self, command):
@@ -65,17 +66,22 @@ class Robot1ReachabilityRuntime:
             result = subprocess.run(
                 ["bash","-c",command], cwd=str(self.workspace_root),
                 env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, timeout=15. if discover else 45., check=False)
+                timeout=15. if discover else 45., check=False)
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise RuntimeError("ROS graph discovery failed; not starting a possible duplicate MoveIt runtime."
                                if discover else "MoveIt readiness probe failed or timed out.") from exc
-        prefix="ROBOT1_READINESS_JSON="
+        prefix=b"ROBOT1_READINESS_JSON="
         records=[line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
         if result.returncode!=0 or not records:
             message=("ROS graph discovery failed; not starting a possible duplicate MoveIt runtime."
                      if discover else "MoveIt readiness probe failed.")
-            raise RuntimeError(message+" "+result.stderr[-500:])
-        return json.loads(records[-1])
+            raise RuntimeError(message+" "+result.stderr.decode("utf-8",errors="replace")[-500:])
+        # Diagnostic output may contain arbitrary bytes, but never accept a
+        # damaged structured readiness response.
+        try:
+            return json.loads(records[-1].decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise RuntimeError("Invalid UTF-8 in MoveIt readiness response") from exc
 
     def _existing_runtime(self):
         """Inspect the live graph directly instead of trusting cached CLI services."""
