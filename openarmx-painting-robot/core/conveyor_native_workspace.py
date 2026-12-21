@@ -274,7 +274,7 @@ def optimize(placements, weights, product, conveyor, speed, first_time, last_tim
 
 def map_workspace(candidates, weights, product, conveyor, speed, first_time, last_time,
                   xstep, screen, cancel, deadline, *, recover=None, preseed=None, split=None,
-                  coverage_repair=None, workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
+                  coverage_repair=None, rank_starts=None, workers=None, max_trials=768, max_passed=256, progress=lambda _:None,
                   clock=time.monotonic):
     """Fair round-robin group mapping before any final schedule is committed.
 
@@ -303,11 +303,20 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
         if not max(first_time,s.earliest)<=t<=min(s.latest,last_time-s.duration): return
         queued.add(key); heapq.heappush(queues.setdefault(s.group,[]),(priority,i,float(t)))
 
+    guided=0
     def add(i,rank):
+        nonlocal guided
         s=candidates[i]
         first=max(first_time,s.earliest); last=min(s.latest,last_time-s.duration)
         if first>last: return
         ts=_start_grid(first,last,step); grids[i]=(first,last,rank)
+        if rank_starts is not None and rank<32 and clock()<deadline:
+            preferred,score=rank_starts(s,first,last,ts)
+            # Keep the complete old broad grid; add up to three ranked
+            # exact positions and favor good hints without pruning any X.
+            for j,t in enumerate(preferred[:3]):
+                enqueue(i,t,rank-3+j+min(6.,max(0.,score)*20))
+            guided+=1
         for j,t in enumerate(ts):
             # Diagonal enumeration: span X for good candidates AND diversify
             # across paths; no group monopolizes the worker pool.
@@ -316,6 +325,18 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     for g in group_ids:
         cancel()
         ranked_groups[g]=_rank_group([i for i,s in enumerate(candidates) if s.group==g],candidates,weights)
+        if rank_starts is not None:
+            # The surface-first alternatives must receive real trials, not
+            # sit behind all large raster strokes. Interleave a few diverse
+            # workspace candidates with the original area-based ordering.
+            original=ranked_groups[g]
+            focused=[i for i in original if getattr(candidates[i],"coverage_phase","")=="workspace"][:4]
+            broad=[i for i in original if i not in focused]
+            order=[]
+            for j,i in enumerate(focused):
+                if j<len(broad): order.append(broad[j])
+                order.append(i)
+            ranked_groups[g]=order+broad[len(focused):]
         for rank,i in enumerate(ranked_groups[g]): add(i,rank)
     def register_new(old,rank):
         for j in range(old,len(candidates)):
@@ -424,7 +445,10 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                 # Alternate fresh X trials and continuation once each group
                 # has had its initial broad exploration.
                 turn=group_trials[g]+pending[g]
-                if retries[g] and (not queues[g] or (turn>=2 and turn%2==0)):
+                # V4 spends more turns on fresh X/pose hypotheses when
+                # the map is available; exact retries are still retained.
+                retry_period=3 if rank_starts is not None else 2
+                if retries[g] and (not queues[g] or (turn>=2 and turn%retry_period==0)):
                     _,i,t=heapq.heappop(retries[g])
                 else:
                     _,i,t=pop_fresh(g); queued.discard((i,t)); tested.add((i,t))
@@ -486,6 +510,7 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
                         saved_hints.update(knots)
                         checkpoints[key]=dict(resume=detail["resume"],knots=saved_hints,
                             gpu_knots=prior.get("gpu_knots",{}) if isinstance(prior,dict) else {},
+                            workspace_knots=prior.get("workspace_knots",{}) if isinstance(prior,dict) else {},
                             first=saved_hints.get(0),last=saved_hints.get(len(s.local)-1))
                         heapq.heappush(retries[s.group],(retry_priority(i,count),i,t))
                     if status!="UNTESTED_BUDGET" and i not in recovered and i not in recovered_sources:
@@ -526,7 +551,8 @@ def map_workspace(candidates, weights, product, conveyor, speed, first_time, las
     rejected=[{k:r[k] for k in diag_fields} for r in records if r["ik_status"]!="IK_KNOTS_PASSED"]
     stats=dict(placements_tested=len(records),placements_passed=len(placements),
                total_attempts=total_attempts,resumed_attempts=resumed,resumed_passed=resumed_passed,
-               split_sources=len(split_done),coverage_feedback_calls=feedback_calls,
+               split_sources=len(split_done),coverage_feedback_calls=feedback_calls,workspace_ranked_candidates=guided,
+               workspace_graph_passes=sum(bool(p.detail.get("workspace_graph_recovered")) for p in placements),
                deadline_reached=clock()>=deadline,optimizer=method,workers=workers,
                trial_budget_reached=total_attempts>=max_trials,
                placement_budget_reached=len(placements)>=max_passed,

@@ -14,7 +14,7 @@ class ConveyorNativeReport(QDialog):
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Coverage-First Adaptive Waypoint Generation V3")
+        self.setWindowTitle("Robot 1 — AI-Powered Painting Planner V4 (Workspace Map)")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
         note=QLabel("TIMED GEOMETRY PROPOSAL ONLY — not an executable painting plan. "
@@ -39,6 +39,12 @@ class ConveyorNativeReport(QDialog):
                 + (" Adapted to sampling budget; coverage is an estimate."
                    if sampling["coarsened"] or sampling["triangle_floor_increased"] else ""))
             label.setWordWrap(True); layout.addWidget(label)
+        workspace_info=result.get("inverse_workspace",{})
+        map_label=QLabel(f"V4 inverse workspace: {workspace_info.get('samples',0):,} samples; "
+            f"{workspace_info.get('source','unavailable')}; "
+            f"{workspace_info.get('gpu_batches',0)} GPU build batches. "
+            "Sampled seed index only, not a learned model or feasibility certificate.")
+        map_label.setWordWrap(True); layout.addWidget(map_label)
         reach=QLabel(result["reach_reason"]); reach.setWordWrap(True); layout.addWidget(reach)
         row=QHBoxLayout()
         self.groups=QComboBox(); self.groups.addItem("All selected groups",None)
@@ -109,7 +115,8 @@ class ConveyorNativeReport(QDialog):
         group_search=search.get("groups",{}).get(gid,{}) if gid is not None else {}
         trial=(f" Workspace IK: {search['placements_passed']}/{search['placements_tested']} placements passed; "
                f"{search.get('workers',1)} workers; {search.get('optimizer','')}. "
-               f"V2 attempts: {search.get('total_attempts',search['placements_tested'])}; "
+               f"Attempts: {search.get('total_attempts',search['placements_tested'])}; "
+               f"V4 ranked {search.get('workspace_ranked_candidates',0)} candidates; graph passes {search.get('workspace_graph_passes',0)}; "
                f"resumed {search.get('resumed_attempts',0)} ({search.get('resumed_passed',0)} passed); "
                f"split recovery {self.result.get('ik_split_attempts',0)}. "
                + (f"Selected group: {group_search['passed']}/{group_search['tested']} passed at "
@@ -117,11 +124,11 @@ class ConveyorNativeReport(QDialog):
                + (" Time/trial budget reached." if any(search.get(k) for k in
                   ("deadline_reached","trial_budget_reached","placement_budget_reached")) else "")) if search else ""
         repairs=self.result.get("coverage_repair",{})
-        repair_text=", ".join(f"{p}: {repairs.get(p+'_admitted',0)} new candidates" for p in ("geometry","ik","schedule"))
+        repair_text=", ".join(f"{p}: {repairs.get(p+'_admitted',0)} new candidates" for p in ("workspace","geometry","ik","schedule"))
         geo_percent=coverage_text(100*potential/total,data["no_candidate_samples"]==0)
         ik_percent=(coverage_text(100*data["workspace_ik_area_mm2"]/total,data["ik_uncovered_samples"]==0)
                     if kind=="IK_SCREENED" else "not checked")
-        self.summary.setText(f"V3 repairs ({repair_text}). {mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
+        self.summary.setText(f"V4 repairs ({repair_text}). {mode} · {timing}{trial} Scheduled sampled area: {display} ({area:.1f}/{total:.1f} mm²) · "
             f"Geometry union: {geo_percent} ({potential:.1f} mm²) · Workspace IK union: {ik_percent} · "
             f"Scheduled IK area: {data['ik_area_mm2']:.1f} mm² · "
             f"{len(self.proposals)} strokes · {data['no_candidate_samples']} samples without a candidate, "

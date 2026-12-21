@@ -166,3 +166,60 @@ rejection, repeated fixed TCP checks, split admission, equal-coverage
 compact schedules and unchanged forward-only coordinate handling. Real
 moving-scene collision, continuous Cartesian dynamics, transfers and
 controller execution remain uncertified by the native preview.
+
+## V4 — inverse workspace guided painting proposals (Robot 1)
+
+The existing **Generate Moving-Conveyor Waypoints** button activates V4 when
+the runtime Robot 1 URDF chain can be acquired. V3 remains the fallback if
+the workspace cannot be built. No MoveIt2, AT2/AT3/AT4 or controller changes.
+
+* A deterministic Sobol joint sample index stores robot-base TCP and spray
+  axis plus joint vectors, using the exact runtime chain and limits.
+  Forward kinematics is vectorized on CPU or batched on CUDA (CuPy), using
+  the existing compute backend and CPU fallback. The map is approximate,
+  independent of the CAD collision scene; it cannot declare a pose reachable
+  or unreachable. All map proposals must pass the existing checks.
+* The cache is keyed by the ordered chain, joint names and position bounds
+  plus sample count/algorithm version. It lives in
+  `$XDG_CACHE_HOME/openarmx/native_workspace` (default `~/.cache`).
+  The cache is checked against independent FK at deterministic sample rows.
+  Reuse across product poses is safe for ranking/seeding only.
+* Workspace-first exterior surface targets rank short, directional nozzle
+  hypotheses by estimated proximity to sampled poses over the eligible
+  forward X interval before dense geometry admission. Protected circular
+  and bore methods remain separate. The existing full catalogue and
+  geometric deficit repair remain.
+* For the highest-ranked candidates per group, up to three additional
+  exact start positions are prioritized from the full eligible interval.
+  Original broad-grid trials are preserved. Sparse map samples never
+  exclude X positions. The bounded search is not exhaustive.
+* Several joint branch hints are retrieved for each sampled stroke anchor.
+  Numerical IK refinement, exact independent CPU FK, joint limits, all-knot
+  checks and continuity remain mandatory. Short strokes can recover a
+  greedy dead end via a bounded layered graph of independently validated
+  joint solutions; no edge can exceed the existing knot continuity limit.
+* Surface coverage CSV includes method, standard stroke count, protected
+  recovery status, internal generation note and group-level admission/
+  probe rejection counts. These are diagnostic events, not area or proof
+  that a surface is impossible. Map/cache and ranked candidate counts
+  are displayed in the report/log.
+
+Default 131072 samples. Set `OPENARMX_NATIVE_WORKSPACE_SAMPLES=0` to
+disable the map, or use a count between 1024 and 2000000 (larger maps
+consume more memory/cache). `OPENARMX_COMPUTE_BACKEND=auto` retains existing
+CPU/GPU selection; CUDA is optional. No IKFlow network is claimed or
+required: an OpenArmX-specific trained model and validation benchmark are
+not currently available. A future learned model may only provide additional
+seed proposals to this same independently validated pipeline.
+
+Benchmark just the workspace index (not full planning or execution):
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/benchmark_native_workspace.py --backend both --samples 131072
+```
+
+Supply `--urdf /path/to/expanded_robot.urdf` to use the real chain instead
+of the synthetic seven-joint benchmark. GPU unavailable is reported
+explicitly. Final native exports remain non-executable previews; full
+moving-scene collision, Cartesian, dynamic and transfer validation is
+still required before any controller use.

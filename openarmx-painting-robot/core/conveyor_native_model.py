@@ -53,10 +53,11 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
     repeated=(np.max(np.abs(np.diff(positions,axis=0)),axis=1)<1e-10)&(
               np.max(np.abs(np.diff(orientations,axis=0)),axis=(1,2))<1e-10)
     if details is not None: details.clear()
-    knot_hints={}; gpu_hints={}
+    knot_hints={}; gpu_hints={}; map_hints={}
     if isinstance(seed_hint,dict):
         knot_hints=seed_hint.get("knots",{})
         gpu_hints=seed_hint.get("gpu_knots",{})
+        map_hints=seed_hint.get("workspace_knots",{})
     elif seed_hint is not None:
         values=np.asarray(seed_hint,float)
         if values.shape==(n,len(model.center)):
@@ -110,6 +111,15 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
                     hinted is not None and np.array_equal(gpu_hint,hinted)):
                     candidate,status=valid(model.solve(p,r,gpu_hint),p,r,previous)
                     if status=="IK_DISCONTINUITY": failure=status
+                if candidate is None:
+                    alternatives=map_hints.get(i,())
+                    for seed in sorted(alternatives,key=lambda v:np.linalg.norm(v-q)):
+                        cancel()
+                        if time.monotonic()>deadline: return path,"UNTESTED_BUDGET",i
+                        if np.array_equal(seed,q): continue
+                        candidate,status=valid(model.solve(p,r,seed),p,r,previous)
+                        if status=="IK_DISCONTINUITY": failure=status
+                        if candidate is not None: break
                 prior=lookahead.pop(i,None) if candidate is None else None
                 if prior is not None:
                     candidate,status=valid(model.solve(p,r,prior),p,r,previous)
@@ -138,6 +148,38 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             path.append(candidate.copy()); q=candidate
         return path,"IK_KNOTS_PASSED",None
 
+    def graph_trace(initial, end_time):
+        """Bounded short-stroke layered graph of independently solved joints.
+
+        Only exact checked nodes and edges enter the beam. The original
+        trace remains available on failure or exhaustion of this slice.
+        """
+        beam=[(0.,[])]
+        for i,(p,r) in enumerate(zip(positions,orientations)):
+            next_layer=[]
+            for cost,path in beam:
+                previous=path[-1] if path else None
+                seeds=[initial if previous is None else previous]
+                seeds.extend(map_hints.get(i,())[:3])
+                if i in gpu_hints: seeds.append(gpu_hints[i])
+                for seed in seeds:
+                    cancel()
+                    if time.monotonic()>end_time: return []
+                    q,_=valid(model.solve(p,r,seed),p,r,previous)
+                    if time.monotonic()>end_time: return []
+                    if q is None: continue
+                    edge_cost=0. if previous is None else float(np.linalg.norm(q-previous)**2)
+                    total=cost+edge_cost
+                    same=next((j for j,(_,old) in enumerate(next_layer)
+                               if np.max(np.abs(q-old[-1]))<.025),None)
+                    if same is not None:
+                        if next_layer[same][0]<=total: continue
+                        next_layer.pop(same)
+                    next_layer.append((total,path+[q.copy()]))
+            if not next_layer: return []
+            beam=sorted(next_layer,key=lambda a:a[0])[:3]
+        return beam[0][1]
+
     # Fast warm-start trace first; reverse and alternative initial branches
     # recover from local minima without treating any failure as infeasibility.
     attempts=[]
@@ -159,6 +201,16 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
         seed=gpu_hints.get(i)
         if seed is not None and not any(rev==reverse and np.array_equal(q,seed) for rev,q in attempts):
             attempts.append((reverse,np.asarray(seed,float)))
+    # Alternate endpoint branches from the inverse map; every branch still
+    # uses exact existing numerical IK, independent FK and continuity checks.
+    for j in range(3):
+        for reverse,i in ((False,0),(True,n-1)):
+            alternatives=map_hints.get(i,())
+            if j<len(alternatives):
+                seed=np.asarray(alternatives[j],float)
+                if seed.shape==model.center.shape and np.isfinite(seed).all() and not any(
+                    rev==reverse and np.array_equal(q,seed) for rev,q in attempts):
+                    attempts.append((reverse,seed))
     attempts.extend([(False,model.center),(True,model.center)])
     if hasattr(model,"seeds"):
         seeds=list(model.seeds(model.center,6))
@@ -184,6 +236,16 @@ def screen_proposal(proposal, model, world_robot, backend, cancel, deadline, *, 
             if details is not None:
                 details.update(failed_knot=failed,trace_direction="reverse" if reverse else "forward",
                     partial_knots={i:q.copy() for i,q in zip(order,path)})
+        if (index==0 and not reverse and status not in ("IK_KNOTS_PASSED","UNTESTED_BUDGET")
+                and resume is None and map_hints and n<=16):
+            # A local dead end may need an alternative branch early in the
+            # stroke. Bound graph recovery separately, leave legacy retries.
+            remaining=deadline-time.monotonic()
+            if remaining>.2:
+                graph=graph_trace(seed,time.monotonic()+min(.8,remaining*.25))
+                if len(graph)==n:
+                    path,status,failed=graph,"IK_KNOTS_PASSED",None
+                    if details is not None: details["workspace_graph_recovered"]=True
         if status=="IK_KNOTS_PASSED":
             joints=np.asarray(path[::-1] if reverse else path)
             if details is not None:
