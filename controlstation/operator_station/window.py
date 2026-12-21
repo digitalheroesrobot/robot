@@ -48,7 +48,7 @@ class STLPreview(QWidget):
                         off += 50
             if not raw:
                 vertices = [tuple(map(float, x)) for x in re.findall(
-                    rb"vertex\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)", data)]
+                    rb"vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)", data)]
                 raw = [vertices[i:i+3] for i in range(0, len(vertices)-2, 3)]
             points = [p for tri in raw for p in tri]
             if not points:
