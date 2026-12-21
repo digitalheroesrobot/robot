@@ -58,6 +58,7 @@ class OperatorHMI(QMainWindow):
         self.setMinimumSize(1280, 720)
         self.selected_product = ""
         self.active_page = "REAL"
+        self.page_placeholder = None
         self._build_ui()
         self._clock = QTimer(self)
         self._clock.timeout.connect(self._update_clock)
@@ -220,6 +221,10 @@ class OperatorHMI(QMainWindow):
                 self.object_button.setText(self.selected_product)
 
     def _select_page(self, page):
+        if self.page_placeholder is not None:
+            self.content_layout.removeWidget(self.page_placeholder)
+            self.page_placeholder.deleteLater()
+            self.page_placeholder = None
         self.active_page = page
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
