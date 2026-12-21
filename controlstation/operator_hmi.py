@@ -9,7 +9,7 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
+    QListWidget, QLineEdit, QMainWindow, QPushButton, QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea,
 )
 
 
@@ -269,9 +269,16 @@ class OperatorHMI(QMainWindow):
         data_title = QLabel("PRODUCTION DATA")
         data_title.setObjectName("SectionHeader")
         data_layout.addWidget(data_title)
-        data_rows = QVBoxLayout()
-        data_rows.setContentsMargins(0, 5, 0, 0)
-        data_rows.setSpacing(5)
+        self.data_scroll = QScrollArea()
+        self.data_scroll.setObjectName("ProductionScroll")
+        self.data_scroll.setWidgetResizable(True)
+        self.data_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.data_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.data_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        data_content = QWidget()
+        data_rows = QVBoxLayout(data_content)
+        data_rows.setContentsMargins(0, 5, 2, 5)
+        data_rows.setSpacing(11)
         self.metric_labels = {}
         metrics = (
             ("TIME", "time", "--:--:--"),
@@ -282,17 +289,17 @@ class OperatorHMI(QMainWindow):
         for caption, key, value in metrics:
             tile = QFrame()
             tile.setObjectName("MetricTile")
-            tile.setMinimumHeight(0)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            tile.setMinimumHeight(82)
+            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             tile_layout = QHBoxLayout(tile)
-            tile_layout.setContentsMargins(10, 4, 10, 4)
+            tile_layout.setContentsMargins(16, 10, 16, 10)
             tile_layout.setSpacing(8)
             name = QLabel(caption)
             name.setObjectName("MetricName")
             if key in ("paint_speed", "object_speed"):
                 val = QLabel(
-                    '<span style="font-size:22px; font-weight:900;">---</span> '
-                    '<span style="font-size:13px; font-weight:700;">mm/s</span>'
+                    '<span style="font-size:27px; font-weight:900;">---</span> '
+                    '<span style="font-size:16px; font-weight:700;">mm/s</span>'
                 )
                 val.setTextFormat(Qt.TextFormat.RichText)
             else:
@@ -301,9 +308,11 @@ class OperatorHMI(QMainWindow):
             val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             tile_layout.addWidget(name, 1)
             tile_layout.addWidget(val, 1)
-            data_rows.addWidget(tile, 1)
+            data_rows.addWidget(tile)
             self.metric_labels[key] = val
-        data_layout.addLayout(data_rows, 1)
+        data_rows.addStretch(1)
+        self.data_scroll.setWidget(data_content)
+        data_layout.addWidget(self.data_scroll, 1)
         rail.addWidget(self.data_frame, 1)
 
         self.workspace_row = QWidget()
@@ -411,8 +420,8 @@ def main():
         #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
         #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
-        #MetricName { color:#D0E3E9; font-size:14px; font-weight:800; letter-spacing:0.5px; }
-        #MetricValue { color:#F0FFFC; font-family:monospace; font-size:22px; font-weight:900; }
+        #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
+        #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
