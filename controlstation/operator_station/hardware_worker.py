@@ -25,7 +25,7 @@ def _process_cmdline(pid):
         return ""
 
 
-def cleanup_ros_processes(progress):
+def cleanup_ros_processes():
     protected = {os.getpid()}
     pid = os.getpid()
     while pid > 1:
@@ -85,7 +85,6 @@ def cleanup_ros_processes(progress):
                             timeout=10, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"ROS 2 daemon stop failed: {result.stdout.strip()}")
-    progress.emit("System cleanup complete")
 
 
 def verify_usb_can_adapter():
@@ -168,7 +167,7 @@ class HardwareInitializationWorker(QThread):
     def run(self):
         try:
             self.progress.emit("cleanup", "running")
-            cleanup_ros_processes(self.progress)
+            cleanup_ros_processes()
             self.progress.emit("cleanup", "complete")
 
             self.progress.emit("adapter", "running")
