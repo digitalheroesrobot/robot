@@ -13,18 +13,17 @@ from PySide6.QtWidgets import (
 )
 
 
-class STLPreview(QLabel):
+class STLPreview(QWidget):
     """Projected shaded triangle preview for an STL mesh."""
     def __init__(self, path=None, parent=None):
         super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setMinimumSize(160, 140)
         self.setStyleSheet("background:#07121A; border:1px solid #24404C;")
         self.set_path(path)
 
     def set_path(self, path):
         self.path = path
-        self.setText("Loading 3D model..." if path else "No products found")
         self.update()
 
     def paintEvent(self, event):
@@ -37,7 +36,7 @@ class STLPreview(QLabel):
         painter.fillRect(self.rect(), QColor("#07121A"))
         if not self.path:
             painter.setPen(QColor("#8199A5"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "NO PRODUCT")
+            painter.drawText(self.rect().adjusted(12, 12, -12, -12), Qt.AlignmentFlag.AlignCenter, "NO PRODUCT")
             painter.end()
             return
         try:
@@ -82,7 +81,7 @@ class STLPreview(QLabel):
                 painter.drawPolygon(poly)
         except Exception as exc:
             painter.setPen(QColor("#F08080"))
-            painter.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,f"STL preview error:\n{exc}")
+            painter.drawText(self.rect().adjusted(12, 12, -12, -12),Qt.AlignmentFlag.AlignCenter,f"STL preview error:\n{exc}")
         painter.end()
 
 
