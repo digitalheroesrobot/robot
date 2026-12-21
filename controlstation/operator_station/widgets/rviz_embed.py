@@ -200,15 +200,17 @@ class RvizRenderPanelWidget(QWidget):
             self._close_log()
             return
 
+        self._viewport_window_id = int(self.winId())
         if self._window_id is None:
             self._window_id = self._find_host_window()
-            if self._window_id is not None:
+        if self._window_id is not None:
+            info = self._window_info(self._window_id)
+            if info is not None and info["parent"] != self._viewport_window_id:
                 result = self._run_x11_command([
                     "xdotool", "windowreparent",
                     hex(self._window_id), hex(self._viewport_window_id),
                 ])
                 if result is None or result.returncode != 0:
-                    self._window_id = None
                     return
                 self._run_x11_command([
                     "xdotool", "windowmap", hex(self._window_id),
@@ -255,10 +257,31 @@ class RvizRenderPanelWidget(QWidget):
                 )
             self.failed.emit(message)
 
+    def _sync_viewport_parent(self):
+        if self._window_id is None or not self.is_running:
+            return
+        viewport_id = int(self.winId())
+        info = self._window_info(self._window_id)
+        if info is None:
+            return
+        if info["parent"] != viewport_id:
+            result = self._run_x11_command([
+                "xdotool", "windowreparent",
+                hex(self._window_id), hex(viewport_id),
+            ])
+            if result is None or result.returncode != 0:
+                return
+            self._run_x11_command(["xdotool", "windowmap", hex(self._window_id)])
+        self._viewport_window_id = viewport_id
+        self._fit_host_window()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._window_id is not None:
-            self._fit_host_window()
+        self._sync_viewport_parent()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_viewport_parent)
 
     def stop_async(self):
         """Stop the RViz host without blocking the Control Station UI."""
