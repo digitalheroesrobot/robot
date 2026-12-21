@@ -151,7 +151,7 @@ class StandardTests(unittest.TestCase):
 
     def test_surface_group_defaults_and_shared_ids_remain_labels(self):
         from core.standard_waypoints import default_surface_groups,validate_surface_groups
-        self.assertEqual(default_surface_groups([20,4,11,4]),{4:1,11:2,20:3})
+        self.assertEqual(default_surface_groups([20,4,11,4]),{4:1,11:1,20:1})
         self.assertEqual(validate_surface_groups([4,11,20],{4:7,11:7,20:9}),{4:7,11:7,20:9})
         for bad in ({4:1},{4:0,11:2},{4:True,11:2},{4:1.2,11:2},{4:1,11:2,20:3}):
             with self.assertRaises(ValueError):
@@ -171,6 +171,44 @@ class StandardTests(unittest.TestCase):
         expanded=expand_standard_drafts(merged,1.,np.eye(4),5.)
         self.assertEqual({r["group_id"] for r in expanded},set(range(1,7)))
         self.assertEqual({r["surface_group_id"] for r in expanded},{7,9})
+
+    def test_checked_surface_groups_default_to_one_and_clear_on_uncheck(self):
+        from core.standard_waypoints import sync_surface_groups,validate_surface_groups
+        assignments=sync_surface_groups([], {})
+        self.assertEqual(assignments,{})
+        assignments=sync_surface_groups([4,11],assignments)
+        self.assertEqual(assignments,{4:1,11:1})
+        assignments[11]=8
+        self.assertEqual(sync_surface_groups([4,11,20],assignments),{4:1,11:8,20:1})
+        assignments=sync_surface_groups([4],assignments)
+        self.assertEqual(assignments,{4:1})
+        self.assertEqual(sync_surface_groups([4,11],assignments),{4:1,11:1})
+        self.assertEqual(sync_surface_groups([],assignments),{})
+        self.assertEqual(validate_surface_groups([4,11]),{4:1,11:1})
+
+    def test_group_id_enter_commits_without_accepting_dialog(self):
+        try:
+            from PySide6.QtWidgets import QApplication,QDialog,QVBoxLayout,QPushButton
+            from PySide6.QtCore import Qt
+            from PySide6.QtTest import QTest
+        except ImportError:
+            self.skipTest("PySide6 unavailable")
+        os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        from ui.standard_selection_layout import SurfaceGroupSpinBox
+        app=QApplication.instance() or QApplication([])
+        dialog=QDialog()
+        layout=QVBoxLayout(dialog)
+        spin=SurfaceGroupSpinBox(); spin.setRange(1,9999); spin.setKeyboardTracking(False)
+        layout.addWidget(spin)
+        accept=QPushButton("Generate and screen"); accept.setDefault(True)
+        accept.clicked.connect(dialog.accept); layout.addWidget(accept)
+        dialog.show(); spin.setFocus(); app.processEvents()
+        spin.lineEdit().selectAll()
+        QTest.keyClicks(spin.lineEdit(),"24")
+        QTest.keyClick(spin,Qt.Key_Return); app.processEvents()
+        self.assertEqual(spin.value(),24)
+        self.assertTrue(dialog.isVisible())
+        dialog.close()
 
     def test_standard_worker_carries_surface_groups_without_moving_workflow(self):
         try: import vtkmodules

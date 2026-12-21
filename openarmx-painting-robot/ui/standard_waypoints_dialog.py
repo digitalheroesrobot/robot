@@ -6,7 +6,7 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from vtkmodules.vtkRenderingCore import vtkCellPicker,vtkHardwareSelector
 from vtkmodules.vtkCommonDataModel import vtkDataObject
-from PySide6.QtCore import Qt,QTimer
+from PySide6.QtCore import Qt,QTimer,QEvent
 from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
@@ -153,8 +153,8 @@ class StandardWaypointDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
-        from core.standard_waypoints import default_surface_groups
-        self.group_assignments=default_surface_groups(self.labels[self.allowed])
+        self.group_assignments={}
+        self._group_edit_patch=None
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
         self.method_overrides={}
@@ -167,6 +167,7 @@ class StandardWaypointDialog(QDialog):
         self.plot=QtInteractor(self)
         layout=build_surface_selection_layout(self,self.plot,METHOD_LABELS)
         self.group_id=layout.group_id
+        self.group_hint=layout.group_hint
         self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
@@ -199,6 +200,8 @@ class StandardWaypointDialog(QDialog):
         self.summary=layout.summary
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
+        for button in buttons.buttons():
+            button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         iren=self.plot.iren.interactor
         self.picker=vtkCellPicker(); self.picker.SetTolerance(.0005); self.picker.InitializePickList(); self.picker.AddPickList(self.actor); self.picker.PickFromListOn()
@@ -215,6 +218,21 @@ class StandardWaypointDialog(QDialog):
         self.camera_id=self.observed_camera.AddObserver("ModifiedEvent",self.schedule_visibility)
         self.end_id=iren.AddObserver("EndInteractionEvent",self.schedule_visibility)
         self.configure_id=iren.AddObserver("ConfigureEvent",self.schedule_visibility)
+
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key_Return,Qt.Key_Enter):
+            if self.group_id.isEnabled() and self.group_id.hasFocus():
+                self.group_id.interpretText()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def eventFilter(self,watched,event):
+        if event.type()==QEvent.KeyPress and event.key() in (Qt.Key_Return,Qt.Key_Enter):
+            # Enter must never click Generate or Cancel, even when focused.
+            event.accept()
+            return True
+        return super().eventFilter(watched,event)
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -280,7 +298,7 @@ class StandardWaypointDialog(QDialog):
                 item=self.items[patch]; item.rank=rank
                 suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
-                group_suffix=f" · Group {self.group_assignments[patch]}"
+                group_suffix=f" · Group {self.group_assignments[patch]}" if patch in selected else ""
                 item.setText(f"Surface {patch}"+group_suffix+f" · {METHOD_LABELS[method]}"+suffix)
                 item.setToolTip(item.description+group_suffix+" · "+METHOD_LABELS[method]+suffix)
                 item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
@@ -318,7 +336,8 @@ class StandardWaypointDialog(QDialog):
 
     def change_group_id(self,value):
         current=self.list.currentItem()
-        if current is None or current.isHidden():
+        if (current is None or current.isHidden() or current.checkState()!=Qt.Checked
+                or current.patch!=self._group_edit_patch or int(value)<1):
             return
         self.group_assignments[current.patch]=int(value)
         self.refresh()
@@ -340,7 +359,9 @@ class StandardWaypointDialog(QDialog):
         self.list.blockSignals(False); self.refresh()
 
     def refresh(self,*_):
+        from core.standard_waypoints import sync_surface_groups
         selected=self.selected()
+        self.group_assignments=sync_surface_groups(selected,self.group_assignments)
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
@@ -355,10 +376,21 @@ class StandardWaypointDialog(QDialog):
             colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
         self.mesh.cell_data["selection"]=colors
         self.mesh.Modified(); self.plot.render()
+        editable=highlighted and current.patch in selected
+        patch=current.patch if editable else None
         blocked=self.group_id.blockSignals(True)
-        self.group_id.setEnabled(highlighted)
-        self.group_id.setValue(self.group_assignments[current.patch] if highlighted else 1)
-        self.group_id.blockSignals(blocked)
+        try:
+            # A camera/visibility refresh must not replace a partially typed ID.
+            if patch!=self._group_edit_patch or not self.group_id.hasFocus():
+                self.group_id.setSpecialValueText("" if editable else "—")
+                self.group_id.setMinimum(1 if editable else 0)
+                self.group_id.setValue(self.group_assignments[patch] if editable else 0)
+            self._group_edit_patch=patch
+            self.group_id.setEnabled(editable)
+        finally:
+            self.group_id.blockSignals(blocked)
+        self.group_hint.setText(f"Surface {patch} · press Enter to save" if editable else
+                                "Highlight a checked surface to edit its Group ID.")
         assigned={self.group_assignments[p] for p in selected}
         self.summary.setText(f"{len(selected)} surfaces selected · {len(assigned)} groups")
         self.ok.setEnabled(bool(selected))

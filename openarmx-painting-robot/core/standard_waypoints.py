@@ -382,8 +382,13 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
 
 
 def default_surface_groups(patches):
-    """Stable, unique positive default IDs in ascending CAD surface order."""
-    return {patch:index for index,patch in enumerate(sorted(set(map(int,patches))),1)}
+    """Every checked surface starts in group 1; unchecked surfaces have no ID."""
+    return {patch:1 for patch in sorted(set(map(int,patches)))}
+
+
+def sync_surface_groups(selected, assignments):
+    """Keep edits only for currently checked surfaces; rechecking starts at 1."""
+    return {patch:assignments.get(patch,1) for patch in sorted(set(map(int,selected)))}
 
 
 def validate_surface_groups(selected, assignments=None):

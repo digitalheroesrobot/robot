@@ -36,6 +36,16 @@ def apply_surface_click(surface_list, item, group_items, previous_item):
     return item
 
 
+class SurfaceGroupSpinBox(QSpinBox):
+    """Return commits a typed value without activating the dialog's default button."""
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key_Return,Qt.Key_Enter):
+            self.interpretText()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 def build_surface_selection_layout(dialog, plot, methods):
     """Keep the checklist tall regardless of the number of settings controls."""
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -48,6 +58,12 @@ def build_surface_selection_layout(dialog, plot, methods):
         QCheckBox { spacing: 5px; padding: 2px; }
         QListWidget::item { padding: 3px 5px; min-height: 22px; }
         QListWidget::item:selected { background-color: #35596b; border-left: 3px solid #ffbf55; }
+        QWidget#SurfaceGroupPanel { background-color: #243746; border: 1px solid #ffbf55; border-radius: 5px; }
+        QLabel#SurfaceGroupTitle { color: #ffcf70; font-weight: 800; font-size: 14px; }
+        QLabel#SurfaceGroupHint { color: #d5dfe8; font-size: 12px; }
+        QSpinBox#SurfaceGroupId { background: #16232e; color: #ffdf9b; border: 2px solid #ffbf55; border-radius: 4px; padding: 4px; font-size: 17px; font-weight: 700; }
+        QSpinBox#SurfaceGroupId:focus { border: 2px solid #00e5ff; }
+        QSpinBox#SurfaceGroupId:disabled { color: #9aa9b7; border: 1px solid #687a89; background: #26313b; }
     """)
     screen=dialog.screen() or QApplication.primaryScreen()
     size=screen.availableGeometry().size() if screen is not None else None
@@ -69,6 +85,23 @@ def build_surface_selection_layout(dialog, plot, methods):
     show_all=QCheckBox("Show surfaces outside view")
     show_all.setToolTip("Show all approved surfaces, including those hidden from the current camera.")
     sidebar.addWidget(show_all)
+    group_panel=QWidget()
+    group_panel.setObjectName("SurfaceGroupPanel")
+    group_layout=QVBoxLayout(group_panel); group_layout.setContentsMargins(8,6,8,6); group_layout.setSpacing(4)
+    group_row=QHBoxLayout()
+    group_title=QLabel("GROUP ID"); group_title.setObjectName("SurfaceGroupTitle")
+    group_row.addWidget(group_title,1)
+    group_id=SurfaceGroupSpinBox(); group_id.setObjectName("SurfaceGroupId")
+    group_id.setRange(0,2147483647); group_id.setSpecialValueText("—")
+    group_id.setValue(0); group_id.setEnabled(False); group_id.setMinimumWidth(90)
+    group_id.setKeyboardTracking(False)
+    group_id.setToolTip("Check a surface, highlight it, and enter its Group ID. Enter saves the value without closing this dialog.")
+    group_row.addWidget(group_id,1)
+    group_layout.addLayout(group_row)
+    group_hint=QLabel("Highlight a checked surface to edit its Group ID.")
+    group_hint.setObjectName("SurfaceGroupHint"); group_hint.setWordWrap(True)
+    group_layout.addWidget(group_hint)
+    sidebar.addWidget(group_panel)
     surface_list=QListWidget()
     surface_list.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding)
     surface_list.setMinimumHeight(180)
@@ -108,13 +141,6 @@ def build_surface_selection_layout(dialog, plot, methods):
         column.addWidget(label); column.addWidget(combo)
         method_row.addLayout(column,1)
     settings.addLayout(method_row)
-    group_row=QHBoxLayout()
-    group_row.addWidget(QLabel("Group ID for highlighted surface"))
-    group_id=QSpinBox(); group_id.setRange(1,2147483647)
-    group_id.setKeyboardTracking(False)
-    group_id.setToolTip("Each surface starts with a separate Group ID. Enter the same ID on multiple surfaces to label them together; independent spray strokes stay separate.")
-    group_row.addWidget(group_id,1)
-    settings.addLayout(group_row)
     connected=QCheckBox("Include connected approved patches")
     settings.addWidget(connected)
     splitter.addWidget(right)
@@ -123,8 +149,11 @@ def build_surface_selection_layout(dialog, plot, methods):
 
     buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
     buttons.button(QDialogButtonBox.Ok).setText("Generate and screen")
+    for button in buttons.buttons():
+        button.setAutoDefault(False)
+        button.setDefault(False)
     root.addWidget(buttons)
     return SimpleNamespace(splitter=splitter,view_summary=view_summary,show_all=show_all,
         surface_list=surface_list,summary=summary,visible_button=visible_button,
         select_all=select_all,clear=clear,default_method=default_method,patch_method=patch_method,
-        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons,group_id=group_id)
+        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons,group_id=group_id,group_hint=group_hint)
