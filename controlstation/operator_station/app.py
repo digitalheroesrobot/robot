@@ -59,7 +59,7 @@ def main():
         if page in ("REAL", "SIMULATION") else environment.deactivate()
     )
     window.retry_environment.connect(environment.retry)
-    app.aboutToQuit.connect(environment.shutdown)
+    window.set_shutdown_callback(environment.shutdown)
     window.showMaximized()
     QTimer.singleShot(0, lambda: environment.activate("REAL"))
     return app.exec()
