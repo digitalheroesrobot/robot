@@ -530,7 +530,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     repairs,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,result["strokes"],
         profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,clearance=clearance,
         circular_patches={p for p,s in result["patch_summary"].items() if s["method"]=="planar_circle"},
-        internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")})
+        internal_patches={p for p,s in result["patch_summary"].items() if s["method"].startswith("internal_")},
+        geometry_tilt_deg=geometry_tilt_deg)
     progress_callback(f"[STANDARD COMPUTE] Surface coverage: active={backend.name}; GPU batches={backend.gpu_calls-gpu_before}; {backend.device}")
     blocked=set(coverage["blocked_stroke_indices"])
     if blocked:
@@ -654,7 +655,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 f"{filter_info['isolated']} isolated samples withheld. Rechecking retained coverage.")
             # Recalculate actual coverage, without introducing any unscreened repairs.
             _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,kept,
-                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance)
+                profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,clearance=clearance,
+                geometry_tilt_deg=geometry_tilt_deg)
             blocked=set(coverage["blocked_stroke_indices"])
             if blocked:
                 result["rejected"]["post_filter_collision_strokes"]=coverage["blocked_gun_strokes"]
@@ -668,6 +670,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 summary["groups"]=len(matching)
                 summary["repair_groups"]=sum(bool(s.get("coverage_repair")) for s in matching)
             coverage["repair_strokes"]=sum(bool(s.get("coverage_repair")) for s in result["strokes"])
+            coverage["boundary_repair_strokes"]=sum(s.get("pattern")=="boundary_repair" for s in result["strokes"])
+            coverage["dual_surface_strokes"]=sum(s.get("pattern")=="boundary_repair" and bool(s.get("boundary_dual")) for s in result["strokes"])
             coverage["stop_reason"]="coverage recomputed after geometric filtering; no unscreened repairs added"
             result["coverage"]=coverage
     for stroke in result["strokes"]:

@@ -67,7 +67,7 @@ def refine_tcp_spacing(strokes,vertices,faces,labels,allowed,surface,spacing,sta
 
 
 def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spacing,pitch,
-                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None):
+                      surface,cancel,progress,*,max_repairs=32,max_attempts=128,repair_seconds=20.,max_points=30000,clearance=None,circular_patches=None,internal_patches=None,geometry_tilt_deg=45.,boundary_seconds=8.,max_boundary_attempts=32,boundary_selected=None):
     """Accumulate coverage once, then admit only safe independent positive-gain strokes."""
     from core.standard_waypoints import _axis,progress_event,generate
     from core.standard_spray_patterns import circular_pattern
@@ -75,7 +75,10 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     if clearance is None:
         from core.standard_clearance import AdjacentStandoff
         clearance=AdjacentStandoff(v,f,labels)
+    if not np.isfinite(geometry_tilt_deg) or not 0<=geometry_tilt_deg<=45.:
+        raise ValueError("Invalid boundary spray-axis tilt limit")
     target=np.asarray(allowed,bool)&np.isin(labels,list(selected))
+    boundary_target=np.asarray(allowed,bool)&np.isin(labels,list(selected if boundary_selected is None else boundary_selected))
     from core.standard_clearance import internal_neighbor_standoff
     bore_neighbor_gap=internal_neighbor_standoff(profile)
     d=float(profile["standoff_mm"]); half=math.radians(float(profile["spray_cone_angle_deg"])/2)
@@ -106,6 +109,14 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         internal=stroke.get("pattern","").startswith("internal_")
         if planar_circle and patch not in patch_masks:
             patch_masks[patch]=target&(labels==patch)
+        boundary=stroke.get("pattern")=="boundary_repair"
+        neighbor=stroke.get("boundary_neighbor_patch")
+        dual=bool(np.any(target&(labels==neighbor))) if boundary else False
+        # Only approved, selected surfaces may participate; a neighboring
+        # surface in a different group is a clearance constraint, not
+        # coverage credit or permission to merge the groups.
+        if boundary and (neighbor==patch or not np.any(boundary_target&(labels==neighbor))):
+            return None,"boundary_membership"
         for p,axis in poses(stroke):
             cancel()
             if surface.collides(p,axis):
@@ -121,10 +132,32 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
                 if (wall is None or not 0<=wall[1]<len(labels) or not target[wall[1]]
                         or labels[wall[1]]!=patch or abs(np.linalg.norm(wall[0]-p)-d)>.25):
                     return None,"occluded"
-            hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
-                                 max_axial,radius,surface,cancel,backend=backend)
+            if boundary:
+                _,nearest,gap=surface.closest_point(p)
+                if not 0<=nearest<len(f) or not np.isfinite(gap) or gap<d-1e-6:
+                    return None,"standoff"
+                wall=surface.first_hit(p,p+(d+.25)*axis)
+                tilt=min(float(stroke["boundary_tilt_deg"]),geometry_tilt_deg)
+                if (wall is None or not 0<=wall[1]<len(f) or not target[wall[1]]
+                        or labels[wall[1]] not in (patch,neighbor)
+                        or abs(np.linalg.norm(wall[0]-p)-d)>.25
+                        or -axis@normals[wall[1]]<math.cos(math.radians(tilt))-1e-8):
+                    return None,"occluded"
+                # Include already painted samples for the dual-face witness;
+                # still use exactly the original cone/facing/visibility kernel.
+                hit=cone_hit_indices(p,axis,points,ids,normals,tree,np.zeros_like(trial),
+                                     tangent,max_axial,radius,surface,cancel,backend=backend)
+                patches=labels[ids[hit]]
+                if not np.any(patches==patch):
+                    return None,"boundary_primary"
+                dual &= bool(np.any(patches==neighbor))
+            else:
+                hit=cone_hit_indices(p,axis,points,ids,normals,tree,trial,tangent,
+                                     max_axial,radius,surface,cancel,backend=backend)
             trial[hit]=True
-        return trial,None
+        if boundary and stroke.get("boundary_dual") and not dual:
+            return None,"boundary_dual"
+        return trial,("dual" if dual else "single") if boundary else None
     blocked=[]; blocked_gun=blocked_standoff=blocked_occluded=0; last=time.monotonic()
     for i,stroke in enumerate(strokes,1):
         trial,reason=evaluate(stroke)
@@ -270,6 +303,57 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         if now-last>=.5:
             progress_event(progress,"coverage",f"Coverage repair: {percent():.2f}% · {len(repairs)} added strokes · {attempts} attempts")
             last=now
+    # Keep all ordinary repair results. Search difficult shared edges only
+    # when area remains uncovered and the original stroke/point budgets allow.
+    # This bounded second pass never touches insertion-certified bore paths or
+    # the whole-ring repair policy for explicitly circular surfaces.
+    boundary_attempts=0; boundary_count=0; dual_count=0
+    if (not covered.all() and len(repairs)<max_repairs and max_attempts>0
+            and boundary_seconds>0 and max_boundary_attempts>0
+            and len(np.unique(labels[boundary_target]))>1
+            and hasattr(surface,"closest_point") and hasattr(surface,"first_hit")):
+        from core.standard_boundary import BoundarySearch
+        boundary_start=time.monotonic()
+        expired=lambda: time.monotonic()-boundary_start>=boundary_seconds
+        boundary=BoundarySearch(v,f,labels,target,normals,internal_patches,
+                                neighbor_target=boundary_target,primary_excluded=circular_patches,cancel=cancel)
+        blocked_seeds=np.zeros(len(points),bool)
+        footprint=2*d*tangent
+        # Only seed samples near a shared edge are considered.
+        for patch in set(labels[ids]):
+            if patch not in boundary.by_patch:
+                blocked_seeds[labels[ids]==patch]=True
+        while (not covered.all() and len(repairs)<max_repairs and
+                boundary_attempts<max_boundary_attempts and not expired()):
+            cancel()
+            remaining=np.flatnonzero(~covered&~blocked_seeds)
+            if not len(remaining): break
+            seed_id=int(remaining[np.argmax(weights[remaining])])
+            seed=points[seed_id]; patch=int(labels[ids[seed_id]])
+            nearby=np.asarray(tree.query_ball_point(seed,max(resolution,pitch*.15)),int)
+            blocked_seeds[nearby[labels[ids[nearby]]==patch]]=True
+            if not boundary.nearby(seed,patch,footprint):
+                continue
+            boundary_attempts+=1
+            best=None; best_rank=(False,0.)
+            for stroke in boundary.proposals(seed,patch,surface,clearance,d,spacing,pitch,
+                                              footprint,geometry_tilt_deg,cancel,expired):
+                cancel()
+                if expired(): break
+                if count+len(stroke["points"])>max_points: continue
+                trial,kind=evaluate(stroke)
+                if trial is None or not trial[seed_id]: continue
+                gain=float(weights[trial&~covered].sum())
+                if gain<=1e-9: continue
+                rank=(kind=="dual",gain)
+                if rank>best_rank:
+                    best=(stroke,trial,kind); best_rank=rank
+            if best is not None:
+                stroke,trial,kind=best
+                stroke["boundary_dual"]=kind=="dual"
+                covered[:]=trial; repairs.append(stroke); count+=len(stroke["points"])
+                boundary_count+=1; dual_count+=int(stroke["boundary_dual"])
+                progress_event(progress,"coverage",f"Boundary repair: surfaces {patch} / {stroke['boundary_neighbor_patch']} · {kind}-surface stroke · {percent():.2f}% coverage")
     hit_area=np.bincount(ids[covered],weights=weights[covered],minlength=len(f))
     fractions=np.divide(hit_area,areas,out=np.zeros_like(areas),where=areas>0)
     after=percent()
@@ -277,6 +361,7 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
     if all_covered: stop_reason="all selected surface samples covered"
     elif len(repairs)>=max_repairs: stop_reason="repair-stroke budget reached"
     elif attempts>=max_attempts: stop_reason="repair candidate budget reached"
+    elif boundary_attempts>=max_boundary_attempts>0: stop_reason="boundary repair candidate budget reached"
     elif time.monotonic()-start>=repair_seconds: stop_reason="repair time budget reached"
     else: stop_reason="no more admissible repair candidates in sampled search"
     patch_stats={}
@@ -285,9 +370,10 @@ def optimize_coverage(vertices,faces,labels,allowed,selected,strokes,profile,spa
         area=float(weights[mask].sum())
         if area>0:
             patch_stats[patch]=dict(area_mm2=area,covered_mm2=float(weights[mask&covered].sum()))
-    progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes · {len(blocked)} blocked baseline strokes",done=1,total=1)
+    progress_event(progress,"coverage",f"Coverage {before:.2f}% → {after:.2f}% · {len(repairs)} repair strokes ({boundary_count} boundary, {dual_count} dual-surface) · {len(blocked)} blocked baseline strokes",done=1,total=1)
     return repairs,dict(before_percent=before,after_percent=after,all_samples_covered=all_covered,
         target_area_mm2=total,uncovered_area_mm2=float(weights[~covered].sum()),repair_strokes=len(repairs),
+        boundary_attempts=boundary_attempts,boundary_repair_strokes=boundary_count,dual_surface_strokes=dual_count,
         attempts=attempts,blocked_baseline_strokes=len(blocked),blocked_stroke_indices=blocked,blocked_gun_strokes=blocked_gun,
         blocked_standoff_strokes=blocked_standoff,blocked_occluded_strokes=blocked_occluded,resolution_mm=resolution,
         face_fraction=np.clip(fractions,0,1),target_mask=target,patches=patch_stats,
@@ -308,13 +394,13 @@ def optimize_group_coverage(vertices,faces,labels,allowed,selected,strokes,profi
         patches=[p for p in selected if assignments[int(p)]==gid]
         indices=[i for i,s in enumerate(strokes) if assignments[int(s["patch_id"])]==gid]
         added,report=optimize_coverage(vertices,faces,labels,allowed,patches,[strokes[i] for i in indices],
-            profile,spacing,pitch,surface,cancel,progress,**kwargs)
+            profile,spacing,pitch,surface,cancel,progress,boundary_selected=selected,**kwargs)
         repairs.extend(added); reports.append(report)
         blocked.extend(indices[i] for i in report["blocked_stroke_indices"])
     if sum(len(s["points"]) for i,s in enumerate(strokes) if i not in set(blocked))+sum(len(s["points"]) for s in repairs)>30000:
         raise ValueError("Standard coverage repair exceeds 30,000 waypoint budget")
     combined=dict(reports[0])
-    for key in ("target_area_mm2","uncovered_area_mm2","repair_strokes","attempts","blocked_baseline_strokes",
+    for key in ("target_area_mm2","uncovered_area_mm2","repair_strokes","attempts","boundary_attempts","boundary_repair_strokes","dual_surface_strokes","blocked_baseline_strokes",
                 "blocked_gun_strokes","blocked_standoff_strokes","blocked_occluded_strokes"):
         combined[key]=sum(r[key] for r in reports)
     for key in ("before_percent","after_percent"):

@@ -58,6 +58,19 @@ class AdjacentStandoff:
         self.locators[index] = locator
         return locator
 
+    def closest_point_on_patch(self, point, patch):
+        """Project onto the real CAD patch; return a global triangle index."""
+        from vtkmodules.vtkCommonCore import reference
+        index=int(np.searchsorted(self.patches,patch))
+        if index>=len(self.patches) or self.patches[index]!=patch:
+            raise ValueError("Unknown CAD patch")
+        closest=[0.,0.,0.]
+        cell,sub,distance2=reference(-1),reference(-1),reference(0.)
+        self._locator(index).FindClosestPoint(point,closest,cell,sub,distance2)
+        if not 0<=int(cell)<len(self.cells[index]) or not np.isfinite(float(distance2)):
+            raise RuntimeError("Patch projection query failed")
+        return np.asarray(closest),int(self.cells[index][int(cell)]),math.sqrt(max(0.,float(distance2)))
+
     def too_close(self, nozzle, target_patch, standoff):
         """Return True when another surface violates the configured distance."""
         # Only floating-point roundoff is tolerated, not a physical adjustment.
