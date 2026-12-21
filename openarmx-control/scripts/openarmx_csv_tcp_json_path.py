@@ -1454,10 +1454,23 @@ class OpenArmXCSVTcpJsonPath(Node):
                 f'TCP speed={data["velocity"]:.5f} m/s.'
             )
             group_index=len(self._planned_group_trajectories)
+            start_at_rest=(group_index==0)
+            end_at_rest=(group_index==len(csv_items)-1)
+            if group_index>0:
+                previous_id=csv_items[group_index-1][0]
+                previous_end=json_groups[previous_id]['joints'][-1]
+                start_at_rest = start_at_rest or (
+                    max(abs(previous_end[j]-data['joints'][0][j]) for j in range(7))<=1e-6
+                )
+            if group_index<len(csv_items)-1:
+                next_id=csv_items[group_index+1][0]
+                next_start=json_groups[next_id]['joints'][0]
+                end_at_rest = end_at_rest or (
+                    max(abs(data['joints'][-1][j]-next_start[j]) for j in range(7))<=1e-6
+                )
             self._planned_group_trajectories[group_id]=self._build_json_group_trajectory(
                 group_id,group_data,waypoints,
-                start_at_rest=(group_index==0),
-                end_at_rest=(group_index==len(csv_items)-1),
+                start_at_rest=start_at_rest,end_at_rest=end_at_rest,
             )
 
         current_state=self.build_measured_start_state()
