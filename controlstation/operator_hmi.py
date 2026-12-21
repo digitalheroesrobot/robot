@@ -91,23 +91,23 @@ class OperatorHMI(QMainWindow):
         root.setSpacing(0)
 
         header = QHBoxLayout()
-        header.setContentsMargins(20, 14, 20, 14)
+        header.setContentsMargins(20, 9, 20, 9)
         brand = QLabel("PAINTING ROBOT CONTROL SYSTEM")
         brand.setObjectName("Brand")
-        brand.setMinimumHeight(66)
+        brand.setMinimumHeight(58)
         header.addWidget(brand)
         header.addStretch()
         self.clock_label = QLabel("--:--:--")
         self.clock_label.setObjectName("Clock")
-        self.clock_label.setMinimumHeight(66)
+        self.clock_label.setMinimumHeight(58)
         header.addWidget(self.clock_label)
         language = QLabel("EN (US)")
         language.setObjectName("Language")
-        language.setMinimumHeight(60)
+        language.setMinimumHeight(54)
         header.addWidget(language)
         self.object_button = QPushButton("OBJECT SELECT")
         self.object_button.setObjectName("ObjectSelect")
-        self.object_button.setMinimumHeight(56)
+        self.object_button.setMinimumHeight(52)
         self.object_button.clicked.connect(self._select_object)
         header.addWidget(self.object_button)
         root.addLayout(header)
@@ -404,7 +404,7 @@ def main():
         #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
         #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
-        #MetricName { color:#D0E3E9; font-size:17px; font-weight:900; letter-spacing:0.8px; }
+        #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
         #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
