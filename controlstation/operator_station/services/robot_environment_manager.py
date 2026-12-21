@@ -53,7 +53,7 @@ class RobotEnvironmentManager(QObject):
                 f"{key}={value!r}" for key, value in details.items()
             )
             with open("/tmp/operator_station_hmi_diagnostics.log", "a", encoding="utf-8") as stream:
-                stream.write(f"{timestamp} {event} {detail_text}\\n")
+                stream.write(f"{timestamp} {event} {detail_text}\n")
                 stream.flush()
         except OSError:
             pass
