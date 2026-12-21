@@ -149,52 +149,92 @@ class OperatorHMI(QMainWindow):
         self._select_page("REAL")
 
     def _draw_menu_icon(self, name):
-        pixmap = QPixmap(80, 80)
+        pixmap = QPixmap(96, 96)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         cyan = QColor("#55E6D2")
         blue = QColor("#42C7F5")
+        pale = QColor("#D8F8F4")
+        dark = QColor("#12313D")
         painter.setPen(QPen(cyan, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.setBrush(Qt.BrushStyle.NoBrush)
+
         if name == "REAL":
-            painter.drawRoundedRect(12, 20, 56, 42, 7, 7)
-            painter.drawEllipse(31, 29, 18, 18)
-            painter.drawLine(25, 13, 39, 13)
-            painter.drawLine(39, 13, 44, 20)
+            painter.setBrush(QBrush(dark))
+            painter.drawRoundedRect(13, 25, 70, 49, 12, 12)
+            painter.setBrush(QBrush(blue))
+            painter.drawEllipse(32, 34, 32, 32)
+            painter.setBrush(QBrush(dark))
+            painter.drawEllipse(40, 42, 16, 16)
+            painter.setBrush(QBrush(pale))
+            painter.drawEllipse(45, 45, 6, 6)
+            painter.drawRoundedRect(27, 16, 22, 9, 3, 3)
+
         elif name == "SIMULATION":
-            path = QPainterPath()
-            path.moveTo(23, 12)
-            path.lineTo(66, 40)
-            path.lineTo(23, 68)
-            path.closeSubpath()
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(cyan))
-            painter.drawPath(path)
+            # Isometric virtual cell with a clear play symbol.
+            top = QPainterPath()
+            top.moveTo(48, 12); top.lineTo(82, 30); top.lineTo(48, 48); top.lineTo(14, 30); top.closeSubpath()
+            left = QPainterPath()
+            left.moveTo(14, 30); left.lineTo(48, 48); left.lineTo(48, 84); left.lineTo(14, 65); left.closeSubpath()
+            right = QPainterPath()
+            right.moveTo(82, 30); right.lineTo(48, 48); right.lineTo(48, 84); right.lineTo(82, 65); right.closeSubpath()
             painter.setPen(QPen(blue, 2))
-            painter.drawRoundedRect(12, 7, 56, 66, 8, 8)
+            painter.setBrush(QBrush(QColor("#102B39")))
+            painter.drawPath(left)
+            painter.setBrush(QBrush(QColor("#164454")))
+            painter.drawPath(right)
+            painter.setBrush(QBrush(QColor("#1C5962")))
+            painter.drawPath(top)
+            play = QPainterPath()
+            play.moveTo(41, 55); play.lineTo(61, 66); play.lineTo(41, 77); play.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(pale))
+            painter.drawPath(play)
+
         elif name == "ANALYSIS":
-            painter.drawLine(14, 66, 68, 66)
-            painter.drawLine(18, 66, 18, 43)
-            painter.drawLine(34, 66, 34, 29)
-            painter.drawLine(50, 66, 50, 16)
-            painter.drawLine(66, 66, 66, 36)
+            painter.setPen(QPen(blue, 3))
+            painter.drawRoundedRect(12, 12, 72, 72, 10, 10)
+            painter.setPen(QPen(cyan, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawLine(24, 70, 24, 54)
+            painter.drawLine(42, 70, 42, 40)
+            painter.drawLine(60, 70, 60, 25)
+            painter.drawLine(21, 72, 72, 72)
+            painter.setPen(QPen(pale, 3))
+            painter.drawPolyline([__import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(20, 48),
+                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(39, 34),
+                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(56, 43),
+                                  __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(75, 20)])
+
         elif name == "ADMIN":
-            painter.drawEllipse(24, 24, 32, 32)
-            painter.drawEllipse(34, 34, 12, 12)
-            import math
-            for angle in range(0, 360, 45):
-                a = math.radians(angle)
-                x1, y1 = 40 + 20*math.cos(a), 40 + 20*math.sin(a)
-                x2, y2 = 40 + 30*math.cos(a), 40 + 30*math.sin(a)
-                painter.drawLine(int(x1), int(y1), int(x2), int(y2))
+            # Precision gear surrounding a protected control core.
+            painter.setBrush(QBrush(dark))
+            painter.drawEllipse(24, 24, 48, 48)
+            painter.setBrush(QBrush(cyan))
+            painter.drawEllipse(37, 37, 22, 22)
+            painter.setBrush(QBrush(dark))
+            painter.drawEllipse(43, 43, 10, 10)
+            painter.setPen(QPen(blue, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for x1, y1, x2, y2 in ((48, 8, 48, 20), (48, 76, 48, 88),
+                                  (8, 48, 20, 48), (76, 48, 88, 48),
+                                  (19, 19, 27, 27), (69, 69, 77, 77),
+                                  (69, 27, 77, 19), (19, 77, 27, 69)):
+                painter.drawLine(x1, y1, x2, y2)
+
         else:
-            painter.drawRoundedRect(13, 10, 54, 60, 5, 5)
-            painter.drawLine(40, 10, 40, 70)
-            painter.drawLine(22, 25, 33, 25)
-            painter.drawLine(47, 25, 59, 25)
-            painter.drawLine(22, 38, 33, 38)
-            painter.drawLine(47, 38, 59, 38)
+            # Open manual with a highlighted information mark.
+            painter.setBrush(QBrush(dark))
+            painter.drawRoundedRect(12, 15, 72, 68, 8, 8)
+            painter.drawLine(48, 18, 48, 80)
+            painter.setPen(QPen(blue, 3))
+            painter.drawLine(23, 30, 39, 30)
+            painter.drawLine(23, 42, 39, 42)
+            painter.drawLine(57, 30, 73, 30)
+            painter.drawLine(57, 42, 73, 42)
+            painter.setPen(QPen(cyan, 4))
+            painter.drawEllipse(62, 55, 12, 12)
+            painter.drawPoint(68, 61)
+
         painter.end()
         return QIcon(pixmap)
 
@@ -236,7 +276,7 @@ class OperatorHMI(QMainWindow):
 
         self.right_rail = QWidget()
         self.right_rail.setObjectName("RightRail")
-        self.right_rail.setFixedWidth(340)
+        self.right_rail.setFixedWidth(360)
         rail = QVBoxLayout(self.right_rail)
         rail.setContentsMargins(0, 0, 0, 0)
         rail.setSpacing(0)
@@ -249,27 +289,28 @@ class OperatorHMI(QMainWindow):
         self.megapose_view = QLabel("MEGAPOSE SCREEN\nCAMERA VIEW")
         self.megapose_view.setObjectName("MegaPoseView")
         self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.megapose_view.setFixedHeight(255)
+        self.megapose_view.setFixedHeight(270)
         mp.addWidget(self.megapose_view, 0)
         rail.addWidget(self.megapose_frame, 0)
 
         self.robot_frame = QFrame()
         self.robot_frame.setObjectName("RightSection")
         robot_layout = QVBoxLayout(self.robot_frame)
-        robot_layout.setContentsMargins(10, 8, 10, 10)
+        robot_layout.setContentsMargins(14, 14, 14, 16)
+        self.robot_frame.setMinimumHeight(178)
         robot_title = QLabel("ROBOT STATUS")
         robot_title.setObjectName("SectionHeader")
         robot_layout.addWidget(robot_title)
         lamp_row = QHBoxLayout()
-        lamp_row.setSpacing(4)
+        lamp_row.setSpacing(10)
         self.robot_lamps = []
         self.robot_states = []
         for number in (1, 2, 3):
             unit = QVBoxLayout()
-            unit.setSpacing(5)
+            unit.setSpacing(9)
             lamp = QLabel()
             lamp.setObjectName("LampUnknown")
-            lamp.setFixedSize(48, 48)
+            lamp.setFixedSize(56, 56)
             lamp.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label = QLabel(f"ROBOT {number}")
             label.setObjectName("RobotLabel")
@@ -288,13 +329,13 @@ class OperatorHMI(QMainWindow):
         self.data_frame = QFrame()
         self.data_frame.setObjectName("RightSection")
         data_layout = QVBoxLayout(self.data_frame)
-        data_layout.setContentsMargins(10, 8, 10, 10)
+        data_layout.setContentsMargins(12, 12, 12, 14)
         data_title = QLabel("PRODUCTION DATA")
         data_title.setObjectName("SectionHeader")
         data_layout.addWidget(data_title)
         data_rows = QVBoxLayout()
         data_rows.setContentsMargins(0, 5, 0, 0)
-        data_rows.setSpacing(7)
+        data_rows.setSpacing(11)
         self.metric_labels = {}
         metrics = (
             ("PAINTING TIME", "time", "--:--:--"),
@@ -305,9 +346,9 @@ class OperatorHMI(QMainWindow):
         for caption, key, value in metrics:
             tile = QFrame()
             tile.setObjectName("MetricTile")
-            tile.setMinimumHeight(66)
+            tile.setMinimumHeight(76)
             tile_layout = QHBoxLayout(tile)
-            tile_layout.setContentsMargins(12, 7, 12, 7)
+            tile_layout.setContentsMargins(16, 10, 16, 10)
             tile_layout.setSpacing(8)
             name = QLabel(caption)
             name.setObjectName("MetricName")
@@ -424,10 +465,10 @@ def main():
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:15px; font-weight:800; letter-spacing:1.2px; padding:7px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
-        #RobotLabel { color:#E5F7FA; font-size:12px; font-weight:700; }
-        #RobotState { color:#8199A5; font-size:9px; font-weight:600; }
+        #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
+        #RobotState { color:#9BB1BD; font-size:10px; font-weight:700; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
-        #MetricName { color:#B4C8D2; font-size:12px; font-weight:800; letter-spacing:0.6px; }
+        #MetricName { color:#B4C8D2; font-size:13px; font-weight:800; letter-spacing:0.7px; }
         #MetricValue { color:#E3F8F6; font-family:monospace; font-size:23px; font-weight:800; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
