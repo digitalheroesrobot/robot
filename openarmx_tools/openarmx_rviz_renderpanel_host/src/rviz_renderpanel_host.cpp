@@ -48,7 +48,8 @@ class RenderPanelHost final
 public:
   explicit RenderPanelHost()
   {
-    setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    setWindowFlags(
+      Qt::Window | Qt::FramelessWindowHint | Qt::X11BypassWindowManagerHint);
     setWindowTitle("OpenArmX RViz RenderPanel Test");
     const char * width_value = std::getenv("OPENARMX_RVIZ_WIDTH");
     const char * height_value = std::getenv("OPENARMX_RVIZ_HEIGHT");
