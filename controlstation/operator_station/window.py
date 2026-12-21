@@ -13,32 +13,197 @@ from PySide6.QtWidgets import (
 )
 
 
-class ObjectSelectDialog(QDialog):
-    def __init__(self, parent=None):
+class STLPreview(QLabel):
+    """Projected shaded triangle preview for an STL mesh."""
+    def __init__(self, path=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("SELECT OBJECT")
-        self.setMinimumSize(560, 440)
-        root = QVBoxLayout(self)
-        title = QLabel("SELECT PRODUCT")
-        title.setObjectName("DialogTitle")
-        root.addWidget(title)
-        self.products = QListWidget()
-        root.addWidget(self.products, 1)
-        self.product_number = QLineEdit()
-        self.product_number.setPlaceholderText("Enter product number")
-        root.addWidget(self.product_number)
-        note = QLabel("Product catalogue will be connected in the next stage.")
-        note.setObjectName("Muted")
-        root.addWidget(note)
-        actions = QHBoxLayout()
-        actions.addStretch()
-        cancel = QPushButton("CANCEL")
-        cancel.clicked.connect(self.reject)
-        select = QPushButton("SELECT")
-        select.clicked.connect(self.accept)
-        actions.addWidget(cancel)
-        actions.addWidget(select)
-        root.addLayout(actions)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(160, 140)
+        self.setStyleSheet("background:#07121A; border:1px solid #24404C;")
+        self.set_path(path)
+
+    def set_path(self, path):
+        self.path = path
+        self.setText("Loading 3D model..." if path else "No products found")
+        self.update()
+
+    def paintEvent(self, event):
+        from pathlib import Path
+        import struct, re, math
+        from PySide6.QtGui import QPainter, QPolygonF, QColor, QPen, QBrush
+        from PySide6.QtCore import QPointF
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#07121A"))
+        if not self.path:
+            painter.setPen(QColor("#8199A5"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "NO PRODUCT")
+            painter.end()
+            return
+        try:
+            data = Path(self.path).read_bytes()
+            triangles = []
+            if len(data) >= 84:
+                count = struct.unpack_from("<I", data, 80)[0]
+                if 84 + count * 50 == len(data):
+                    off = 84
+                    for _ in range(count):
+                        v = struct.unpack_from("<12fH", data, off)
+                        triangles.append((v[3:6], v[6:9], v[9:12]))
+                        off += 50
+            if not triangles:
+                vertices = [tuple(map(float, x)) for x in re.findall(
+                    rb"vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)", data)]
+                triangles = [vertices[i:i+3] for i in range(0, len(vertices)-2, 3)]
+            points = [p for tri in triangles for p in tri]
+            if not points:
+                raise ValueError("STL has no triangles")
+            center = [sum(p[i] for p in points)/len(points) for i in range(3)]
+            span = max(max(p[i] for p in points)-min(p[i] for p in points) for i in range(3)) or 1
+            projected = []
+            for tri in triangles:
+                q = []
+                for p in tri:
+                    x,y,z = [(p[i]-center[i])/span for i in range(3)]
+                    q.append((x*.707-y*.707, x*.408+y*.408-z*.816))
+                projected.append((sum(x+y for x,y in q)/3,q))
+            flat = [p for _,t in projected for p in t]
+            xmin,xmax=min(p[0] for p in flat),max(p[0] for p in flat)
+            ymin,ymax=min(p[1] for p in flat),max(p[1] for p in flat)
+            scale=min((self.width()-36)/max(xmax-xmin,1e-6),(self.height()-36)/max(ymax-ymin,1e-6))
+            for _,tri in sorted(projected,key=lambda a:a[0]):
+                poly=QPolygonF([QPointF((x-(xmin+xmax)/2)*scale+self.width()/2,
+                    (y-(ymin+ymax)/2)*scale+self.height()/2) for x,y in tri])
+                a,b,c=tri
+                light=min(1,max(0,abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))*2.5))
+                shade=int(55+135*light)
+                painter.setPen(QPen(QColor("#153B46"),.3))
+                painter.setBrush(QBrush(QColor(35,shade,min(210,shade+25))))
+                painter.drawPolygon(poly)
+        except Exception as exc:
+            painter.setPen(QColor("#F08080"))
+            painter.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,f"STL preview error:\n{exc}")
+        painter.end()
+
+
+class ObjectSelectDialog(QDialog):
+    def __init__(self, products_dir, parent=None):
+        super().__init__(parent)
+        from pathlib import Path
+        self.products_dir=Path(products_dir)
+        self.selected_product=None
+        self.view_mode="column"
+        self.buttons={}
+        self.setWindowTitle("PRODUCT SELECT")
+        self.setMinimumSize(900,600)
+        self.resize(1080,700)
+        self.setStyleSheet("""
+            QDialog {background:#07121A;}
+            QLabel {color:#D8E2EA;}
+            QPushButton {color:#55E6D2;background:#0B1C26;border:1px solid #286071;
+                border-radius:4px;padding:9px 18px;font-weight:700;}
+            QPushButton:checked {background:#17414A;border:2px solid #55E6D2;}
+        """)
+        root=QVBoxLayout(self)
+        header=QHBoxLayout()
+        header.addStretch()
+        title=QLabel("SELECT PRODUCT")
+        title.setStyleSheet("font-size:23px;font-weight:800;")
+        header.addWidget(title)
+        header.addStretch()
+        self.column_btn=QPushButton("☷")
+        self.column_btn.setCheckable(True); self.column_btn.setChecked(True)
+        self.column_btn.setToolTip("Column view")
+        self.grid_btn=QPushButton("▦")
+        self.grid_btn.setCheckable(True); self.grid_btn.setToolTip("Grid view")
+        self.column_btn.clicked.connect(lambda:self._show_mode("column"))
+        self.grid_btn.clicked.connect(lambda:self._show_mode("grid"))
+        header.addWidget(self.column_btn); header.addWidget(self.grid_btn)
+        root.addLayout(header)
+        self.content=QWidget()
+        self.content_layout=QHBoxLayout(self.content)
+        self.content_layout.setContentsMargins(0,0,0,0)
+        root.addWidget(self.content,1)
+        footer=QHBoxLayout(); footer.addStretch()
+        cancel=QPushButton("CANCEL"); cancel.clicked.connect(self.reject)
+        select=QPushButton("SELECT"); select.clicked.connect(self._accept_selection)
+        footer.addWidget(cancel); footer.addWidget(select); root.addLayout(footer)
+        self._scan()
+        self._show_mode("column")
+
+    def _scan(self):
+        self.products={}
+        mesh_dir=self.products_dir/"meshes"
+        if mesh_dir.is_dir():
+            for mesh in sorted(mesh_dir.glob("*")):
+                if mesh.is_file() and mesh.suffix.lower()==".stl":
+                    name=mesh.stem; td=self.products_dir/"trajectories"
+                    self.products[name]={
+                        "mesh":mesh,
+                        **{f"csv{i}":td/f"{name}_robot_{i}.csv" for i in (1,2,3)},
+                        **{f"json{i}":td/f"{name}_robot_{i}.csv.joints.json" for i in (1,2,3)}
+                    }
+
+    def _clear(self):
+        while self.content_layout.count():
+            item=self.content_layout.takeAt(0)
+            if item.widget(): item.widget().deleteLater()
+
+    def _show_mode(self,mode):
+        from PySide6.QtWidgets import QScrollArea
+        self.view_mode=mode
+        self.column_btn.setChecked(mode=="column"); self.grid_btn.setChecked(mode=="grid")
+        self._clear(); self.buttons={}
+        if mode=="column":
+            listing=QWidget(); listing.setFixedWidth(165)
+            col=QVBoxLayout(listing); col.setContentsMargins(0,0,0,0)
+            for name in self.products:
+                b=QPushButton(name); b.setCheckable(True); b.setMinimumHeight(48)
+                b.setStyleSheet("text-align:left;padding-left:12px;")
+                b.clicked.connect(lambda checked=False,n=name:self._choose(n))
+                col.addWidget(b); self.buttons[name]=b
+            col.addStretch(); self.content_layout.addWidget(listing)
+            self.preview=STLPreview()
+            self.content_layout.addWidget(self.preview,1)
+            if not self.products: self.preview.setText("No STL products in products/meshes")
+            elif self.selected_product: self._choose(self.selected_product)
+        else:
+            scroll=QScrollArea(); scroll.setWidgetResizable(True)
+            scroll.setStyleSheet("QScrollArea{border:0;background:#07121A;}")
+            body=QWidget(); grid=QGridLayout(body); grid.setSpacing(12)
+            for index,(name,paths) in enumerate(self.products.items()):
+                card=QWidget(); card.setStyleSheet("background:#0B1C26;border:1px solid #24404C;")
+                layout=QVBoxLayout(card)
+                layout.addWidget(STLPreview(str(paths["mesh"])),1)
+                b=QPushButton(name); b.setCheckable(True)
+                b.clicked.connect(lambda checked=False,n=name:self._choose(n))
+                layout.addWidget(b); self.buttons[name]=b
+                grid.addWidget(card,index//3,index%3)
+            scroll.setWidget(body); self.content_layout.addWidget(scroll)
+
+    def _choose(self,name):
+        self.selected_product=name
+        for key,b in self.buttons.items(): b.setChecked(key==name)
+        if self.view_mode=="column": self.preview.set_path(str(self.products[name]["mesh"]))
+
+    def _accept_selection(self):
+        from PySide6.QtWidgets import QMessageBox
+        if not self.selected_product:
+            QMessageBox.warning(self,"PRODUCT SELECT","Select a product first.")
+            return
+        paths=self.products[self.selected_product]
+        missing=[str(paths[k]) for k in ("csv1","csv2","csv3","json1","json2","json3") if not paths[k].is_file()]
+        if missing:
+            QMessageBox.critical(self,"PRODUCT FILE ERROR","Selected product is incomplete. Missing files:\n\n"+"\n".join(missing))
+            return
+        self.accept()
+
+    def selected_product_data(self):
+        if not self.selected_product: return None
+        p=self.products[self.selected_product]
+        return {"name":self.selected_product,"mesh":str(p["mesh"]),
+            "trajectories":{i:str(p[f"csv{i}"]) for i in (1,2,3)},
+            "joint_trajectories":{i:str(p[f"json{i}"]) for i in (1,2,3)}}
 
 
 class ViewPane(QFrame):
@@ -115,7 +280,7 @@ class OperatorHMI(QMainWindow):
         language.setObjectName("Language")
         language.setMinimumHeight(54)
         header.addWidget(language)
-        self.object_button = QPushButton("OBJECT SELECT")
+        self.object_button = QPushButton("PRODUCT SELECT")
         self.object_button.setObjectName("ObjectSelect")
         self.object_button.setMinimumHeight(52)
         self.object_button.clicked.connect(self._select_object)
@@ -394,13 +559,12 @@ class OperatorHMI(QMainWindow):
             self.trajectory_pane.expand_button.setText("EXPAND")
 
     def _select_object(self):
-        dialog = ObjectSelectDialog(self)
+        from pathlib import Path
+        products_dir = Path(__file__).resolve().parent / "products"
+        dialog = ObjectSelectDialog(products_dir, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            selected = dialog.products.currentItem()
-            number = selected.text() if selected else dialog.product_number.text().strip()
-            if number:
-                self.selected_product = number
-                self.object_button.setText(number)
+            self.selected_product = dialog.selected_product_data()
+            self.object_button.setText(self.selected_product["name"])
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
