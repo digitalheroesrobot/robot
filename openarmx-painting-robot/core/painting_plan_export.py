@@ -42,8 +42,8 @@ def spray_joint_groups(payload):
         group={"group_id":section["group_id"],"velocity":velocity,"joints":points}
         if "repeat_reset" in section:
             meta=section["repeat_reset"]
-            # These are independent spray-on runs, not commands to interpolate
-            # across the seam. Transfer joints are intentionally not exported.
+            # Mark boundaries needing continuous-seam certification. This
+            # convenience file is not permission to interpolate across them.
             group["pass_start_indices"]=[i*meta["joint_points"] for i in range(meta["count"])]
         groups.append(group)
     if not groups:
@@ -67,7 +67,7 @@ def expand_fixed_x_repeats(candidate, records):
     """Repeat the exact selected geometry within its original execution group.
 
     Seam-matched circles repeat continuously. Otherwise copy the original
-    pass without modification and mark the required spray-off reset for live
+    pass without modification and retain seam markers for continuous-path
     preflight. Open passes alternate with rest-to-rest reversal timing.
     """
     from core.conveyor_group_report import fixed_x_repeat_groups
@@ -146,7 +146,8 @@ def expand_fixed_x_repeats(candidate, records):
         copies.append(item)
     expanded=dict(candidate,sections=copies)
     if any("repeat_reset" in s for s in copies):
-        # Older controllers must reject rather than interpolate a reset seam.
+        # Older schema-1 controllers must reject rather than interpolate a
+        # seam without the repeat metadata.
         expanded["schema"]=2
     return sequence,expanded
 

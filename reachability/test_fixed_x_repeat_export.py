@@ -149,71 +149,92 @@ class RepeatExportTests(unittest.TestCase):
         for row,value in zip(section["segments"][0]["positions"],np.linspace(0,.05,len(theta))):
             row[6]=float(value)
 
-    def test_circular_seam_reset_keeps_every_pass_and_direct_preflight(self):
-        self.make_reset_circle()
+    def circle_runtime(self, validity=None):
+        runtime=SimpleNamespace(model=LinearModel(),velocity=np.ones(7)*2,
+            acceleration=np.ones(7)*10,jerk=None,speed=.15,checked=set(),
+            check_cancel=lambda:None,validity=validity or Mock(),
+            args=SimpleNamespace(spray_off_speed_factor=.1),real_motion=False)
+        runtime.prepare=lambda *args,**kwargs:control.Runtime.prepare(runtime,*args,**kwargs)
+        runtime.prepare_paint=lambda *args:control.Runtime.prepare_paint(runtime,*args)
+        return runtime
+
+    def test_near_closed_circle_repeats_in_one_live_preflight_trajectory(self):
+        theta=np.linspace(0,2*np.pi,200,endpoint=False)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],3)
         before=copy.deepcopy(self.candidate)
         rows,job,joint=self.export()
-        self.assertEqual(job["schema"],3)
-        self.assertEqual(len(rows),603)
+        self.assertEqual(len(rows),600)
         self.assertEqual({r["group_id"] for r in rows},{"1"})
-        self.assertEqual(job["sections"][0]["repeat_reset"]["pose_points"],201)
-        self.assertEqual(job["sections"][0]["repeat_reset"]["count"],3)
         self.assertEqual(len(job["sections"]),1)
+        self.assertEqual(job["sections"][0]["repeat_reset"]["count"],3)
         q=before["sections"][0]["segments"][0]["positions"]
         self.assertEqual(joint,[dict(group_id="1",velocity="0.15",joints=q*3,
-                                     pass_start_indices=[0,201,402])])
+                                     pass_start_indices=[0,200,400])])
         self.assertEqual(self.candidate,before)
-        model=LinearModel(); v=np.ones(7)*2; a=np.ones(7)*10
-        def prepare(points,targets):
-            p=retime(points,model,v,a,paint_speed=.15 if targets is not None else None)
-            if targets is not None:
-                validate_paint_geometry(p,model,targets,list(validation_samples(p)))
-            return p
-        def forbidden(*_): self.fail("direct reset should not require MoveIt")
-        def optimizer(start,target):
-            return control.optimize_group_transfer(start,target,forbidden,prepare,v)
-        queue=control.make_queue(job,np.array(q[0]),forbidden,prepare,intergroup_optimizer=optimizer)
-        self.assertEqual([(kind,gid) for kind,gid,_ in queue],
-            [("paint","1"),("transfer","1"),("paint","1"),("transfer","1"),("paint","1")])
-        for (_,_,a_plan),(_,_,b_plan) in zip(queue,queue[1:]):
-            np.testing.assert_allclose(a_plan["positions"][-1],b_plan["positions"][0],atol=1e-8)
-        runtime=SimpleNamespace(model=model,velocity=v,acceleration=a,jerk=None,
-            args=SimpleNamespace(spray_off_speed_factor=.1),checked=set(),check_cancel=lambda:None,
-            validity=Mock(),real_motion=False)
+        runtime=self.circle_runtime()
+        def forbidden(*_): self.fail("No seam transfer or MoveIt reanalysis allowed")
+        queue=control.make_queue(job,np.array(q[0]),forbidden,runtime.prepare,
+            intergroup_optimizer=forbidden,paint_prepare=runtime.prepare_paint)
+        self.assertEqual([(kind,gid) for kind,gid,_ in queue],[("paint","1")])
+        plan=queue[0][2]
+        self.assertEqual(plan["cruise_speed"],.15)
+        np.testing.assert_allclose(plan["velocities"][[0,-1]],0.)
+        np.testing.assert_allclose(plan["accelerations"][[0,-1]],0.)
+        # The retimer includes every copy's joint knots with nonzero speed at
+        # both internal start points. No second action, dwell, or return move.
+        indices=np.flatnonzero(np.max(np.abs(plan["positions"]-q[0]),axis=1)<1e-8)
+        self.assertEqual(len(indices),3)
+        np.testing.assert_allclose(np.linalg.norm(plan["velocities"][indices[1:],:3],axis=1),
+                                   .15,rtol=.05)
+        self.assertGreater(runtime.validity.call_count,0)
         physical=control.Runtime.prepare_physical_queue(runtime,queue,job["sections"])
-        self.assertEqual([(kind,gid) for kind,gid,_ in physical],[(kind,gid) for kind,gid,_ in queue])
+        self.assertEqual([(kind,gid) for kind,gid,_ in physical],[("paint","1")])
 
-    def test_reset_falls_back_to_planning_only_after_direct_rejection(self):
-        self.make_reset_circle(2)
+    def test_coincident_tcp_different_joint_branch_rejected_without_motion(self):
+        self.make_reset_circle(3)
+        rows,job,joint=self.export()
+        self.assertEqual(len(rows),603)
+        self.assertEqual(len(joint[0]["joints"]),603)
+        self.assertEqual(len(control.painting_passes(job["sections"][0])),3)
+        start=job["sections"][0]["segments"][0]["positions"][0]
+        approach,prepare,optimizer=Mock(),Mock(),Mock()
+        with self.assertRaisesRegex(PlanRejected,"coincident TCP endpoints"):
+            control.make_queue(job,start,approach,prepare,intergroup_optimizer=optimizer)
+        approach.assert_not_called()
+        prepare.assert_not_called()
+        optimizer.assert_not_called()
+
+    def test_collision_on_closing_edge_blocks_continuous_trajectory(self):
+        theta=np.linspace(0,2*np.pi,200,endpoint=False)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],2)
         _,job,_=self.export()
-        start=np.asarray(job["sections"][0]["segments"][0]["positions"][0])
-        calls=[]
-        def approach(a,b):
-            calls.append("moveit")
-            mid=(a+b)/2; mid[4]+=.1
-            return [a,mid,b]
-        def prepare(points,targets):
-            q=np.asarray(points)
-            if targets is None:
-                calls.append("transfer")
-                if len(q)==2:
-                    raise control.ApproachCandidateRejected("simulated direct seam collision")
-            return dict(positions=q,velocities=np.zeros_like(q),duration=1.)
-        def optimizer(a,b):
-            return control.optimize_group_transfer(a,b,approach,prepare,np.ones(7))
-        queue=control.make_queue(job,start,approach,prepare,intergroup_optimizer=optimizer)
-        self.assertEqual([k for k,_,_ in queue],["paint","transfer","paint"])
-        self.assertEqual(calls[:2],["transfer","moveit"])
-        self.assertEqual({gid for _,gid,_ in queue},{"1"})
-        # A failed detour aborts the full preflight; no painting is sent.
-        def blocked(points,targets):
-            if targets is None: raise control.ApproachCandidateRejected("blocked reset")
-            return dict(positions=points)
-        def no_route(*_): return None
-        def bad_optimizer(a,b):
-            return control.optimize_group_transfer(a,b,no_route,blocked,np.ones(7))
-        with self.assertRaisesRegex(PlanRejected,"spray-off transfer failed"):
-            control.make_queue(job,start,no_route,blocked,intergroup_optimizer=bad_optimizer)
+        checked=[]
+        def validity(q,label,**kwargs):
+            checked.append(q)
+            # Obstacles only on the new closing edge; original spray pass
+            # contains no samples here. Runtime calls the normal validity hook.
+            if q[0]>.0999 and -.0024<q[1]<-.0007:
+                raise PlanRejected("simulated collision at circular seam")
+        runtime=self.circle_runtime(validity)
+        start=job["sections"][0]["segments"][0]["positions"][0]
+        approach,optimizer=Mock(),Mock()
+        with self.assertRaisesRegex(PlanRejected,"continuous circular repeat rejected.*collision"):
+            control.make_queue(job,start,approach,runtime.prepare,intergroup_optimizer=optimizer,
+                               paint_prepare=runtime.prepare_paint)
+        self.assertTrue(checked)
+        approach.assert_not_called()
+        optimizer.assert_not_called()
+
+    def test_abrupt_circle_seam_orientation_rejected(self):
+        theta=np.linspace(0,2*np.pi,200,endpoint=False)
+        self.add_group(np.c_[.1*np.cos(theta),.1*np.sin(theta),np.zeros(len(theta))],2)
+        _,job,_=self.export()
+        section=job["sections"][0]
+        for index in (0,200):
+            for i in range(index,index+100):
+                section["poses"][i][3:]=[0.,0.,1.,0.]
+        with self.assertRaisesRegex(PlanRejected,"orientation change"):
+            control.execution_painting_passes(section)
 
     def test_near_closed_pose_and_mixed_groups_export(self):
         theta=np.linspace(0,2*np.pi-.02,201)

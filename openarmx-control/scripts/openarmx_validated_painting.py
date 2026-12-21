@@ -421,11 +421,11 @@ def finish_physical_tracking(get_tracking, get_feedback_error, *, duration,
 
 
 def painting_passes(section):
-    """Return exact timing chunks, never silently interpolate a reset seam.
+    """Verify exact repeated copies and return their original pass geometry.
 
-    A reset repeats the full original circle in the same direction; an open
-    reversal shares its endpoint and alternates the original path. All
-    paint geometry and all needed transfers are preflighted before motion.
+    Keep this integrity check separate from execution grouping: a circle
+    may only be joined after the repeat seam has passed live preflight.
+    Open reversals still require rest-to-rest timing at the shared endpoint.
     """
     reset="repeat_reset" in section
     reversal="repeat_reversal" in section
@@ -456,6 +456,42 @@ def painting_passes(section):
         passes.append({**section,"poses":p.tolist(),
                        "segments":[{"kind":"paint","positions":points.tolist()}]})
     return passes
+
+def execution_painting_passes(section):
+    """One continuous candidate for circular repeats, not a return transfer.
+
+    Preserve every exported pose and joint knot. A short, forward closure
+    edge may be retimed with the complete group, using the same live corridor,
+    speed, joint-limit and collision certification as all other paint edges.
+    Never turn a coincident-pose/different-IK seam into a spray-on joint jump.
+    The repeated-copy integrity checks apply even to existing schema 2/3 files.
+    """
+    passes=painting_passes(section)
+    if "repeat_reset" not in section:
+        return passes
+    poses=np.asarray(passes[0]["poses"],dtype=float)
+    xyz=poses[:,:3]
+    edges=np.diff(xyz,axis=0)
+    lengths=np.linalg.norm(edges,axis=1)
+    seam=xyz[0]-xyz[-1]
+    gap=float(np.linalg.norm(seam))
+    label=f"Group {section['group_id']}: continuous circular repeat seam"
+    if gap<1e-8:
+        raise PlanRejected(f"{label}: coincident TCP endpoints with different pose or joint state; "
+                           "cannot continuously coat on the exact exported IK path")
+    if (len(poses)<4 or np.any(lengths<1e-8)
+            or gap>1.5*float(np.median(lengths)) or gap>.10*float(np.sum(lengths))
+            or float(seam@edges[-1])<=0. or float(seam@edges[0])<=0.):
+        raise PlanRejected(f"{label}: closure is not a short forward continuation of the sampled circle")
+    rotations=Rotation.from_quat(poses[:,3:])
+    angle=(rotations[-1].inv()*rotations[0]).magnitude()
+    adjacent=(rotations[:-1].inv()*rotations[1:]).magnitude()
+    if angle>1.5*max(float(adjacent[0]),float(adjacent[-1]))+1e-8:
+        raise PlanRejected(f"{label}: abrupt tool orientation change")
+    # Do not actually certify or bypass anything here. Runtime.prepare
+    # validates the entire assembled spline (including the new closure).
+    return [section]
+
 
 def load_job(csv_path):
     csv_path=Path(csv_path)
@@ -1089,41 +1125,29 @@ def make_queue(job, initial, approach, prepare, *, intergroup_optimizer=None, pa
     for i,section in enumerate(job["sections"]):
         if not section["segments"] or section["segments"][-1]["kind"]!="paint":
             raise PlanRejected("Missing painting segment")
-        passes=painting_passes(section)
+        passes=execution_painting_passes(section)
         expected_paints+=len(passes)
         entry,current=first_group_entry(section,current,approach,prepare,initial_group=(i==0),
                                         intergroup_optimizer=intergroup_optimizer)
         queue.extend(entry)
-        for pass_index,part in enumerate(passes):
+        if "repeat_reset" in section:
+            print(f"[CONTINUOUS REPEAT] Group {section['group_id']}: "
+                  f"{section['repeat_reset']['count']} circles, one trajectory; certifying all closure edges.",flush=True)
+        for part in passes:
             points=clean_positions(part["segments"][-1]["positions"])
-            if pass_index and "repeat_reset" in section and not exact_q(current,points[0]):
-                # Reuse the SAME live, collision-checked transfer optimizer as
-                # inter-group moves. Only the spray-off reset is planned anew.
-                print(f"[REPEAT RESET] Group {section['group_id']} pass {pass_index+1}/{len(passes)}: validating spray-off return.",flush=True)
-                reset_part={**part,"entry_policy":"plan_at_runtime"}
-                if intergroup_optimizer is None:
-                    # Library/test callers without the runtime optimizer still
-                    # try the checked straight path before asking MoveIt.
-                    try:
-                        direct=prepare(np.vstack([current,points[0]]),None)
-                        if direct is None or not exact_q(direct["positions"][0],current) or not exact_q(direct["positions"][-1],points[0]):
-                            raise ApproachCandidateRejected("Invalid direct repeat reset")
-                        queue.append(("transfer",section["group_id"],direct))
-                        current=direct["positions"][-1]
-                    except ApproachCandidateRejected:
-                        entry,current=first_group_entry(reset_part,current,approach,prepare,initial_group=False)
-                        queue.extend(entry)
-                else:
-                    entry,current=first_group_entry(reset_part,current,approach,prepare,initial_group=False,
-                                                    intergroup_optimizer=intergroup_optimizer)
-                    queue.extend(entry)
             if not exact_q(current,points[0]):
                 raise PlanRejected(f"Group {section['group_id']}: disconnected selected joint path")
-            item=(paint_prepare(points,part) if paint_prepare is not None
-                  else prepare(points,part["poses"]))
+            try:
+                item=(paint_prepare(points,part) if paint_prepare is not None
+                      else prepare(points,part["poses"]))
+            except PlanRejected as exc:
+                if "repeat_reset" in section:
+                    raise PlanRejected(f"Group {section['group_id']}: continuous circular repeat rejected "
+                                       f"by preflight: {exc}; no stop-and-restart fallback") from exc
+                raise
             if item is None:
                 raise PlanRejected("Empty painting trajectory")
-            if len(passes)>1 and (not exact_q(item["positions"][0],points[0])
+            if (len(passes)>1 or "repeat_reset" in section) and (not exact_q(item["positions"][0],points[0])
                                  or not exact_q(item["positions"][-1],points[-1])):
                 raise PlanRejected("Repeated-path timing changed the joint endpoints")
             queue.append(("paint",section["group_id"],item))
@@ -1685,7 +1709,7 @@ class Runtime:
 
     def prepare_physical_queue(self,queue,sections):
         prepared=[]
-        by_group={str(section["group_id"]):painting_passes(section) for section in sections}
+        by_group={str(section["group_id"]):execution_painting_passes(section) for section in sections}
         pass_index={}
         for kind,gid,original in queue:
             factor=(self.args.spray_off_speed_factor if getattr(self,"real_motion",False)

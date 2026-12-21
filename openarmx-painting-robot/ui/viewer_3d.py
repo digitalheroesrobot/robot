@@ -1863,7 +1863,8 @@ class ProductViewer(QWidget):
                                 "\nInter-group transfers are planned by the controller, not exported.\nLoad the corresponding product STL in Control Station for collision validation.")
                 if has_reset:
                     plan_message += ("\nRepeated circles with unmatched seams retain all original passes in one group. "
-                                     "The plan JSON marks spray-off resets for live preflight; use the updated validated controller.")
+                                     "The updated validated controller attempts one continuous trajectory and checks every closing seam; "
+                                     "an infeasible seam blocks the job rather than introducing a stop or return move.")
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             plan_message = f"\n\nJoint candidate not exported: {exc}. CSV remains available."
             if painting_plan is not None:
