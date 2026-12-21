@@ -166,8 +166,9 @@ class Primary:
                 if grid!=angles:continue
                 # Try bounded surface alternatives before expensive exact-
                 # pose Cartesian optimization, which cannot fill missing IK rows.
-                surface=self.try_surface(current,targets,angles=angles)
+                surface=self.try_surface(current,targets,angles=angles,diagnostics=info["diagnostics"])
                 if surface:return surface
+                if self.session is None:return None
                 shifted=self.try_standoff(current,targets,angles)
                 if shifted:return shifted
                 for c in info["cartesian_seeds"]:
@@ -191,7 +192,7 @@ class Primary:
         self.log("[CUROBO PRIMARY] No certified GPU stroke; original recovery hierarchy retained")
         return None
 
-    def try_surface(self,current,targets,anchors=None,angles=None):
+    def try_surface(self,current,targets,anchors=None,angles=None,diagnostics=None):
         if self.session is None:return None
         from CuRobo_Surface_Admission import surface_context,try_surface_proposal
         from Reachability_Search import left_positions
@@ -202,26 +203,57 @@ class Primary:
                 self.node.args.orientation_step_deg,self.node.args.max_candidates)
         request=dict(**context,positions=[[t.x,t.y,t.z] for t in targets],
             start=list(left_positions(current)),rolls=angles)
-        for stage in (0,1):
-            self.node.check_stop()
-            data=self.session.request("surface",stage=stage,**request)
-            self.node.check_stop()
-            d=data["diagnostics"]
-            self.log(f"[CUROBO SURFACE] stage={stage}; {data['pose_hypotheses']} pose hypotheses; "
-                     f"{data['searched_rows']} rows searched; {data['seconds']:.3f}s; "
-                     f"IK rows={d['ik_rows']}/{d['rows']}; prefix={d['longest_prefix']}/{d['rows']}; "
-                     f"missing={d['missing_rows'][:16]}; complete={len(data['candidates'])}; anchors={len(context['anchors'])}")
-            for index,proposal in enumerate(data["candidates"]):
-                self.active=True
-                try:
-                    result=try_surface_proposal(self.node,current,targets,proposal,context,
-                        allow_dynamic_recovery=(stage==1 and index==0 and not context["anchors"]))
-                finally:
-                    self.active=False
-                if result:
-                    self.log("[CUROBO SURFACE] Original surface, collision and dynamic preflight passed")
-                    return result
-        return None
+        from Compute_Backend import configured_mode
+        from Surface_Dispatch import decide_surface,dispatch_surface,local_surface_candidate
+        decision=decide_surface(context,diagnostics,mode=configured_mode(),gpu_available=True)
+        self.log(f"[COMPUTE DISPATCH] surface order={' -> '.join(decision.order)}; "
+                 f"{decision.reason}; CPU proposal budget={decision.cpu_budget_s:.3f}s")
+        def cpu():
+            try:
+                candidate=local_surface_candidate(self.node,targets,context,left_positions(current),decision.cpu_budget_s)
+                if candidate is None:return None
+                # CPU candidate uses exactly the same independent admission as GPU.
+                # Avoid sending a CPU local approach back to the GPU.
+                result=try_surface_proposal(self.node,current,targets,candidate,context)
+                if result:self.log("[CUROBO SURFACE] CPU local proposal passed original full preflight")
+                return result
+            except OPTIONAL_ERRORS as exc:
+                self.node.check_stop()
+                self.log(f"[COMPUTE DISPATCH] CPU local probe unavailable: {exc}")
+                return None
+        def gpu_search():
+            for stage in (0,1):
+                self.node.check_stop()
+                data=self.session.request("surface",stage=stage,**request)
+                self.node.check_stop()
+                d=data["diagnostics"]
+                self.log(f"[CUROBO SURFACE] stage={stage}; {data['pose_hypotheses']} pose hypotheses; "
+                         f"{data['searched_rows']} rows searched; {data['seconds']:.3f}s; "
+                         f"IK rows={d['ik_rows']}/{d['rows']}; prefix={d['longest_prefix']}/{d['rows']}; "
+                         f"missing={d['missing_rows'][:16]}; complete={len(data['candidates'])}; anchors={len(context['anchors'])}")
+                for index,proposal in enumerate(data["candidates"]):
+                    self.active=True
+                    try:
+                        result=try_surface_proposal(self.node,current,targets,proposal,context,
+                            allow_dynamic_recovery=(stage==1 and index==0 and not context["anchors"]))
+                    finally:
+                        self.active=False
+                    if result:
+                        self.log("[CUROBO SURFACE] Original surface, collision and dynamic preflight passed")
+                        return result
+            return None
+        def gpu():
+            try:return gpu_search()
+            except OPTIONAL_ERRORS as exc:
+                self.node.check_stop()
+                self.log(f"[COMPUTE DISPATCH] GPU surface search unavailable: {exc}")
+                if self.session is not None and not getattr(self.session,"owner",True):
+                    try:(self.session.dir/"primary-failed").touch()
+                    except OSError:pass
+                self.close()
+                return None
+        result,backend,_=dispatch_surface(decision,cpu,gpu,self.log)
+        return result
 
     def try_standoff(self,current,targets,angles):
         # Preserve the original common axial advance fallback for rows that

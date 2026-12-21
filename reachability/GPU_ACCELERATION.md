@@ -381,3 +381,10 @@ results and elapsed time against the stable branch. Search for
 `Original surface, collision and dynamic preflight passed`. Only the last
 message confirms successful surface proposal admission. The GPU collision
 model still requires actual reviewed Robot 1 geometry before qualification.
+
+
+## Adaptive surface recovery (cuRobo experimental branch)
+
+`OPENARMX_COMPUTE_BACKEND=auto` uses a bounded CPU local continuation for smooth surface corrections and small anchored gaps; broader searches, low GPU IK coverage, short continuous prefixes, abrupt geometry changes and large unanchored strokes favor cuRobo. Initial scheduling heuristics include eight unknown anchored rows, 55% IK coverage (or below 75% with prefix below 25%), adjacent hit changes over 40 mm or rotations over 30 degrees, and more than 160 unanchored rows. The CPU numerical proposal budget is 0.25–2 seconds; it does not time-limit validation. These values are dispatch heuristics, not safety tolerances or proven CPU/GPU crossover points. Every accepted path still undergoes original dense surface, joint, collision, approach and dynamic checks. Rejected candidates fall through to the other backend and original recovery hierarchy. CPU-only machines retain the original workflow; explicit GPU selection prioritizes GPU with CPU fallback. Logs identify `[COMPUTE DISPATCH]` and the attempted backend order.
+
+Run `OPENARMX_COMPUTE_BACKEND=auto OPENBLAS_NUM_THREADS=1 python3 reachability/benchmark_curobo_surface.py --backend both --waypoints 101 --repeat 5` to compare CPU reference, GPU, and hybrid (or `--backend hybrid` alone). Timings exclude ROS and controller dynamics, and missing CUDA is reported rather than treated as a GPU result. Test actual AT2/AT3 and live simulation separately before hardware use.
