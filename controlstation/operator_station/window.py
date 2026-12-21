@@ -9,7 +9,7 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea,
+    QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QProgressBar,
 )
 
 from .widgets.product_select_dialog import ObjectSelectDialog
@@ -424,17 +424,51 @@ class OperatorHMI(QMainWindow):
     def set_shutdown_callback(self, callback):
         self._shutdown_callback = callback
 
+    def update_shutdown_progress(self, message):
+        if not hasattr(self, "_shutdown_dialog"):
+            dialog = QDialog(self)
+            dialog.setWindowTitle("SHUTTING DOWN")
+            dialog.setModal(True)
+            dialog.setFixedWidth(520)
+            layout = QVBoxLayout(dialog)
+            title = QLabel("SHUTTING DOWN ROBOT SYSTEM")
+            title.setStyleSheet("color:#55E6D2; font-size:20px; font-weight:800;")
+            layout.addWidget(title)
+            self._shutdown_status = QLabel(message)
+            self._shutdown_status.setWordWrap(True)
+            self._shutdown_status.setStyleSheet("color:#D8E2EA; font-size:15px; padding:12px 2px;")
+            layout.addWidget(self._shutdown_status)
+            self._shutdown_progress = QProgressBar()
+            self._shutdown_progress.setRange(0, 0)
+            self._shutdown_progress.setTextVisible(False)
+            layout.addWidget(self._shutdown_progress)
+            dialog.setStyleSheet("QDialog { background:#0B1118; border:1px solid #286071; }")
+            self._shutdown_dialog = dialog
+        self._shutdown_status.setText(message)
+        self._shutdown_dialog.show()
+        self._shutdown_dialog.raise_()
+        self._shutdown_dialog.activateWindow()
+
+    def finish_shutdown(self):
+        self._shutdown_started = True
+        if hasattr(self, "_shutdown_dialog"):
+            self._shutdown_dialog.close()
+        self.close()
+
     def closeEvent(self, event):
         if self._shutdown_started:
-            event.ignore()
+            event.accept()
             return
         self._shutdown_started = True
+        event.ignore()
+        self.setEnabled(False)
+        self.update_shutdown_progress("Preparing to stop RViz and MoveIt...")
         try:
             if self._shutdown_callback is not None:
                 self._shutdown_callback()
+            else:
+                self.finish_shutdown()
         except Exception as exc:
             self._shutdown_started = False
+            self.setEnabled(True)
             print(f"Operator HMI shutdown failed: {exc}", file=sys.stderr, flush=True)
-            event.ignore()
-            return
-        event.accept()
