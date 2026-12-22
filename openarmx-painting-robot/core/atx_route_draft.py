@@ -328,7 +328,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                          factor,actor,conveyor,minimum,maximum):
     """Materialize saved ATX groups only at normal Finish Spray Path.
 
-    Preserve every saved control, the chosen X window and group identity.
+    Preserve every saved control and its chosen X window. Separate checked
+    bore arcs become independent spray groups, never spray-on gap bridges.
     Interpolate with existing CAD checks; no scheduler or reranking.
     """
     from itertools import groupby
@@ -341,6 +342,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
     signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt)
     out=[]
+    # Reserve IDs across the whole input, including groups not yet expanded.
+    next_group=max((int(r["group_id"]) for r in records),default=0)+1
+    next_stroke=max((int(r["stroke_id"]) for r in records),default=-1)+1
     for _,group in groupby(records,key=lambda r:(r["group_id"],r["stroke_id"])):
         rows=list(group)
         if not any("_atx_sparse_control_id" in r for r in rows):
@@ -403,27 +407,34 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             path=[a]
                         else:path.extend([*bridge,a])
                     strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
-        if len(strokes)>1:
-            if any(s.get("internal") for s in strokes):
-                raise ValueError(f"Group {gid}: selected bore controls span separate arcs; select a single continuous arc or separate groups.")
+        separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
+        if len(strokes)>1 and not separate_bore_arcs:
             strokes=join_strokes(strokes,search,lambda:None)
         retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
-        if len(strokes)!=1 or retained!=chosen:
+        if not strokes or (len(strokes)!=1 and not separate_bore_arcs) or retained!=chosen:
             raise ValueError(f"Group {gid}: no continuous checked connection retaining every saved control.")
-        length=arc(strokes[0]["points"])
         seconds=(route["end_x_m"]-route["start_x_m"])/conveyor
-        if length<=0 or seconds<=0:raise ValueError(f"Group {gid}: invalid length or conveyor window.")
-        speed=max(minimum,length/seconds)
-        if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
-        dense=draft_records(dict(route,strokes=strokes,speed_mm_s=min(speed,maximum),
-                                 window_s=seconds,painting_time_s=length/min(speed,maximum)),
-                            factor,actor,spacing)
-        for r in dense:
-            r["group_id"]=rows[0]["group_id"];r["stroke_id"]=rows[0]["stroke_id"]
-            r[BATCH]=rows[0][BATCH]
-            for guide in r.get("_standard_guide",[]):guide[BATCH]=rows[0][BATCH]
-            r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
-        out.extend(expand_standard_drafts(dense,factor,actor,spacing))
+        # Each arc keeps the original sampled availability window. This is
+        # independent feasibility, not a combined conveyor timing guarantee.
+        for index,stroke in enumerate(strokes):
+            group_id=rows[0]["group_id"] if index==0 else next_group
+            stroke_id=rows[0]["stroke_id"] if index==0 else next_stroke
+            if index:
+                next_group+=1;next_stroke+=1
+            length=arc(stroke["points"])
+            if length<=0 or seconds<=0:raise ValueError(f"Group {gid}: invalid length or conveyor window.")
+            speed=max(minimum,length/seconds)
+            if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
+            speed=min(speed,maximum)
+            dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,
+                                     window_s=seconds,painting_time_s=length/speed),
+                                factor,actor,spacing)
+            for r in dense:
+                r["group_id"]=group_id;r["stroke_id"]=stroke_id
+                r[BATCH]=rows[0][BATCH]
+                for guide in r.get("_standard_guide",[]):guide[BATCH]=rows[0][BATCH]
+                r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
+            out.extend(expand_standard_drafts(dense,factor,actor,spacing))
     # Keep times strictly ordered after dense expansion (the actual motion
     # schedule still comes from AT2/AT4).
     offset=0.;last=None

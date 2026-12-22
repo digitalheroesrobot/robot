@@ -216,6 +216,38 @@ class PartialBoreDraftTests(unittest.TestCase):
         self.assertTrue({2,3,4}.issubset(route["uncovered_pose_ids"]))
         self.assertTrue(self.finish(route))
 
+    def test_loaded_auto_bore_splits_disjoint_arcs_without_bridging(self):
+        from core.atx_route_draft import select_sampled_groups,finish_sparse_groups,sparse_group_records
+        from core.atx_catalogue import context_signature
+        from core.confirmed_world_x import BATCH
+        from unittest.mock import patch
+        c=self.catalogue([*range(1,4),*range(8,16)])
+        c.pop("_standard_geometry")
+        c["surface_methods"]={"1":"auto"}
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],[2,3,4,*range(9,17)])
+        signature=context_signature(*self.mesh,self.profile,5.,45.)
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,signature)
+        for r in sparse:r["group_id"]=2
+        # An unrelated saved group reserves its IDs, even when after this one.
+        existing=dict(group_id=3,stroke_id=10,timestamp=0.,t_product_s=0.)
+        with patch("core.standard_waypoints.generate_standard_geometry",return_value=(self.geometry,None,None,None)):
+            dense=finish_sparse_groups([*sparse,existing],*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,50.,300.)
+        self.assertEqual(dense[-1]["group_id"],3)
+        self.assertEqual({r["group_id"] for r in dense[:-1]},{2,4})
+        for gid,ids in ((2,[2,3,4]),(4,list(range(9,17)))):
+            rows=[r for r in dense if r["group_id"]==gid]
+            poses=[p for p in route["poses"] if p["pose_id"] in ids]
+            lo,hi=[p["standard_point_index"] for p in (poses[0],poses[-1])]
+            guide=self.geometry["strokes"][0]["points"][lo:hi+1]
+            np.testing.assert_allclose([r["nozzle_point_product"] for r in rows],[p["nozzle"] for p in guide])
+            self.assertTrue(all(r["spray_on"] and r[BATCH]==sparse[0][BATCH] for r in rows))
+            self.assertEqual(confirmed_x(rows,.8),.405)
+            self.assertEqual({r["stroke_id"] for r in rows},{0 if gid==2 else 11})
+            length=sum(np.linalg.norm(b["nozzle"]-a["nozzle"]) for a,b in zip(guide,guide[1:]))
+            self.assertAlmostEqual(group_speed(rows,50.,300.),max(50.,length/(.095/.03)))
+        self.assertTrue(all(a["t_product_s"]<b["t_product_s"] for a,b in zip(dense,dense[1:])))
+
     def test_new_arc_blocked_entry_rejected(self):
         from core.atx_route_draft import select_sampled_groups
         from unittest.mock import patch
