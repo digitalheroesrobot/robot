@@ -693,6 +693,14 @@ def load_job(csv_path):
     speed=float(data["painting_speed_mm_s"])
     if not math.isfinite(speed) or speed<=0 or not math.isfinite(float(data["world_x_m"])):
         raise PlanRejected("Invalid painting speed or product position")
+    bounds=data.get("at2_speed_range_mm_s")
+    if bounds is not None:
+        if (not clean_csv or not isinstance(bounds,list) or len(bounds)!=2 or
+                any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in bounds)
+                or not 50<=bounds[0]<=bounds[1]<=300
+                or "adaptive_min_paint_speed_mm_s" in data
+                or speed!=max(s.get("painting_speed_mm_s",0) for s in sections)):
+            raise PlanRejected("Invalid certified AT2 speed range")
     for section in sections:
         if clean_csv:
             if type(section.get("internal_bore")) is not bool or "painting_speed_mm_s" not in section:
@@ -706,7 +714,8 @@ def load_job(csv_path):
         selected=section.get("painting_speed_mm_s",speed)
         if (isinstance(selected,bool) or not isinstance(selected,(int,float))
                 or not math.isfinite(selected) or not min(speed,50.)<=selected<=speed
-                or (not internal and selected!=speed)):
+                or (bounds is None and not internal and selected!=speed)
+                or (bounds is not None and not bounds[0]<=selected<=bounds[1])):
             raise PlanRejected("Painting group speed outside approved range")
         if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
             if section.get("internal_bore") is not internal or "painting_speed_mm_s" not in section:
@@ -1751,7 +1760,8 @@ class Runtime:
             validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=maximum_speed)
         plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,
                           minimum_speed=None if internal_bore else getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
-                          short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check)
+                          short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check,
+                          fixed_adaptive_speed=getattr(self,"at2_adaptive_speed",False) and not getattr(self,"real_preflight",False))
         if plan is not None and checked_lead is not plan:
             check(plan)
         return plan
@@ -2109,6 +2119,7 @@ class Runtime:
         # existing strict speed policy and all existing commissioning gates.
         self.adaptive_min_speed=(float(job["adaptive_min_paint_speed_mm_s"])/1000.
                                  if not real_preflight and "adaptive_min_paint_speed_mm_s" in job else None)
+        self.at2_adaptive_speed="at2_speed_range_mm_s" in job
         self.checked=set()
         start=self.joint_state(scene)
         if getattr(self.args,"ready_position_only",False):
@@ -2140,7 +2151,7 @@ class Runtime:
         self.validity(first_target,"First painting joint state")
         print("[APPROACH] Current state and first painting joint state are collision-valid.",flush=True)
         queue=make_queue(job,start,self.approach,self.prepare,intergroup_optimizer=self.optimized_intergroup,
-                         paint_prepare=self.prepare_paint if any(s.get("internal_bore") for s in job["sections"]) else None,
+                         paint_prepare=self.prepare_paint if self.at2_adaptive_speed or any(s.get("internal_bore") for s in job["sections"]) else None,
                          # Original CAD surface/roll constraints are not stored in
                          # these legacy sidecars. Do not authorize a modified
                          # seam for physical motion using simulation checks alone.

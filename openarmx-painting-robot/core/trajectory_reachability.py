@@ -207,6 +207,7 @@ def analyze_interactive_trajectory(
     fixed_x_filter=False,
     fixed_x_max_tilt_deg=10.,
     fixed_x_paint_speed_mm_s=None,
+    fixed_x_min_paint_speed_mm_s=None,
     fixed_x_velocity_scale=1.,
     fixed_x_acceleration_scale=.8,
     fixed_x_candidate_cache=None,
@@ -435,8 +436,12 @@ def analyze_interactive_trajectory(
             command.extend(("--fixed-x-paint-speed-mm-s",str(float(fixed_x_paint_speed_mm_s)),
                             "--fixed-x-velocity-scale",str(float(fixed_x_velocity_scale)),
                             "--fixed-x-acceleration-scale",str(float(fixed_x_acceleration_scale))))
+        if fixed_x_min_paint_speed_mm_s is not None:
+            if robot_name!="robot1" or not fixed_x_filter or at3_complete_only:
+                raise ValueError("Adaptive speed is only available in Robot 1 AT2")
+            command.extend(("--fixed-x-min-paint-speed-mm-s",str(float(fixed_x_min_paint_speed_mm_s))))
         cache_path = work / "fixed-x-candidate-cache.json"
-        if fixed_x_filter and fixed_x_paint_speed_mm_s == 150.:
+        if fixed_x_filter and (fixed_x_paint_speed_mm_s == 150. or fixed_x_min_paint_speed_mm_s is not None):
             # Session-local hints only. Never part of the exported plan.
             try:
                 cache_text=json.dumps(fixed_x_candidate_cache or {"schema":1,"entries":{}},allow_nan=False)

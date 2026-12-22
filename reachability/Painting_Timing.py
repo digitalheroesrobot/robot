@@ -422,7 +422,7 @@ def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_
 
 
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None,
-                 minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None):
+                 minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -433,7 +433,7 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
         raise PlanRejected("Unsupported adaptive painting speed range")
     # Existing strict-only companions and other requested speeds retain
     # their original timing policy.
-    short_stroke=bool(short_stroke and minimum_speed is not None)
+    short_stroke=bool(short_stroke and (minimum_speed is not None or fixed_adaptive_speed))
     try:
         return retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
     except PlanRejected as strict:
@@ -444,6 +444,20 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
             except PlanRejected as exc:
                 first_error+=f"; {exc}"
         if minimum_speed is None:
+            if fixed_adaptive_speed and short_stroke and spray_off_leads and geometry_check is not None:
+                from Painting_Leads import lead_candidates
+                try:
+                    for candidate in lead_candidates(points,model,velocity,acceleration,jerk,
+                                                     speeds=(paint_speed,), fixed_adaptive_speed=True):
+                        try:
+                            geometry_check(candidate)
+                            if lead_check is not None:
+                                lead_check(candidate)
+                            return candidate
+                        except PlanRejected:
+                            continue
+                except PlanRejected as exc:
+                    first_error+=f"; {exc}"
             raise PlanRejected(first_error) from strict
     # A valid baseline guarantees rest-to-rest ramps and a nonempty minimum-speed
     # cruise. We never accept a lower cruise or bypass geometric position bounds.

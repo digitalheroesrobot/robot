@@ -162,6 +162,17 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, p
     if any(count!=1 for count,_ in repeat_groups):
         _,candidate=expand_fixed_x_repeats(candidate,records)
     sections = copy.deepcopy(candidate["sections"])
+    bounds=candidate.get("at2_speed_range_mm_s")
+    if bounds is not None:
+        if (not isinstance(bounds,list) or len(bounds)!=2 or
+                any(isinstance(x,bool) or not isinstance(x,(int,float)) or not np.isfinite(x) for x in bounds)
+                or not 50<=bounds[0]<=bounds[1]<=300
+                or "adaptive_min_paint_speed_mm_s" in candidate):
+            raise ValueError("Invalid certified AT2 speed range")
+        if not plain_csv:
+            raise ValueError("Adaptive AT2 export requires plain CSV and joint sidecar")
+        speed=max(s["painting_speed_mm_s"] for s in sections)
+
     # New GUI exports are the original nine-column Cartesian CSV. Keep the
     # legacy augmented-CSV contract for older callers and imported fixtures.
     csv_columns={"t","x","y","z","qx","qy","qz","qw","group_id"}
@@ -192,7 +203,8 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, p
         selected=section.get("painting_speed_mm_s",speed)
         if (isinstance(selected,bool) or not isinstance(selected,(int,float))
                 or not np.isfinite(selected) or not (min(float(speed),50.)<=selected<=float(speed))
-                or (not internal and selected!=float(speed))):
+                or (bounds is None and not internal and selected!=float(speed))
+                or (bounds is not None and not bounds[0]<=selected<=bounds[1])):
             raise ValueError("Painting group speed outside approved range")
         if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
             if section.get("internal_bore") is not internal or "painting_speed_mm_s" not in section:

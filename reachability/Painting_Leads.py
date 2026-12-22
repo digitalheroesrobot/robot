@@ -11,7 +11,7 @@ from Painting_Timing import (PlanRejected, clean_positions, validate_bounds,
                              _bounded_joint_path)
 
 
-def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,.125,.10)):
+def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,.125,.10), fixed_adaptive_speed=False):
     q=clean_positions(points)
     velocity=np.asarray(velocity,float); acceleration=np.asarray(acceleration,float)
     if (len(q)<2 or len(q)>120 or np.any(q<model.lower) or np.any(q>model.upper)
@@ -26,7 +26,7 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
         raise PlanRejected("Lead fallback restricted to short strokes (<=30 mm)")
     zero=np.zeros(7)
     for speed in speeds:
-        if not .10<=speed<=.15:
+        if not ((.05<=speed<=.30) if fixed_adaptive_speed else (.10<=speed<=.15)):
             raise PlanRejected("Lead cruise outside adaptive policy")
         for mode,path in (("NATURAL_CUBIC",CubicSpline(s,q,axis=0,bc_type="natural")),
                           ("BOUNDED_C2",_bounded_joint_path(s,q))):
@@ -69,6 +69,6 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
                 continue
             yield dict(times=times,positions=pos,velocities=vel,accelerations=acc,spline=spline,
                        duration=float(times[-1]),ramp=first,ramp_end=last,
-                       cruise_speed=speed,target_speed=.15,min_cruise_speed=speed,max_cruise_speed=speed,
+                       cruise_speed=speed,target_speed=speed if fixed_adaptive_speed else .15,min_cruise_speed=speed,max_cruise_speed=speed,
                        paint=True,path_mode=mode,speed_profile="SPRAY_OFF_LEADS_C2",
                        paint_window=(float(first),float(end)))

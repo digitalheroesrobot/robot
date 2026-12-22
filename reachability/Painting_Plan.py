@@ -58,6 +58,8 @@ def write_candidate(node, sections, path):
     if any(section.get("internal_bore") for section in sections):
         data["internal_bore_speed_policy"]="configured_first_v1"
     # Old companions remain strict; only newly analysed 150 mm/s jobs opt in.
-    if getattr(node.args,"fixed_x_paint_speed_mm_s",None)==150.:
+    if getattr(node.args,"fixed_x_min_paint_speed_mm_s",None) is not None:
+        data["at2_speed_range_mm_s"]=[node.args.fixed_x_min_paint_speed_mm_s,node.args.fixed_x_paint_speed_mm_s]
+    elif getattr(node.args,"fixed_x_paint_speed_mm_s",None)==150.:
         data["adaptive_min_paint_speed_mm_s"]=100.
     Path(path).write_text(json.dumps(data, allow_nan=False), encoding="utf-8")

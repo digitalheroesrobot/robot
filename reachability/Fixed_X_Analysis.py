@@ -127,7 +127,9 @@ def local_candidates(node, current, targets):
         found_geometry=found_geometry or bool(result)
         yield result, result[3] if result and len(result)>3 else method
     extra=getattr(node,"fixed_x_dynamic_candidates",None)
-    if found_geometry and extra is not None and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.:
+    if found_geometry and extra is not None and (
+            getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150. or
+            getattr(getattr(node,"args",None),"fixed_x_min_paint_speed_mm_s",None) is not None):
         for result in extra(current,targets):
             yield result,result[3]
 
@@ -168,7 +170,8 @@ def run_fixed_x(node, strokes, stopped_error):
     cache_path=getattr(getattr(node,"args",None),"fixed_x_candidate_cache",None)
     cache=read_cache(cache_path)
     configured_speed=getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)
-    adaptive=configured_speed==150.
+    adaptive_range=getattr(getattr(node,"args",None),"fixed_x_min_paint_speed_mm_s",None) is not None
+    adaptive=configured_speed==150. or adaptive_range
     complete_only=getattr(getattr(node,"args",None),"at3_complete_only",False)
     def reject_candidate(targets,reason):
         # AT3 is a complete-source-stroke search, not AT2's partial recovery.
@@ -191,16 +194,20 @@ def run_fixed_x(node, strokes, stopped_error):
         # rejected waypoint. It only withholds the validated joint companion.
         if result and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None) is not None:
             if not prevalidated:
-                if internal:
+                if internal and not adaptive_range:
                     from itertools import chain
                     initial=(result,method)
                     result,method,dynamic_error,selected_speed=choose_bore_speed(
                         node,current,targets,lambda:chain([initial],local_candidates(node,current,targets)))
                 else:
                     result, method, dynamic_error = node.fixed_x_dynamics(current,targets,result,method)
+            if adaptive_range:
+                selected_speed=None if dynamic_error else getattr(node,"_fixed_x_selected_speed_mm_s",None)
+                if not dynamic_error and selected_speed is None:
+                    dynamic_error="Missing certified AT2 speed"
             dynamics.append(dict(section=next_id,source_group=str(targets[0].group_id),
                 source_rows=[t.row_index for t in targets],status="GEOMETRY_ONLY" if dynamic_error else "PREFLIGHT_PASSED",
-                method=method,reason=dynamic_error,painting_speed_mm_s=(selected_speed if internal else configured_speed),
+                method=method,reason=dynamic_error,painting_speed_mm_s=(selected_speed if internal or adaptive_range else configured_speed),
                 timing=getattr(node,"_fixed_x_timing_profile",None)))
             if dynamic_error:
                 if complete_only:
@@ -218,7 +225,7 @@ def run_fixed_x(node, strokes, stopped_error):
                 try:
                     from Painting_Plan import capture_section
                     captured=capture_section(node, targets, result, next_id, method)
-                    if internal and selected_speed is not None:
+                    if (internal or adaptive_range) and selected_speed is not None:
                         captured["painting_speed_mm_s"]=selected_speed
                     timing=getattr(node,"_fixed_x_timing_profile",None)
                     if timing is not None:
@@ -265,7 +272,7 @@ def run_fixed_x(node, strokes, stopped_error):
         if len(targets) == 1:
             record(targets, None, ISOLATED_STATUS)
             return
-        if internal and configured_speed is not None:
+        if internal and configured_speed is not None and not adaptive_range:
             result,method,error,selected_speed=choose_bore_speed(
                 node,current,targets,lambda:local_candidates(node,current,targets))
             if result:
@@ -320,7 +327,7 @@ def run_fixed_x(node, strokes, stopped_error):
                                     # keeps the successful suffix intact. Do not try it
                                     # on interior gaps or across source group boundaries.
                                     if (endpoint_iter is not None and i==0 and not proposal
-                                            and getattr(getattr(node,"args",None),"fixed_x_paint_speed_mm_s",None)==150.):
+                                            and (adaptive_range or configured_speed==150.)):
                                         try:
                                             yield from endpoint_iter(current,combined,anchors)
                                         except TimeoutError:
@@ -383,7 +390,7 @@ def run_fixed_x(node, strokes, stopped_error):
             internal=True in bore_flags
             if configured_speed is not None:
                 node.args.fixed_x_paint_speed_mm_s=configured_speed
-            adaptive=configured_speed==150. and not internal
+            adaptive=adaptive_range or (configured_speed==150. and not internal)
             def reject(t):
                 node.check_stop()
                 if t.row_index in getattr(node,"fixed_x_internal_rows",set()):
@@ -415,7 +422,7 @@ def run_fixed_x(node, strokes, stopped_error):
     finally:
         if configured_speed is not None:
             node.args.fixed_x_paint_speed_mm_s=configured_speed
-        adaptive=configured_speed==150.
+        adaptive=configured_speed==150. or adaptive_range
     # Separate private diagnostic file: no change to the original CSV schema.
     if getattr(getattr(node,"args",None),"report_csv",None):
         path=Path(str(node.args.report_csv)+".geometry.json")

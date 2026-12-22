@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 
 DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
+    "at2_min_paint_speed_mm_s": 50.0,
+    "at2_max_paint_speed_mm_s": 300.0,
     "waypoint_spacing_mm": 5.0,
     "fixed_x_max_tilt_deg": 45.0,
     "compute_backend": "auto",
@@ -24,6 +26,14 @@ def fixed_x_tilt_limit(settings: dict) -> float:
     if not math.isfinite(value) or not 10.0 <= value <= 45.0:
         raise ValueError("Analyse Trajectory 2 maximum tilt must be between 10 and 45 degrees.")
     return value
+
+
+def at2_speed_range(settings):
+    lower=float(settings.get("at2_min_paint_speed_mm_s",50.))
+    upper=float(settings.get("at2_max_paint_speed_mm_s",300.))
+    if not 50 <= lower <= upper <= 300:
+        raise ValueError("AT2 minimum and maximum must be within 50–300 mm/s, in order.")
+    return lower,upper
 
 
 def load_robot_settings(path: str | Path) -> dict:
@@ -39,6 +49,7 @@ def load_robot_settings(path: str | Path) -> dict:
                     if value > 0:
                         settings[key] = value
                 settings["fixed_x_max_tilt_deg"] = fixed_x_tilt_limit(payload)
+                settings["at2_min_paint_speed_mm_s"],settings["at2_max_paint_speed_mm_s"]=at2_speed_range(payload)
                 mode=payload.get("compute_backend","auto")
                 if mode not in ("auto","cpu","gpu"):
                     raise ValueError("Unknown computation backend")
@@ -55,6 +66,8 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
     config.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "painting_speed_mm_s": float(settings["painting_speed_mm_s"]),
+        "at2_min_paint_speed_mm_s": at2_speed_range(settings)[0],
+        "at2_max_paint_speed_mm_s": at2_speed_range(settings)[1],
         "waypoint_spacing_mm": float(settings["waypoint_spacing_mm"]),
         "fixed_x_max_tilt_deg": fixed_x_tilt_limit(settings),
         "compute_backend": settings.get("compute_backend","auto"),
@@ -89,7 +102,17 @@ class RobotSettingsDialog(QDialog):
         self.speed_spin.setDecimals(1)
         self.speed_spin.setSuffix(" mm/s")
         self.speed_spin.setValue(float(self.settings["painting_speed_mm_s"]))
-        form.addRow("Painting travel speed", self.speed_spin)
+        form.addRow("Painting travel speed (other planners)", self.speed_spin)
+        self.at2_min_spin=QDoubleSpinBox()
+        self.at2_max_spin=QDoubleSpinBox()
+        for spin,value,label in zip((self.at2_min_spin,self.at2_max_spin),
+                                    at2_speed_range(self.settings),
+                                    ("AT2 minimum painting speed","AT2 maximum painting speed")):
+            spin.setRange(50.,300.)
+            spin.setDecimals(1)
+            spin.setSuffix(" mm/s")
+            spin.setValue(value)
+            form.addRow(label,spin)
 
         self.spacing_spin = QDoubleSpinBox()
         self.spacing_spin.setRange(0.5, 100.0)
@@ -121,7 +144,7 @@ class RobotSettingsDialog(QDialog):
             "stroke. Curved strokes are smoothed and resampled along the curve. "
             "The tilt setting is the maximum optional surface-painting correction for "
             "Analyse Trajectory 2 only; 10° is used unless you confirm a wider limit. "
-            "Hole-method poses and other planners are unchanged."
+            "AT2 tests cruise speeds within its range; real-motion speed gates still apply. Other planners retain their configured speed."
         )
         note.setWordWrap(True)
         note.setStyleSheet("color: #9FB3C1;")
@@ -147,7 +170,12 @@ class RobotSettingsDialog(QDialog):
                 "Painting speed and trajectory point spacing must be greater than zero.",
             )
             return
+        if self.at2_min_spin.value()>self.at2_max_spin.value():
+            QMessageBox.warning(self,"Invalid settings","AT2 minimum speed must not exceed maximum.")
+            return
         self.settings = {
+            "at2_min_paint_speed_mm_s":float(self.at2_min_spin.value()),
+            "at2_max_paint_speed_mm_s":float(self.at2_max_spin.value()),
             "painting_speed_mm_s": speed,
             "waypoint_spacing_mm": spacing,
             "fixed_x_max_tilt_deg": fixed_x_tilt_limit({"fixed_x_max_tilt_deg": self.tilt_spin.value()}),

@@ -56,6 +56,7 @@ def cache_key(node,targets):
         identity={"schema":1,"model":model_signature(model),
             "frame":node.args.frame,"world_x":node.world_x_context.current_x,
             "speed":node.args.fixed_x_paint_speed_mm_s,
+            "minimum_speed":getattr(node.args,"fixed_x_min_paint_speed_mm_s",None),
             "tilt":node.args.fixed_x_max_tilt_deg,"roll":node.args.orientation_limit_deg,
             "velocity_scale":node.args.fixed_x_velocity_scale,
             "acceleration_scale":node.args.fixed_x_acceleration_scale,

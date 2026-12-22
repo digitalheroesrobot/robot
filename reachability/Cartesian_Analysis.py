@@ -553,7 +553,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             return
         limits=self._fixed_x_live_limits[1] if hasattr(self,"_fixed_x_live_limits") else [
             self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        proposals=list(islice(fixed_x_candidates(self.axial_model,targets,relative_times(targets,.1,.005),
+        proposals=list(islice(fixed_x_candidates(self.axial_model,targets,relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or 100.)/1000.,.005),
                 left_positions(start),limits,self.alternative_constraints,self.args.orientation_limit_deg,
                 self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,time.monotonic()+10.,self.get_logger().info,
                 beam_width=4,seed_count=8,tilt_deg=self.args.fixed_x_max_tilt_deg,reverse_first=True),3))
@@ -572,7 +572,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         from Conveyor_Search import relative_times
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         return partition_surface_runs(self.axial_model, targets,
-            relative_times(targets,min(.15,(getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.)/1000.),.005), left_positions(start), limits,
+            relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or min(150.,getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.))/1000.,.005), left_positions(start), limits,
             self.alternative_constraints, self.args.orientation_limit_deg,
             self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
             tilt_deg=self.args.fixed_x_max_tilt_deg)
@@ -581,7 +581,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         """Reverse local recovery, keeping the successful suffix fixed."""
         from itertools import islice
         from Fixed_X_Endpoint import endpoint_candidates, optimized_endpoint_candidates
-        if getattr(self.args,"fixed_x_paint_speed_mm_s",None)!=150.:
+        if getattr(self.args,"fixed_x_paint_speed_mm_s",None)!=150. and getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) is None:
             return
         limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         # Finish the numerical search before live service calls consume its budget.
@@ -633,7 +633,7 @@ class CartesianAnalysis(SequentialPathBuilder):
         # acceleration are certified in fixed_x_dynamics, never here.
         speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else min(.15,(getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.)/1000.)
         limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        times=relative_times(targets,speed,.005)
+        times=relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or speed*1000.)/1000.,.005)
         from itertools import islice
         anchors=hints[0][2] if hints and len(hints[0])>2 else {}
         # Gather bounded numerical hypotheses before costly live preflight.
@@ -933,6 +933,7 @@ def analysis_args():
     parser.add_argument("--fixed-x-filter", action="store_true")
     parser.add_argument("--fixed-x-max-tilt-deg", type=float, default=10.)
     parser.add_argument("--fixed-x-paint-speed-mm-s", type=float, default=None)
+    parser.add_argument("--fixed-x-min-paint-speed-mm-s", type=float, default=None)
     parser.add_argument("--fixed-x-velocity-scale", type=float, default=1.)
     parser.add_argument("--fixed-x-acceleration-scale", type=float, default=.8)
     parser.add_argument("--fixed-x-candidate-cache", default=None)
@@ -947,6 +948,10 @@ def analysis_args():
     args.fixed_x_filter = extra.fixed_x_filter
     args.fixed_x_max_tilt_deg = extra.fixed_x_max_tilt_deg
     args.fixed_x_paint_speed_mm_s = extra.fixed_x_paint_speed_mm_s
+    args.fixed_x_min_paint_speed_mm_s = extra.fixed_x_min_paint_speed_mm_s
+    if args.fixed_x_min_paint_speed_mm_s is not None:
+        from Adaptive_Paint_Speed import speed_range
+        speed_range(args.fixed_x_min_paint_speed_mm_s,args.fixed_x_paint_speed_mm_s)
     args.fixed_x_velocity_scale = extra.fixed_x_velocity_scale
     args.fixed_x_acceleration_scale = extra.fixed_x_acceleration_scale
     args.fixed_x_candidate_cache = extra.fixed_x_candidate_cache if extra.fixed_x_filter else None
@@ -967,6 +972,8 @@ def main():
     from World_X_Search import context_from_rows
     args = analysis_args()
     args.at3_complete_only = args.fixed_x_filter and os.environ.get("OPENARMX_AT3_COMPLETE_ONLY") == "1"
+    if args.at3_complete_only and args.fixed_x_min_paint_speed_mm_s is not None:
+        raise ValueError("Adaptive painting speed is an AT2-only policy")
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
     targets = load_targets(args.input_csv)

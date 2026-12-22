@@ -143,8 +143,9 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                                         sample_validator=(lead_sample_validator if "paint_window" in candidate
                                             and lead_sample_validator is not None else sample_validator))
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
-                              minimum_speed=None if internal else adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check)
+                              minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
+                              short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check,
+                              fixed_adaptive_speed=_adaptive_enabled(node))
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             # Lead candidates are already checked before selection. Other
@@ -210,7 +211,7 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
     return check_surface
 
 
-def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
+def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
     speed=node.args.fixed_x_paint_speed_mm_s/1000.
@@ -267,14 +268,14 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
         # Whole-stroke branch selection before expensive nonlinear smoothing.
         # This does not change the selected TCP or spray axis.
         alternate_seed=None
-        if hasattr(model,"solve") and hasattr(node,"sampled_axial_stroke") and speed==.15:
+        if hasattr(model,"solve") and hasattr(node,"sampled_axial_stroke") and (speed==.15 or _adaptive_enabled(node)):
             from Fixed_X_Continuity import continuous_paths
             selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
                       for t,p in zip(targets,reference)]
             distance=np.array([np.linalg.norm(p[:3]-pose_geometry(t,constraints[t.row_index])[0])
                                if t.row_index in constraints else 0.
                                for t,p in zip(targets,reference)])
-            for path in continuous_paths(model,reference,seeds,v,a,speed if internal else adaptive_minimum(speed),
+            for path in continuous_paths(model,reference,seeds,v,a,speed if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
                     node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
                 try:
                     # Roll is limited relative to the ORIGINAL pose, not an
@@ -299,7 +300,7 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
             node.get_logger().info("[FIXED X DYNAMICS] Continuity search exhausted; using existing optimizer")
         # A coupled surface fit can change the selected nozzle tilt and roll,
         # while retaining each original surface hit and approved standoff.
-        if speed==.15 and all(t.row_index in constraints for t in targets):
+        if (speed==.15 or _adaptive_enabled(node)) and all(t.row_index in constraints for t in targets):
             from Integrated_Surface import integrated_surface_candidates
             for initial in [seeds]+([alternate_seed] if alternate_seed is not None else []):
                 for q,poses,distance in integrated_surface_candidates(model,targets,reference,initial,
@@ -318,8 +319,9 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
                         def geometry_check(plan):
                             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
                                                     maximum_speed=speed*1.05 if internal else None, sample_validator=check_surface)
-                        plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,minimum_speed=None if internal else adaptive_minimum(speed),
-                                          geometry_check=geometry_check,short_stroke=len(poses)<=3,spray_off_leads=True)
+                        plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
+                                          geometry_check=geometry_check,short_stroke=len(poses)<=3,spray_off_leads=True,
+                                          fixed_adaptive_speed=_adaptive_enabled(node))
                         if plan is None:
                             raise PlanRejected("Empty integrated surface timing")
                         geometry_check(plan)
@@ -338,8 +340,9 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
                     maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,radius) if hole else None)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
-                              minimum_speed=None if internal else adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(poses)<=3,spray_off_leads=True)
+                              minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
+                              short_stroke=len(poses)<=3,spray_off_leads=True,
+                                          fixed_adaptive_speed=_adaptive_enabled(node))
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
@@ -396,3 +399,42 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
             f"effective velocity rad/s [{', '.join(f'{x:.6g}' for x in v)}]; "
             f"effective jerk rad/s³ [{', '.join(f'{x:.6g}' for x in j)}]")
         return result,method,f"{original_error}; optimization not certified: {exc}; {effective}"
+
+def _adaptive_enabled(node):
+    return getattr(node.args, "fixed_x_min_paint_speed_mm_s", None) is not None
+
+
+def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
+    """AT2 only: keep geometry, search cruise, then use original recovery at minimum."""
+    if not _adaptive_enabled(node):
+        return _certify_at_speed(node,start,targets,result,method,optimize=optimize)
+    from Adaptive_Paint_Speed import search_speed
+    maximum=node.args.fixed_x_paint_speed_mm_s
+    minimum=node.args.fixed_x_min_paint_speed_mm_s
+    node._fixed_x_selected_speed_mm_s=None
+    node._fixed_x_timing_profile=None
+    def attempt(speed, smooth=False):
+        node.args.fixed_x_paint_speed_mm_s=speed
+        node.get_logger().info(f"[AT2 SPEED] Trying {speed:.1f} mm/s; full preflight")
+        checked, selected_method, error = _certify_at_speed(
+            node,start,targets,result,method,optimize=smooth)
+        return (checked,selected_method,node._fixed_x_timing_profile),error
+    try:
+        speed, value, failures=search_speed(minimum,maximum,attempt,node.check_stop)
+        if speed is None and optimize:
+            node.check_stop()
+            value,error=attempt(minimum,True)
+            if error is None:
+                speed=minimum
+            else:
+                failures.append(f"Recovery at {minimum:.1f} mm/s: {error}")
+        if speed is None:
+            node._fixed_x_timing_profile=None
+            return result,method,"No certified AT2 speed; "+"; ".join(failures)
+        checked, selected_method, timing=value
+        node._fixed_x_selected_speed_mm_s=speed
+        node._fixed_x_timing_profile=timing
+        node.get_logger().info(f"[AT2 SPEED] Certified {speed:.1f} mm/s (range {minimum:.1f}–{maximum:.1f})")
+        return checked,selected_method,None
+    finally:
+        node.args.fixed_x_paint_speed_mm_s=maximum

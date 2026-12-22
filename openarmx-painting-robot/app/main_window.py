@@ -638,7 +638,8 @@ class MainWindow(QMainWindow):
     def _conveyor_motion_settings_snapshot(self):
         base = (str(self.coordinate_unit), float(self.sprayer_profile["standoff_mm"]),
                 float(self.robot_settings["painting_speed_mm_s"]),
-                float(self.robot_settings["waypoint_spacing_mm"]))
+                float(self.robot_settings["waypoint_spacing_mm"]),
+                float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"]))
         if getattr(self, "_conveyor_export_requested", False):
             from ui.world_robot_settings import workspace_motion_settings
             return base + tuple(sorted(workspace_motion_settings(self.world_robot_settings).items()))
@@ -652,7 +653,7 @@ class MainWindow(QMainWindow):
         return (route_signature(records),
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
                    r.get("surface_group_id")) for r in records),
-            (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"])),fixed_x_tilt_limit(self.robot_settings),
+            (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"]),float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),fixed_x_tilt_limit(self.robot_settings),
             json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),
             float(motion.value("painting_motion/velocity_scale",1.)),
             float(motion.value("painting_motion/acceleration_scale",.8)),
@@ -3349,14 +3350,14 @@ class MainWindow(QMainWindow):
             return
         previous_tilt = fixed_x_tilt_limit(self.robot_settings)
         previous_motion = tuple(self.robot_settings[key] for key in
-                                ("painting_speed_mm_s", "waypoint_spacing_mm"))
+                                ("painting_speed_mm_s", "waypoint_spacing_mm", "at2_min_paint_speed_mm_s", "at2_max_paint_speed_mm_s"))
         self.robot_settings = dict(dialog.settings)
         save_robot_settings(self.robot_settings_path, self.robot_settings)
         tilt_changed = fixed_x_tilt_limit(self.robot_settings) != previous_tilt
         if tilt_changed:
             self._fixed_x_export_state = None
             if tuple(self.robot_settings[key] for key in
-                     ("painting_speed_mm_s", "waypoint_spacing_mm")) == previous_motion:
+                     ("painting_speed_mm_s", "waypoint_spacing_mm", "at2_min_paint_speed_mm_s", "at2_max_paint_speed_mm_s")) == previous_motion:
                 # Tilt only affects the next fixed-X analysis, not existing
                 # route geometry, timing or conveyor export state.
                 self.status_bar.showMessage(
@@ -5575,7 +5576,8 @@ class MainWindow(QMainWindow):
             stop_event=self._reachability_stop_event,
             fixed_x_filter=fixed_x,
             fixed_x_max_tilt_deg=fixed_x_max_tilt_deg,
-            fixed_x_paint_speed_mm_s=(float(self.robot_settings["painting_speed_mm_s"]) if fixed_x else None),
+            fixed_x_paint_speed_mm_s=(float(self.robot_settings["at2_max_paint_speed_mm_s" if not search_x else "painting_speed_mm_s"]) if fixed_x else None),
+            fixed_x_min_paint_speed_mm_s=(float(self.robot_settings["at2_min_paint_speed_mm_s"]) if fixed_x and not search_x else None),
             fixed_x_velocity_scale=motion.value("painting_motion/velocity_scale",1.),
             fixed_x_acceleration_scale=motion.value("painting_motion/acceleration_scale",.8),
             fixed_x_candidate_cache=(getattr(self,"_fixed_x_candidate_cache",None)
@@ -5615,6 +5617,17 @@ class MainWindow(QMainWindow):
                 for a in g["attempts"]:
                     lines.append(f"  X={a['x_m']:.6f} m: {a['pass_count']}/{g['waypoints']} planned; "
                         +("PASS" if a["passed"] else str(a["reason"])))
+                job=g.get("validated_job")
+                if job and "at2_speed_range_mm_s" in job["plan"]:
+                    low,high=job["plan"]["at2_speed_range_mm_s"]
+                    lines.append(f"  AT2 permitted cruise: {low:.1f}–{high:.1f} mm/s")
+                    for section in job["plan"]["sections"]:
+                        timing=section.get("timing",{})
+                        lines.append(f"  Section {section['section']}: certified cruise "
+                            f"{section['painting_speed_mm_s']:.1f} mm/s"
+                            + (f"; {timing['duration_s']:.3f}s" if "duration_s" in timing else ""))
+                        if section["painting_speed_mm_s"]>150.:
+                            lines.append("    Simulation only: exceeds existing 150 mm/s physical motion gate.")
             complete=not result.get("stopped") and len(groups)==len(source_groups) and all(g.get("validated_job") for g in groups)
             # Preserve user route and its repeat metadata. Accepted alternatives
             # become the next confirmed X, not a silent change of product pose.
