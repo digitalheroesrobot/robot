@@ -160,4 +160,82 @@ class RankDraftTests(unittest.TestCase):
         self.assertIsNone(group_speed([{},{}],50.,300.))
         with self.assertRaises(ValueError):group_speed([rows[0],{SPEED_FIELD:170.}],50.,300.)
 
+class PartialBoreDraftTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from core.standard_waypoints import generate_standard_geometry
+        from core.trajectory_x_pose import standard_controls
+        n=48; theta=np.arange(n)*2*np.pi/n
+        rim=np.column_stack((160*np.cos(theta),160*np.sin(theta),np.zeros(n)))
+        v=np.r_[rim,rim+[0,0,100.]]
+        f=np.array([(i,(i+1)%n,n+(i+1)%n) for i in range(n)]+
+                   [(i,n+(i+1)%n,n+i) for i in range(n)])[:,::-1]
+        cls.mesh=(v,f,np.ones(len(f),int),np.ones(len(f),bool))
+        cls.profile=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
+        cls.geometry,*_=generate_standard_geometry(*cls.mesh,[1],cls.profile,5.,
+            cancel=lambda:None,progress_callback=lambda _:None,methods={1:"internal_circular"},
+            surface_groups={1:2})
+        cls.poses=standard_controls(cls.geometry,{1:2})
+
+    def catalogue(self,passed):
+        n=len(self.poses)
+        return dict(poses=self.poses,selected_group_ids=[2],selected_surface_ids=[1],
+            surface_groups={"1":2},surface_methods={"1":"internal_circular"},
+            world_x_m=[.405,.45,.5],reach_bound_counts=[n]*3,_standard_geometry=self.geometry,
+            stations=[dict(index=i,checked_ids=list(range(n)),reach_bound_count=n,
+                solutions=[dict(pose_index=j) for j in passed]) for i in range(3)])
+
+    def finish(self,route):
+        from core.atx_catalogue import context_signature
+        from core.atx_route_draft import sparse_group_records,finish_sparse_groups
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,
+                                    context_signature(*self.mesh,self.profile,5.,45.))
+        for r in sparse:r["group_id"]=route["group"]
+        return finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,50.,300.)
+
+    def test_partial_bore_is_paintable_on_checked_guide(self):
+        from core.atx_route_draft import select_sampled_groups
+        route=select_sampled_groups(self.catalogue(range(5,14)))["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],list(range(6,15)))
+        dense=self.finish(route)
+        lo,hi=[p["standard_point_index"] for p in (route["poses"][0],route["poses"][-1])]
+        guide=self.geometry["strokes"][0]["points"][lo:hi+1]
+        self.assertGreater(len(dense),len(route["poses"]))
+        np.testing.assert_allclose([r["nozzle_point_product"] for r in dense],[p["nozzle"] for p in guide])
+        self.assertTrue(all(r["spray_on"] and r["surface_point_source"]=="INTERNAL_BORE_SURFACE" for r in dense))
+        self.assertEqual(confirmed_x(dense,.8),.405)
+        self.assertTrue(all(r["group_id"]==2 for r in dense))
+        self.assertLess(len(route["covered_pose_ids"]),route["total"])
+
+    def test_disjoint_runs_rank_only_best_and_report_remaining(self):
+        from core.atx_route_draft import select_sampled_groups
+        c=self.catalogue([*range(1,4),*range(8,16)])
+        c["surface_methods"]={"1":"auto"} # live geometry identifies internal strokes
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],list(range(9,17)))
+        self.assertTrue({2,3,4}.issubset(route["uncovered_pose_ids"]))
+        self.assertTrue(self.finish(route))
+
+    def test_new_arc_blocked_entry_rejected(self):
+        from core.atx_route_draft import select_sampled_groups
+        from unittest.mock import patch
+        route=select_sampled_groups(self.catalogue(range(5,14)))["groups"][0]
+        with patch("core.fast_paint_coverage.VTKSurface.collides",return_value=True):
+            with self.assertRaisesRegex(ValueError,"entry or withdrawal blocked"):
+                self.finish(route)
+
+    def test_loaded_indexed_guide_and_legacy_controls_remap(self):
+        from core.atx_route_draft import select_sampled_groups
+        from unittest.mock import patch
+        route=select_sampled_groups(self.catalogue(range(5,14)))["groups"][0]
+        route.pop("_standard_strokes")
+        with patch("core.standard_waypoints.generate_standard_geometry",return_value=(self.geometry,None,None,None)):
+            indexed=self.finish(route)
+            old=copy.deepcopy(route)
+            for p in old["source_poses"]+old["poses"]:
+                p.pop("standard_stroke_index",None);p.pop("standard_point_index",None)
+            legacy=self.finish(old)
+        np.testing.assert_allclose([r["nozzle_point_product"] for r in indexed],
+                                   [r["nozzle_point_product"] for r in legacy])
+
 if __name__=="__main__":unittest.main()

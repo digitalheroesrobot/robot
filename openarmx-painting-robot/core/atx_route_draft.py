@@ -134,6 +134,29 @@ def select_sampled_groups(catalogue, *, availability=None):
     from core.atx_group_availability import group_availability
     grid=catalogue["world_x_m"]
     poses=catalogue["poses"]
+    geometry=catalogue.get("_standard_geometry")
+    # A bore route is one continuous spray-on arc. Rank individual contiguous
+    # runs rather than treating disjoint passed anchors as a single path.
+    internal_strokes={i for i,s in enumerate(geometry["strokes"])
+                      if s.get("pattern","").startswith("internal_")} if geometry is not None else set()
+    def internal(i):
+        p=poses[i]
+        return (p.get("standard_stroke_index") in internal_strokes or
+                catalogue["surface_methods"].get(str(p["surface_id"]),"").startswith("internal_"))
+    def continuous_options(common,rows):
+        if not any(internal(i) for i in common):
+            return [common]
+        from itertools import groupby
+        runs=[]
+        for _,stroke in groupby(sorted(rows),key=lambda i:(poses[i]["surface_id"],poses[i].get("standard_stroke_index"))):
+            stroke=list(stroke)
+            if not internal(stroke[0]):continue
+            for passed,run in groupby(stroke,key=lambda i:i in common):
+                run=frozenset(run)
+                if passed and len(run)>=2:runs.append(run)
+        exterior=frozenset(i for i in common if not internal(i))
+        if len(exterior)>=2:runs.append(exterior)
+        return runs
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ready=[]; failed=[]
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
@@ -141,15 +164,15 @@ def select_sampled_groups(catalogue, *, availability=None):
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
         for i in range(len(grid)-1):
-            common=frozenset(sets[i]&sets[i+1])
-            if len(common)<2 or (best and len(common)<len(best[1])):continue
-            if (i,common) in seen:continue
-            lo,hi=i,i+1
-            while lo>0 and common<=sets[lo-1]:lo-=1
-            while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
-            seen.update((j,common) for j in range(lo,hi))
-            score=(len(common),grid[hi]-grid[lo],-grid[lo])
-            if best is None or score>best[0]:best=(score,common,lo,hi)
+            for common in continuous_options(frozenset(sets[i]&sets[i+1]),rows):
+                if len(common)<2 or (best and len(common)<len(best[1])):continue
+                if (i,common) in seen:continue
+                lo,hi=i,i+1
+                while lo>0 and common<=sets[lo-1]:lo-=1
+                while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
+                seen.update((j,common) for j in range(lo,hi))
+                score=(len(common),grid[hi]-grid[lo],-grid[lo])
+                if best is None or score>best[0]:best=(score,common,lo,hi)
         if best is None:
             failed.append(dict(group=gid,reason="No two or more controls share a positive sampled X window."))
             continue
@@ -196,6 +219,37 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
     return records
 
 
+def check_partial_bore_endpoints(raw,points,vertices,faces,labels,allowed,profile,spacing,search):
+    """Recheck axial insertion/withdrawal at trimmed, already checked CAD knots."""
+    from core.internal_bore import detect_bore
+    v,f,lab=np.asarray(vertices,float),np.asarray(faces,int),np.asarray(labels)
+    patch=int(raw["patch_id"])
+    cross=np.cross(v[f[:,1]]-v[f[:,0]],v[f[:,2]]-v[f[:,0]])
+    norm=np.linalg.norm(cross,axis=1)
+    bore=detect_bore(v,f,np.flatnonzero((lab==patch)&(norm>1e-12)),cross,norm)
+    if bore is None or not bore["complete"] or not np.all(np.asarray(allowed,bool)[lab==patch]):
+        return False
+    origin,axis=bore["origin"],bore["axis"]
+    ext=(v-origin)@axis
+    length=float(profile.get("gun_body_length_mm",220.))+float(profile.get("nozzle_length_mm",25.))
+    radius=float(profile.get("gun_body_diameter_mm",45.))/2
+    margin=max(2.,float(profile.get("gun_collision_clearance_mm",2.)))
+    outside={-1:float(ext.min()-length-radius-margin),1:float(ext.max()+length+radius+margin)}
+    middle=origin+(bore["lo"]+bore["hi"])/2*axis
+    side=raw.get("internal_entry_side")
+    if side not in (-1,1):return False
+    if search.surface.first_hit(middle,origin+outside[side]*axis) is not None:return False
+    for p in (points[0],points[-1]):
+        nozzle=np.asarray(p["nozzle_mm"],float)
+        direction=Rotation.from_quat(p["quat_xyzw"]).as_matrix()[:,2]
+        end=nozzle+axis*(outside[side]-float((nozzle-origin)@axis))
+        count=max(1,math.ceil(np.linalg.norm(end-nozzle)/min(2.5,spacing/2)))
+        if any(search.surface.collides(end+(nozzle-end)*u,direction)
+               for u in np.linspace(0.,1.,count+1)):
+            return False
+    return True
+
+
 def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt):
     """Recover exact standard guide runs, not a second ATX waypoint generator."""
     from core.atx_group_connection import ConnectionSearch
@@ -229,6 +283,7 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
         source=remapped
         guides=dict(enumerate(geometry["strokes"]))
     strokes=[]
+    search=None
     for si,group in groupby(source,key=lambda p:p["standard_stroke_index"]):
         raw=guides[si]; poses=list(group)
         points=raw["points"]
@@ -241,10 +296,6 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
                 raise ValueError(f"Group {gid}: standard guide does not match the saved pose.")
             matches[j]=p["pose_id"]
         internal=raw.get("pattern","").startswith("internal_")
-        if internal and any(p["pose_id"] not in chosen for p in poses):
-            if any(p["pose_id"] in chosen for p in poses):
-                raise ValueError(f"Group {gid}: partial bore cannot be interpolated safely.")
-            continue
         # Split only at unavailable sparse controls; never use a rejected
         # anchor as a connecting waypoint. Full checked strokes keep closure.
         for accepted,run in groupby(poses,key=lambda p:p["pose_id"] in chosen):
@@ -261,9 +312,14 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
                     surface_id=int(p.get("patch_id",raw["patch_id"])))
                 if j in matches:q["atx_pose_ids"]=[matches[j]]
                 converted.append(q)
+            if internal and len(run)!=len(poses):
+                if len(converted)<2:continue
+                if search is None:
+                    search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
+                if not check_partial_bore_endpoints(raw,converted,vertices,faces,labels,allowed,profile,spacing,search):
+                    raise ValueError(f"Group {gid}: partial bore entry or withdrawal blocked at the selected arc endpoints.")
             strokes.append(dict(points=converted,surface=int(raw["patch_id"]),internal=internal))
-    search=None
-    if len(strokes)>1:
+    if len(strokes)>1 and search is None:
         search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
     return strokes,search
 
@@ -322,25 +378,35 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             from core.internal_bore import detect_bore
             v=np.asarray(vertices);f=np.asarray(faces);lab=np.asarray(labels)
             tri=v[f];cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]);norm=np.linalg.norm(cross,axis=1)
-            for patch in patches:
-                method=route["surface_methods"][str(patch)]
-                if method.startswith("internal_") or (method!="contour" and
-                        detect_bore(v,f,np.flatnonzero((lab==patch)&(norm>1e-12)),cross,norm) is not None):
-                    raise ValueError(f"Group {gid}: partial bore cannot be interpolated safely.")
-            search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
-            strokes=[]
-            for _,patch_poses in groupby(route["poses"],key=lambda p:p["surface_id"]):
-                anchors=[exact_anchor(p,search) for p in patch_poses]
-                if any(a is None for a in anchors):raise ValueError(f"Group {gid}: saved CAD anchor rejected.")
-                path=[anchors[0]]
-                for a in anchors[1:]:
-                    bridge=search.connect(path[-1],a)
-                    if bridge is None:
-                        strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
-                        path=[a]
-                    else:path.extend([*bridge,a])
-                strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
-        if len(strokes)>1:strokes=join_strokes(strokes,search,lambda:None)
+            bore_patches={patch for patch in patches if
+                route["surface_methods"][str(patch)].startswith("internal_") or
+                (route["surface_methods"][str(patch)]!="contour" and
+                 detect_bore(v,f,np.flatnonzero((lab==patch)&(norm>1e-12)),cross,norm) is not None)}
+            if bore_patches:
+                # Older ATX files lack standard indices; the existing exact
+                # regeneration/remapping in standard_strokes_for_route must
+                # identify every original control before trimming the guide.
+                legacy=dict(route)
+                legacy.pop("_standard_strokes",None)
+                strokes,search=standard_strokes_for_route(legacy,vertices,faces,labels,allowed,profile,spacing,tilt)
+            else:
+                search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
+                strokes=[]
+                for _,patch_poses in groupby(route["poses"],key=lambda p:p["surface_id"]):
+                    anchors=[exact_anchor(p,search) for p in patch_poses]
+                    if any(a is None for a in anchors):raise ValueError(f"Group {gid}: saved CAD anchor rejected.")
+                    path=[anchors[0]]
+                    for a in anchors[1:]:
+                        bridge=search.connect(path[-1],a)
+                        if bridge is None:
+                            strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
+                            path=[a]
+                        else:path.extend([*bridge,a])
+                    strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
+        if len(strokes)>1:
+            if any(s.get("internal") for s in strokes):
+                raise ValueError(f"Group {gid}: selected bore controls span separate arcs; select a single continuous arc or separate groups.")
+            strokes=join_strokes(strokes,search,lambda:None)
         retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
         if len(strokes)!=1 or retained!=chosen:
             raise ValueError(f"Group {gid}: no continuous checked connection retaining every saved control.")
