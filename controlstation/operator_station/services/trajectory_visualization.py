@@ -169,6 +169,11 @@ class TrajectoryVisualizationManager(QObject):
                     self.INITIAL_PRODUCT_POSITION,
                     self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY),
                 )
+                self._last_megapose_object_id = None
+                self._last_megapose_x = None
+                self._conveyor_motion_active = False
+                self._conveyor_motion_x = None
+                self._conveyor_motion_last_time = None
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
@@ -262,6 +267,10 @@ class TrajectoryVisualizationManager(QObject):
             self._product_pose = None
             self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
             self._selected_product_name = None
+            self._last_megapose_object_id = None
+            self._last_megapose_x = None
+            self._conveyor_motion_active = False
+            self._conveyor_motion_last_time = None
             self._clear_pending = {robot: True for robot in self.ACTIVE_ROBOTS}
         self._publish_all()
 
@@ -438,6 +447,16 @@ class TrajectoryVisualizationManager(QObject):
         with self._lock:
             if self._product_pose is None:
                 return
+            if self._conveyor_motion_active:
+                now = time.monotonic()
+                previous_time = self._conveyor_motion_last_time or now
+                elapsed = max(0.0, now - previous_time)
+                self._conveyor_motion_x += self.CONVEYOR_SPEED_MPS * elapsed
+                self._conveyor_motion_last_time = now
+                self._product_pose = (
+                    (self._conveyor_motion_x, self._conveyor_motion_y, self._conveyor_motion_z),
+                    self._conveyor_motion_quaternion,
+                )
             position, quaternion = self._product_pose
             transform = self._transform_stamped_type()
             transform.header.stamp = self._node.get_clock().now().to_msg()
