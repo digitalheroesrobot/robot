@@ -499,6 +499,7 @@ class MainWindow(QMainWindow):
         self._workspace_runtime_ready = False
         self._runtime_retry_busy = False
         self._standard_pending_worker = None
+        self._conveyor_native_pending_worker = None
         self._trajectory_runtime_reason = "Waiting for MoveIt readiness check."
         self._workspace_runtime_reason = "Waiting for MoveIt readiness check."
         self._simulation_loading = False
@@ -6252,7 +6253,7 @@ class MainWindow(QMainWindow):
             self._conveyor_assisted_progress.setWindowTitle("Conveyor-assisted waypoints — Robot 1")
             self._conveyor_assisted_progress.stage.setText("Preparing conveyor sweep proposals…")
             self._conveyor_assisted_progress.show()
-            self._worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
+            worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 float(self.robot_settings["painting_speed_mm_s"]),self._conveyor_assisted_stop,
                 surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
@@ -6416,7 +6417,7 @@ class MainWindow(QMainWindow):
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
             self._start_operation_ui("OPTIMAL PAINTING ZONE & TRAJECTORY V2" if zone else "DYNAMIC FEASIBILITY-FIRST PAINTING PLANNER" if dynamic else "HYBRID CONVEYOR-AWARE WAYPOINT OPTIMIZATION" if hybrid else "CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
-            self._conveyor_native_progress=StandardProgressDialog(self._conveyor_native_stop.set,self)
+            self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
             self._conveyor_native_progress.setWindowTitle(mode_title+" — Robot 1")
             self._conveyor_native_progress.stage.setText("Preparing surface coverage and time-window candidates…")
             self._conveyor_native_progress.show()
@@ -6431,13 +6432,52 @@ class MainWindow(QMainWindow):
                 acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)),
                 model_loader=lambda:read_model(self.project_root.parent/"reachability",self._conveyor_native_stop,dynamic=dynamic),
                 progress_callback=lambda line:self._worker.progress.emit(line))
-            self._worker.progress.connect(self._conveyor_native_progress.update_progress)
-            self._worker.succeeded.connect(self._conveyor_native_completed)
-            self._worker.failed.connect(self._conveyor_native_failed)
-            self._worker.finished.connect(self._on_worker_thread_finished)
-            self._worker.start()
+            worker.progress.connect(self._conveyor_native_progress.update_progress)
+            worker.succeeded.connect(self._conveyor_native_completed)
+            worker.failed.connect(self._conveyor_native_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            if dynamic:
+                # Same supervisor as Standard Waypoints. Do not race the ROS
+                # launch or use a stale readiness label. Preserve this selection.
+                self._conveyor_native_pending_worker=worker
+                self._conveyor_native_progress.stage.setText("Verifying Robot 1 MoveIt readiness…")
+                self._conveyor_native_progress.update_progress("[MOVEIT] Verifying or recovering live Robot 1 model and motion limits.")
+                self.runtime_recovery_requested.emit("dynamic_waypoints")
+            else:
+                self._worker=worker
+                worker.start()
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
+
+    def _conveyor_native_runtime_finished(self,result):
+        worker=self._conveyor_native_pending_worker
+        if worker is None:
+            return
+        self._conveyor_native_pending_worker=None
+        event=self._conveyor_native_stop
+        if event is None or event.is_set():
+            worker.deleteLater()
+            self._conveyor_native_failed("MoveIt verification cancelled.")
+            return
+        if result.get("workspace_ready") is not True:
+            reason=result.get("workspace_reason","MoveIt readiness not verified.")
+            self._conveyor_native_progress.update_progress("[MOVEIT] BLOCKED: "+reason)
+            worker.deleteLater()
+            self._conveyor_native_failed(reason)
+            return
+        self._conveyor_native_progress.update_progress("[MOVEIT] READY: "+result["workspace_reason"])
+        self._worker=worker
+        worker.start()
+
+    def _cancel_conveyor_native_waypoints(self):
+        event=getattr(self,"_conveyor_native_stop",None)
+        if event is not None:
+            event.set()
+        worker=self._conveyor_native_pending_worker
+        if worker is not None:
+            self._conveyor_native_pending_worker=None
+            worker.deleteLater()
+            self._conveyor_native_failed("MoveIt verification cancelled.")
 
     def _conveyor_native_failed(self,message):
         event=getattr(self,"_conveyor_native_stop",None)
@@ -8024,6 +8064,7 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def closeEvent(self, event):
+        self._cancel_conveyor_native_waypoints()
         standard_event = getattr(self, "_standard_cancel_event", None)
         if standard_event is not None:
             standard_event.set()

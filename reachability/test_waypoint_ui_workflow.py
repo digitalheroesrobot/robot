@@ -1,6 +1,7 @@
 """Headless tests of the UI's report and recorded-group selection handlers."""
 import ast
 import copy
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace, MethodType
@@ -16,6 +17,66 @@ def handler(filename,name,**namespace):
     return namespace[name]
 
 class WaypointUIWorkflowTests(unittest.TestCase):
+    def test_dynamic_selection_uses_workspace_recovery(self):
+        pending=handler("app/main.py","_selection_pending")
+        request=handler("app/main.py","request_analysis")
+        window=SimpleNamespace(_operation_running=True,_standard_pending_worker=None,
+                               _conveyor_native_pending_worker=Mock(),status_bar=Mock())
+        monitor=SimpleNamespace(window=window,stopping=False,retry_worker=None,
+                                pending_analysis=None,_begin_recovery=Mock())
+        monitor._selection_pending=MethodType(pending,monitor)
+        request(monitor,"dynamic_waypoints")
+        self.assertEqual(monitor.pending_analysis,"dynamic_waypoints")
+        monitor._begin_recovery.assert_called_once_with("workspace")
+        window._conveyor_native_pending_worker=None
+        monitor._begin_recovery.reset_mock()
+        request(monitor,"dynamic_waypoints")
+        monitor._begin_recovery.assert_not_called()
+
+    def test_dynamic_worker_only_starts_when_workspace_ready(self):
+        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+        for ready,cancelled in ((True,False),(False,False),(True,True)):
+            with self.subTest(ready=ready,cancelled=cancelled):
+                worker=Mock(); event=threading.Event()
+                if cancelled: event.set()
+                window=SimpleNamespace(_conveyor_native_pending_worker=worker,
+                    _conveyor_native_stop=event,_conveyor_native_progress=Mock(),
+                    _conveyor_native_failed=Mock(),_worker=None)
+                finish(window,dict(workspace_ready=ready,workspace_reason="test reason"))
+                self.assertIsNone(window._conveyor_native_pending_worker)
+                if ready and not cancelled:
+                    worker.start.assert_called_once()
+                    self.assertIs(window._worker,worker)
+                else:
+                    worker.start.assert_not_called()
+                    worker.deleteLater.assert_called_once()
+                    window._conveyor_native_failed.assert_called_once()
+                finish(window,dict(workspace_ready=True,workspace_reason="late result"))
+                self.assertEqual(worker.start.call_count,int(ready and not cancelled))
+
+    def test_dynamic_cancel_destroys_pending_worker(self):
+        cancel=handler("app/main_window.py","_cancel_conveyor_native_waypoints")
+        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+        worker=Mock()
+        window=SimpleNamespace(_conveyor_native_pending_worker=worker,
+            _conveyor_native_stop=threading.Event(),_conveyor_native_failed=Mock())
+        cancel(window)
+        self.assertTrue(window._conveyor_native_stop.is_set())
+        worker.deleteLater.assert_called_once()
+        finish(window,dict(workspace_ready=True,workspace_reason="late result"))
+        worker.start.assert_not_called()
+
+    def test_dynamic_recovery_result_dispatched_to_selected_worker(self):
+        finish=handler("app/main.py","_retry_finished")
+        worker=Mock(); worker.result=dict(workspace_ready=True)
+        window=SimpleNamespace(set_runtime_retry_busy=Mock(),
+                               _conveyor_native_runtime_finished=Mock())
+        monitor=SimpleNamespace(retry_worker=worker,stopping=False,
+            pending_analysis="dynamic_waypoints",window=window,_publish=Mock())
+        finish(monitor)
+        window._conveyor_native_runtime_finished.assert_called_once_with(worker.result)
+        self.assertIsNone(monitor.pending_analysis)
+
     def test_report_snapshot_survives_dialog_and_route_changes(self):
         remember=handler("app/main_window.py","_remember_standard_waypoint_report",copy=copy)
         refresh=handler("app/main_window.py","_refresh_standard_waypoint_report_button",

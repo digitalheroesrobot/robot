@@ -82,27 +82,28 @@ class RuntimeReadinessMonitor(QObject):
         if result["trajectory_ready"]:
             self.auto_recovery_attempted=False
 
+    def _selection_pending(self, mode):
+        # Selected waypoint jobs own a progress dialog and mark the UI busy
+        # before their actual workers begin. Only these can request recovery
+        # while that operation is marked active.
+        return ((mode=="standard_waypoints" and self.window._standard_pending_worker is not None)
+                or (mode=="dynamic_waypoints" and self.window._conveyor_native_pending_worker is not None))
+
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
-        # Standard Waypoints owns a modal progress dialog and has marked its
-        # operation busy, but its selected worker has not started yet.
-        pending_standard=(mode=="standard_waypoints" and
-                          self.window._standard_pending_worker is not None)
-        if self.stopping or (self.window._operation_running and not pending_standard):
+        if self.stopping or (self.window._operation_running and not self._selection_pending(mode)):
             return
         self.pending_analysis=mode
         self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
         if self.retry_worker is None:
-            self._begin_recovery("workspace" if mode in ("workspace", "standard_waypoints") else "trajectory")
+            self._begin_recovery("workspace" if mode in ("workspace", "standard_waypoints", "dynamic_waypoints") else "trajectory")
 
     def retry(self):
         target="workspace" if self.window._trajectory_runtime_ready and not self.window._workspace_runtime_ready else "trajectory"
         self._begin_recovery(target)
 
     def _begin_recovery(self, target):
-        pending_standard=(self.pending_analysis=="standard_waypoints" and
-                          self.window._standard_pending_worker is not None)
-        if self.stopping or self.retry_worker is not None or (self.window._operation_running and not pending_standard):
+        if self.stopping or self.retry_worker is not None or (self.window._operation_running and not self._selection_pending(self.pending_analysis)):
             return
         self.auto_recovery_attempted=True
         self.retry_worker=RuntimeRetryWorker(self.runtime,target,self)
@@ -128,6 +129,8 @@ class RuntimeReadinessMonitor(QObject):
             self.pending_analysis=None
             if mode=="standard_waypoints":
                 self.window._standard_runtime_finished(result)
+            elif mode=="dynamic_waypoints":
+                self.window._conveyor_native_runtime_finished(result)
             elif mode is not None:
                 target="workspace" if mode=="workspace" else "trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
