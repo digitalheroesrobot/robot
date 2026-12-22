@@ -11,6 +11,7 @@ from .services.robot_environment_manager import RobotEnvironmentManager
 from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
 from .services.trajectory_visualization import TrajectoryVisualizationManager
+from .services.csv_json_trajectory_manager import CsvJsonTrajectoryManager
 
 
 def main():
@@ -83,6 +84,16 @@ def main():
 
     visualization.error.connect(show_visualization_error)
     window.product_selected.connect(visualization.load_product)
+
+    trajectory_runner = CsvJsonTrajectoryManager(window)
+
+    def on_trajectory_process_state(state, message):
+        window.set_trajectory_process_state(state, message)
+        if state == "FAILED":
+            QMessageBox.critical(window, "TRAJECTORY EXECUTION FAILED", message)
+
+    trajectory_runner.state_changed.connect(on_trajectory_process_state)
+    window.start_requested.connect(trajectory_runner.start)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
 
