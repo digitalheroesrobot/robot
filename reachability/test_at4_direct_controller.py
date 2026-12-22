@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from openarmx_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
     direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX,
-    wait_for_direct_graph,GraphNotReady)
+    wait_for_direct_graph,GraphNotReady,cell_product_transform,matrix_from_pose,verify_product_in_frame)
 from openarmx_at4_replay import Sample
 
 
@@ -188,6 +188,82 @@ class SimulationGraphTests(unittest.TestCase):
         broadcaster.claimed_interfaces=[interfaces[0]]
         with self.assertRaisesRegex(PlanRejected,"claims"):
             verify_sibling_hardware("/robot2",[component],[controller,broadcaster])
+
+
+class CollisionFrameTests(unittest.TestCase):
+    def test_actual_controlstation_and_archived_at4_pose(self):
+        # Reported Control Station XYZ/RPY and the corresponding validated AT4 transform.
+        expected=np.array([[.2795964517353743,-.4958190619357362,-.8221856736760591,.53],
+                           [-.9145187862775208,-.3982996258276243,-.07080111306374302,.65],
+                           [-.2923717047227365,.7716999843765328,-.5647990088436594,.4],
+                           [0.,0.,0.,1.]])
+        actual=cell_product_transform(.41,.005,1.2,126.2,17.,107.)
+        np.testing.assert_allclose(actual,expected,atol=1e-12)
+        end=cell_product_transform(.5,.005,1.2,126.2,17.,107.)
+        np.testing.assert_allclose(end[:3,3]-actual[:3,3],[-.09,0.,0.],atol=1e-12)
+        np.testing.assert_allclose(end[:3,:3],actual[:3,:3],atol=1e-12)
+
+    def fixture(self):
+        from AT4_Scene import _pose_message
+        from AT3_Scene import FRAME,MESH_ID
+        def pose(matrix=np.eye(4)):
+            return _pose_message(matrix,NS(position=NS(x=0.,y=0.,z=0.),
+                                           orientation=NS(x=0.,y=0.,z=0.,w=1.)))
+        class Object(NS):
+            MOVE=3
+            def __init__(self):
+                super().__init__(id=MESH_ID,header=NS(frame_id=FRAME),pose=pose(),
+                    meshes=[],mesh_poses=[],primitives=[],planes=[],subframe_names=[],operation=0)
+        v=np.array([[0.,0.,0.],[.1,0.,0.],[0.,.1,0.],[0.,0.,.1]])
+        f=np.array([[0,1,2],[0,1,3],[0,2,3],[1,2,3]])
+        base=matrix_from_pose((.1,-.3,.5),(15.,-20.,100.))
+        old=cell_product_transform(.41,.005,1.2,126.2,17.,107.)
+        local=matrix_from_pose((.01,.02,.03),(10.,20.,30.))
+        obj=Object(); obj.header.frame_id="world"
+        obj.pose=pose(np.linalg.inv(base)@old@np.linalg.inv(local))
+        obj.mesh_poses=[pose(local)]
+        obj.meshes=[NS(vertices=[NS(x=x,y=y,z=z) for x,y,z in v],
+                       triangles=[NS(vertex_indices=t.tolist()) for t in f])]
+        frames={FRAME:np.eye(4),"world":base}
+        def lookup(frame):
+            if frame not in frames:
+                raise PlanRejected("Unverified frame")
+            return frames[frame]
+        return obj,Object,v,f,old,base,lookup
+
+    def test_world_frame_verifies_full_geometry_and_move(self):
+        from AT3_Scene import check_product,FRAME
+        from AT4_Scene import move_message
+        obj,Object,v,f,old,base,lookup=self.fixture()
+        verify_product_in_frame(obj,v,f,old,lookup,check_product)
+        new=cell_product_transform(.5,.005,1.2,126.2,17.,107.)
+        msg=move_message(obj,old,new,Object,previous_to_base=base)
+        self.assertEqual(msg.header.frame_id,FRAME)
+        self.assertEqual(msg.operation,Object.MOVE)
+        self.assertFalse(msg.meshes)
+        # MoveIt may return the new geometry in either its world or base frame.
+        obj.header.frame_id=FRAME
+        obj.pose=msg.pose
+        verify_product_in_frame(obj,v,f,new,lookup,check_product)
+        obj.meshes[0].vertices[1].x+=.001
+        with self.assertRaisesRegex(RuntimeError,"geometry does not match"):
+            verify_product_in_frame(obj,v,f,new,lookup,check_product)
+
+    def test_wrong_transform_or_unknown_frame_remains_rejected(self):
+        from AT3_Scene import check_product
+        obj,_,v,f,old,base,lookup=self.fixture()
+        with self.assertRaisesRegex(RuntimeError,"frame='world'"):
+            verify_product_in_frame(obj,v,f,old,lambda _:np.eye(4),check_product)
+        obj.header.frame_id="unknown"
+        with self.assertRaisesRegex(RuntimeError,"Unverified frame"):
+            verify_product_in_frame(obj,v,f,old,lookup,check_product)
+
+    def test_wrong_shape_still_rejected(self):
+        from AT3_Scene import check_product
+        obj,_,v,f,old,_,lookup=self.fixture()
+        obj.primitives=[NS()]
+        with self.assertRaisesRegex(RuntimeError,"primitives=1"):
+            verify_product_in_frame(obj,v,f,old,lookup,check_product)
 
 
 if __name__=="__main__":

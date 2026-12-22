@@ -6,6 +6,7 @@ interpolation, validate all phases against the moving CAD scene, then send one
 timed FollowJointTrajectory goal. No Cartesian planner or IK is called.
 """
 import argparse
+import copy
 import itertools
 import math
 import json
@@ -184,6 +185,56 @@ def verify_sibling_hardware(namespace, components, controllers):
             set(active[0].claimed_interfaces)!=expected_interfaces or
             any(c.state=="active" and c.name!=name and c.claimed_interfaces for c in controllers)):
         raise PlanRejected(f"AT4 sibling controller claims not isolated: {namespace}")
+
+
+# Same fixed Robot 1 placement used by Control Station's
+# _world_pose_to_robot_base and the ATX/AT4 cell geometry. Cell World is not
+# necessarily the planning model's frame named "world".
+ROBOT1_CELL_BASE_POSE=(.9400,.6550,.8000,0.,0.,180.)
+
+
+def matrix_from_pose(xyz,rpy):
+    t=np.eye(4)
+    t[:3,:3]=Rotation.from_euler("xyz",rpy,degrees=True).as_matrix()
+    t[:3,3]=xyz
+    return t
+
+
+def cell_product_transform(x,y,z,roll,pitch,yaw):
+    world_robot=matrix_from_pose(ROBOT1_CELL_BASE_POSE[:3],ROBOT1_CELL_BASE_POSE[3:])
+    return np.linalg.inv(world_robot)@matrix_from_pose((x,y,z),(roll,pitch,yaw))
+
+
+def verify_product_in_frame(obj,vertices,faces,target,frame_to_base,check):
+    """Compare the complete CAD in Robot 1 base using the original tolerance."""
+    from AT3_Scene import FRAME,pose_matrix,rigid
+    from AT4_Scene import _pose_message
+    if obj is None:
+        raise RuntimeError("AT4 expected product collision object is missing")
+    frame=obj.header.frame_id
+    try:
+        transform=rigid(frame_to_base(frame))
+        # Normalize just the message pose; do not copy or alter the mesh,
+        # original scene snapshot, vertices, triangles or connectivity.
+        normalized=obj
+        if frame!=FRAME:
+            normalized=copy.copy(obj)
+            normalized.header=copy.copy(obj.header)
+            normalized.header.frame_id=FRAME
+            if hasattr(obj,"pose"):
+                normalized.pose=_pose_message(transform@pose_matrix(obj.pose),copy.deepcopy(obj.pose))
+            else:
+                normalized.mesh_poses=[_pose_message(transform@pose_matrix(p),copy.deepcopy(p))
+                                       for p in obj.mesh_poses]
+        # Original check retains rigid pose, shape, every vertex and triangle,
+        # topology and exact original coordinate tolerance in Robot 1 base.
+        check(normalized,vertices,faces,target,identity_frames=(FRAME,))
+    except (ValueError,RuntimeError) as exc:
+        raise RuntimeError(
+            f"AT4 product collision verification failed: frame={frame!r}; "
+            f"meshes={len(obj.meshes)}, mesh_poses={len(obj.mesh_poses)}, "
+            f"primitives={len(obj.primitives)}, planes={len(obj.planes)}; "
+            f"expected Robot 1 XYZ={target[:3,3].tolist()}; {exc}") from exc
 
 
 def make_plan(times, q, v, a, *, paint=False, speed=0.):
@@ -508,7 +559,8 @@ def run(args):
     from moveit_msgs.srv import GetStateValidity
     from controller_manager_msgs.srv import ListControllers,ListHardwareComponents
     from openarmx_validated_painting import Runtime,FRAME,TIP,GROUP,scene_fingerprints,assert_scene_unchanged
-    from AT4_Scene import MovingScene,AnalysisBudget
+    from AT4_Scene import MovingScene,AnalysisBudget,move_message
+    from AT3_Scene import check_product as strict_check_product,rigid
     from AT4_Simulation import simulation_limits,limit_snapshot,verify_live_limits
     from Painting_Limits import LIMIT_KEYS
     from Axial_IK import AxialIK
@@ -544,7 +596,41 @@ def run(args):
             log=lambda msg:print(msg,flush=True),check_stop=check_stop)
         print(f"[AT4 EXEC] Robot 1 controller=/controller_manager; independent simulation namespaces={list(siblings)}",flush=True)
 
+        frame_snapshots={}
+        def frame_to_base(frame):
+            if frame==FRAME:
+                return np.eye(4)
+            if frame!="world":
+                raise PlanRejected(f"Unverified product collision frame {frame!r}; expected {FRAME!r} or ROS world")
+            # Only the planning-model world alias may be converted. Verify
+            # the live TF and reject a changed relation during the transaction.
+            deadline=time.monotonic()+5.
+            while not runtime.tf.can_transform(FRAME,frame,Time()):
+                check_stop()
+                if time.monotonic()>deadline:
+                    raise PlanRejected(f"Missing TF from collision frame {frame} to {FRAME}")
+                rclpy.spin_once(node,timeout_sec=.05)
+            value=runtime.tf.lookup_transform(FRAME,frame,Time()).transform
+            t=np.eye(4)
+            t[:3,:3]=Rotation.from_quat([value.rotation.x,value.rotation.y,value.rotation.z,value.rotation.w]).as_matrix()
+            t[:3,3]=[value.translation.x,value.translation.y,value.translation.z]
+            t=rigid(t)
+            if frame in frame_snapshots:
+                if not np.allclose(t,frame_snapshots[frame],atol=1e-9,rtol=0):
+                    raise PlanRejected(f"Collision frame {frame} changed during AT4 preflight")
+            else:
+                frame_snapshots[frame]=t.copy()
+                print(f"[AT4 FRAME] Live collision frame {frame} -> {FRAME}: XYZ={t[:3,3].tolist()}",flush=True)
+            return t
+
         class DirectMovingScene(MovingScene):
+            def check_product(self,obj,matrix):
+                verify_product_in_frame(obj,self.vertices,self.faces,matrix,frame_to_base,strict_check_product)
+
+            def pose_move_message(self,previous,old,target,message_type):
+                return move_message(previous,old,target,message_type,
+                                     previous_to_base=frame_to_base(previous.header.frame_id))
+
             def graph_mode(self):
                 if inspect_direct_graph(self.node)!=siblings:
                     raise PlanRejected("AT4 sibling simulation graph changed")
@@ -587,23 +673,18 @@ def run(args):
             if inspect_direct_graph(node)!=siblings:
                 raise PlanRejected("AT4 controller graph changed during verification")
         verify_controller()
-        deadline=time.monotonic()+5
-        while not runtime.tf.can_transform(FRAME,"world",Time()):
-            check_stop()
-            if time.monotonic()>deadline: raise PlanRejected("World to Robot 1 TF unavailable")
-            rclpy.spin_once(node,timeout_sec=.05)
-        tf=runtime.tf.lookup_transform(FRAME,"world",Time()).transform
-        world_to_base=np.eye(4)
-        world_to_base[:3,:3]=Rotation.from_quat([tf.rotation.x,tf.rotation.y,tf.rotation.z,tf.rotation.w]).as_matrix()
-        world_to_base[:3,3]=[tf.translation.x,tf.translation.y,tf.translation.z]
-        rot=Rotation.from_euler("xyz",[roll,pitch,yaw],degrees=True)
         def transform(x):
-            t=np.eye(4); t[:3,:3]=rot.as_matrix(); t[:3,3]=[x,y,z]
-            return world_to_base@t
+            return cell_product_transform(x,y,z,roll,pitch,yaw)
+        start_transform=transform(args.current_x)
+        print(f"[AT4 FRAME] Cell World X={args.current_x:.6f}m -> {FRAME} XYZ={start_transform[:3,3].tolist()}",flush=True)
         budget=AnalysisBudget(900.)
         session=DirectMovingScene(node,vertices,faces,transform(args.current_x),budget)
         if session.runtime_mode!="fake_hardware":
             raise PlanRejected("No actual fake controller runtime")
+        if session.original_product is not None:
+            print(f"[AT4 FRAME] Registered product verified: {len(faces)} CAD triangles in Robot 1 base",flush=True)
+        else:
+            print("[AT4 FRAME] No initial product object; temporary CAD will be verified before motion",flush=True)
         description=session.read_description("move_group")
         model=AxialIK(description,FRAME,TIP,JOINTS)
         param=node.create_client(GetParameters,"/move_group/get_parameters")
@@ -689,6 +770,7 @@ def run(args):
             raise PlanRejected("Robot model changed before AT4 action")
         if np.max(np.abs(runtime.joint_state(runtime.scene())-initial))>1e-6:
             raise PlanRejected("Robot moved before AT4 action")
+        for frame in frame_snapshots: frame_to_base(frame)
         goal=FollowJointTrajectory.Goal()
         goal.trajectory.joint_names=list(JOINTS)
         goal.path_tolerance=[JointTolerance(name=j,position=.02) for j in JOINTS]
@@ -701,7 +783,7 @@ def run(args):
         start_clock=node.get_clock().now()+Duration(seconds=4.)
         goal.trajectory.header.stamp=start_clock.to_msg()
         marker_pub=node.create_publisher(MarkerArray,RVIZ_TOPIC,QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        mesh_uri=args.mesh.resolve().as_uri(); quat=rot.as_quat()
+        mesh_uri=args.mesh.resolve().as_uri()
         def product_marker(x,delete=False):
             nonlocal lease_owned
             if not delete:
@@ -712,11 +794,13 @@ def run(args):
                     monotonic=time.monotonic())),encoding="utf-8")
                 os.replace(temp,display_lease)
                 lease_owned=True
-            m=Marker(); m.header.frame_id="world"; m.header.stamp=node.get_clock().now().to_msg()
+            m=Marker(); m.header.frame_id=FRAME; m.header.stamp=node.get_clock().now().to_msg()
             m.ns="at4_executing_product"; m.id=0; m.type=Marker.MESH_RESOURCE
             m.action=Marker.DELETE if delete else Marker.ADD
-            m.mesh_resource=mesh_uri; m.pose.position.x=x; m.pose.position.y=y; m.pose.position.z=z
-            m.pose.orientation.x,m.pose.orientation.y,m.pose.orientation.z,m.pose.orientation.w=map(float,quat)
+            t=transform(x)
+            m.mesh_resource=mesh_uri
+            m.pose.position.x,m.pose.position.y,m.pose.position.z=map(float,t[:3,3])
+            m.pose.orientation.x,m.pose.orientation.y,m.pose.orientation.z,m.pose.orientation.w=map(float,Rotation.from_matrix(t[:3,:3]).as_quat())
             m.scale.x=m.scale.y=m.scale.z=.001
             m.color.r,m.color.g,m.color.b,m.color.a=.25,.85,.75,.8
             m.lifetime.sec=1

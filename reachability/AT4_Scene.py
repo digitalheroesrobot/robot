@@ -41,7 +41,7 @@ def _pose_message(matrix, pose):
     return pose
 
 
-def move_message(previous, old_target, target, message_type):
+def move_message(previous, old_target, target, message_type, *, previous_to_base=None):
     """Move an already verified mesh without uploading/rebuilding its shapes."""
     msg=message_type()
     if not hasattr(msg,"pose") or not hasattr(previous,"pose") or not hasattr(msg,"MOVE"):
@@ -51,7 +51,10 @@ def move_message(previous, old_target, target, message_type):
     msg.operation=msg.MOVE
     # Preserve the actual live mesh-local transform and vertex ordering.
     # Only change the object pose by the verified product-frame delta.
-    transform=rigid(target@np.linalg.inv(old_target)@pose_matrix(previous.pose))
+    # An execution caller may have verified a non-identity header frame.
+    # The default preserves the original analysis behavior exactly.
+    frame=np.eye(4) if previous_to_base is None else rigid(previous_to_base)
+    transform=rigid(target@np.linalg.inv(old_target)@frame@pose_matrix(previous.pose))
     _pose_message(transform,msg.pose)
     return msg
 
@@ -159,6 +162,9 @@ class MovingScene(Session):
 
     fingerprint=staticmethod(background_fingerprint)
 
+    def pose_move_message(self, previous, old, target, message_type):
+        return move_message(previous,old,target,message_type)
+
     def place(self,matrix):
         from moveit_msgs.msg import CollisionObject
         self.verify_fake()
@@ -175,7 +181,7 @@ class MovingScene(Session):
             self.target=t
             self.verify()
             return
-        message=(move_message(previous,old,t,CollisionObject)
+        message=(self.pose_move_message(previous,old,t,CollisionObject)
                  if previous is not None and self.pose_move_supported else None)
         if message is None:
             message=self.build(t)
