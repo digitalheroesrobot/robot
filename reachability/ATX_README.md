@@ -155,3 +155,38 @@ scan is required. Offline regression:
 ```bash
 OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_dense_anchors.py
 ```
+
+Older ATX JSON exports that predate the group availability graph may omit
+`selected_group_ids`. The loader reconstructs the list from saved per-pose
+group IDs after checking that every originally selected surface has sparse
+controls, and rejects conflicting explicitly saved group assignments.
+
+## Partial-coverage adaptive speed planning
+
+If a group has no contiguous 100% ATX window, the adaptive button now
+builds candidate continuous paint strokes from adjacent confirmed sparse
+anchors. Each candidate uses its own contiguous sampled X window shared
+by all of its required anchors. The planner never connects across a failed
+or untested anchor or a CAD stroke gap. A single independent pose is not
+a paintable continuous stroke. Internal bore strokes are not cut because
+their entry/withdrawal geometry must remain intact.
+
+The full dense CAD checks are still required. Candidates must pass the
+same live reference IK, moving paint geometry, approved speed, joint
+position/velocity/acceleration/jerk, scene and transfer checks, including
+the final spray-off stop. The bounded scheduler tries all candidates first,
+then smaller complete schedules, maximizing the count of included sparse
+poses among successful tested subsets. This is not a proof of optimality.
+
+The report explicitly shows the included/total saved sparse pose count per
+source group and uncovered pose IDs, which are not an area coverage metric.
+Partial CSVs are marked `PARTIAL_ATX_ANALYSIS_ONLY` in every row and have a
+distinct default filename. Save the accompanying coverage report JSON for
+the list of uncovered poses. No CSV is produced when no nonempty subset
+passes all checks. These remain diagnostic exports, not executable joint
+plans. Existing AT2, AT3, AT4 and standard waypoint workflows are unchanged.
+
+Offline regression:
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_partial.py
+```

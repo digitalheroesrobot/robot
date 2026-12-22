@@ -68,14 +68,46 @@ class CatalogueTests(unittest.TestCase):
         del self.result["reuse_context"]
         del self.result["surface_groups"]
         del self.result["surface_methods"]
+        del self.result["selected_group_ids"]
         with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(self.result["poses"],{})) as generate:
             r=self.load()
             generate.assert_called_once()
         self.assertEqual(r["surface_methods"],{"41":"auto"})
+        self.assertEqual(r["selected_group_ids"],[1])
         self.assertNotIn("reuse_context",r)
         altered=copy.deepcopy(self.result["poses"]);altered[0]["nozzle_mm"][2]=-60.
         with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(altered,{})):
             with self.assertRaises(ValueError):self.load()
+    def test_legacy_missing_group_list_multiple_groups(self):
+        del self.result["selected_group_ids"]
+        del self.result["reuse_context"]
+        del self.result["surface_groups"]
+        del self.result["surface_methods"]
+        self.result["selected_surface_ids"].append(42)
+        second=copy.deepcopy(self.result["poses"][0])
+        second.update(pose_id=2,surface_id=42,face=1,group_id=7)
+        self.result["poses"].append(second)
+        self.result["reach_bound_counts"]=[2,2]
+        self.result["reach_bound_x_m"].append([.4,.6])
+        for station in self.result["stations"]:
+            station["reach_bound_count"]=2
+            station["checked_ids"].append(1)
+            station["solutions"].append(dict(station["solutions"][0],pose_index=1))
+        with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(self.result["poses"],{})):
+            r=self.load(faces=np.repeat(self.f,2,axis=0),labels=np.array([41,42]),allowed=np.array([True,True]))
+        self.assertEqual(r["selected_group_ids"],[1,7])
+        self.assertEqual(r["surface_groups"],{"41":1,"42":7})
+        self.assertEqual(group_availability(r)[7]["fully_available_x_m"],[[.405,.5]])
+    def test_missing_groups_does_not_hide_incomplete_selection(self):
+        del self.result["selected_group_ids"]
+        self.result["selected_surface_ids"].append(42)
+        with self.assertRaisesRegex(ValueError,"selected surfaces without sparse controls"):
+            self.load(faces=np.repeat(self.f,2,axis=0),labels=np.array([41,42]),allowed=np.array([True,True]))
+    def test_declared_group_mismatch_rejected(self):
+        for invalid in ([2],[1,1],None):
+            self.result["selected_group_ids"]=invalid
+            with self.assertRaisesRegex(ValueError,"selected group mismatch"):self.load()
+
     def test_cancellation_and_csv(self):
         event=threading.Event();event.set()
         with self.assertRaises(RuntimeError):self.load(cancel_event=event)

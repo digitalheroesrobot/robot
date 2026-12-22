@@ -140,8 +140,10 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
         remaining=sum(s["length_mm"] for s in group["strokes"][si:])/1000.
         remaining_transfers=.25*(len(group["strokes"])-si-1)
         # Nearest confirmed sampled station, not an interpolated IK catalogue.
+        required=set(group.get("required_pose_indices",
+            [i for i,p in enumerate(request["catalogue"]["poses"]) if p["group_id"]==group["group"]]))
         candidates=[s["x_m"] for s in request["catalogue"]["stations"] if lo-1e-9<=s["x_m"]<=hi+1e-9
-                    and sum(1 for r in s["solutions"] if request["catalogue"]["poses"][r["pose_index"]]["group_id"]==group["group"])==group["pose_count"]]
+                    and required and required.issubset({r["pose_index"] for r in s["solutions"]})]
         if not candidates:return None
         xref=min(candidates,key=lambda t:abs(t-(lo+hi)/2))
         for lead in (.25,.5,1.,2.,4.,8.):
@@ -172,7 +174,9 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
                         s=paint["spline"]
                         lead_plan=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),duration)
                         check_collision(lead_plan,x); check_collision(paint,start)
-                        item=dict(group=group["group"],stroke=stroke["id"],speed=speed,rows=len(poses),
+                        covered=sorted({i for p in stroke["points"] for i in p.get("atx_pose_ids",[])})
+                        item=dict(group=stroke["group"],stroke=stroke["id"],speed=speed,rows=len(poses),
+                            covered_pose_ids=covered,source_stroke=stroke.get("source_stroke",stroke["id"]),
                             length_mm=stroke["length_mm"],window=[lo,hi],reference_x_m=xref,
                             direction="forward" if knot_order[1]-knot_order[0] in (1,2-len(stroke["points"])) else "reverse")
                         log(f"[ATX SPEED] group {group['group']} stroke {stroke['id']} passed X={start:.6f}–{end:.6f}, {speed*1000:.2f} mm/s")
@@ -198,3 +202,47 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
                     phases=[((x-origin)/conveyor,p,item) for x,p,item in result]
                     return phases,dict(settings,current_x=origin)
     raise PlanRejected(f"No complete ATX adaptive moving schedule in {attempts} attempts: {last}; not proof of infeasibility")
+
+
+def schedule_partial(request,model,limits,initial,collision,*,stop=lambda:None,log=print,
+                     budget_s=300.,**kwargs):
+    """Try all proposed fragments, then bounded subsets; each is a full safe job.
+
+    Never return a prefix of a failed schedule: all lead, between-stroke and
+    terminal spray-off transfers must pass the same schedule() certification.
+    """
+    if not request.get("partial_mode"):
+        return schedule(request,model,limits,initial,collision,stop=stop,log=log,budget_s=budget_s,**kwargs)
+    started=time.monotonic()
+    groups=request["groups"]
+    def group_score(g):
+        ids={i for s in g["strokes"] for p in s["points"] for i in p.get("atx_pose_ids",[])}
+        return len(ids),sum(s["length_mm"] for s in g["strokes"])
+    ranked=sorted(groups,key=group_score,reverse=True)
+    # Keep bounded hypotheses, favor highest anchor count and total length.
+    subsets=[ranked]
+    if len(ranked)>1:
+        subsets.extend([ranked[:n] for n in dict.fromkeys([max(1,len(ranked)//2),min(4,len(ranked)-1)]) if n<len(ranked)])
+        subsets.extend([[g] for g in ranked[:8]])
+    best=None;best_score=(-1,-1.);last="No successful candidate"
+    seen=set()
+    for i,subset in enumerate(subsets):
+        stop()
+        key=tuple(sorted(g["group"] for g in subset))
+        if key in seen:continue
+        seen.add(key)
+        remaining=budget_s-(time.monotonic()-started)
+        if remaining<=0:break
+        allowance=remaining if len(subsets)==1 else min(remaining,max(1.,budget_s*(.4 if i==0 else .6/max(1,len(subsets)-1))))
+        try:
+            phases,chosen=schedule(dict(request,groups=subset),model,limits,initial,collision,
+                stop=stop,log=log,budget_s=allowance,**kwargs)
+        except PlanRejected as exc:
+            last=str(exc);log(f"[ATX SPEED] Partial subset rejected: {last}");continue
+        ids={i for _,_,item in phases if item for i in item.get("covered_pose_ids",[])}
+        score=(len(ids),sum(item["length_mm"] for _,_,item in phases if item))
+        if score>best_score:
+            best_score=score;best=(phases,chosen)
+        if i==0:break # every candidate scheduled successfully
+    if best is None:raise PlanRejected(f"No fully validated partial schedule: {last}")
+    return best

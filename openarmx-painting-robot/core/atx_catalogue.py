@@ -95,7 +95,17 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         for k in ("nozzle_mm","surface_mm"):_vector(p[k],3)
         _require(abs(np.linalg.norm(_vector(p["quat_xyzw"],4))-1)<1e-5,"Invalid pose quaternion")
     _require(set(assignments)==set(selected),"ATX has selected surfaces without sparse controls")
-    _require(set(result["selected_group_ids"])==set(assignments.values()),"ATX selected group mismatch")
+    # Early ATX exports had per-pose group IDs but no redundant group list.
+    # Reconstruct only after every originally selected surface is accounted for.
+    groups=sorted(set(assignments.values()))
+    if "selected_group_ids" in result:
+        declared=result["selected_group_ids"]
+        _require(isinstance(declared,list) and all(type(g) is int and g>0 for g in declared)
+                 and len(set(declared))==len(declared) and sorted(declared)==groups,
+                 "ATX selected group mismatch")
+    else:
+        progress_callback(f"[ATX LOAD] Legacy JSON: recovered group IDs {groups} from saved poses.")
+    result["selected_group_ids"]=groups
     if "surface_groups" in result:
         _require(result["surface_groups"]=={str(k):v for k,v in assignments.items()},"ATX surface groups mismatch")
     result["surface_groups"]={str(k):v for k,v in assignments.items()}

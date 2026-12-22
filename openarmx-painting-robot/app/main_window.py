@@ -6675,7 +6675,8 @@ class MainWindow(QMainWindow):
             if not .05<=settings["min_speed"]<=settings["max_speed"]<=.3:
                 raise ValueError("Approved painting speed range must be inside 50–300 mm/s.")
             if QMessageBox.question(self,"ATX adaptive speed",
-                "Use ATX sampled group windows, regenerate dense CAD strokes and search painting speeds and transfers. "
+                "Use ATX sampled windows and search painting speeds and transfers. If a group never reaches 100%, "
+                "only independently validated contiguous portions may be scheduled; uncovered poses will be reported. "
                 "The verified idle simulation scene is temporarily updated and restored. No robot/conveyor motion. "
                 "The output is a diagnostic timed CSV, not a controller-ready plan. Continue?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
@@ -6703,8 +6704,15 @@ class MainWindow(QMainWindow):
 
     def _show_atx_adaptive_report(self,result):
         from core.trajectory_4 import save_at4_csv
-        lines=["Complete sampled moving-scene preflight; NOT controller-ready.",
+        partial=result.get("partial",False)
+        lines=["PARTIAL COVERAGE — validated scheduled strokes only; NOT controller-ready." if partial
+               else "Complete sampled moving-scene preflight; NOT controller-ready.",
                f"Initial World X: {result['initial_x_m']:.6f} m (set before forward conveyor run)."]
+        if "planned_pose_count" in result:
+            lines.append(f"Saved ATX poses included: {result['planned_pose_count']}/{result['total_pose_count']} (not coating area coverage).")
+            for g in result["group_coverage"]:
+                lines.append(f"Group {g['group']}: {g['planned']}/{g['total']} sparse poses planned; uncovered IDs: "
+                             +(", ".join(str(i) for i in g["uncovered_pose_ids"]) or "none"))
         for p in result["phases"]:
             span=f"X={p['start_x_m']:.6f}–{p['end_x_m']:.6f} m; {p['end_s']-p['start_s']:.3f}s"
             if p["phase"]=="PAINT":
@@ -6716,14 +6724,27 @@ class MainWindow(QMainWindow):
         dialog.resize(920,540); layout=QVBoxLayout(dialog)
         report=QPlainTextEdit(); report.setReadOnly(True); report.setPlainText("\n".join(lines)); layout.addWidget(report)
         def export():
-            path,_=QFileDialog.getSaveFileName(dialog,"Export validated analysis CSV","robot1_atx_adaptive_analysis.csv","CSV (*.csv)")
+            path,_=QFileDialog.getSaveFileName(dialog,"Export validated analysis CSV",
+                "robot1_atx_adaptive_partial_analysis.csv" if partial else "robot1_atx_adaptive_analysis.csv","CSV (*.csv)")
             if not path:return
             try:
                 if not path.lower().endswith(".csv"):path+=".csv"
                 save_at4_csv(path,result["csv"])
-                QMessageBox.information(dialog,"ATX adaptive speed","Diagnostic CSV saved; not controller-ready.")
+                QMessageBox.information(dialog,"ATX adaptive speed",
+                    "Partial diagnostic CSV saved; uncovered poses are excluded. Not controller-ready." if partial
+                    else "Diagnostic CSV saved; not controller-ready.")
             except Exception as exc:QMessageBox.warning(dialog,"ATX export",str(exc))
-        button=QPushButton("Export timed analysis CSV"); button.clicked.connect(export); layout.addWidget(button)
+        button=QPushButton("Export partial timed analysis CSV" if partial else "Export timed analysis CSV")
+        button.clicked.connect(export); layout.addWidget(button)
+        def export_coverage():
+            path,_=QFileDialog.getSaveFileName(dialog,"Export ATX coverage report","robot1_atx_adaptive_coverage.json","JSON (*.json)")
+            if not path:return
+            try:
+                if not path.lower().endswith(".json"):path+=".json"
+                with open(path,"w",encoding="utf-8") as f:
+                    json.dump({k:v for k,v in result.items() if k!="csv"},f,indent=2,allow_nan=False)
+            except Exception as exc:QMessageBox.warning(dialog,"ATX export",str(exc))
+        coverage=QPushButton("Export coverage report JSON"); coverage.clicked.connect(export_coverage); layout.addWidget(coverage)
         close=QPushButton("Close"); close.clicked.connect(dialog.accept); layout.addWidget(close)
         dialog.exec()
 
