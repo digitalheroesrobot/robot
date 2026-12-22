@@ -32,6 +32,10 @@ class ATXPoseReport(QDialog):
         note=QLabel("Green: pose + live collision check passed. Orange: attempted, unresolved. "
             "Grey: not checked or outside conservative reach bound. No connecting lines, motion, acceleration, "
             "painting speed or coating coverage certification. This report cannot be executed.")
+        if result.get("loaded_from_file"):
+            note.setText("LOADED HISTORICAL ATX RESULT — no IK or collision scan was rerun. "
+                "Saved pass counts are historical planning hints; live validation is required for any motion. "
+                +note.text())
         note.setWordWrap(True); layout.addWidget(note)
         self.station=QComboBox()
         self.stations={s["index"]:s for s in result["stations"]}
@@ -51,7 +55,7 @@ class ATXPoseReport(QDialog):
         self.graph.show_3d.connect(lambda:self.tabs.setCurrentIndex(1))
         self.tabs.currentChanged.connect(lambda index:self.draw() if index==1 else None)
         controls=QHBoxLayout()
-        for label,handler in (("Export pose CSV",self.export_csv),("Export pose JSON",self.export_json),("Close",self.accept)):
+        for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.accept)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
         self.station.currentIndexChanged.connect(self.draw)
@@ -94,6 +98,7 @@ class ATXPoseReport(QDialog):
         path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue","robot1_atx_pose_catalogue.json","JSON (*.json)")
         if not path: return
         try:
+            if not path.lower().endswith(".json"):path+=".json"
             with open(path,"w",encoding="utf-8") as f: json.dump(self.result,f,allow_nan=False,indent=2)
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 

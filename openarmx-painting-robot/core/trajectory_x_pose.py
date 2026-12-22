@@ -11,10 +11,8 @@ from core.standard_drafts import control_indices
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
 
 
-def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback):
-    def stop():
-        if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
+def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
+                             surface_groups,methods,tilt_deg,stop,progress_callback):
     geometry=generate(vertices,faces,labels,allowed,selected,profile,spacing,
                       methods=methods,geometry_tilt_deg=tilt_deg,independent_poses=True,
                       cancel=stop,progress=progress_callback)
@@ -33,6 +31,15 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
                 face=int(p["face"]),nozzle_mm=np.asarray(p["nozzle"]).tolist(),
                 surface_mm=np.asarray(p["surface"]).tolist(),quat_xyzw=np.asarray(p["quat"]).tolist()))
     if not poses: raise ValueError("No independently geometry-checked sparse waypoints")
+    return poses, geometry["rejected"]
+
+
+def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback):
+    def stop():
+        if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
+    poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+        surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback)
     directory=Path(directory)
     request=dict(product=np.asarray(product).tolist(),robot=np.asarray(robot).tolist(),poses=poses,
         lo=float(motion["workspace_x_min_m"]),hi=float(motion["workspace_x_max_m"]),
@@ -71,7 +78,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
             if proc.returncode or not output.is_file():
                 raise RuntimeError("ATX failed; no feasibility result:\n"+"".join(tail[-20:]))
         result=json.loads(output.read_text(encoding="utf-8"))
-    result["geometry_rejections"]=geometry["rejected"]
+    result["geometry_rejections"]=rejected
     result["selected_surface_ids"]=list(map(int,selected))
     result["selected_group_ids"]=sorted({int(surface_groups[p]) for p in selected})
     result["surface_groups"]={str(p):int(surface_groups[p]) for p in selected}
@@ -79,4 +86,6 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     result["product_world_transform"]=request["product"]
     result["robot_world_transform"]=request["robot"]
     result["control_generation"]="Sparse direct CAD samples; no trajectory interpolation"
+    from core.atx_catalogue import context_signature
+    result["reuse_context"]=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt_deg)
     return result

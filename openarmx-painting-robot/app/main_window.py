@@ -2176,6 +2176,12 @@ class MainWindow(QMainWindow):
         self.atx_button.clicked.connect(lambda: self._generate_conveyor_native_waypoints(pose_x=True))
         self.atx_button.hide()
         action_layout.addWidget(self.atx_button)
+        self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
+        self.atx_load_button.setObjectName("SecondaryButton")
+        self.atx_load_button.setToolTip("Reuse an exported Robot 1 ATX catalogue without rerunning IK.")
+        self.atx_load_button.clicked.connect(self._load_atx_result)
+        self.atx_load_button.hide()
+        action_layout.addWidget(self.atx_load_button)
         self.atx_speed_button=QPushButton("ATX ADAPTIVE PAINTING SPEED")
         self.atx_speed_button.setObjectName("SecondaryButton")
         self.atx_speed_button.setToolTip("Use the last ATX group windows to search and certify a moving-conveyor schedule.")
@@ -3922,6 +3928,9 @@ class MainWindow(QMainWindow):
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.atx_button.setVisible(route_page and self.selected_robot=="robot1")
         self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+        self.atx_load_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.atx_load_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.atx_speed_button.setVisible(route_page and self.selected_robot=="robot1")
         self.atx_speed_button.setEnabled(route_page and self.selected_robot=="robot1"
@@ -6559,13 +6568,67 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Conveyor-native waypoints",str(exc))
 
+    def _load_atx_result(self):
+        """Restore a saved independent pose catalogue, not a validated motion plan."""
+        if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                or self.selected_robot!="robot1" or self.current_mesh is None
+                or not self._source_unit_ready()):
+            return
+        path,_=QFileDialog.getOpenFileName(self,"Load exported ATX pose catalogue",
+            "", "ATX pose JSON (*.json)")
+        if not path:return
+        try:
+            from core.atx_catalogue import load_catalogue
+            from core.standard_waypoints import preview_world_camera
+            from ui.standard_waypoints_dialog import StandardProgressDialog
+            from ui.world_robot_settings import _pose_matrix,workspace_motion_settings
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product World pose in World Robot Settings first.")
+            motion=workspace_motion_settings(self.world_robot_settings)
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
+            faces=np.asarray(self.current_mesh.faces,int).copy()
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            actor=self.viewer.get_product_transform().copy()
+            product=self._product_world_transform_m(actor)
+            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            main_camera=self.viewer.plotter.camera
+            camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
+                up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
+                parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
+                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
+            self._atx_pending_geometry=(labels.copy(),allowed.copy())
+            self._conveyor_native_stop=threading.Event()
+            self._start_operation_ui("LOAD ATX RESULT")
+            self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
+            self._conveyor_native_progress.setWindowTitle("Load ATX result — Robot 1")
+            self._conveyor_native_progress.stage.setText("Checking saved catalogue and CAD compatibility (no IK)…")
+            self._conveyor_native_progress.show()
+            worker=OperationWorker(load_catalogue,path,vertices,faces,labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._conveyor_native_stop,
+                tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                progress_callback=lambda line:self._worker.progress.emit(line))
+            worker.progress.connect(self._conveyor_native_progress.update_progress)
+            worker.succeeded.connect(self._conveyor_native_completed)
+            worker.failed.connect(self._conveyor_native_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            self._worker=worker
+            worker.start()
+        except Exception as exc:
+            self._conveyor_native_failed(str(exc))
+
     def _plan_atx_adaptive_speed(self):
         if (self._operation_running or self.selected_robot!="robot1"
                 or self.active_stage!=STAGE_SPRAY_TRAJECTORY or self.current_mesh is None):
             return
         context=getattr(self,"_atx_catalogue_context",None)
         if context is None:
-            QMessageBox.warning(self,"ATX adaptive speed","Run Analyse Trajectory X first."); return
+            QMessageBox.warning(self,"ATX adaptive speed","Run Analyse Trajectory X or load a saved ATX JSON first."); return
         try:
             from core.atx_adaptive_speed import run_adaptive
             from ui.standard_waypoints_dialog import StandardProgressDialog
@@ -6580,11 +6643,14 @@ class MainWindow(QMainWindow):
             current_labels=np.asarray(self.current_stage1_result["patch_labels"],int)
             current_allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(current_labels>=0)
             robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            current_product=self._product_world_transform_m()
+            comparison=current_product.copy()
+            comparison[0,3]=product[0,3]
             if (mesh is not self.current_mesh or not np.array_equal(labels,current_labels)
                     or not np.array_equal(allowed,current_allowed)
                     or not np.allclose(vertices,np.asarray(mesh.vertices,float)*float(MM_PER_UNIT[self.coordinate_unit]))
                     or not np.array_equal(faces,np.asarray(mesh.faces,int))
-                    or not np.allclose(product,self._product_world_transform_m(),atol=1e-9,rtol=0)
+                    or not np.allclose(product,comparison,atol=1e-9,rtol=0)
                     or not np.allclose(robot,catalogue["robot_world_transform"],atol=1e-9,rtol=0)
                     or current_profile!=profile or self.robot_settings["waypoint_spacing_mm"]!=robot_settings["waypoint_spacing_mm"]
                     or fixed_x_tilt_limit(self.robot_settings)!=fixed_x_tilt_limit(robot_settings)
@@ -6595,6 +6661,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("Rerun ATX to capture original surface methods.")
             if motion["workspace_conveyor_speed_mm_s"]<=0:
                 raise ValueError("Positive conveyor speed required.")
+            product=current_product
             tuning=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
             settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
                 current_x=float(product[0,3]),axis=(robot[:3,:3].T@np.array([1.,0.,0.])).tolist(),

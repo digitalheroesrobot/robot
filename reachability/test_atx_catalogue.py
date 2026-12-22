@@ -1,0 +1,87 @@
+"""Headless saved ATX reload tests, no ROS or GPU required."""
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+from core.atx_catalogue import load_catalogue,context_signature,JOINT_NAMES
+from core.atx_group_availability import group_availability
+
+
+class CatalogueTests(unittest.TestCase):
+    def setUp(self):
+        self.v=np.array([[0.,0.,0.],[100.,0.,0.],[0.,100.,0.]])
+        self.f=np.array([[0,1,2]]);self.labels=np.array([41]);self.allowed=np.array([True])
+        self.profile={"standoff_mm":50.};self.product=np.eye(4);self.robot=np.eye(4)
+        self.motion=dict(workspace_x_min_m=.405,workspace_x_max_m=.5,workspace_x_resolution_mm=95.)
+        pose=dict(pose_id=1,surface_id=41,group_id=1,face=0,nozzle_mm=[0.,0.,-50.],
+                  surface_mm=[0.,0.,0.],quat_xyzw=[0.,0.,0.,1.])
+        sol=dict(pose_index=0,joints_rad=[0.]*7,tcp_robot_m=[.405,0.,-.05],
+                 quaternion_robot_xyzw=[0.,0.,0.,1.])
+        self.result=dict(status="ATX_POSE_FEASIBILITY_ONLY",executable=False,joint_names=JOINT_NAMES,
+            world_x_m=[.405,.5],poses=[pose],selected_surface_ids=[41],selected_group_ids=[1],
+            surface_groups={"41":1},surface_methods={"41":"auto"},geometry_rejections={},
+            product_world_transform=self.product.tolist(),robot_world_transform=self.robot.tolist(),
+            reach_bound_counts=[1,1],reach_bound_x_m=[[.4,.6]],complete=True,elapsed_s=42.,
+            stations=[dict(index=i,x_m=x,reach_bound_count=1,checked_ids=[0],solutions=[copy.deepcopy(sol)],
+                unresolved_ids=[]) for i,x in enumerate([.405,.5])],
+            reuse_context=context_signature(self.v,self.f,self.labels,self.allowed,self.profile,5.,45.))
+    def load(self,**changes):
+        args=dict(vertices=self.v,faces=self.f,labels=self.labels,allowed=self.allowed,profile=self.profile,
+            spacing=5.,product=self.product,robot=self.robot,motion=self.motion,cancel_event=threading.Event(),
+            tilt_deg=45.,progress_callback=lambda _:None)
+        args.update(changes)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"atx.json";p.write_text(json.dumps(self.result))
+            return load_catalogue(p,**args)
+    def test_reload_full_without_generation_or_ik(self):
+        with patch("core.trajectory_x_pose.generate_sparse_controls",side_effect=AssertionError("must not regenerate")):
+            p=self.product.copy();p[0,3]=.6
+            r=self.load(product=p)
+        self.assertTrue(r["loaded_from_file"]);self.assertFalse(r["executable"])
+        self.assertEqual(group_availability(r)[1]["fully_available_x_m"],[[.405,.5]])
+        self.assertEqual(r["stations"],self.result["stations"])
+    def test_reject_changed_context(self):
+        for change in (dict(spacing=6.),dict(tilt_deg=10.),dict(profile={"standoff_mm":60.}),
+                       dict(vertices=self.v+1),dict(allowed=np.array([False])),
+                       dict(motion=dict(self.motion,workspace_x_resolution_mm=5.))):
+            with self.subTest(change=change),self.assertRaises(ValueError):self.load(**change)
+        p=self.product.copy();p[1,3]=.1
+        with self.assertRaises(ValueError):self.load(product=p)
+        with self.assertRaises(ValueError):self.load(robot=p)
+    def test_reject_bad_solution_and_false_claim(self):
+        self.result["stations"][0]["solutions"][0]["pose_index"]=2
+        with self.assertRaises(ValueError):self.load()
+        self.result["stations"][0]["solutions"][0]["pose_index"]=0
+        self.result["stations"][0]["solutions"]=[]
+        self.result["stations"][0]["unresolved_ids"]=[0]
+        self.result["best_pass_count"]=999
+        r=self.load()
+        self.assertEqual(r["best_pass_count"],1)
+        self.assertEqual(group_availability(r)[1]["fully_available_x_m"],[[.5,.5]])
+    def test_legacy_geometry_only_match(self):
+        del self.result["reuse_context"]
+        del self.result["surface_groups"]
+        del self.result["surface_methods"]
+        with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(self.result["poses"],{})) as generate:
+            r=self.load()
+            generate.assert_called_once()
+        self.assertEqual(r["surface_methods"],{"41":"auto"})
+        self.assertNotIn("reuse_context",r)
+        altered=copy.deepcopy(self.result["poses"]);altered[0]["nozzle_mm"][2]=-60.
+        with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(altered,{})):
+            with self.assertRaises(ValueError):self.load()
+    def test_cancellation_and_csv(self):
+        event=threading.Event();event.set()
+        with self.assertRaises(RuntimeError):self.load(cancel_event=event)
+        with self.assertRaisesRegex(ValueError,"CSV"):
+            load_catalogue("atx.csv",self.v,self.f,self.labels,self.allowed,self.profile,
+                5.,self.product,self.robot,self.motion,event,tilt_deg=45.,progress_callback=lambda _:None)
+
+
+if __name__=="__main__":unittest.main()

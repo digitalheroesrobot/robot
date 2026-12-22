@@ -104,3 +104,34 @@ OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_adaptive.py
 
 The test uses a synthetic robot and collision callback with the original AT4
 validators, not a live Robot 1 MoveIt scene or a GPU benchmark.
+
+## Load an exported ATX result
+
+Save **Export reusable ATX JSON** in the ATX report. After restarting the
+application, load the same CAD model and restore the surface classification,
+Robot 1 base pose, product orientation/Y/Z, spray settings, waypoint spacing,
+tilt limit and World X range/resolution. On the spray trajectory page click
+**LOAD ATX RESULT (JSON)** and choose the export. The availability graph and 3D
+pose view reopen, and **ATX ADAPTIVE PAINTING SPEED** becomes available without
+rerunning the expensive IK scan. The product's current conveyor X and
+painting/conveyor speeds may differ because ATX independently sampled the
+configured absolute X range.
+
+New exports include a mesh/classification/settings fingerprint; mismatches
+are rejected. Legacy JSON without this fingerprint regenerates only sparse
+CAD controls for comparison, not IK. If an older report does not contain
+surface methods, Automatic is tried and accepted only when every regenerated
+control and rejection count matches. Otherwise rerun ATX once. Legacy files
+remain legacy on re-export. CSV cannot be loaded as an ATX catalogue because
+it omits unchecked/failed poses and required planning context.
+
+Loaded results are historical pose-feasibility hints, not proof of the current
+MoveIt scene. Loading needs no ROS connection and commands no motion.
+Adaptive painting planning still uses the current live robot model, joint
+limits, geometry and moving-scene collision checks exactly as before. No
+controller execution or AT2/AT3/AT4 acceptance checks are bypassed.
+
+Headless loader regression:
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_catalogue.py
+```
