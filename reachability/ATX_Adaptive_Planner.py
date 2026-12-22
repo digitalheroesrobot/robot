@@ -1,0 +1,200 @@
+"""ATX-window constrained moving paint scheduling; uses existing AT4 validators."""
+import itertools
+import math
+import time
+import numpy as np
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+from AT4_Planner import (surface_check,paint_candidate,transfer,sample_times,
+                         full_pose_ik,check_bounds,PlanRejected)
+from Painting_Timing import retime_paint,validate_paint_geometry,validation_samples
+from Compute_Backend import axial_gpu_seed_batch,get_backend
+
+
+def speed_candidates(length,seconds,minimum,maximum):
+    """Cruise must leave room for ramps; average is only a lower bound."""
+    if not np.isfinite([length,seconds,minimum,maximum]).all() or length<=0 or seconds<=0 or not 0<minimum<=maximum:
+        return []
+    average=length/seconds
+    if average>=maximum: return []
+    return sorted(set([maximum]+[max(minimum,average*f) for f in (1.06,1.15,1.3,1.5,1.8,2.2)
+                                  if max(minimum,average*f)<=maximum]))
+
+
+def stroke_orders(points):
+    """Reverse open strokes and rotate closed loops without adding/removing knots."""
+    n=len(points)
+    closed=n>=4 and np.linalg.norm(np.asarray(points[0]["nozzle_mm"])-points[-1]["nozzle_mm"])<1e-5
+    if not closed:
+        yield list(range(n)); yield list(range(n-1,-1,-1)); return
+    core=list(range(n-1))
+    for shift in dict.fromkeys([0,(n-1)//4,(n-1)//2,3*(n-1)//4]):
+        forward=core[shift:]+core[:shift]
+        yield forward+[forward[0]]
+        reverse=[forward[0]]+list(reversed(forward[1:]))
+        yield reverse+[reverse[0]]
+
+
+def reference_path(stroke,order,xref,request,model,backend,stop):
+    """ATX joint hints at a verified station; recompute exact dense IK."""
+    points=[stroke["points"][i] for i in order]
+    base=np.asarray(request["base"],float).copy()
+    settings=request["settings"]; axis=np.asarray(settings["axis"])
+    base[:3,3]+=axis*(xref-settings["current_x"])
+    local=np.asarray([p["nozzle_mm"] for p in points],float)
+    xyz=local@base[:3,:3].T/1000.+base[:3,3]
+    orientations=base[:3,:3]@Rotation.from_quat([p["quat_xyzw"] for p in points]).as_matrix()
+    catalogue=request["catalogue"]
+    station=next(s for s in catalogue["stations"] if abs(s["x_m"]-xref)<1e-9)
+    matching=[r for r in station["solutions"] if catalogue["poses"][r["pose_index"]]["group_id"]==stroke["group"]
+              and catalogue["poses"][r["pose_index"]]["surface_id"]==stroke["surface"]]
+    if not matching: raise PlanRejected("No ATX joint hints for this surface at reference X")
+    tree=cKDTree([catalogue["poses"][r["pose_index"]]["nozzle_mm"] for r in matching])
+    hints=np.asarray([matching[i]["joints_rad"] for i in tree.query(local)[1]])
+    hints=np.clip(hints,model.lower,model.upper)
+    gpu=axial_gpu_seed_batch(model,xyz,orientations,hints,backend,stop)
+    q=[]; poses=[]
+    for i,(p,r) in enumerate(zip(xyz,orientations)):
+        stop()
+        seeds=([q[-1]] if q else [])+([gpu[i]] if len(gpu)==len(xyz) else [])+[hints[i]]
+        seeds+=list(model.seeds(hints[i],4))
+        for seed in seeds:
+            candidate=model.solve(p,r,np.clip(seed,model.lower+1e-9,model.upper-1e-9))
+            if candidate is None: continue
+            joints=np.asarray(candidate[0])
+            actual,rot,*_=model.fk(joints)
+            if (not np.isfinite(joints).all() or np.any(joints<model.lower) or np.any(joints>model.upper)
+                    or np.linalg.norm(actual-p)>1e-5 or np.linalg.norm(rot[:,2]-r[:,2])>1e-4
+                    or (q and np.max(np.abs(joints-q[-1]))>np.deg2rad(15))): continue
+            q.append(joints); poses.append(np.r_[actual,Rotation.from_matrix(rot).as_quat()]); break
+        else: raise PlanRejected(f"Dense reference IK/continuity failed at knot {i+1}")
+    source=[dict(nozzle_point_product=p["nozzle_mm"],surface_point_product=p["surface_mm"],
+        quaternion_product_xyzw=p["quat_xyzw"],face_index=p["face"],
+        surface_point_source="INTERNAL_BORE_SURFACE" if stroke.get("internal") else "RECORDED") for p in points]
+    check=surface_check(dict(poses=poses),source,base,.001,settings["nominal_mm"],
+                        settings["tilt_deg"],model,stop)
+    return np.asarray(q),np.asarray(poses),check
+
+
+def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print,
+             backend=None,reference_builder=reference_path,ik=full_pose_ik,budget_s=300.,max_attempts=100):
+    """Complete schedule or fail; all strokes inside their own sampled group window."""
+    settings=request["settings"]
+    conveyor=settings["conveyor"]; low=settings["x_min"]; high=settings["x_max"]
+    minimum=settings["min_speed"]; maximum=settings["max_speed"]
+    axis=np.asarray(settings["axis"],float)
+    if not (np.isfinite([conveyor,low,high,minimum,maximum]).all() and conveyor>0 and low<high
+            and .05<=minimum<=maximum<=.3 and np.isclose(np.linalg.norm(axis),1.)):
+        raise PlanRejected("Invalid approved moving painting settings")
+    backend=backend or get_backend()
+    start_time=time.monotonic()
+    attempts=0; cache={}; last="no feasible timing window"
+    groups=request["groups"]
+    by_group={int(g["group"]):g for g in groups}
+    if not groups or len(by_group)!=len(groups): raise PlanRejected("Missing or duplicate groups")
+    if sum(len(g["strokes"]) for g in groups)>128:raise PlanRejected("Adaptive scheduler stroke budget exceeded; split job")
+    for g in groups:
+        if not g["strokes"] or not g["windows"]: raise PlanRejected("Every group needs a nonempty ATX window and source strokes")
+    def guard():
+        stop()
+        if time.monotonic()-start_time>budget_s or attempts>max_attempts:
+            raise PlanRejected(f"ATX adaptive search budget exhausted after {attempts} attempts; no complete schedule")
+    def check_collision(plan,x):
+        for t in sample_times(plan,conveyor):
+            guard()
+            if not collision(x+conveyor*float(t),plan["spline"](t)):
+                raise PlanRejected(f"Moving collision/state rejected at X={x+conveyor*t:.6f}")
+    zeros=np.zeros_like(initial)
+    def get_ref(stroke,order,x):
+        key=(stroke["id"],tuple(order),x)
+        if key not in cache:
+            cache[key]=reference_builder(stroke,order,x,request,model,backend,guard)
+        return cache[key]
+    def finish(x,q,v,a,phases):
+        nonlocal last
+        for d in (.25,.5,1.,2.,4.):
+            guard()
+            if x+conveyor*d>high+1e-9: continue
+            try:
+                p=transfer(model,limits,q,v,a,q,zeros,zeros,d)
+                check_collision(p,x)
+                return phases+[(x,p,None)]
+            except PlanRejected as exc: last=str(exc)
+        return None
+    def search(order,gi,si,window,x,q,v,a,phases):
+        nonlocal attempts,last
+        guard()
+        if gi==len(order): return finish(x,q,v,a,phases)
+        group=by_group[order[gi]]
+        if window is None:
+            for lo,hi in group["windows"]:
+                lo=max(lo,low); hi=min(hi,high)
+                if hi<=max(lo,x): continue
+                res=search(order,gi,0,(lo,hi),x,q,v,a,phases)
+                if res is not None:return res
+            return None
+        if si==len(group["strokes"]): return search(order,gi+1,0,None,x,q,v,a,phases)
+        lo,hi=window
+        stroke=group["strokes"][si]
+        remaining=sum(s["length_mm"] for s in group["strokes"][si:])/1000.
+        remaining_transfers=.25*(len(group["strokes"])-si-1)
+        # Nearest confirmed sampled station, not an interpolated IK catalogue.
+        candidates=[s["x_m"] for s in request["catalogue"]["stations"] if lo-1e-9<=s["x_m"]<=hi+1e-9
+                    and sum(1 for r in s["solutions"] if request["catalogue"]["poses"][r["pose_index"]]["group_id"]==group["group"])==group["pose_count"]]
+        if not candidates:return None
+        xref=min(candidates,key=lambda t:abs(t-(lo+hi)/2))
+        for lead in (.25,.5,1.,2.,4.,8.):
+            guard()
+            start=max(lo,x+conveyor*lead); duration=(start-x)/conveyor
+            available=(hi-start)/conveyor-remaining_transfers
+            speeds=speed_candidates(remaining,available,minimum,maximum)
+            if not speeds:continue
+            for knot_order in stroke_orders(stroke["points"]):
+                guard()
+                try:qref,poses,check=get_ref(stroke,knot_order,xref)
+                except PlanRejected as exc:
+                    last=str(exc);log(f"[ATX SPEED] reference rejected: {exc}");continue
+                for speed in speeds:
+                    guard();attempts+=1;guard()
+                    try:
+                        def geometry(ref):
+                            if ref is None:raise PlanRejected("Empty paint reference")
+                            validate_paint_geometry(ref,model,poses,list(validation_samples(ref)),
+                                sample_validator=check,maximum_speed=maximum)
+                        ref=retime_paint(qref,model,*limits[:2],paint_speed=speed,jerk=limits[2],
+                            geometry_check=geometry,short_stroke=len(poses)<=3,fixed_adaptive_speed=True)
+                        geometry(ref)
+                        end=start+conveyor*ref["duration"]
+                        if end>hi+1e-9:raise PlanRejected("Actual ramp-aware duration exceeds ATX window")
+                        ref["maximum_speed"]=maximum
+                        paint=paint_candidate(ref,poses,check,model,limits,axis*(start-xref),axis*conveyor,guard,ik,log)
+                        s=paint["spline"]
+                        lead_plan=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),duration)
+                        check_collision(lead_plan,x); check_collision(paint,start)
+                        item=dict(group=group["group"],stroke=stroke["id"],speed=speed,rows=len(poses),
+                            length_mm=stroke["length_mm"],window=[lo,hi],reference_x_m=xref,
+                            direction="forward" if knot_order[1]-knot_order[0] in (1,2-len(stroke["points"])) else "reverse")
+                        log(f"[ATX SPEED] group {group['group']} stroke {stroke['id']} passed X={start:.6f}–{end:.6f}, {speed*1000:.2f} mm/s")
+                    except PlanRejected as exc:
+                        last=str(exc);log(f"[ATX SPEED] rejected: {exc}");continue
+                    res=search(order,gi,si+1,window,end,s(paint["duration"]),s(paint["duration"],1),s(paint["duration"],2),
+                               phases+[(x,lead_plan,None),(start,paint,item)])
+                    if res is not None:return res
+        return None
+    original=sorted(by_group,key=lambda i:min(w[1] for w in by_group[i]["windows"]))
+    orders=[tuple(original)]
+    if len(original)<=5:
+        orders+=list(itertools.islice((o for o in itertools.permutations(original) if o!=tuple(original)),11))
+    else:orders.append(tuple(reversed(original)))
+    for order in orders:
+        first=by_group[order[0]]
+        for lo,_ in first["windows"]:
+            for lead in (1.,2.,4.,.5,8.):
+                guard()
+                origin=max(low,lo-conveyor*lead)
+                result=search(order,0,0,None,origin,np.asarray(initial),zeros,zeros,[])
+                if result is not None:
+                    phases=[((x-origin)/conveyor,p,item) for x,p,item in result]
+                    return phases,dict(settings,current_x=origin)
+    raise PlanRejected(f"No complete ATX adaptive moving schedule in {attempts} attempts: {last}; not proof of infeasibility")

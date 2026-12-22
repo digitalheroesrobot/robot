@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False, independent_spacing_mm=None):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -184,7 +184,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     footprint=2*d*math.tan(math.radians(angle/2))
     if independent_poses:
         # Direct sparse CAD samples, never a 5 mm trajectory resampling.
-        spacing=max(20.,6*spacing,footprint)
+        spacing=max(20.,6*spacing,footprint) if independent_spacing_mm is None else float(independent_spacing_mm)
+        if not np.isfinite(spacing) or spacing<=0: raise ValueError("Invalid independent CAD spacing")
     pitch=footprint*(1-overlap/100)
     if pitch<.01:
         raise ValueError("Spray pass spacing too small")
@@ -345,7 +346,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 elif method=="cylindrical_circle" and np.linalg.norm(chain[0][0]-chain[-1][1])<=tol:
                     n=max(n,13)
                 distances=np.linspace(0.,path[-1],n)
-                if independent_poses:
+                if independent_poses and independent_spacing_mm is None:
                     # Keep native contour vertices plus sparse CAD samples on
                     # long edges, without interpolating a waypoint trajectory.
                     distances=np.unique(np.r_[distances,path])

@@ -74,6 +74,8 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     result["geometry_rejections"]=geometry["rejected"]
     result["selected_surface_ids"]=list(map(int,selected))
     result["selected_group_ids"]=sorted({int(surface_groups[p]) for p in selected})
+    result["surface_groups"]={str(p):int(surface_groups[p]) for p in selected}
+    result["surface_methods"]={str(p):methods[p] for p in selected}
     result["product_world_transform"]=request["product"]
     result["robot_world_transform"]=request["robot"]
     result["control_generation"]="Sparse direct CAD samples; no trajectory interpolation"

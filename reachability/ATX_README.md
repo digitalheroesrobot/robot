@@ -64,3 +64,43 @@ The table lists the best sampled positions and contiguous sampled runs in
 which all generated poses in that group independently passed. These runs do
 not establish motion continuity, full selected-area coverage, or execution
 readiness. Groups without a generated sparse pose are listed separately.
+
+## ATX Adaptive Painting Speed (Robot 1)
+
+After generating standard waypoints and running ATX, click **ATX ADAPTIVE
+PAINTING SPEED**. The planner uses the current matching ATX pose catalogue,
+configured forward conveyor speed and the approved painting speed range
+(50–300 mm/s). It does not modify AT2, AT3 or AT4.
+
+For a complete sampled group interval from 0.405 to 0.500 m at 30 mm/s,
+the available time is 3.1667 s. A 511.8 mm stroke needs at least 161.62 mm/s
+average product-relative speed. The planner tests higher cruise speeds as
+needed to accommodate ramps and transfers. It generates dense CAD stroke
+samples only after ATX, uses the saved IK samples as continuation seeds,
+and tests alternative stroke ordering, direction and closed-loop start points.
+Groups must fit into their sampled full-availability windows. The conveyor
+always moves forward during the candidate job. Existing AT4 moving-geometry,
+collision, joint-limit and time-law validation is reused without changing AT4.
+
+The sampled ATX window is only a search prior, not a feasibility guarantee.
+Missing or incomplete geometry, a failed final check or an exhausted bounded
+search yields no complete schedule. The planner does not fill missing surface
+coverage or prove that no other schedule exists. The successful result dialog
+shows actual start/end X, stroke length, elapsed time, cruise and average speed,
+and allows saving a diagnostic moving CSV; this is not a controller-ready
+joint plan. Live controller preflight and execution integration remain separate.
+
+Optional CuPy accelerates numerical seed proposals, with CPU fallback. All
+acceptance checks remain on the existing validated path. The default bounded
+search is 300 seconds; set `OPENARMX_ATX_ADAPTIVE_BUDGET_S` before starting the
+application to change this. After updating the application, rerun ATX to create
+a fresh matching catalogue.
+
+Offline moving-conveyor regression (including the circular example):
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_adaptive.py
+```
+
+The test uses a synthetic robot and collision callback with the original AT4
+validators, not a live Robot 1 MoveIt scene or a GPU benchmark.
