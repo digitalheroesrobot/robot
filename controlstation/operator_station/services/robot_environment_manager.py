@@ -228,10 +228,13 @@ class RobotEnvironmentManager(QObject):
                 )
             return
 
-        now = time.monotonic()
-        if now - self._last_moveit_check >= 1.0:
-            self._last_moveit_check = now
-            self._check_moveit_nodes()
+        # Check MoveIt nodes only during startup; do not run ROS graph
+        # discovery repeatedly after the environment has become ready.
+        if not self._moveit_ready:
+            now = time.monotonic()
+            if now - self._last_moveit_check >= 1.0:
+                self._last_moveit_check = now
+                self._check_moveit_nodes()
 
     def _on_rviz_embedded(self):
         self._diag(
