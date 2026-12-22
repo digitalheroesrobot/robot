@@ -104,6 +104,7 @@ def main():
         )
 
     megapose_receiver.pose_updated.connect(show_fake_megapose_pose)
+    megapose_receiver.pose_updated.connect(visualization.update_megapose_pose)
     megapose_receiver.start()
     app.aboutToQuit.connect(megapose_receiver.stop)
 
