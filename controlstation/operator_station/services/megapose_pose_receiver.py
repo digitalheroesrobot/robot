@@ -4,6 +4,7 @@
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -84,4 +85,12 @@ class MegaPosePoseReceiver(QObject):
         except FileNotFoundError:
             self.status_changed.emit("FAKE MEGAPOSE INPUT / WAITING FOR DATA")
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            try:
+                with open("/tmp/operator_station_work_orchestrator.log", "a", encoding="utf-8") as stream:
+                    stream.write("{} MEGAPOSE_INPUT_ERROR {}\\n".format(
+                        time.strftime("%Y-%m-%d %H:%M:%S"), exc
+                    ))
+                    stream.flush()
+            except OSError:
+                pass
             self.status_changed.emit(f"FAKE MEGAPOSE DATA ERROR: {exc}")
