@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 import unittest
+import threading
+from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
@@ -56,6 +58,23 @@ class TestATX(unittest.TestCase):
         self.assertEqual(result["sampled_intervals"],[[]])
         np.testing.assert_allclose(x_grid(0,1,.3),[0,.3,.6,.9,1])
         self.assertEqual(intervals([0,1,2,3],[0,2,3]),[[0,0],[2,3]])
+    def test_standard_preview_before_scan_and_cancel(self):
+        from core.trajectory_x_pose import generate_and_scan
+        event=threading.Event()
+        controls=[dict(pose_id=1,group_id=2,nozzle_mm=[0.,0.,50.])]
+        shown=[]
+        def preview(poses):
+            shown.extend(poses)
+            event.set()
+        with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(controls,{})), \
+             patch("core.trajectory_x_pose.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(RuntimeError,"ATX cancelled"):
+                generate_and_scan(None,None,None,None,[1],{},5.,np.eye(4),np.eye(4),{},event,
+                    directory="unused",surface_groups={1:2},methods={1:"auto"},tilt_deg=45.,
+                    progress_callback=lambda _:None,preview_callback=preview)
+        self.assertEqual(shown,controls)
+        spawn.assert_not_called()
+
     def test_sparse_actual_surface_samples(self):
         class Clear:
             def visible(self,origin,targets): return [True]*len(targets)

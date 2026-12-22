@@ -305,6 +305,7 @@ class OperationWorker(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
+    preview = Signal(object)
 
     def __init__(self, operation, *args, **kwargs):
         super().__init__()
@@ -6470,7 +6471,9 @@ class MainWindow(QMainWindow):
                     self._conveyor_native_stop,directory=self.project_root.parent/"reachability",
                     surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
                     tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                    progress_callback=lambda line:self._worker.progress.emit(line))
+                    progress_callback=lambda line:self._worker.progress.emit(line),
+                    preview_callback=lambda poses:worker.preview.emit(poses))
+                worker.preview.connect(self._show_atx_scan_preview)
             else:
                 worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
@@ -6499,6 +6502,44 @@ class MainWindow(QMainWindow):
                 worker.start()
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
+
+    def _show_atx_scan_preview(self,poses):
+        """Render the exact generated standard controls while the same worker scans."""
+        dialog=getattr(self,"_conveyor_native_progress",None)
+        event=getattr(self,"_conveyor_native_stop",None)
+        if dialog is None or event is None or event.is_set(): return
+        try:
+            from core.standard_waypoints import preview_world_points
+            from ui.standard_waypoints_dialog import _apply_camera
+            import pyvista as pv
+            from pyvistaqt import QtInteractor
+            mesh,vertices,faces,product,camera,*_=self._conveyor_native_snapshot
+            if mesh is not self.current_mesh or self.selected_robot!="robot1": return
+            plot=QtInteractor(dialog)
+            self._atx_scan_preview_plot=plot
+            label=QLabel(f"{len(poses)} standard sparse waypoints · independent IK scan running · not validated")
+            label.setWordWrap(True)
+            dialog.layout().insertWidget(2,label)
+            dialog.layout().insertWidget(3,plot.interactor,2)
+            dialog.resize(1100,800)
+            points=preview_world_points(vertices,product)
+            plot.add_mesh(pv.PolyData(points,np.c_[np.full(len(faces),3),faces].ravel()),
+                color="#8796a5",opacity=.65)
+            # No connecting path or misleading validated colors: these are
+            # independent candidate nozzle poses from the standard generator.
+            nozzle=preview_world_points([p["nozzle_mm"] for p in poses],product)
+            plot.add_points(nozzle,color="#ffdf65",point_size=10,render_points_as_spheres=True)
+            _apply_camera(plot,camera)
+            plot.render()
+        except Exception as exc:
+            dialog.update_progress(f"[ATX] 3D preview unavailable: {exc}; scan continues.")
+
+    def _close_atx_scan_preview(self):
+        plot=getattr(self,"_atx_scan_preview_plot",None)
+        self._atx_scan_preview_plot=None
+        if plot is not None:
+            try: plot.close()
+            except (RuntimeError,ValueError): pass
 
     def _conveyor_native_runtime_finished(self,result,*,target="workspace"):
         worker=self._conveyor_native_pending_worker
@@ -6533,6 +6574,7 @@ class MainWindow(QMainWindow):
     def _conveyor_native_failed(self,message):
         event=getattr(self,"_conveyor_native_stop",None)
         progress=getattr(self,"_conveyor_native_progress",None)
+        self._close_atx_scan_preview()
         if progress is not None:
             progress.finish()
             self._conveyor_native_progress=None
@@ -6544,6 +6586,7 @@ class MainWindow(QMainWindow):
 
     def _conveyor_native_completed(self,result):
         event=self._conveyor_native_stop
+        self._close_atx_scan_preview()
         self._conveyor_native_progress.finish()
         self._conveyor_native_progress=None
         self._conveyor_native_stop=None

@@ -83,6 +83,39 @@ class AT4Tests(unittest.TestCase):
                 np.testing.assert_allclose(a["spline"](a["duration"],n),b["spline"](0.,n),atol=1e-8)
         self.assertTrue(checked)
 
+    def test_atx_reference_failure_recovers_in_moving_frame(self):
+        settings=dict(self.settings,paint_speed=.3,current_x=.9)
+        g=self.atx_group(1,.72)
+        q=g["validated_job"]["plan"]["sections"][0]["segments"][0]["positions"]
+        # A redundant joint can make the stationary ref timing invalid;
+        # direct moving IK may choose a smoother redundant configuration.
+        q[:,6]=.1*np.sin(np.arange(len(q))*np.pi/2.)
+        logs=[]
+        items=prepare([g],self.model,self.limits,settings,lambda:None,logs.append)
+        self.assertTrue(items[0]["variants"][0][1]["_at4_pose_proposal"])
+        self.assertTrue(any("reference rejected" in line for line in logs))
+        def smooth_ik(model,p,r,seed):
+            q=exact_ik(model,p,r,seed)
+            q[6]=0.
+            return q
+        phases,chosen=schedule_initial_x(items,self.model,self.limits,self.initial,settings,
+            lambda x,q:True,ik=smooth_ik)
+        start,p,item=next(phase for phase in phases if phase[2])
+        self.assertAlmostEqual(chosen["current_x"]+.03*start,.72)
+        self.assertAlmostEqual(p["duration"],.75)
+        self.assertAlmostEqual(p["spline"](.75)[0],.15+.03*.75)
+        # Proposals may never pass on IK alone.
+        with self.assertRaisesRegex(PlanRejected,"moving schedule"):
+            schedule_initial_x(items,self.model,self.limits,self.initial,settings,
+                lambda x,q:x<.72,ik=smooth_ik)
+
+    def test_atx_bad_duration_preserves_detailed_failure(self):
+        g=self.atx_group(1,.72)
+        for r in g["validated_job"]["source_records"]:
+            r["_atx_painting_time_s"]=.3
+        with self.assertRaisesRegex(PlanRejected,"requires .*mm/s"):
+            prepare([g],self.model,self.limits,dict(self.settings,paint_speed=.3),lambda:None)
+
     def test_atx_stale_or_incomplete_timing_rejected(self):
         settings=dict(self.settings,paint_speed=.3)
         g=self.atx_group(1,.72)

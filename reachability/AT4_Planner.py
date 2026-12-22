@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
 from scipy.optimize import least_squares
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from Painting_Timing import (PlanRejected, adaptive_minimum, retime_paint,
     validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path)
@@ -188,6 +188,14 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 previous=_continuation_ik(model,p+offset+velocity*ts[i],r,joint,seed,
                                           previous,stop,ik,log)
                 q[i]=previous; old=joint
+            if ref.get("_at4_pose_proposal"):
+                for path in (BPoly.from_power_basis(CubicSpline(ts,q,axis=0,bc_type="natural")),
+                             _bounded_joint_path(ts,q)):
+                    try:
+                        return certify(path)
+                    except PlanRejected as exc:
+                        errors.append(str(exc))
+                raise PlanRejected("Direct moving pose spline failed dense certification")
             # Fit the correction rather than re-fitting the original C2 path.
             correction=CubicSpline(ts,q-stationary,axis=0)
             spline=BPoly.from_derivatives(ts,np.stack([
@@ -284,6 +292,48 @@ def fixed_cruise_reference(points, model, limits, duration, speed, geometry):
     raise PlanRejected("ATX fixed-time cruise rejected: "+"; ".join(errors))
 
 
+def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005):
+    """Uncertified task-space proposal: exact selected AT2 poses with joint warm starts.
+
+    The stationary path need not meet the new time law: only the fully
+    conveyor-compensated polynomial may be admitted by paint_candidate.
+    All selected poses become exact time knots; intermediate knots still
+    require the unchanged moving geometry and dynamic preflight.
+    """
+    q=clean_positions(points)
+    poses=np.asarray(poses,float)
+    ds=np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)
+    if len(q)<2 or not np.isfinite(poses).all() or np.any(ds<1e-8) or duration<=0:
+        raise PlanRejected("Degenerate selected AT2 pose path")
+    length=float(ds.sum())
+    effective=length/duration
+    if abs(effective-speed)>speed*.05+1e-10:
+        raise PlanRejected(f"Selected AT2 length {length*1000:.2f} mm requires {effective*1000:.2f} mm/s "
+                           f"in assigned {duration:.3f}s (ATX target {speed*1000:.2f} mm/s); "
+                           "rerank or revise ATX route")
+    u=np.r_[0.,np.cumsum(ds)]/length
+    divisions=[max(1,math.ceil(d/spacing)) for d in ds]
+    if sum(divisions)>30000: raise PlanRejected("ATX moving pose proposal exceeds knot budget")
+    fractions=np.r_[np.concatenate([np.linspace(a,b,n+1)[:-1] for a,b,n in zip(u,u[1:],divisions)]),1.]
+    ts=fractions*duration
+    xyz=np.column_stack([np.interp(fractions,u,poses[:,i]) for i in range(3)])
+    rotations=Slerp(u,Rotation.from_quat(poses[:,3:]))(fractions).as_matrix()
+    fk=[]
+    for row in q:
+        stop()
+        fk.append(model.fk(row)[0])
+    arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(fk,axis=0),axis=1))]
+    keep=np.r_[True,np.diff(arc)>1e-10]
+    if arc[-1]<=1e-8 or keep.sum()<2: raise PlanRejected("Degenerate AT2 seed arc")
+    # Preserve exact endpoints even when the timing path contains stationary knots.
+    seed=CubicSpline(arc[keep]/arc[-1],q[keep],axis=0,bc_type="natural")(fractions)
+    seed[0],seed[-1]=q[0],q[-1]
+    spline=BPoly.from_power_basis(CubicSpline(ts,seed,axis=0,bc_type="natural"))
+    return dict(times=ts,positions=seed,spline=spline,duration=duration,
+                paint=True,cruise_speed=speed,ramp=0.,speed_profile="ATX_FIXED_CRUISE",
+                _at4_reference_fk=list(zip(xyz,rotations)),_at4_pose_proposal=True)
+
+
 def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Require every original continuous stroke and its complete AT2/3 job."""
     prepared=[]
@@ -336,7 +386,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     f"revalidating cruise candidates {', '.join(f'{v:.1f}' for v in speeds)} mm/s")
             check=surface_check(section,[source[i-1] for i in ids],transform,
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
-            variants=[]
+            variants=[]; failures=[]
             for candidate_speed_mm in speeds:
                 stop()
                 candidate_speed=candidate_speed_mm/1000.
@@ -356,14 +406,30 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                         fixed_adaptive_speed=adaptive)
                     geometry(ref)
                 except PlanRejected as exc:
-                    if adaptive:
-                        log(f"[AT4 SPEED] {candidate_speed_mm:.1f} mm/s rejected: {exc}")
-                    if internal or adaptive: continue
-                    raise
-                ref["maximum_speed"]=candidate_speed*1.05 if internal else None
-                variants.append((candidate_speed,ref))
+                    failures.append(str(exc))
+                    log(f"[AT4 SPEED] {candidate_speed_mm:.1f} mm/s reference rejected: {exc}")
+                    if not timing and not (internal or adaptive): raise
+                else:
+                    ref["maximum_speed"]=candidate_speed*1.05 if internal else None
+                    variants.append((candidate_speed,ref))
+                if timing:
+                    # A stationary spline at the new time law is only one
+                    # proposal. Solve the selected pose corridor directly in
+                    # the moving frame if that reference is not suitable.
+                    for spacing in (.005,.0025):
+                        try:
+                            proposal=moving_pose_reference(section["segments"][-1]["positions"],
+                                poses,model,duration,candidate_speed,stop,spacing)
+                            proposal["maximum_speed"]=candidate_speed*1.05 if internal else None
+                            variants.append((candidate_speed,proposal))
+                        except PlanRejected as exc:
+                            failures.append(str(exc))
+                            log(f"[AT4 ATX] Moving pose proposal rejected: {exc}")
+                    if variants and variants[0][1].get("_at4_pose_proposal"):
+                        log("[AT4 ATX] Using selected AT2 poses and joint seeds directly in moving frame; final checks required")
             if not variants:
-                raise PlanRejected(f"Group {g['group_id']}: no valid reference timing at approved speeds")
+                raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: "
+                    "no valid reference timing at approved speeds: "+"; ".join(dict.fromkeys(failures)))
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
                                  variants=variants,poses=poses,check=check,rows=len(ids),
                                  atx=timing,first=section_index==0))
@@ -524,7 +590,7 @@ def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:
     if result is None:
         raise PlanRejected(f"No complete moving schedule found in {stats['attempts']} bounded attempts; "
                            f"deepest {stats['deepest']}/{len(prepared)} strokes; "
-                           f"rejections {dict(stats['rejections'])}; not proof of infeasibility")
+                           f"rejections {dict(stats['rejections'])}; last reason: {stats.get('last_reason','none')}; not proof of infeasibility")
     return result
 
 

@@ -35,11 +35,17 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
 
 
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
         surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback)
+    stop()
+    # Emit exactly the sparse standard CAD poses that will be scanned.  The
+    # GUI owns all rendering; this worker never touches Qt or VTK widgets.
+    preview_callback(poses)
+    progress_callback(f"[ATX] Standard waypoints generated ({len(poses)}); automatically starting independent X analysis.")
+    stop()
     directory=Path(directory)
     request=dict(product=np.asarray(product).tolist(),robot=np.asarray(robot).tolist(),poses=poses,
         lo=float(motion["workspace_x_min_m"]),hi=float(motion["workspace_x_max_m"]),
