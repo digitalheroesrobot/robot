@@ -2339,6 +2339,7 @@ class ProductViewer(QWidget):
                 if len(ids)>1:
                     spray_distance+=float(np.sum(np.linalg.norm(np.diff(points[ids],axis=0),axis=1))*mm_factor)
         timeline, elapsed = [], 0.0
+        atx_speeds = set()
         # Transfer motion is planned separately by MoveIt2; this is only a
         # short spray-off timeline marker, not a robot controller frequency.
         off_tick = 0.01
@@ -2357,6 +2358,19 @@ class ProductViewer(QWidget):
             selected=min([speed]+[float(r["_analysed_bore_speed_mm_s"]) for r in (first,second)
                        if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
                        and r.get("_analysed_bore_configured_mm_s")==speed])
+            first_atx = first.get("_atx_target_speed_mm_s")
+            second_atx = second.get("_atx_target_speed_mm_s")
+            if (first_atx is not None and first_atx == second_atx
+                    and np.isfinite(first_atx) and 30. <= first_atx <= 300.):
+                selected = float(first_atx)
+                atx_speeds.add(selected)
+                # Explicit internal bore ATX uses wall-impact arc length.
+                # Manual Hole and other groups use the finalized nozzle arc.
+                if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
+                       for r in (first,second)):
+                    distance = float(np.linalg.norm(
+                        np.asarray(second["surface_point_product"]) -
+                        np.asarray(first["surface_point_product"]))) * mm_factor
             duration = distance / selected
             timeline.append({"start_s": elapsed, "end_s": elapsed + duration,
                              "start_record": first, "end_record": second,
@@ -2366,6 +2380,7 @@ class ProductViewer(QWidget):
                 "total_route_distance_mm": float(spray_distance),
                 "estimated_duration_s": float(elapsed), "recorded_replay_duration_s": float(elapsed),
                 "painting_speed_mm_s": speed, "timeline": timeline,
+                "atx_speeds_mm_s": sorted(atx_speeds),
                 "safety_status": "SAFE",
                 "transfer_planning": "DELEGATED_TO_MOVEIT2"}
 
@@ -2419,11 +2434,14 @@ class ProductViewer(QWidget):
         self.recorded_path_replay_button.setEnabled(ready)
         self.recorded_path_export_button.setEnabled(bool(records))
         speed = float(self._robot_motion_settings.get("painting_speed_mm_s", 150.0))
+        atx_speeds = metrics.get("atx_speeds_mm_s", [])
+        speed_label = ("ATX GROUP SPEEDS: " + ", ".join(f"{s:.2f}" for s in atx_speeds) + " mm/s"
+                       if atx_speeds else f"{speed:.1f} mm/s configured"
+                       + ("; bore fallback to 50 mm/s if required" if any(
+                           r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) else ""))
         self.recorded_path_time_label.setText(
             f"SPRAY {metrics['spray_distance_mm']:.1f} mm  |  "
-            f"SPRAY TIME {self._format_route_time(metrics['estimated_duration_s'])}  |  {speed:.1f} mm/s"
-            + (" configured; bore fallback to 50 mm/s if required" if any(
-                r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) else "")
+            f"SPRAY TIME {self._format_route_time(metrics['estimated_duration_s'])}  |  {speed_label}"
         )
         self.recorded_path_status_label.setText(
             f"{stroke_count} SPRAY STROKES · ORDER PRESERVED · MOVEIT2 GENERATES TRANSFERS"
@@ -6683,18 +6701,25 @@ class ProductViewer(QWidget):
                 float(self._get_source_mm_factor() or 1.0), 1e-12
             )
 
-            collision = vtkCollisionDetectionFilter()
-            collision.SetInputData(0, self._interactive_spray_surface)
+            # Reuse VTK's product OBB tree, but submit the current gun
+            # geometry and perform the full collision query at every pose.
+            surface = self._interactive_spray_surface
+            transform = self._interactive_spray_transform
+            tolerance = max(clearance_source_units, 1e-4)
+            context = (id(surface), surface.GetMTime(), transform.tobytes(), tolerance)
+            collision = getattr(self, "_interactive_spray_collision_filter", None)
+            if (collision is None or context != getattr(
+                    self, "_interactive_spray_collision_context", None)):
+                collision = vtkCollisionDetectionFilter()
+                collision.SetInputData(0, surface)
+                collision.SetMatrix(0, self._interactive_matrix4x4(transform))
+                collision.SetMatrix(1, self._interactive_matrix4x4(np.eye(4)))
+                collision.SetCollisionModeToFirstContact()
+                collision.SetBoxTolerance(tolerance)
+                collision.SetCellTolerance(tolerance)
             collision.SetInputData(1, gun_polydata)
-            collision.SetMatrix(
-                0,
-                self._interactive_matrix4x4(self._interactive_spray_transform),
-            )
-            collision.SetMatrix(1, self._interactive_matrix4x4(np.eye(4)))
-            collision.SetCollisionModeToFirstContact()
-            collision.SetBoxTolerance(max(clearance_source_units, 1e-4))
-            collision.SetCellTolerance(max(clearance_source_units, 1e-4))
             collision.Update()
+            self._interactive_spray_collision_context = context
             self._interactive_spray_collision_filter = collision
             return bool(collision.GetNumberOfContacts() > 0)
         except Exception as exc:
@@ -6705,6 +6730,7 @@ class ProductViewer(QWidget):
                 f"{type(exc).__name__}: {exc}"
             )
             self._interactive_spray_collision_filter = None
+            self._interactive_spray_collision_context = None
             return True
 
     def _interactive_hole_spray_plume_touches_wall(
@@ -6828,6 +6854,9 @@ class ProductViewer(QWidget):
             return True
         direction_local /= direction_length
 
+        # No excluded triangle can be hit when the mask is entirely clear.
+        if not np.any(self._interactive_spray_excluded_face_mask):
+            return False
         footprints = _build_spray_footprint_overlay(
             self.current_mesh,
             nozzle_local.reshape(1, 3),

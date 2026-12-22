@@ -376,6 +376,17 @@ def hole_plane_path(poses,spacing,validator):
     curve=(CubicSpline(arc,xyz,axis=0,bc_type="natural")
            if len(xyz)>2 and np.all(lengths>1e-9) else None)
 
+    # Both candidate and exported-chord checks include shared endpoints.
+    # Memoize only byte-identical poses within this fixed CAD query.
+    # No rounding, coarser sampling, or cross-group reuse.
+    validated={}
+    def check(point,quaternion):
+        key=(np.asarray(point,dtype=np.float64).tobytes(),
+             np.asarray(quaternion,dtype=np.float64).tobytes())
+        if key not in validated:
+            validated[key]=bool(validator(point,quaternion))
+        return validated[key]
+
     def checked_path(smooth):
         path=[]
         for k,(a,b) in enumerate(zip(poses,poses[1:])):
@@ -398,7 +409,7 @@ def hole_plane_path(poses,spacing,validator):
                 # spacing of the drawn chord; otherwise use the original line.
                 if smooth and np.linalg.norm(p-((1-t)*pa+t*pb))>spacing+1e-9:
                     return None
-                if not validator(p,orientation(t).as_quat()):
+                if not check(p,orientation(t).as_quat()):
                     return None
             count=max(1,math.ceil(lengths[k]/spacing),math.ceil(angle/math.radians(2)))
             while True:
@@ -415,7 +426,7 @@ def hole_plane_path(poses,spacing,validator):
                 n=max(1,math.ceil(np.linalg.norm(p1-p0)),
                       math.ceil(angle*(t1-t0)/math.radians(2)))
                 for f in np.linspace(0.,1.,n+1):
-                    if not validator((1-f)*p0+f*p1,orientation((1-f)*t0+f*t1).as_quat()):
+                    if not check((1-f)*p0+f*p1,orientation((1-f)*t0+f*t1).as_quat()):
                         return None
                 p=pa.copy() if i==0 else p0
                 q=np.asarray(a["quat_xyzw"]) if i==0 else orientation(t0).as_quat()

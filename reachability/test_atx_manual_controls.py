@@ -95,6 +95,26 @@ class ManualTests(unittest.TestCase):
         # Prevent overshoot below the first segment; use the checked polyline.
         fallback=hole_plane_path(poses,5.,lambda p,q:p[1]>=-1e-9)
         self.assertTrue(all(p["nozzle_mm"][1]>=-1e-9 for p in fallback))
+    def test_manual_hole_finish_clock_uses_finalized_nozzle_arc(self):
+        rows=self.hole_rows()
+        for row,xyz in zip(rows,([0.,0.,0.],[40.,0.,0.],[80.,20.,0.],[110.,40.,0.])):
+            row.update(nozzle_point_product=xyz,surface_point_product=xyz)
+        c=dict(self.hole_catalogue(),poses=self.controls(rows))
+        route=select_sampled_groups(c)["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        for minimum in (30.,80.):
+            dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
+                .03,minimum,300.,hole_sample_validator=lambda p,q:True)
+            length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
+            window=(route["end_x_m"]-route["start_x_m"])/.03
+            speed=max(minimum,length/window)
+            self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],speed) for r in dense))
+            self.assertTrue(all(np.isclose(r["_atx_window_s"],window) for r in dense))
+            self.assertTrue(all(np.isclose(r["_atx_painting_time_s"],length/speed) for r in dense))
+            self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],length/speed)
+            self.assertLessEqual(length/speed,window+1e-9)
+
     def test_hole_cannot_bridge_failed_controls(self):
         c=self.hole_catalogue()
         for st in c["stations"]:st["solutions"]=[dict(pose_index=i) for i in [0,2,3]]

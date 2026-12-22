@@ -7536,6 +7536,12 @@ class MainWindow(QMainWindow):
             from core.atx_route_draft import group_speed
             try:atx_speed=group_speed(group_records,30.,300.)
             except ValueError:atx_speed=None
+            timing_distance_mm=distance_mm
+            if atx_speed is not None and all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
+                                             for r in group_records):
+                timing_distance_mm=sum(float(np.linalg.norm(np.diff(
+                    [r["surface_point_product"] for r in (run[0].get("_standard_guide") or run)],
+                    axis=0),axis=1).sum())*mm_factor for run in runs.values())
             effective_speed=atx_speed if atx_speed is not None else min([speed]+[float(r["_analysed_bore_speed_mm_s"])
                     for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
                     and r.get("_analysed_bore_configured_mm_s")==speed])
@@ -7548,7 +7554,7 @@ class MainWindow(QMainWindow):
                 "surface_group_ids": tuple(sorted({int(r["surface_group_id"]) for r in group_records if r.get("surface_group_id") is not None})),
                 "draw_order": draw_order,
                 "distance_mm": distance_mm,
-                "duration_s": distance_mm / effective_speed,
+                "duration_s": timing_distance_mm / effective_speed,
                 "atx_speed":atx_speed,
                 "materialized_repeat_count": max(int(r.get("_materialized_repeat_count", 1)) for r in group_records),
                 "repeat_count": max(
@@ -8139,6 +8145,9 @@ class MainWindow(QMainWindow):
         previous_suppression=getattr(self,"_suppress_route_readiness_callback",False)
         self._suppress_route_readiness_callback=True
         error=None
+        from time import perf_counter
+        finish_started=perf_counter()
+        hole_checks=0
         try:
             QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
             records=self.viewer._interactive_spray_records
@@ -8153,6 +8162,8 @@ class MainWindow(QMainWindow):
                 allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
                 motion=workspace_motion_settings(self.world_robot_settings)
                 def hole_sample_validator(point,quaternion):
+                    nonlocal hole_checks
+                    hole_checks+=1
                     from scipy.spatial.transform import Rotation
                     # Collision helpers use this same mesh transform.
                     matrix=self.viewer._interactive_spray_transform
@@ -8175,6 +8186,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             error=str(exc)
         finally:
+            print(f"[FINISH SPRAY PATH] {perf_counter()-finish_started:.2f}s · "
+                  f"{hole_checks} manual hole CAD checks",flush=True)
             self._suppress_route_readiness_callback=previous_suppression
             self._finishing_spray_route=False
             self.route_generation_progress.hide()
@@ -8207,7 +8220,7 @@ class MainWindow(QMainWindow):
             f"SPRAY GROUPS: {len(np.unique(result.get('group_ids', result.get('stroke_ids', [])))):,}\n"
             f"SPRAY DISTANCE: {spray_distance:.1f} mm\n"
             f"ESTIMATED SPRAY TIME: {self.viewer._format_route_time(float(result.get('estimated_duration_s', 0.0)))}\n"
-            f"ROBOT SPEED: {float(self.robot_settings['painting_speed_mm_s']):.1f} mm/s\n\n"
+            f"{self._route_speed_summary(result)}\n\n"
             "Each group is an independent spray stroke.\n"
             "No line, sample, or interpolation is inserted between groups.\n"
             "MoveIt2 plans robot transfer motion between groups."
@@ -8221,6 +8234,12 @@ class MainWindow(QMainWindow):
         self.route_edit_button.setEnabled(True)
         self._show_interactive_route_summary(result)
         self._refresh_workflow_ui()
+
+    def _route_speed_summary(self, result):
+        speeds = (result.get("route_timing") or {}).get("atx_speeds_mm_s", [])
+        if speeds:
+            return "ATX GROUP SPEEDS: " + ", ".join(f"{s:.2f}" for s in speeds) + " mm/s"
+        return f"ROBOT SPEED: {float(self.robot_settings['painting_speed_mm_s']):.1f} mm/s (configured)"
 
     def _show_interactive_route_summary(self, result):
         """Summarize independent spray strokes without transfer geometry."""
@@ -8236,7 +8255,7 @@ class MainWindow(QMainWindow):
             f"RECORDED SPRAY POSES: {len(result.get('nozzle_points_product', [])):,}\n"
             f"SPRAY GROUPS: {groups:,}\n"
             f"SPRAY DISTANCE: {spray_distance:.1f} mm\n"
-            f"ROBOT SPEED: {float(self.robot_settings['painting_speed_mm_s']):.1f} mm/s\n\n"
+            f"{self._route_speed_summary(result)}\n\n"
             "Each group is a separate spray stroke.\n"
             "No inter-stroke connector or interpolated spray path exists.\n"
             "MoveIt2 plans transfer motion between groups."

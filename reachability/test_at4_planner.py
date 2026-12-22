@@ -304,6 +304,25 @@ class AT4Tests(unittest.TestCase):
         _,_,_,axis=optimizer_fk_batch(model,q,backend)
         np.testing.assert_allclose(axis,jr.reshape(-1,3,3,7)[:,:,2,:],atol=1e-12)
 
+    def test_manual_hole_timing_audit_uses_final_nozzle_length(self):
+        for speed,window in ((150.,1.),(30.,8.)):
+            group=self.atx_group(1,.72,speed,window)
+            job=group["validated_job"]
+            for row in job["source_records"]:
+                row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                           face_index=-1,surface_point_product=row["nozzle_point_product"].copy())
+            logs=[]
+            item=prepare([group],self.model,self.limits,self.settings,lambda:None,logs.append)[0]
+            self.assertAlmostEqual(item["ref"]["duration"],150./speed)
+            self.assertAlmostEqual(item["speed"],speed/1000.)
+            self.assertTrue(any("source length=150.000000 mm" in line and
+                                f"saved={speed:.6f} mm/s" in line for line in logs))
+            self.assertTrue(any("shortest nominal knot dt=" in line for line in logs))
+            for row in job["source_records"]:
+                row["_atx_painting_time_s"]*=.8
+            with self.assertRaisesRegex(PlanRejected,"manual Hole ATX timing mismatch"):
+                prepare([group],self.model,self.limits,self.settings,lambda:None)
+
     def test_atx_bad_duration_preserves_detailed_failure(self):
         g=self.atx_group(1,.72)
         for r in g["validated_job"]["source_records"]:

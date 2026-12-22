@@ -707,11 +707,42 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             raise PlanRejected("AT4 must cover every original source waypoint exactly once")
         if not lengths or not np.isfinite(lengths).all() or min(lengths)<=0:
             raise PlanRejected("Degenerate ATX source stroke")
+        # Verify the immutable timing against the original finalized CAD path,
+        # not the stationary AT2 joint spline or robot-world displacement.
+        length_mm=sum(lengths)*1000.
+        required_mm_s=length_mm/timing["window"]
+        effective_mm_s=length_mm/timing["nominal"]
+        minimum_mm_s=max(30.,settings.get("atx_min_speed",.03)*1000.)
+        expected_mm_s=max(minimum_mm_s,required_mm_s)
+        manual_hole=all(r.get("_hole_route") or
+                        r.get("surface_point_source")=="HOLE_INSERTION_PLANE" for r in source)
+        log(f"[AT4 TIMING] Group {g['group_id']}: X={x:.6f}..{timing['end_x']:.6f} m, "
+            f"conveyor={settings['conveyor']*1000.:.3f} mm/s, "
+            f"window={timing['window']:.6f}s, source length={length_mm:.6f} mm, "
+            f"required={required_mm_s:.6f} mm/s, min={minimum_mm_s:.3f} mm/s, "
+            f"saved={target:.6f} mm/s, length/time={effective_mm_s:.6f} mm/s, "
+            f"painting={timing['nominal']:.6f}s, "
+            f"actual end X={x+settings['conveyor']*timing['nominal']:.6f} m")
+        if manual_hole and (not math.isclose(expected_mm_s,target,rel_tol=1e-6,abs_tol=1e-5)
+                or not math.isclose(effective_mm_s,target,rel_tol=1e-6,abs_tol=1e-5)):
+            raise PlanRejected(f"Group {g['group_id']}: manual Hole ATX timing mismatch: "
+                f"source length {length_mm:.6f} mm requires {expected_mm_s:.6f} mm/s "
+                f"(saved {target:.6f} mm/s, length/time {effective_mm_s:.6f} mm/s); "
+                "regenerate ATX and Finish Spray Path before AT2/AT4.")
         for section,length in zip(sections,lengths):
             stop()
             ids=section["source_rows"]
             poses=np.asarray(section["poses"],float)
             duration=timing["nominal"]*length/sum(lengths)
+            selected_distances=np.linalg.norm(np.diff(
+                surface_path_points(poses,bore_surface_distance(section)),axis=0),axis=1)
+            if len(selected_distances):
+                selected_mm=float(selected_distances.sum())*1000.
+                log(f"[AT4 TIMING] Group {g['group_id']} stroke {section['section']}: "
+                    f"AT2 selected length={selected_mm:.6f} mm, "
+                    f"selected length/time={selected_mm/duration:.6f} mm/s, "
+                    f"shortest source interval={selected_distances.min()*1000.:.6f} mm, "
+                    f"shortest nominal knot dt={selected_distances.min()/max(selected_distances.sum(),1e-20)*duration*1000.:.6f} ms")
             check=surface_check(section,[source[i-1] for i in ids],transform,
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
             try:
