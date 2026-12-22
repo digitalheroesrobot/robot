@@ -92,19 +92,19 @@ class OperatorHMI(QMainWindow):
         language.setObjectName("Language")
         language.setMinimumHeight(54)
         header.addWidget(language)
-        # Show a thumbnail from the product dialog beside the selected product name.
+        self.object_button = QPushButton("PRODUCT SELECT")
+        self.object_button.setObjectName("ObjectSelect")
+        self.object_button.setFixedHeight(52)
+        self.object_button.clicked.connect(self._select_object)
+        header.addWidget(self.object_button)
+
+        # Place the selected product preview to the right of the selector at matching height.
         self.product_preview = QLabel()
         self.product_preview.setObjectName("ProductThumbnail")
-        self.product_preview.setFixedSize(76, 58)
+        self.product_preview.setFixedSize(68, 52)
         self.product_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.product_preview.hide()
         header.addWidget(self.product_preview)
-
-        self.object_button = QPushButton("PRODUCT SELECT")
-        self.object_button.setObjectName("ObjectSelect")
-        self.object_button.setMinimumHeight(52)
-        self.object_button.clicked.connect(self._select_object)
-        header.addWidget(self.object_button)
         root.addLayout(header)
         root.addWidget(self._line())
 
