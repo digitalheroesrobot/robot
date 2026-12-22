@@ -520,7 +520,7 @@ def route_records(strokes, mm_per_unit, actor_transform, speed_mm_s):
                 out[-1]["_exterior_standoff_mm"]=float(stroke["exterior_standoff_mm"])
             if "surface_group_id" in stroke:
                 out[-1]["surface_group_id"]=int(stroke["surface_group_id"])
-                out[-1]["surface_id"]=int(stroke["patch_id"])
+                out[-1]["surface_id"]=int(item.get("patch_id",stroke["patch_id"]))
             if "recommended_world_x_m" in stroke:
                 out[-1]["_standard_recommended_world_x_m"]=float(stroke["recommended_world_x_m"])
             if "confirmed_world_x_m" in stroke:

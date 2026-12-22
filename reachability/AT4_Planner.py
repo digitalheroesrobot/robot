@@ -341,11 +341,15 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     _settings_values(settings)
     if not groups or not np.isfinite([settings["paint_speed"],settings["nominal_mm"],settings["scale"]]).all() or min(settings["paint_speed"],settings["nominal_mm"],settings["scale"])<=0:
         raise PlanRejected("Invalid or missing AT4 paint settings")
+    if len({g["group_id"] for g in groups})!=len(groups):
+        raise PlanRejected("Duplicate painting Group IDs: regenerate or assign distinct IDs; no intra-group transfer allowed")
     prepared=[]
     for g in sorted(groups,key=lambda entry:entry["selected_x_m"]):
         stop()
         job=g["validated_job"]
         sections=job["plan"]["sections"]
+        if len(sections)!=1:
+            raise PlanRejected(f"Group {g['group_id']}: AT4 requires one continuous spray-on AT2 section; regenerate the ATX group with checked connections.")
         source=job["source_records"]
         transform=np.asarray(job["robot_product_transform"],float)
         x=float(g["selected_x_m"])
@@ -372,13 +376,6 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             raise PlanRejected("AT4 must cover every original source waypoint exactly once")
         if not lengths or not np.isfinite(lengths).all() or min(lengths)<=0:
             raise PlanRejected("Degenerate ATX source stroke")
-        # Deterministic allocation: the first stroke starts exactly at ATX X.
-        # If there are separate strokes, use only unused window time for
-        # spray-off transfers; never reduce speed or change any group start.
-        gap=(timing["window"]-timing["nominal"])/(len(sections)-1) if len(sections)>1 else 0.
-        if len(sections)>1 and gap<.25-1e-9:
-            raise PlanRejected(f"Group {g['group_id']}: ATX window has insufficient spray-off transfer time")
-        elapsed=0.
         for section,length in zip(sections,lengths):
             stop()
             ids=section["source_rows"]
@@ -393,9 +390,8 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                 raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: {exc}") from exc
             ref["maximum_speed"]=timing["speed"]*1.05 if section["internal_bore"] else None
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
-                start_x=x+settings["conveyor"]*elapsed,ref=ref,speed=timing["speed"],
+                start_x=x,ref=ref,speed=timing["speed"],
                 poses=poses,check=check,rows=len(ids),end_x=timing["end_x"]))
-            elapsed+=duration+gap
         log(f"[AT4] Group {g['group_id']}: fixed X={x:.6f}m, {target:.3f} mm/s, "
             f"{timing['nominal']:.3f}s painting; conveyor compensation only")
     return prepared

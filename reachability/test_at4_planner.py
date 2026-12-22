@@ -82,6 +82,12 @@ class AT4Tests(unittest.TestCase):
                 np.testing.assert_allclose(a["spline"](a["duration"],n),b["spline"](0.,n),atol=1e-8)
         self.assertTrue(checked)
 
+    def test_at4_never_inserts_transfer_inside_group(self):
+        g=self.atx_group(1,.72,window=4.)
+        g["validated_job"]["plan"]["sections"]*=2
+        with self.assertRaisesRegex(PlanRejected,"one continuous spray-on"):
+            prepare([g],self.model,self.limits,self.settings,lambda:None)
+
     def test_atx_circle_511_8_mm_in_original_window(self):
         settings=dict(self.settings,x_min=.2,x_max=.7,current_x=.405)
         duration=.095/.03

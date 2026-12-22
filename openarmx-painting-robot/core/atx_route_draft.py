@@ -22,6 +22,7 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
     if not g or not g["strokes"]:raise ValueError("No CAD strokes for selected ATX group.")
     def options(candidates):
         for c in candidates:
+            if len(c["strokes"])!=1:continue  # one group, one continuous spray-on path
             length=sum(s["length_mm"] for s in c["strokes"])
             ids={i for s in c["strokes"] for p in s["points"] for i in p.get("atx_pose_ids",[])}
             if len(ids)<2 or length<=0:continue
@@ -51,7 +52,28 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
         if event.is_set():raise RuntimeError("ATX route draft cancelled")
     groups=prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,
                             stop,progress_callback,allow_partial=True)
+    from core.atx_group_connection import ConnectionSearch, join_strokes
+    group=next((g for g in groups if g["group"]==gid),None)
+    if group and len(group["strokes"])>1:
+        search=ConnectionSearch(vertices,faces,labels,allowed,
+            {s["surface"] for s in group["strokes"]},profile,spacing,tilt,stop)
+        joined=join_strokes(group["strokes"],search,stop,progress_callback,allow_partial=True)
+        original_ids={i for s in group["strokes"] for p in s["points"] for i in p.get("atx_pose_ids",[])}
+        joined_ids={i for s in joined for p in s["points"] for i in p.get("atx_pose_ids",[])}
+        if joined and joined[0]["connected_stroke_count"]==len(group["strokes"]) and original_ids==joined_ids:
+            group["strokes"]=joined
+        else:
+            if joined:
+                # Rank the connected subset against the original single-stroke
+                # options using each subset's own common ATX window.
+                next_id=1+max(s["id"] for g in groups for s in g["strokes"])
+                group["strokes"].extend(dict(s,id=next_id+i) for i,s in enumerate(joined))
+            progress_callback("[ATX CONNECT] Full spray-on connection not found in bounded search; "
+                              "ranking continuous partial alternatives, never adding a spray-off transfer.")
     result=rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop,progress_callback)
+    if len(result["covered_pose_ids"])<result["total"]:
+        progress_callback(f"[ATX CONNECT] Partial continuous route: {len(result['covered_pose_ids'])}/{result['total']} ATX anchors. "
+                          "Remaining surface poses are not included.")
     result["status"]="ATX_RANKED_ROUTE_DRAFT"
     return result
 
@@ -60,13 +82,14 @@ def draft_records(result,factor,actor,spacing):
     from core.standard_drafts import draft_route_records
     from core.confirmed_world_x import confirm_strokes
     strokes=[]
+    if len(result["strokes"])!=1:raise ValueError("ATX group requires one continuous spray-on stroke.")
     for s in result["strokes"]:
         points=[]
         for p in s["points"]:
             q=np.asarray(p["quat_xyzw"],float)
             n=-Rotation.from_quat(q).as_matrix()[:,2]
             points.append(dict(nozzle=np.asarray(p["nozzle_mm"]),surface=np.asarray(p["surface_mm"]),
-                normal=n,surface_normal=np.asarray(p.get("surface_normal",n)),quat=q,face=p["face"]))
+                normal=n,surface_normal=np.asarray(p.get("surface_normal",n)),quat=q,face=p["face"],patch_id=p.get("surface_id",s["surface"])))
         # All passed sparse anchors plus ends remain visible. Private dense
         # guide is materialized by the existing Finish Spray Path path.
         indexes=sorted({0,len(points)-1,*[i for i,p in enumerate(s["points"]) if p.get("atx_pose_ids")]})
