@@ -3,8 +3,8 @@
 
 import sys
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .window import OperatorHMI
 from .services.robot_environment_manager import RobotEnvironmentManager
@@ -61,22 +61,94 @@ def main():
     # Keep the visualization ROS context isolated from the Qt and robot-status threads.
     visualization = TrajectoryVisualizationManager(window)
     def show_visualization_error(message):
-        # Use a styled Qt dialog instead of the platform-native white message box.
-        dialog = QMessageBox(window)
-        dialog.setOption(QMessageBox.Option.DontUseNativeDialog, True)
-        dialog.setIcon(QMessageBox.Icon.Critical)
-        dialog.setWindowTitle("VISUALIZATION ERROR")
-        dialog.setText(str(message))
-        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        # Build the complete dialog in Qt so no platform-native light title or icon is shown.
+        dialog = QDialog(window)
+        dialog.setWindowFlags(
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
+        )
+        dialog.setModal(True)
+        dialog.setObjectName("VisualizationErrorDialog")
+        dialog.setMinimumWidth(560)
+
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        title_bar = QWidget(dialog)
+        title_bar.setObjectName("ErrorTitleBar")
+        title_layout = QHBoxLayout(title_bar)
+        title_layout.setContentsMargins(18, 10, 10, 10)
+        title = QLabel("VISUALIZATION ERROR")
+        title.setObjectName("ErrorTitle")
+        title_layout.addWidget(title)
+        title_layout.addStretch(1)
+        close_button = QPushButton("×")
+        close_button.setObjectName("ErrorCloseButton")
+        close_button.setFixedSize(30, 30)
+        close_button.clicked.connect(dialog.reject)
+        title_layout.addWidget(close_button)
+        layout.addWidget(title_bar)
+
+        message_label = QLabel(str(message))
+        message_label.setObjectName("ErrorMessage")
+        message_label.setWordWrap(True)
+        message_label.setMinimumWidth(500)
+        layout.addWidget(message_label)
+
+        footer = QWidget(dialog)
+        footer.setObjectName("ErrorFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(12, 8, 12, 12)
+        footer_layout.addStretch(1)
+        ok_button = QPushButton("OK")
+        ok_button.setObjectName("ErrorOkButton")
+        ok_button.setFixedSize(140, 42)
+        ok_button.clicked.connect(dialog.accept)
+        footer_layout.addWidget(ok_button)
+        layout.addWidget(footer)
+
         dialog.setStyleSheet("""
-            QMessageBox { background:#0B1118; border:1px solid #286071; }
-            QLabel { color:#D8E2EA; background:transparent; min-width:360px; }
-            QPushButton {
-                color:#55E6D2; background:#0B1C26; border:1px solid #286071;
-                border-radius:4px; padding:8px 24px; min-width:90px; font-weight:700;
+            #VisualizationErrorDialog {
+                background:#0B1118;
+                border:1px solid #286071;
             }
-            QPushButton:hover { background:#153541; }
+            #ErrorTitleBar {
+                background:#0B1C26;
+                border-bottom:1px solid #286071;
+            }
+            #ErrorTitle {
+                color:#55E6D2;
+                background:transparent;
+                font-size:15px;
+                font-weight:800;
+                letter-spacing:1px;
+            }
+            #ErrorMessage {
+                color:#D8E2EA;
+                background:#0B1118;
+                padding:22px 20px;
+                font-size:14px;
+            }
+            #ErrorFooter { background:#0B1118; }
+            #ErrorCloseButton {
+                color:#AFC2CD;
+                background:transparent;
+                border:0;
+                font-size:22px;
+                font-weight:500;
+            }
+            #ErrorCloseButton:hover { color:#FFFFFF; background:#263B48; }
+            #ErrorOkButton {
+                color:#55E6D2;
+                background:#0B1C26;
+                border:1px solid #286071;
+                border-radius:4px;
+                font-size:14px;
+                font-weight:800;
+            }
+            #ErrorOkButton:hover { background:#153541; }
         """)
+        dialog.adjustSize()
         dialog.exec()
 
     visualization.error.connect(show_visualization_error)
