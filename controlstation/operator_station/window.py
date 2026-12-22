@@ -328,6 +328,21 @@ class OperatorHMI(QMainWindow):
         self.bottom_line = self._line()
         self.page_layout.addWidget(self.bottom_line)
 
+    def set_robot_status(self, robot, status, message):
+        index = int(robot) - 1
+        if index < 0 or index >= len(self.robot_lamps):
+            return
+        lamp = self.robot_lamps[index]
+        state = self.robot_states[index]
+        object_name = {
+            "green": "LampGreen",
+            "red": "LampRed",
+        }.get(status, "LampUnknown")
+        lamp.setObjectName(object_name)
+        lamp.style().unpolish(lamp)
+        lamp.style().polish(lamp)
+        state.setText(str(message).upper())
+
     def _line(self):
         line = QFrame()
         line.setObjectName("Boundary")
