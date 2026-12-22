@@ -97,7 +97,12 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             # Put the archive location FIRST so it remains visible even in
             # error displays that truncate a long rejection message.
             raise RuntimeError(diagnostic.strip()+"\n"+reason)
-        return dict(phases=json.loads((root/"result.json").read_text()),csv=(root/"result.csv").read_bytes())
+        phases=json.loads((root/"result.json").read_text())
+        if (not isinstance(phases,list) or not phases or any(
+                p.get("phase")!="PAINT" or p.get("validation_scope")!="PAINT_ONLY_SIMULATION"
+                or p.get("execution_preflight_required") is not True for p in phases)):
+            raise RuntimeError("AT4 did not produce a painting-only validation result; no export. Update and restart the Control Station.")
+        return dict(phases=phases,csv=(root/"result.csv").read_bytes())
 
 
 def save_at4_csv(path, data):

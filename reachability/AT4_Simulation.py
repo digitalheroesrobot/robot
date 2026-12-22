@@ -11,7 +11,7 @@ from AT4_Scene import MovingScene, AnalysisBudget
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
-from AT4_Planner import prepare, schedule_atx, export_csv, Cancelled, PlanRejected
+from AT4_Planner import prepare, schedule_paint_only, export_csv, Cancelled, PlanRejected
 from AT4_Progress import ValidationProgress
 
 
@@ -110,7 +110,7 @@ def _run(directory,log,progress):
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         with progress.stage("Preparing ATX/AT2 source geometry"):
             prepared=prepare(groups,model,limits,settings,stop,log)
-        phases,selected=schedule_atx(prepared,model,limits,initial,settings,collision_at_x,stop,log,progress=progress)
+        phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress)
         settings=selected
         stop()
         with progress.stage("Final live model and limits verification"):
@@ -131,11 +131,12 @@ def _run(directory,log,progress):
                 start_x_m=settings["current_x"]+settings["conveyor"]*start,
                 end_x_m=settings["current_x"]+settings["conveyor"]*(start+plan["duration"]),
                 target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0,
-                simulation_acceleration_limit_rad_s2=SIMULATION_ACCELERATION_LIMIT_RAD_S2))
+                simulation_acceleration_limit_rad_s2=SIMULATION_ACCELERATION_LIMIT_RAD_S2,
+                validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True))
         with progress.stage("Exporting validated AT4 result"):
             export_csv(directory/"result.csv",phases,model,settings)
             (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
-        log("[AT4] Complete sampled moving-scene preflight; original scene restored. Analysis CSV only; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
+        log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Analysis CSV only; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
     finally:
         try:
             if session is not None:

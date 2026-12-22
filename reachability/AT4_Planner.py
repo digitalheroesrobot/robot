@@ -793,21 +793,90 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
     raise PlanRejected("AT4 final spray-off stop rejected: "+"; ".join(dict.fromkeys(errors)))
 
 
+def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
+                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None):
+    """Validate only actual conveyor-compensated spray strokes.
+
+    Each group is an independent painting certificate, NOT a connected robot
+    trajectory. Approach, transfers and stop belong to execution preflight.
+    Preserve the common forward conveyor clock and reject overlapping groups.
+    """
+    progress=progress if progress is not None else NullProgress()
+    conveyor,_,low,high,axis=_settings_values(settings)
+    if not prepared:
+        raise PlanRejected("No complete ATX source strokes")
+    origin=float(prepared[0]["start_x"])
+    local=dict(settings,current_x=origin,at4_paint_only=True)
+    velocity=axis*conveyor
+    phases=[]
+    previous_end=origin
+    # Check all assigned windows before spending time on numerical IK.
+    for item in prepared:
+        stop()
+        x=float(item["start_x"])
+        duration=float(item["ref"]["duration"])
+        end=x+conveyor*duration
+        if (not np.isfinite([x,duration,end]).all() or duration<=0
+                or x<low-1e-9 or x<previous_end-1e-9
+                or end>min(high,item["end_x"])+1e-9):
+            raise PlanRejected(f"Group {item['group']}: overlapping or invalid fixed ATX painting window")
+        previous_end=end
+    log(f"[AT4 PAINT ONLY] First spray X={origin:.6f}m; no approach, inter-group transfer or stopping checks")
+    log("[AT4 PAINT ONLY] Independent groups; separate execution preflight required")
+    for item in prepared:
+        stop()
+        x=float(item["start_x"])
+        start=(x-origin)/conveyor
+        label=f"Group {item['group']} stroke {item['stroke']}"
+        def check_candidate(paint):
+            samples=sample_times(paint,conveyor)
+            with progress.stage(f"{label}: painting collision validation",len(samples),"collision samples"):
+                for sample in samples:
+                    stop()
+                    position=x+conveyor*float(sample)
+                    progress.collision_started()
+                    try:
+                        valid=collision_at_x(position,paint["spline"](sample))
+                    except BaseException:
+                        progress.collision_failed()
+                        raise
+                    progress.collision_finished(valid)
+                    if not valid:
+                        raise PlanRejected(f"Moving scene rejected painting state at X={position:.6f}m, t={start+sample:.4f}s")
+        try:
+            with progress.stage(f"{label}: moving IK and trajectory optimization"):
+                paint=paint_candidate(item["ref"],item["poses"],item["check"],model,limits,
+                    axis*(x-item["x"]),velocity,stop,ik,log,
+                    candidate_validator=check_candidate,progress=progress)
+        except PlanRejected as exc:
+            raise PlanRejected(f"{label}: compensated painting trajectory rejected: {exc}; fixed ATX timing preserved") from exc
+        phases.append((start,paint,item))
+        log(f"[AT4 PAINT ONLY] {label}: PASS X={x:.6f}..{x+conveyor*paint['duration']:.6f}m, "
+            f"{paint['duration']:.3f}s, {item['speed']*1000:.3f} mm/s")
+    stop()
+    return phases,local
+
+
 def export_csv(path, phases, model, settings):
     """One time-ordered diagnostic CSV, deliberately incompatible with legacy execution."""
     path=Path(path)
     if any(Path(str(path)+suffix).exists() for suffix in (".plan.json",".joints.json")):
         raise ValueError("Choose a new AT4 filename; an existing controller companion must not be reused")
+    paint_only=bool(settings.get("at4_paint_only",False))
+    if paint_only and any(item is None for _,_,item in phases):
+        raise ValueError("Paint-only export cannot include transfers")
     fields=["at4_time_s","phase","surface_group_id","stroke_id","spray_on","product_world_x_m",
             "conveyor_mm_s","target_paint_mm_s","relative_tcp_mm_s","robot_tcp_x_m","robot_tcp_y_m","robot_tcp_z_m",
             "qx","qy","qz","qw",*[f"joint{i}_rad" for i in range(1,8)]]
+    if paint_only:
+        fields.extend(["validation_scope","execution_preflight_required"])
     fd,name=tempfile.mkstemp(prefix=".at4-",dir=path.parent,text=True)
     try:
         with os.fdopen(fd,"w",newline="",encoding="utf-8") as f:
             writer=csv.writer(f); writer.writerow(fields)
             for index,(start,plan,item) in enumerate(phases):
                 times=sample_times(plan,settings["conveyor"])
-                if index<len(phases)-1: times=times[:-1]
+                if not paint_only and index<len(phases)-1: times=times[:-1]
                 for t in times:
                     q=plan["spline"](t); p,r,jac,_=model.fk(q)
                     rel=np.linalg.norm(jac@plan["spline"](t,1)-np.asarray(settings["axis"])*settings["conveyor"])
@@ -815,7 +884,8 @@ def export_csv(path, phases, model, settings):
                         item["group"] if item else "",item["stroke"] if item else "",int(item is not None),
                         f"{settings['current_x']+settings['conveyor']*(start+t):.9f}",
                         settings["conveyor"]*1000,item["speed"]*1000 if item else 0.,rel*1000,
-                        *p,*Rotation.from_matrix(r).as_quat(),*q])
+                        *p,*Rotation.from_matrix(r).as_quat(),*q,
+                        *(["PAINT_ONLY_SIMULATION",1] if paint_only else [])])
         os.replace(name,path)
     finally:
         if os.path.exists(name): os.unlink(name)
