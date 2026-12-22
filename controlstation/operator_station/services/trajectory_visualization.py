@@ -33,7 +33,7 @@ class TrajectoryVisualizationManager(QObject):
         3: "/robot3/paint_visualization",
     }
     # Select which robot visualizations are active for the current test.
-    ACTIVE_ROBOTS = (1,)
+    ACTIVE_ROBOTS = (1, 2, 3)
     PATH_COLORS = (
         (1.0, 0.15, 0.10),
         (0.10, 0.80, 1.00),
