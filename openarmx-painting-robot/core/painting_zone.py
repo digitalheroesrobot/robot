@@ -131,7 +131,13 @@ def scan(points, ids, weights, normals, labels, target, surface, clearance, d,
             cancel()
             if time.monotonic()>=deadline: break
             valid=np.flatnonzero(eligible[k])
-            sub=valid[np.linspace(0,len(valid)-1,min(8,len(valid)),dtype=int)] if len(valid) else np.empty(0,dtype=int)
+            # Boundary stations can have no nominal pose inside the reach
+            # envelope. Keep the station in the report, but never query the
+            # seed index or launch IK on an empty batch.
+            if not len(valid):
+                tested[k]=(0,0)
+                continue
+            sub=valid[np.linspace(0,len(valid)-1,min(8,len(valid)),dtype=int)]
             p=xyz[k,sub]; r=rot[sub]
             hints=feedback.seeds(p,r[:,:,2])
             if workspace is not None:

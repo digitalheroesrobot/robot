@@ -57,6 +57,8 @@ class InverseWorkspace:
     def seeds(self, positions, axes, *, count=3):
         """Nearest orientation/position matches plus distinct joint branches."""
         features=np.concatenate((positions,axes),axis=-1)*self.scale
+        if len(features)==0:
+            return []
         _, ix=self.tree.query(features,k=min(32,len(self.q)))
         result=[]
         for row in np.asarray(ix).reshape(len(features),-1):
