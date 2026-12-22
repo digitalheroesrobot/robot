@@ -183,7 +183,7 @@ class TrajectoryVisualizationManager(QObject):
 
             self._publish_all()
             self.status_changed.emit(
-                f"Loaded {name}: STL and three robot CSV trajectories."
+                f"Loaded {name}: STL and {len(self.ACTIVE_ROBOTS)} active robot CSV trajectory set(s)."
             )
             return True
         except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
@@ -243,6 +243,8 @@ class TrajectoryVisualizationManager(QObject):
             entry_event = dict(pose)
             entry_event["object_id"] = object_id
             entry_event["x"] = x
+            entry_event["entry_x"] = MEGAPOSE_ENTRY_X
+            entry_event["observed_x"] = x
             entry_event["velocity"] = velocity
             entry_event["velocity_valid"] = velocity_valid
             entry_event["monotonic_timestamp"] = observed_time
