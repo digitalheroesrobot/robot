@@ -4,12 +4,13 @@
 import sys
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .window import OperatorHMI
 from .services.robot_environment_manager import RobotEnvironmentManager
 from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
+from .services.trajectory_visualization import TrajectoryVisualizationManager
 
 
 def main():
@@ -55,6 +56,16 @@ def main():
         QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
     """)
     window = OperatorHMI()
+
+    # Keep the visualization ROS context isolated from the Qt and robot-status threads.
+    visualization = TrajectoryVisualizationManager(window)
+    visualization.error.connect(
+        lambda message: QMessageBox.critical(window, "VISUALIZATION ERROR", message)
+    )
+    window.product_selected.connect(visualization.load_product)
+    visualization.start()
+    app.aboutToQuit.connect(visualization.stop)
+
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
     window.set_environment_widget(rviz_widget)
     environment = RobotEnvironmentManager(rviz_widget, window)
