@@ -30,6 +30,7 @@ class PaintingOrchestrator(QObject):
         self._product = None
         self._sequence = 0
         self._seen_objects = set()
+        self._objects = {}
         self._queues = {robot: deque() for robot in ACTIVE_ROBOTS}
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._timer = QTimer(self)
@@ -69,6 +70,7 @@ class PaintingOrchestrator(QObject):
         self._product = dict(selected_product)
         self._armed = True
         self._seen_objects.clear()
+        self._objects.clear()
         self._sequence = 0
         self._timer.start()
         self._write_log("START_ARMED", f"product={self._product.get('name')} active_robots={ACTIVE_ROBOTS}")
@@ -115,10 +117,11 @@ class PaintingOrchestrator(QObject):
             "entry_x": entry_x,
             "entry_timestamp": entry_time,
         }
+        self._objects[object_id] = captured
         self._write_log(
             "OBJECT_ENTRY_CAPTURED",
-            f"object_id={object_id} entry_x={entry_x:.6f} velocity={velocity!r} "
-            f"entry_timestamp={entry_time:.6f}"
+            f"object_id={object_id} pose={captured['pose']!r} "
+            f"velocity={velocity!r} entry_timestamp={entry_time:.6f}"
         )
 
         for robot in ACTIVE_ROBOTS:
