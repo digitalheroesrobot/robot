@@ -25,14 +25,16 @@ def read_model(directory, cancel_event, *, dynamic=False):
         with open(Path(tmp)/"log","w+",encoding="utf-8") as log:
             with subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT) as proc:
                 try:
-                    deadline=time.monotonic()+(25. if dynamic else 15.)
+                    deadline=time.monotonic()+(120. if dynamic else 65.)
                     while proc.poll() is None:
                         if cancel_event.is_set(): raise RuntimeError("Native model request cancelled")
-                        if time.monotonic()>deadline: raise TimeoutError("Robot 1 model request timed out")
+                        if time.monotonic()>deadline:
+                            log.seek(0)
+                            raise TimeoutError("Robot 1 model request timed out: "+log.read()[-1500:])
                         time.sleep(.05)
                     if proc.returncode or not output.is_file():
                         log.seek(0)
-                        raise RuntimeError("Robot 1 model unavailable: "+log.read()[-250:])
+                        raise RuntimeError("Robot 1 model unavailable: "+log.read()[-1500:])
                     model=AxialIK(output.read_text(encoding="utf-8"),"openarmx_body_link0",
                         "openarmx_left_hand_tcp",[f"openarmx_left_joint{i}" for i in range(1,8)])
                     if dynamic:

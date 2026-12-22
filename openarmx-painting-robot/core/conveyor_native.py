@@ -271,7 +271,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             reach_reason=f"Reach envelope unavailable: {exc}"
             progress_callback(reach_reason)
     if dynamic and model is None:
-        raise RuntimeError("Dynamic planner requires live Robot 1 model and joint motion limits; no geometry-only result.")
+        raise RuntimeError("Dynamic planner requires live Robot 1 model and joint motion limits; no geometry-only result.\n"+reach_reason)
     if reach is not None: reach_reason="Robot 1 outer reach envelope; not IK"
     inverse_map=None
     map_report={"source":"unavailable","samples":0,"gpu_batches":0}

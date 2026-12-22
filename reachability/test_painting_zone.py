@@ -48,6 +48,18 @@ class ZoneTests(unittest.TestCase):
         self.assertEqual(index.seeds(np.empty((0,3)),np.empty((0,3))),[])
         self.assertEqual(len(index.seeds(np.array([[.25,0,0]]),np.array([[0,0,1.]]))),1)
 
+    def test_live_model_failure_reports_root_error(self):
+        v=np.array([[0,0,0],[0,0,40],[40,0,40],[40,0,0]],float)
+        f=np.array([[0,1,2],[0,2,3]])
+        profile=dict(standoff_mm=50.,spray_cone_angle_deg=45.,overlap_percent=30.)
+        motion=dict(workspace_conveyor_speed_mm_s=30.,workspace_x_min_m=0.,
+            workspace_x_max_m=.5,workspace_x_resolution_mm=10.)
+        def failed():
+            raise RuntimeError("Missing enabled acceleration limit for openarmx_left_joint4")
+        with self.assertRaisesRegex(RuntimeError,"Missing enabled acceleration limit for openarmx_left_joint4"):
+            generate(v,f,np.ones(2,int),np.ones(2,bool),[1],profile,5.,np.eye(4),np.eye(4),
+                motion,150.,threading.Event(),zone=True,model_loader=failed)
+
     def test_full_zone_preview(self):
         self._check_full_zone_preview()
 
