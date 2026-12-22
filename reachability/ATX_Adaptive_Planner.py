@@ -2,6 +2,7 @@
 import itertools
 import math
 import time
+from types import SimpleNamespace
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
@@ -10,6 +11,7 @@ from AT4_Planner import (surface_check,paint_candidate,transfer,sample_times,
                          full_pose_ik,check_bounds,PlanRejected)
 from Painting_Timing import retime_paint,validate_paint_geometry,validation_samples
 from Compute_Backend import axial_gpu_seed_batch,get_backend
+from Painting_Dynamics import optimize_configurations
 
 
 def speed_candidates(length,seconds,minimum,maximum):
@@ -18,7 +20,7 @@ def speed_candidates(length,seconds,minimum,maximum):
         return []
     average=length/seconds
     if average>=maximum: return []
-    return sorted(set([maximum]+[max(minimum,average*f) for f in (1.06,1.15,1.3,1.5,1.8,2.2)
+    return sorted(set([maximum]+([.98*maximum] if .98*maximum>max(average,minimum) else [])+[max(minimum,average*f) for f in (1.06,1.15,1.3,1.5,1.8,2.2)
                                   if max(minimum,average*f)<=maximum]))
 
 
@@ -77,6 +79,48 @@ def reference_path(stroke,order,xref,request,model,backend,stop):
     return np.asarray(q),np.asarray(poses),check
 
 
+
+def certified_reference(qref, poses, check, model, limits, speed, maximum, stop, log):
+    """Keep requested cruise; recover a smooth redundant joint path if needed.
+
+    The optimizer may select axial roll, but not move the original TCP or
+    spray axis. The original source-surface validator still checks every
+    retimed sample; the moving candidate and live scene are checked later.
+    """
+    poses=np.asarray(poses,float)
+    def certify(q,selected):
+        def geometry(plan):
+            if plan is None:raise PlanRejected("Empty paint reference")
+            validate_paint_geometry(plan,model,selected,list(validation_samples(plan)),
+                sample_validator=check,maximum_speed=maximum)
+        ref=retime_paint(q,model,*limits[:2],paint_speed=speed,jerk=limits[2],
+            geometry_check=geometry,short_stroke=len(selected)<=3,fixed_adaptive_speed=True)
+        geometry(ref)
+        ref["maximum_speed"]=maximum
+        return ref,selected,check
+    try:
+        return certify(qref,poses)
+    except PlanRejected as exc:
+        if len(poses)<4:raise
+        log(f"[ATX SPEED] {speed*1000:.2f} mm/s reference rejected: {exc}; smoothing joint path")
+    targets=[SimpleNamespace(row_index=i,x=p[0],y=p[1],z=p[2],
+        qx=p[3],qy=p[4],qz=p[5],qw=p[6]) for i,p in enumerate(poses)]
+    accepted=[]
+    def validate(q,selected,_distance,_radius):
+        accepted.append(certify(q,selected))
+    optimize_configurations(model,targets,poses,qref,{},*limits[:2],speed,0.,180.,
+        stop=stop,budget=4.,candidate_validator=validate,
+        log=lambda message:log(f"[ATX SPEED] {message}"))
+    if not accepted:raise PlanRejected("No certified smoothed painting reference")
+    return accepted[-1]
+
+
+def reference_stations(candidates,lo,hi):
+    """Try the centre first, then the earliest and latest sampled stations."""
+    return list(dict.fromkeys([min(candidates,key=lambda x:abs(x-(lo+hi)/2)),
+                                min(candidates),max(candidates)]))
+
+
 def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print,
              backend=None,reference_builder=reference_path,ik=full_pose_ik,budget_s=300.,max_attempts=100):
     """Complete schedule or fail; all strokes inside their own sampled group window."""
@@ -89,7 +133,7 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
         raise PlanRejected("Invalid approved moving painting settings")
     backend=backend or get_backend()
     start_time=time.monotonic()
-    attempts=0; cache={}; last="no feasible timing window"
+    attempts=0; cache={}; timing_cache={}; last="no feasible timing window"
     groups=request["groups"]
     by_group={int(g["group"]):g for g in groups}
     if not groups or len(by_group)!=len(groups): raise PlanRejected("Missing or duplicate groups")
@@ -109,8 +153,25 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
     def get_ref(stroke,order,x):
         key=(stroke["id"],tuple(order),x)
         if key not in cache:
-            cache[key]=reference_builder(stroke,order,x,request,model,backend,guard)
+            try:
+                cache[key]=reference_builder(stroke,order,x,request,model,backend,guard)
+            except PlanRejected as exc:
+                cache[key]=str(exc)
+                log(f"[ATX SPEED] reference rejected at X={x:.6f}: {exc}")
+        if isinstance(cache[key],str):raise PlanRejected(cache[key])
         return cache[key]
+    def get_timing(stroke,order,x,speed):
+        key=(stroke["id"],tuple(order),x,speed)
+        if key not in timing_cache:
+            try:
+                qref,poses,check=get_ref(stroke,order,x)
+                timing_cache[key]=certified_reference(qref,poses,check,model,limits,
+                    speed,maximum,guard,log)
+            except PlanRejected as exc:
+                timing_cache[key]=str(exc)
+                log(f"[ATX SPEED] stationary timing rejected at X={x:.6f}, {speed*1000:.2f} mm/s: {exc}")
+        if isinstance(timing_cache[key],str):raise PlanRejected(timing_cache[key])
+        return timing_cache[key]
     def finish(x,q,v,a,phases):
         nonlocal last
         for d in (.25,.5,1.,2.,4.):
@@ -145,46 +206,46 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
         candidates=[s["x_m"] for s in request["catalogue"]["stations"] if lo-1e-9<=s["x_m"]<=hi+1e-9
                     and required and required.issubset({r["pose_index"] for r in s["solutions"]})]
         if not candidates:return None
-        xref=min(candidates,key=lambda t:abs(t-(lo+hi)/2))
+        tested_starts=set()
         for lead in (.25,.5,1.,2.,4.,8.):
             guard()
             start=max(lo,x+conveyor*lead); duration=(start-x)/conveyor
+            if start in tested_starts:continue
+            tested_starts.add(start)
             available=(hi-start)/conveyor-remaining_transfers
             speeds=speed_candidates(remaining,available,minimum,maximum)
             if not speeds:continue
             for knot_order in stroke_orders(stroke["points"]):
-                guard()
-                try:qref,poses,check=get_ref(stroke,knot_order,xref)
-                except PlanRejected as exc:
-                    last=str(exc);log(f"[ATX SPEED] reference rejected: {exc}");continue
-                for speed in speeds:
-                    guard();attempts+=1;guard()
-                    try:
-                        def geometry(ref):
-                            if ref is None:raise PlanRejected("Empty paint reference")
-                            validate_paint_geometry(ref,model,poses,list(validation_samples(ref)),
-                                sample_validator=check,maximum_speed=maximum)
-                        ref=retime_paint(qref,model,*limits[:2],paint_speed=speed,jerk=limits[2],
-                            geometry_check=geometry,short_stroke=len(poses)<=3,fixed_adaptive_speed=True)
-                        geometry(ref)
-                        end=start+conveyor*ref["duration"]
-                        if end>hi+1e-9:raise PlanRejected("Actual ramp-aware duration exceeds ATX window")
-                        ref["maximum_speed"]=maximum
-                        paint=paint_candidate(ref,poses,check,model,limits,axis*(start-xref),axis*conveyor,guard,ik,log)
-                        s=paint["spline"]
-                        lead_plan=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),duration)
-                        check_collision(lead_plan,x); check_collision(paint,start)
-                        covered=sorted({i for p in stroke["points"] for i in p.get("atx_pose_ids",[])})
-                        item=dict(group=stroke["group"],stroke=stroke["id"],speed=speed,rows=len(poses),
-                            covered_pose_ids=covered,source_stroke=stroke.get("source_stroke",stroke["id"]),
-                            length_mm=stroke["length_mm"],window=[lo,hi],reference_x_m=xref,
-                            direction="forward" if knot_order[1]-knot_order[0] in (1,2-len(stroke["points"])) else "reverse")
-                        log(f"[ATX SPEED] group {group['group']} stroke {stroke['id']} passed X={start:.6f}–{end:.6f}, {speed*1000:.2f} mm/s")
-                    except PlanRejected as exc:
-                        last=str(exc);log(f"[ATX SPEED] rejected: {exc}");continue
-                    res=search(order,gi,si+1,window,end,s(paint["duration"]),s(paint["duration"],1),s(paint["duration"],2),
-                               phases+[(x,lead_plan,None),(start,paint,item)])
-                    if res is not None:return res
+                for xref in reference_stations(candidates,lo,hi):
+                    guard()
+                    if isinstance(cache.get((stroke["id"],tuple(knot_order),xref)),str):continue
+                    for speed in speeds:
+                        guard()
+                        key=(stroke["id"],tuple(knot_order),xref,speed)
+                        # A stationary timing failure cannot be repaired by
+                        # repeating the same path at a different conveyor start.
+                        if isinstance(cache.get(key[:3]),str):break
+                        if isinstance(timing_cache.get(key),str):continue
+                        attempts+=1;guard()
+                        try:
+                            ref,poses,check=get_timing(stroke,knot_order,xref,speed)
+                            end=start+conveyor*ref["duration"]
+                            if end>hi+1e-9:raise PlanRejected("Actual ramp-aware duration exceeds ATX window")
+                            paint=paint_candidate(ref,poses,check,model,limits,axis*(start-xref),axis*conveyor,guard,ik,log)
+                            s=paint["spline"]
+                            lead_plan=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),duration)
+                            check_collision(lead_plan,x); check_collision(paint,start)
+                            covered=sorted({i for p in stroke["points"] for i in p.get("atx_pose_ids",[])})
+                            item=dict(group=stroke["group"],stroke=stroke["id"],speed=speed,rows=len(poses),
+                                covered_pose_ids=covered,source_stroke=stroke.get("source_stroke",stroke["id"]),
+                                length_mm=stroke["length_mm"],window=[lo,hi],reference_x_m=xref,
+                                direction="forward" if knot_order[1]-knot_order[0] in (1,2-len(stroke["points"])) else "reverse")
+                            log(f"[ATX SPEED] group {group['group']} stroke {stroke['id']} passed X={start:.6f}–{end:.6f}, {speed*1000:.2f} mm/s")
+                        except PlanRejected as exc:
+                            last=str(exc);log(f"[ATX SPEED] rejected: {exc}");continue
+                        res=search(order,gi,si+1,window,end,s(paint["duration"]),s(paint["duration"],1),s(paint["duration"],2),
+                                   phases+[(x,lead_plan,None),(start,paint,item)])
+                        if res is not None:return res
         return None
     original=sorted(by_group,key=lambda i:min(w[1] for w in by_group[i]["windows"]))
     orders=[tuple(original)]

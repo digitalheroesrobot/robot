@@ -4,7 +4,9 @@ from pathlib import Path
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
-from ATX_Adaptive_Planner import schedule,speed_candidates,stroke_orders,PlanRejected
+from ATX_Adaptive_Planner import (schedule,speed_candidates,stroke_orders,PlanRejected,
+    reference_path,certified_reference,reference_stations)
+from Painting_Timing import retime_paint,validate_bounds
 from Compute_Backend import ComputeBackend
 from core.atx_adaptive_speed import prepare_geometry
 
@@ -87,6 +89,50 @@ class AdaptiveTests(unittest.TestCase):
         self.assertLessEqual(start+.03*p["duration"],.5+1e-9)
         self.assertGreater(item["speed"],.161)
         self.assertGreater(len(checked),300)
+
+    def test_dynamics_recovery_preserves_requested_speed_and_original_surface(self):
+        model=LinearRobot();limits=(np.full(7,2.),np.full(7,10.),np.full(7,np.inf))
+        r=request()
+        stroke=r["groups"][0]["strokes"][0]
+        backend=ComputeBackend("cpu",log=lambda _:None)
+        q,poses,check=reference_path(stroke,list(range(len(stroke["points"]))),.45,r,model,backend,lambda:None)
+        # Redundant joint oscillation: every TCP is independently perfect,
+        # but the original acceleration is impossible at the requested speed.
+        q[:,4]=.015*(-1.)**np.arange(len(q))
+        with self.assertRaisesRegex(PlanRejected,"Acceleration"):
+            retime_paint(q,model,*limits[:2],paint_speed=.15,jerk=limits[2],fixed_adaptive_speed=True)
+        messages=[]
+        ref,selected,_=certified_reference(q,poses,check,model,limits,.15,.3,lambda:None,messages.append)
+        self.assertEqual(ref["cruise_speed"],.15)
+        np.testing.assert_allclose(selected[:,:3],poses[:,:3],atol=1e-5)
+        validate_bounds(ref["spline"],model.lower,model.upper,*limits,subdivide_derivatives=True)
+        self.assertTrue(any("smoothing joint path" in m for m in messages))
+        def jittered(stroke,order,x,r,model,backend,stop):
+            q,poses,check=reference_path(stroke,order,x,r,model,backend,stop)
+            q[:,4]=.015*(-1.)**np.arange(len(q))
+            return q,poses,check
+        r["settings"]["min_speed"]=.15
+        phases,chosen=schedule(r,model,limits,np.array([.375,0.,.2,0.,0.,0.,0.]),
+            lambda *_:True,backend=backend,ik=exact_ik,reference_builder=jittered,
+            log=lambda _:None,budget_s=30.)
+        t,paint,item=next((t,p,item) for t,p,item in phases if item)
+        self.assertEqual(paint["cruise_speed"],item["speed"])
+        self.assertLessEqual(chosen["current_x"]+.03*(t+paint["duration"]),.5+1e-9)
+        validate_bounds(paint["spline"],model.lower,model.upper,*limits,subdivide_derivatives=True)
+
+    def test_reference_failure_cached_and_other_stations_tried(self):
+        model=LinearRobot();limits=(np.full(7,2.),np.full(7,10.),np.full(7,np.inf))
+        calls=[]
+        def reject(stroke,order,x,*args):
+            calls.append((tuple(order),x))
+            raise PlanRejected("synthetic reference failure")
+        self.assertEqual(reference_stations([.405,.45,.5],.405,.5),[.45,.405,.5])
+        with self.assertRaises(PlanRejected):
+            schedule(request(),model,limits,np.zeros(7),lambda *_:True,
+                backend=ComputeBackend("cpu",log=lambda _:None),reference_builder=reject,
+                log=lambda _:None,budget_s=10.)
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertEqual({x for _,x in calls},{.405,.45,.5})
 
     def test_collision_never_exports_partial_schedule(self):
         with self.assertRaises(PlanRejected):

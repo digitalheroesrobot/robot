@@ -199,3 +199,29 @@ are named separately, e.g. `robot1_group1_0.405_0.5__group2_0.82_0.9.json`.
 A group with no positive sample is named `unavailable`. The filename is only
 a representative band; the JSON still contains the entire catalogue with
 all sampled X stations and all disjoint bands.
+
+### Recovery from joint position/acceleration rejection
+
+Independently reachable ATX poses can still form a dynamically impossible
+joint spline. The adaptive planner first attempts the unchanged exact retimer
+at the calculated cruise speed. If rejected, it invokes the existing
+whole-stroke redundant-joint spline optimizer with a bounded four-second
+numerical fitting budget per candidate. The optimizer keeps the TCP position
+and spray axis at the selected knots, allowing axial tool roll to change.
+The original surface witness checks, dense selected-pose corridor, measured
+cruise speed and live joint bounds must still pass on the recovered spline.
+
+The scheduler tests the centre, earliest and latest confirmed sampled
+reference X positions, different stroke directions/start points, and cruise
+candidates within the approved range. It caches stationary IK and timing
+failures within one run, so changing the transfer/start time does not simply
+repeat an identical rejected stationary calculation. Moving IK, moving
+geometry, final joint limits, collision and spray-off transfers are still
+certified independently. The original AT2/AT3/AT4 algorithms are unchanged.
+GPU acceleration is available through the existing batched numerical FK
+optimizer when CUDA is usable; CPU fallback remains supported.
+
+The offline ATX adaptive regression now also exercises a redundant joint
+with an initially excessive acceleration at 150 mm/s, tests successful
+recovery at that same cruise speed and checks the complete moving schedule.
+The CSV remains an analysis export, not an executable controller job.
