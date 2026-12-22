@@ -1565,6 +1565,43 @@ class OpenArmXCSVTcpJsonPath(Node):
             trajectory, 'Initial approach', retime=False
         )
 
+    def wait_for_paint_trigger(self):
+        """Hold after the initial approach until the HMI releases the paint trigger."""
+        if not self.trigger_file:
+            return True
+
+        if self.ready_file:
+            ready_parent = os.path.dirname(self.ready_file)
+            if ready_parent:
+                os.makedirs(ready_parent, exist_ok=True)
+            with open(self.ready_file, 'w', encoding='utf-8') as stream:
+                stream.write('READY\\n')
+                stream.flush()
+
+        self._emit_status(
+            'APPROACH_READY_WAITING_FOR_START_X',
+            'Initial approach completed; waiting for the object-specific paint-start trigger.'
+        )
+        self.get_logger().info(
+            f'Initial approach completed. Waiting for paint trigger file: {self.trigger_file}'
+        )
+        while rclpy.ok() and not os.path.isfile(self.trigger_file):
+            time.sleep(0.05)
+
+        if not rclpy.ok():
+            self._emit_status(
+                'JOB_EXECUTION_FAILED',
+                'ROS shutdown occurred while waiting for the paint-start trigger.'
+            )
+            return False
+
+        self._emit_status(
+            'PAINT_START_TRIGGERED',
+            'The object reached its configured robot start X; painting may begin.'
+        )
+        self.get_logger().info('Paint-start trigger received.')
+        return True
+
     def execute_remaining_trajectory(self, trajectory=None):
         remaining=trajectory if trajectory is not None else self._planned_remaining_trajectory
         if remaining is None:
@@ -1588,6 +1625,8 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
         if not self.execute_initial_approach():
             self._emit_status('JOB_EXECUTION_FAILED','Initial approach failed; Remaining was not started.')
+            return False
+        if not self.wait_for_paint_trigger():
             return False
         if not self.execute_remaining_trajectory():
             self._emit_status('JOB_EXECUTION_FAILED','Integrated Remaining execution failed.')
@@ -1613,6 +1652,8 @@ def main(args=None):
     parser.add_argument('--velocity-scale', type=float, default=0.20)
     parser.add_argument('--tcp-speed', type=float, default=0.25)
     parser.add_argument('--acceleration-scale', type=float, default=0.40)
+    parser.add_argument('--ready-file', default=None)
+    parser.add_argument('--trigger-file', default=None)
     options, ros_args = parser.parse_known_args(args)
 
     if not 0.0 < options.velocity_scale <= 1.0:
@@ -1630,6 +1671,8 @@ def main(args=None):
             velocity_scale=options.velocity_scale,
             acceleration_scale=options.acceleration_scale,
             tcp_speed=options.tcp_speed,
+            ready_file=options.ready_file,
+            trigger_file=options.trigger_file,
             collision_checking=True,
         )
         return 0 if node.run() else 1
