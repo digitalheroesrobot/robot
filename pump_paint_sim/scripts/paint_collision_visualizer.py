@@ -655,6 +655,19 @@ class PaintVisualizer(Node):
         except OSError:
             return False
 
+    def _at4_moving_display_active(self):
+        """Suppress only the stationary visual mesh while AT4 renders motion.
+
+        The short-lived, mesh-specific visual lease never changes collision
+        geometry or registration. A crashed executor expires automatically.
+        """
+        try:
+            data=json.loads(Path("/tmp/openarmx_at4_execution_visual.json").read_text(encoding="utf-8"))
+            age=time.monotonic()-float(data["monotonic"])
+            return 0 <= age <= 1.5 and Path(data["mesh"]).resolve()==self.mesh_path.resolve()
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
+
     def publish_visualization(self):
 
         self.show_trajectories = self._read_trajectory_visibility()
@@ -737,7 +750,15 @@ class PaintVisualizer(Node):
         # Product visual mesh
         # ------------------------------------------
 
-        if not self.hide_product:
+        if not self.hide_product and self._at4_moving_display_active():
+            product=Marker()
+            product.header.frame_id=PRODUCT_FRAME
+            product.header.stamp=self.get_clock().now().to_msg()
+            product.ns="pump_product"
+            product.id=0
+            product.action=Marker.DELETE
+            array.markers.append(product)
+        elif not self.hide_product:
             product = Marker()
             product.header.frame_id = PRODUCT_FRAME
             product.header.stamp = self.get_clock().now().to_msg()

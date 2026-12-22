@@ -2214,7 +2214,7 @@ class PaintingWorkPage(QFrame):
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
         if self._is_at4_csv(path):
-            self._log("AT4 compensated CSV loaded. Use RUN ORIGINAL CSV for timed simulation replay.")
+            self._log("AT4 compensated CSV loaded. Use RUN ORIGINAL CSV for direct timed simulation motion.")
         # Both AT2 and AT4 TCP columns are already in Robot 1 base-frame metres.
         # The existing RViz visualizer reads those columns without transforming
         # them; world_x_m is extra metadata, not a second TCP X offset.
@@ -4104,18 +4104,18 @@ class PaintingWorkPage(QFrame):
             return "world_x_m" in (csv.DictReader(stream).fieldnames or [])
 
     def _run_at4_replay(self, source_csv):
-        """AT4 painting-only samples must never reach a legacy IK or hardware controller."""
+        """AT4 executes only through its dedicated, fake-hardware joint controller."""
         if self._environment_mode != "simulation" or not self._process_active("environment_process"):
-            QMessageBox.warning(self, "AT4 replay", "Start the simulation environment. AT4 exports are not hardware execution plans.")
+            QMessageBox.warning(self, "AT4 simulation", "Start the simulation environment. AT4 exports are not hardware execution plans.")
             return
         if self._conveyor_sequence is not None or self._conveyor_job_config is not None:
-            QMessageBox.warning(self, "AT4 replay", "Stop the legacy conveyor sequence first.")
+            QMessageBox.warning(self, "AT4 simulation", "Stop the legacy conveyor sequence first.")
             return
         for attr in ("painting_process", "robot2_painting_process", "robot3_painting_process",
                      "home_process", "robot2_home_process", "robot3_home_process",
                      "zero_calibration_process", "conveyor_motion_process"):
             if self._process_active(attr) or terminal_process_group_exists(self._process_groups.get(attr)) or attr in self._stopping:
-                QMessageBox.warning(self, "AT4 replay", f"Wait for {attr} to finish.")
+                QMessageBox.warning(self, "AT4 simulation", f"Wait for {attr} to finish.")
                 return
         try:
             if not Path(str(source_csv)+".joints.json").is_file():
@@ -4130,20 +4130,24 @@ class PaintingWorkPage(QFrame):
                     for k,d in (("y",.005),("z",1.2),("roll",-71.85),("pitch",-23.82),("yaw",180.))]
             if not all(math.isfinite(v) for v in [speed,*pose]) or speed <= 0:
                 raise ValueError("Invalid conveyor settings or product pose.")
-            script = self.PAINT_DIR / "openarmx_at4_replay.py"
+            current_x = float(settings.value("pump_paint_sim/world_product_pose/x", .590))
+            if not math.isfinite(current_x):
+                raise ValueError("Invalid current product World X.")
+            script = self.PAINT_DIR / "openarmx_at4_execute.py"
             if not script.is_file():
-                raise ValueError("AT4 replay script missing; update the repository.")
+                raise ValueError("AT4 direct controller script missing; update the repository.")
         except (OSError, TypeError, ValueError) as exc:
-            QMessageBox.warning(self, "AT4 replay", str(exc))
+            QMessageBox.warning(self, "AT4 simulation", str(exc))
             return
-        if QMessageBox.question(self, "AT4 — simulation replay",
-                "Replay solved Robot 1 joint samples and conveyor timing without IK. "
-                "This is an isolated visualization; approaches and transfers are not certified. "
-                "No actuator or spray commands will be sent. Continue?",
+        if QMessageBox.question(self, "AT4 — direct simulated controller",
+                "Move Robot 1 in the verified fake-hardware simulation using saved joints and conveyor timing. "
+                "Approach, painting interpolation and transfers must pass preflight. "
+                "No real hardware or spray commands will be sent. Continue?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         args = ["python3", str(script), "--csv", str(source_csv), "--conveyor-mm-s", str(speed),
-                "--replay-simulation", "--mesh", str(mesh), "--product-pose", *map(str,pose)]
+                "--execute-fake-hardware", "--mesh", str(mesh), "--product-pose", *map(str,pose),
+                "--current-x", str(current_x)]
         command = ("source /opt/ros/humble/setup.bash && source ~/openarmx_ws/install/setup.bash && "
                    "unset GTK_PATH && exec " + " ".join(map(shlex.quote,args)))
         self._conveyor_preview_only = True
@@ -4152,7 +4156,7 @@ class PaintingWorkPage(QFrame):
         self._painting_stop_requested = False
         self._painting_result_recorded = True
         self._validated_real_motion = False
-        self._launch_managed_process("painting_process",command,self.PAINT_DIR,"AT4 SIMULATION REPLAY")
+        self._launch_managed_process("painting_process",command,self.PAINT_DIR,"AT4 DIRECT SIMULATION")
         self._refresh_controls()
 
     def run_original_csv(self):

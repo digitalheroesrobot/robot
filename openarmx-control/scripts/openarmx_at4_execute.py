@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""AT4 direct joint execution on verified ROS 2 fake hardware only.
+
+The paint-only files never authorize hardware. Reconstruct the exact controller
+interpolation, validate all phases against the moving CAD scene, then send one
+timed FollowJointTrajectory goal. No Cartesian planner or IK is called.
+"""
+import argparse
+import itertools
+import math
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+import numpy as np
+from scipy.interpolate import BPoly, CubicSpline, make_interp_spline
+from scipy.spatial.transform import Rotation, Slerp
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/"reachability"))
+from Painting_Timing import PlanRejected, validate_bounds, validation_samples
+from openarmx_at4_replay import load_pair, numbers, JOINTS, RVIZ_TOPIC
+
+NANO = 1_000_000_000
+POSITION_TOL = .0001
+ANGLE_TOL = math.radians(.1)
+SAMPLE_JOINT_TOL = 1e-7
+
+
+def make_plan(times, q, v, a, *, paint=False, speed=0.):
+    times = np.asarray(times, float)
+    q, v, a = [np.asarray(x, float) for x in (q,v,a)]
+    if (times.ndim != 1 or len(times)<2 or np.any(np.diff(times)<=0)
+            or any(x.shape != (len(times),7) or not np.isfinite(x).all() for x in (q,v,a))):
+        raise PlanRejected("Invalid timed joint knots")
+    spline = BPoly.from_derivatives(times, np.stack((q,v,a),axis=1))
+    return dict(times=times,positions=q,velocities=v,accelerations=a,spline=spline,
+                duration=times[-1]-times[0],paint=paint,cruise_speed=speed)
+
+
+def bounds(plan, model, limits):
+    validate_bounds(plan["spline"],model.lower,model.upper,*limits,subdivide_derivatives=True)
+
+
+def clock_knots(samples):
+    """Collapse only sub-resolution knots; verify all original samples later."""
+    t = np.asarray([round(s.t*NANO) for s in samples], dtype=np.int64)
+    q = np.asarray([s.joints for s in samples])
+    keep = [0]
+    for i in range(1,len(t)-1):
+        if t[i]-t[keep[-1]] >= 100_000 and t[-1]-t[i]>=100_000:
+            keep.append(i)
+    keep.append(len(t)-1)
+    if t[-1]<=t[0] or np.any(np.diff(t[keep])<=0):
+        raise PlanRejected("AT4 samples cannot be represented on controller clock")
+    return t/NANO,q,t[keep]/NANO,q[keep]
+
+
+def verify_geometry(plan, samples, model):
+    """Check every saved joint/TCP and dense interpolated compensated TCP."""
+    t = np.asarray([round(s.t*NANO)/NANO for s in samples])
+    q = np.asarray([s.joints for s in samples])
+    if np.max(np.abs(plan["spline"](t)-q)) > SAMPLE_JOINT_TOL:
+        raise PlanRejected("Controller spline does not retain saved AT4 joints")
+    poses=np.asarray([s.pose for s in samples])
+    # Slerp needs unique times. A sub-nanosecond duplicate is checked below
+    # against its original joint and TCP before constructing the interpolant.
+    unique=np.r_[True,np.diff(t)>0]
+    for ti, qi, pose in zip(t,q,poses):
+        p,r,*_=model.fk(qi)
+        if (np.linalg.norm(p-pose[:3])>1e-6
+                or (Rotation.from_matrix(r).inv()*Rotation.from_quat(pose[3:])).magnitude()>1e-5):
+            raise PlanRejected("Saved AT4 joints do not match CSV TCP/live model")
+        p,r,*_=model.fk(plan["spline"](ti))
+        if (np.linalg.norm(p-pose[:3])>POSITION_TOL
+                or (Rotation.from_matrix(r).inv()*Rotation.from_quat(pose[3:])).magnitude()>ANGLE_TOL):
+            raise PlanRejected("Interpolated controller knot lost AT4 TCP")
+    tt, pp = t[unique], poses[unique]
+    orient = Slerp(tt,Rotation.from_quat(pp[:,3:]))
+    for ti,qi in validation_samples(plan):
+        p,r,*_=model.fk(qi)
+        ref=np.array([np.interp(ti,tt,pp[:,j]) for j in range(3)])
+        if (np.linalg.norm(p-ref)>POSITION_TOL
+                or (Rotation.from_matrix(r).inv()*orient(ti)).magnitude()>ANGLE_TOL):
+            raise PlanRejected("Dense controller spline differs from compensated AT4 TCP")
+
+
+def paint_plan(samples, model, limits):
+    original_t, original_q, t,q = clock_knots(samples)
+    zero=np.zeros(7)
+    errors=[]
+    for method in ("quintic","cubic","clamped"):
+        try:
+            local=t-t[0]
+            if method=="quintic":
+                source=make_interp_spline(local,q,k=5)
+            elif method=="cubic":
+                source=CubicSpline(local,q)
+            else:
+                source=CubicSpline(local,q,bc_type=((1,zero),(1,zero)))
+            v,a=source(local,1),source(local,2)
+            # AT4 may have nonzero endpoint velocity (moving conveyor and
+            # fixed-time spray); transfer polynomials match that actual state.
+            plan=make_plan(t,q,v,a,paint=True,speed=samples[0].speed_mm_s/1000)
+            bounds(plan,model,limits)
+            verify_geometry(plan,samples,model)
+            return plan
+        except (ValueError,RuntimeError) as exc:
+            errors.append(f"{method}: {exc}")
+    raise PlanRejected("Fixed AT4 timing cannot be certified: "+"; ".join(errors))
+
+
+def transfer_plan(points, model, limits, *, start=None,end=None, start_va=None,end_va=None):
+    """Joint-only C2 transfer with exact boundary velocity/acceleration."""
+    points=np.asarray(points,float)
+    zero=np.zeros(7)
+    sv,sa=start_va if start_va is not None else (zero,zero)
+    ev,ea=end_va if end_va is not None else (zero,zero)
+    if len(points)<2:
+        raise PlanRejected("No joint transfer")
+    # Allocate each edge time by its length and boundary motion. Search fixed
+    # durations deterministically; interior joint-only route knots are at rest.
+    delta=np.abs(np.diff(points,axis=0))
+    weights=np.maximum(.02,np.maximum(np.max(2*delta/limits[0],axis=1),
+                                      np.sqrt(np.max(6*delta/limits[1],axis=1))))
+    weights[0]=max(weights[0],np.max(np.abs(sv)/limits[1]))
+    weights[-1]=max(weights[-1],np.max(np.abs(ev)/limits[1]))
+    minimum=float(weights.sum())
+    if start is not None and end is not None:
+        durations=[end-start]
+    else:
+        durations=np.unique(np.r_[minimum*np.geomspace(.5,8.,28),.02,.05,.1,.2,.5,1.,2.,4.,8.])
+        durations=durations[durations<=30.]
+    v=np.zeros_like(points); a=np.zeros_like(points)
+    v[0],a[0],v[-1],a[-1]=sv,sa,ev,ea
+    last=None
+    for d in durations:
+        if d<=0: continue
+        d=math.ceil(d*NANO)/NANO if start is None or end is None else d
+        begin=end-d if start is None else start
+        finish=begin+d if end is None else end
+        t=np.rint((begin+np.r_[0,np.cumsum(weights)/weights.sum()*d])*NANO)/NANO
+        t[0],t[-1]=round(begin*NANO)/NANO,round(finish*NANO)/NANO
+        try:
+            p=make_plan(t,points,v,a)
+            refined=np.unique(np.rint(np.concatenate([np.linspace(l,r,5) for l,r in zip(t,t[1:])])*NANO)/NANO)
+            p=make_plan(refined,p["spline"](refined),p["spline"](refined,1),p["spline"](refined,2))
+            bounds(p,model,limits)
+            return p
+        except PlanRejected as exc: last=exc
+    raise PlanRejected(f"Joint transfer timing not certified: {last}")
+
+
+def stopping_plan(paint, model, limits):
+    q,v,a=(paint[key][-1] for key in ("positions","velocities","accelerations"))
+    if np.max(np.abs(v))<=1e-9 and np.max(np.abs(a))<=1e-7:
+        return None
+    t=paint["times"][-1]
+    zero=np.zeros(7)
+    last=None
+    for duration in np.geomspace(.02,5.,45):
+        d=math.ceil(duration*NANO)/NANO
+        # Integral of cubic velocity taper with initial v,a and final 0,0.
+        target=q+.5*d*v+d*d*a/12
+        try:
+            result=make_plan([t,round((t+d)*NANO)/NANO],[q,target],[v,zero],[a,zero])
+            bounds(result,model,limits)
+            return result
+        except PlanRejected as exc: last=exc
+    raise PlanRejected(f"Joint braking trajectory not certified: {last}")
+
+
+def leading_plan(paint, model, limits):
+    q,v,a=(paint[key][0] for key in ("positions","velocities","accelerations"))
+    if np.max(np.abs(v))<=1e-9 and np.max(np.abs(a))<=1e-7:
+        return None
+    t=paint["times"][0]
+    zero=np.zeros(7); last=None
+    for duration in np.geomspace(.02,5.,45):
+        d=math.ceil(duration*NANO)/NANO
+        # Time reversal of the stopping taper.
+        source=q-.5*d*v+d*d*a/12
+        try:
+            result=make_plan([round((t-d)*NANO)/NANO,t],[source,q],[zero,v],[zero,a])
+            bounds(result,model,limits)
+            return result
+        except PlanRejected as exc: last=exc
+    raise PlanRejected(f"Joint lead-in not certified: {last}")
+
+
+class CollisionRejected(PlanRejected):
+    pass
+
+
+def dense_check(plan, collision, world_x, conveyor, *, check_geometry=None):
+    """Retain original joint sampling and maximum 1 mm product displacement."""
+    previous=None
+    count=0
+    def check(t,q):
+        nonlocal count
+        count+=1
+        if not collision(world_x(t),q):
+            raise CollisionRejected(f"Collision or invalid joint state at t={t:.6f}s, X={world_x(t):.6f}m")
+    for t,q in validation_samples(plan):
+        if previous is not None:
+            n=max(1, math.ceil((t-previous)*conveyor/.001))
+            for u in np.linspace(previous,t,n+1)[1:-1]:
+                check(float(u),plan["spline"](u))
+        check(t,q)
+        previous=t
+    return count
+
+
+def combine(phases, model, limits):
+    """One continuous C2 action, exact nanosecond clock; no inter-stroke pause."""
+    t=[]; q=[]; v=[]; a=[]
+    origin=phases[0]["times"][0]
+    for phase in phases:
+        ts=np.rint((phase["times"]-origin)*NANO).astype(np.int64)
+        start=0
+        if t:
+            if (ts[0]!=t[-1] or np.max(np.abs(phase["positions"][0]-q[-1]))>1e-9
+                    or np.max(np.abs(phase["velocities"][0]-v[-1]))>1e-8
+                    or np.max(np.abs(phase["accelerations"][0]-a[-1]))>1e-7):
+                raise PlanRejected("AT4 sequence has discontinuous joint state or timing")
+            start=1
+        t.extend(ts[start:]); q.extend(phase["positions"][start:])
+        v.extend(phase["velocities"][start:]); a.extend(phase["accelerations"][start:])
+    result=make_plan(np.asarray(t)/NANO,q,v,a)
+    bounds(result,model,limits)
+    return result,origin
+
+
+def prepare(samples, initial, model, limits, conveyor, collision, *, route=None, log=print, minimum_x=0.):
+    """All paints plus joint-space approach/gaps, prevalidated before dispatch."""
+    groups=[tuple(s) for _,s in itertools.groupby(samples,key=lambda s:s.group)]
+    first=samples[0]
+    moving_start=first.t
+    def x(t): return first.world_x+(max(t,moving_start)-first.t)*conveyor
+    paints=[]
+    for g in groups:
+        p=paint_plan(g,model,limits)
+        paints.append(p)
+        log(f"[AT4 EXEC] Group {g[0].group}: saved timing {p['duration']:.6f}s, {len(g)} samples")
+    phases=[]
+    # Pre-position at rest while the virtual conveyor is parked at the
+    # lead-in origin. Only the short validated lead-in and paint schedule
+    # consume forward conveyor travel. ATX painting times remain unchanged.
+    lead=leading_plan(paints[0],model,limits)
+    if lead is not None:
+        moving_start=lead["times"][0]
+        entry=lead["positions"][0]
+    else:
+        moving_start=paints[0]["times"][0]
+        entry=paints[0]["positions"][0]
+    if x(moving_start)<minimum_x-1e-9:
+        raise PlanRejected("Conveyor lead-in exceeds available start range")
+    if np.max(np.abs(initial-entry))>1e-9:
+        def initial_candidate(points):
+            tr=transfer_plan(points,model,limits,end=moving_start)
+            count=dense_check(tr,collision,x,conveyor)
+            log(f"[AT4 EXEC] Stationary-conveyor joint approach certified: {tr['duration']:.3f}s, {count} collision samples; parked X={x(moving_start):.6f}m")
+            return tr
+        try:
+            tr=initial_candidate([initial,entry])
+        except CollisionRejected:
+            if route is None: raise
+            points=route(initial,entry,x(moving_start))
+            if points is None: raise PlanRejected("No joint-space approach")
+            tr=initial_candidate(points)
+        phases.append(tr)
+    if lead is not None:
+        count=dense_check(lead,collision,x,conveyor)
+        log(f"[AT4 EXEC] Moving lead-in certified: {lead['duration']:.3f}s, {count} collision samples")
+        phases.append(lead)
+    previous=None
+    for idx,p in enumerate(paints):
+        start_q=p["positions"][0] if previous is None else previous["positions"][-1]
+        end_q=p["positions"][0]
+        start=None if previous is None else previous["times"][-1]
+        end=p["times"][0]
+        zero=np.zeros(7)
+        start_va=(p["velocities"][0],p["accelerations"][0]) if previous is None else (previous["velocities"][-1],previous["accelerations"][-1])
+        end_va=(p["velocities"][0],p["accelerations"][0])
+        continuous=(np.max(np.abs(start_q-end_q))<=1e-9
+                    and np.max(np.abs(start_va[0]-end_va[0]))<=1e-8
+                    and np.max(np.abs(start_va[1]-end_va[1]))<=1e-7)
+        if previous is not None and start==end:
+            if not continuous:
+                raise PlanRejected("No positive intergroup transfer time")
+        elif previous is None and continuous:
+            pass
+        else:
+            label="approach" if previous is None else "intergroup transfer"
+            def candidate(points):
+                tr=transfer_plan(points,model,limits,start=start,end=end,start_va=start_va,end_va=end_va)
+                if x(tr["times"][0])<minimum_x-1e-9:
+                    raise PlanRejected("Approach exceeds available conveyor start range")
+                count=dense_check(tr,collision,x,conveyor)
+                log(f"[AT4 EXEC] {label} certified: {tr['duration']:.3f}s, {count} collision samples")
+                return tr
+            try:
+                tr=candidate([start_q,end_q])
+            except CollisionRejected:
+                if route is None: raise
+                log(f"[AT4 EXEC] {label}: direct joint edge rejected; trying joint-only planner")
+                points=route(start_q,end_q,x(end if start is None else (start+end)/2))
+                if points is None: raise PlanRejected(f"No validated joint-only {label}")
+                tr=candidate(points)
+            phases.append(tr)
+        count=dense_check(p,collision,x,conveyor)
+        log(f"[AT4 EXEC] Paint group {groups[idx][0].group}: {count} moving-scene checks passed")
+        phases.append(p)
+        previous=p
+    stop=stopping_plan(previous,model,limits)
+    if stop is not None:
+        count=dense_check(stop,collision,x,conveyor)
+        log(f"[AT4 EXEC] stopping motion certified: {stop['duration']:.3f}s, {count} collision samples")
+        phases.append(stop)
+    combined,origin=combine(phases,model,limits)
+    # Revalidate the exact combined ROS-clock polynomial, not just phase-local
+    # time derivatives. The combined representation is authoritative.
+    for phase in phases:
+        t=phase["times"]-origin
+        if (np.max(np.abs(combined["spline"](t)-phase["positions"]))>1e-8
+                or np.max(np.abs(combined["spline"](t,1)-phase["velocities"]))>1e-6
+                or np.max(np.abs(combined["spline"](t,2)-phase["accelerations"]))>1e-4):
+            raise PlanRejected("Combined controller interpolation changed")
+    return combined,origin,x
+
+
+def run(args):
+    import rclpy
+    import trimesh
+    from rclpy.time import Time
+    from rclpy.duration import Duration
+    from rclpy.action import ActionClient
+    from rclpy.action.graph import get_action_server_names_and_types_by_node
+    from rclpy.signals import SignalHandlerOptions
+    from rclpy.qos import QoSProfile, DurabilityPolicy
+    from rcl_interfaces.srv import GetParameters
+    from rcl_interfaces.msg import ParameterType as PT
+    from control_msgs.action import FollowJointTrajectory
+    from control_msgs.msg import JointTolerance
+    from sensor_msgs.msg import JointState
+    from rclpy.qos import qos_profile_sensor_data
+    from action_msgs.msg import GoalStatus
+    from trajectory_msgs.msg import JointTrajectoryPoint
+    from visualization_msgs.msg import Marker,MarkerArray
+    from moveit_msgs.srv import GetStateValidity
+    from controller_manager_msgs.srv import ListControllers
+    from openarmx_validated_painting import Runtime,FRAME,TIP,GROUP,scene_fingerprints,assert_scene_unchanged
+    from AT4_Scene import MovingScene,AnalysisBudget
+    from AT4_Simulation import simulation_limits,limit_snapshot,verify_live_limits
+    from Painting_Limits import LIMIT_KEYS
+    from Axial_IK import AxialIK
+    samples=load_pair(args.csv,args.conveyor_mm_s)
+    y,z,roll,pitch,yaw=numbers(args.product_pose,5)
+    if not args.mesh.is_file() or args.mesh.suffix.lower()!=".stl":
+        raise PlanRejected("Select original product STL")
+    mesh=trimesh.load(str(args.mesh),force="mesh",process=True)
+    if not isinstance(mesh,trimesh.Trimesh) or not mesh.is_watertight:
+        raise PlanRejected("Select closed product STL")
+    vertices=np.asarray(mesh.vertices,float)*.001
+    faces=np.asarray(mesh.faces,int)
+    args.velocity_scale=args.acceleration_scale=1.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    runtime=None; session=None; goal_handle=None; pending=None; action=None
+    marker_pub=None
+    display_lease=Path("/tmp/openarmx_at4_execution_visual.json")
+    lease_owned=False
+    stop=False
+    def cancel(*_):
+        nonlocal stop
+        stop=True
+    signal.signal(signal.SIGINT,cancel)
+    signal.signal(signal.SIGTERM,cancel)
+    def check_stop():
+        if stop: raise InterruptedError("AT4 simulation stopped")
+    try:
+        runtime=Runtime(args)
+        runtime.verify_simulation()
+        node=runtime.node
+        from AT3_Scene import OFFLINE_PUBLISHERS
+        nodes=node.get_node_names_and_namespaces()
+        if nodes.count(("controller_manager","/"))!=1 or any(n in OFFLINE_PUBLISHERS for n,_ in nodes):
+            raise PlanRejected("Direct AT4 execution requires exclusive verified fake hardware")
+        # Verify exclusive position controller claims, compatible wall clock
+        # and no ambiguous controllers before creating a direct action client.
+        def verify_controller():
+            nodes=node.get_node_names_and_namespaces()
+            if nodes.count(("controller_manager","/"))!=1 or any(n in OFFLINE_PUBLISHERS for n,_ in nodes):
+                raise PlanRejected("AT4 fake controller graph changed")
+            runtime.verify_simulation()
+            endpoint="/left_joint_trajectory_controller/follow_joint_trajectory"
+            owners=[(name,ns) for name,ns in nodes
+                    if any(topic==endpoint and "control_msgs/action/FollowJointTrajectory" in types
+                           for topic,types in get_action_server_names_and_types_by_node(node,name,ns))]
+            if owners!=[("left_joint_trajectory_controller","/")]:
+                raise PlanRejected("Expected one verified Robot 1 action server")
+            controllers=runtime.call("/controller_manager/list_controllers",ListControllers.Request()).controller
+            active=[c for c in controllers if c.name=="left_joint_trajectory_controller" and c.state=="active"]
+            expected={j+"/position" for j in JOINTS}
+            if len(active)!=1 or set(active[0].claimed_interfaces)!=expected:
+                raise PlanRejected("Robot 1 position controller claims not exclusive")
+            if any(c.state=="active" and c.name!=active[0].name and
+                   any(i.split("/")[0] in JOINTS for i in c.claimed_interfaces) for c in controllers):
+                raise PlanRejected("Competing Robot 1 controller")
+            req=GetParameters.Request(names=["use_sim_time","joints"])
+            vals=runtime.call("/left_joint_trajectory_controller/get_parameters",req).values
+            if (len(vals)!=2 or vals[0].type!=PT.PARAMETER_BOOL or vals[0].bool_value
+                    or vals[1].type!=PT.PARAMETER_STRING_ARRAY or set(vals[1].string_array_value)!=set(JOINTS)
+                    or len(vals[1].string_array_value)!=len(JOINTS)):
+                raise PlanRejected("AT4 direct execution needs the seven-joint wall-clock controller")
+            if node.get_parameter("use_sim_time").value:
+                raise PlanRejected("AT4 action client clock differs from controller")
+        verify_controller()
+        deadline=time.monotonic()+5
+        while not runtime.tf.can_transform(FRAME,"world",Time()):
+            check_stop()
+            if time.monotonic()>deadline: raise PlanRejected("World to Robot 1 TF unavailable")
+            rclpy.spin_once(node,timeout_sec=.05)
+        tf=runtime.tf.lookup_transform(FRAME,"world",Time()).transform
+        world_to_base=np.eye(4)
+        world_to_base[:3,:3]=Rotation.from_quat([tf.rotation.x,tf.rotation.y,tf.rotation.z,tf.rotation.w]).as_matrix()
+        world_to_base[:3,3]=[tf.translation.x,tf.translation.y,tf.translation.z]
+        rot=Rotation.from_euler("xyz",[roll,pitch,yaw],degrees=True)
+        def transform(x):
+            t=np.eye(4); t[:3,:3]=rot.as_matrix(); t[:3,3]=[x,y,z]
+            return world_to_base@t
+        budget=AnalysisBudget(900.)
+        session=MovingScene(node,vertices,faces,transform(args.current_x),budget)
+        if session.runtime_mode!="fake_hardware":
+            raise PlanRejected("No actual fake controller runtime")
+        description=session.read_description("move_group")
+        model=AxialIK(description,FRAME,TIP,JOINTS)
+        param=node.create_client(GetParameters,"/move_group/get_parameters")
+        req=GetParameters.Request(names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS])
+        values=session.call(param,req).values
+        snapshot=limit_snapshot(req.names,values,PT)
+        limits,live_acc=simulation_limits(model,values,PT,session.runtime_mode)
+        print(f"[AT4 EXEC] SIMULATION ONLY: acceleration {limits[1].tolist()}, live {live_acc.tolist()}; velocity {limits[0].tolist()}",flush=True)
+        runtime.base_state=session.original.robot_state
+        validity=node.create_client(GetStateValidity,"/check_state_validity")
+        count=0; begin=time.monotonic(); last_report=begin; placed_x=None
+        print("[AT4 EXEC] Preflight started; checking full moving CAD collision scene (no controller motion yet; 900s maximum)",flush=True)
+        def collision(x,q):
+            nonlocal count,last_report,placed_x
+            check_stop(); budget.check()
+            if placed_x is None or x != placed_x:
+                session.place(transform(x))
+                placed_x=x
+            check=GetStateValidity.Request(group_name=GROUP,robot_state=runtime.state_with(q))
+            valid=session.call(validity,check).valid
+            session.verify()
+            count+=1
+            if time.monotonic()-last_report>=5.:
+                last_report=time.monotonic()
+                print(f"[AT4 EXEC] Collision checks={count}; elapsed={last_report-begin:.1f}s; X={x:.6f}m",flush=True)
+            return valid
+        def route(start,target,x):
+            nonlocal placed_x
+            session.place(transform(x))
+            placed_x=x
+            points=runtime.approach(start,target)
+            session.verify()
+            return points
+        initial=session.arm.copy()
+        plan,origin,x_of_t=prepare(samples,initial,model,limits,args.conveyor_mm_s/1000,collision,
+                                    route=route,log=lambda msg:print(msg,flush=True))
+        verify_live_limits(req.names,snapshot,session.call(param,req).values,PT)
+        if session.read_description("move_group")!=description:
+            raise PlanRejected("Robot model changed during AT4 motion preflight")
+        session.restore()
+        check_stop()
+        verify_controller()
+        scene=runtime.scene()
+        signature=scene_fingerprints(scene)
+        session.check_background(scene)
+        if np.max(np.abs(runtime.joint_state(scene)-initial))>1e-6:
+            raise PlanRejected("Robot moved since AT4 preflight")
+        # No actions are sent until all geometry, timing, and moving-scene
+        # checks above have completed and the original scene was restored.
+        action=ActionClient(node,FollowJointTrajectory,"/left_joint_trajectory_controller/follow_joint_trajectory")
+        if not action.wait_for_server(timeout_sec=5.):
+            raise PlanRejected("Fake joint trajectory action unavailable")
+        verify_controller()
+        check_stop()
+        assert_scene_unchanged(signature,scene_fingerprints(runtime.scene()),"before AT4 action")
+        verify_live_limits(req.names,snapshot,runtime.call("/move_group/get_parameters",req).values,PT)
+        feedback=[]
+        def on_joint_state(msg):
+            if len(msg.name)!=len(msg.position) or len(set(msg.name))!=len(msg.name):
+                return
+            if not all(j in msg.name for j in JOINTS):
+                return
+            idx=[msg.name.index(j) for j in JOINTS]
+            q=np.asarray([msg.position[i] for i in idx],float)
+            if np.isfinite(q).all():
+                feedback.append((time.monotonic(),q))
+                del feedback[:-50]
+        subscription=node.create_subscription(JointState,"/joint_states",on_joint_state,qos_profile_sensor_data)
+        deadline=time.monotonic()+3.
+        while len(feedback)<2 or feedback[-1][0]-feedback[0][0]<.15:
+            check_stop()
+            if time.monotonic()>deadline: raise PlanRejected("Missing fresh simulated joint feedback")
+            rclpy.spin_once(node,timeout_sec=.025)
+        if any(np.max(np.abs(q-initial))>.001 for _,q in feedback):
+            raise PlanRejected("Simulated robot is not stationary at the validated start")
+        if np.max(np.abs(feedback[-1][1]-feedback[0][1])) > .0002:
+            raise PlanRejected("Simulated robot moving before AT4 action")
+        assert_scene_unchanged(signature,scene_fingerprints(runtime.scene()),"after AT4 start feedback")
+        verify_controller()
+        check_stop()
+        verify_live_limits(req.names,snapshot,runtime.parameters(req.names),PT)
+        if runtime.parameters(["robot_description"])[0].string_value!=description:
+            raise PlanRejected("Robot model changed before AT4 action")
+        if np.max(np.abs(runtime.joint_state(runtime.scene())-initial))>1e-6:
+            raise PlanRejected("Robot moved before AT4 action")
+        goal=FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names=list(JOINTS)
+        goal.path_tolerance=[JointTolerance(name=j,position=.02) for j in JOINTS]
+        goal.goal_tolerance=[JointTolerance(name=j,position=.001) for j in JOINTS]
+        goal.goal_time_tolerance=Duration(seconds=2.).to_msg()
+        for t,q,v,a in zip(plan["times"],plan["positions"],plan["velocities"],plan["accelerations"]):
+            p=JointTrajectoryPoint(positions=q.tolist(),velocities=v.tolist(),accelerations=a.tolist())
+            p.time_from_start.sec,p.time_from_start.nanosec=divmod(round(t*NANO),NANO)
+            goal.trajectory.points.append(p)
+        start_clock=node.get_clock().now()+Duration(seconds=4.)
+        goal.trajectory.header.stamp=start_clock.to_msg()
+        marker_pub=node.create_publisher(MarkerArray,RVIZ_TOPIC,QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        mesh_uri=args.mesh.resolve().as_uri(); quat=rot.as_quat()
+        def product_marker(x,delete=False):
+            nonlocal lease_owned
+            if not delete:
+                # Suppress only the static STL display (not its collision
+                # object); the existing visualizer restores it on expiry.
+                temp=display_lease.with_name(display_lease.name+f".{os.getpid()}.tmp")
+                temp.write_text(json.dumps(dict(pid=os.getpid(),mesh=str(args.mesh.resolve()),
+                    monotonic=time.monotonic())),encoding="utf-8")
+                os.replace(temp,display_lease)
+                lease_owned=True
+            m=Marker(); m.header.frame_id="world"; m.header.stamp=node.get_clock().now().to_msg()
+            m.ns="at4_executing_product"; m.id=0; m.type=Marker.MESH_RESOURCE
+            m.action=Marker.DELETE if delete else Marker.ADD
+            m.mesh_resource=mesh_uri; m.pose.position.x=x; m.pose.position.y=y; m.pose.position.z=z
+            m.pose.orientation.x,m.pose.orientation.y,m.pose.orientation.z,m.pose.orientation.w=map(float,quat)
+            m.scale.x=m.scale.y=m.scale.z=.001
+            m.color.r,m.color.g,m.color.b,m.color.a=.25,.85,.75,.8
+            m.lifetime.sec=1
+            marker_pub.publish(MarkerArray(markers=[m]))
+        pending=action.send_goal_async(goal)
+        deadline=time.monotonic()+3.
+        while not pending.done():
+            check_stop()
+            if time.monotonic()>deadline: raise PlanRejected("AT4 action acknowledgement timed out")
+            rclpy.spin_once(node,timeout_sec=.02)
+        goal_handle=pending.result(); pending=None
+        if goal_handle is None or not goal_handle.accepted:
+            raise PlanRejected("AT4 action rejected")
+        if node.get_clock().now()>=start_clock:
+            raise PlanRejected("AT4 action acknowledged after synchronized start")
+        print(f"[AT4 EXEC] Direct controller goal accepted: {len(goal.trajectory.points)} knots; "
+              f"{plan['duration']:.3f}s total; paint starts at X={samples[0].world_x:.6f}m",flush=True)
+        result=goal_handle.get_result_async()
+        deadline=time.monotonic()+plan["duration"]+17
+        next_scene_check=time.monotonic()
+        next_marker=0.
+        while not result.done():
+            check_stop()
+            if time.monotonic()>deadline: raise PlanRejected("AT4 action timed out")
+            rclpy.spin_once(node,timeout_sec=.02)
+            elapsed=(node.get_clock().now()-start_clock).nanoseconds/NANO
+            if time.monotonic()>=next_marker:
+                product_marker(x_of_t(origin+min(max(elapsed,0.),plan["duration"])))
+                next_marker=time.monotonic()+1/30
+            if time.monotonic()>=next_scene_check:
+                # No live product writes during the action: moving CAD was
+                # checked before dispatch, overlay uses the identical clock.
+                assert_scene_unchanged(signature,scene_fingerprints(runtime.scene()),"during AT4 fake execution")
+                next_scene_check=time.monotonic()+.5
+        response=result.result()
+        if response.status!=GoalStatus.STATUS_SUCCEEDED or response.result.error_code!=FollowJointTrajectory.Result.SUCCESSFUL:
+            raise PlanRejected(f"AT4 controller failed: {response.result.error_string}")
+        goal_handle=None
+        if np.max(np.abs(runtime.joint_state(runtime.scene())-plan["positions"][-1]))>.001:
+            raise PlanRejected("AT4 controller endpoint differs from solved joints")
+        product_marker(x_of_t(origin+plan["duration"]),delete=True)
+        print("[AT4 EXEC COMPLETE] Fake controller finished; no spray or real hardware commands.",flush=True)
+    finally:
+        try:
+            if runtime is not None:
+                if pending is not None:
+                    rclpy.spin_until_future_complete(runtime.node,pending,timeout_sec=5.)
+                    if pending.done(): goal_handle=pending.result()
+                if goal_handle is not None and goal_handle.accepted:
+                    future=goal_handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(runtime.node,future,timeout_sec=5.)
+                    if future.done():
+                        result=goal_handle.get_result_async()
+                        rclpy.spin_until_future_complete(runtime.node,result,timeout_sec=5.)
+                    else:
+                        print("[AT4 EXEC] Fake goal cancellation not acknowledged",flush=True)
+                if session is not None:
+                    session.restore()
+        finally:
+            if lease_owned:
+                try:
+                    lease=json.loads(display_lease.read_text())
+                    if lease.get("pid")==os.getpid(): display_lease.unlink(missing_ok=True)
+                except (OSError,ValueError,TypeError):
+                    pass
+            if action is not None: action.destroy()
+            if runtime is not None: runtime.close()
+            if rclpy.ok(): rclpy.shutdown()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv",type=Path,required=True)
+    parser.add_argument("--mesh",type=Path,required=True)
+    parser.add_argument("--conveyor-mm-s",type=float,required=True)
+    parser.add_argument("--product-pose",type=float,nargs=5,required=True)
+    parser.add_argument("--current-x",type=float,required=True)
+    parser.add_argument("--execute-fake-hardware",action="store_true",required=True)
+    args=parser.parse_args()
+    try:
+        if not math.isfinite(args.current_x): raise ValueError("Invalid current product X")
+        run(args)
+    except (Exception,KeyboardInterrupt) as exc:
+        parser.exit(1,f"[AT4 EXEC FAILED] {exc}\n")
+
+
+if __name__=="__main__":
+    main()
