@@ -59,9 +59,26 @@ def main():
 
     # Keep the visualization ROS context isolated from the Qt and robot-status threads.
     visualization = TrajectoryVisualizationManager(window)
-    visualization.error.connect(
-        lambda message: QMessageBox.critical(window, "VISUALIZATION ERROR", message)
-    )
+    def show_visualization_error(message):
+        # Use a styled Qt dialog instead of the platform-native white message box.
+        dialog = QMessageBox(window)
+        dialog.setOption(QMessageBox.Option.DontUseNativeDialog, True)
+        dialog.setIcon(QMessageBox.Icon.Critical)
+        dialog.setWindowTitle("VISUALIZATION ERROR")
+        dialog.setText(str(message))
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setStyleSheet("""
+            QMessageBox { background:#0B1118; border:1px solid #286071; }
+            QLabel { color:#D8E2EA; background:transparent; min-width:360px; }
+            QPushButton {
+                color:#55E6D2; background:#0B1C26; border:1px solid #286071;
+                border-radius:4px; padding:8px 24px; min-width:90px; font-weight:700;
+            }
+            QPushButton:hover { background:#153541; }
+        """)
+        dialog.exec()
+
+    visualization.error.connect(show_visualization_error)
     window.product_selected.connect(visualization.load_product)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
