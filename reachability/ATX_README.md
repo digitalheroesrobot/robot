@@ -135,3 +135,23 @@ Headless loader regression:
 ```bash
 OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_catalogue.py
 ```
+
+### Dense CAD conversion preserves saved ATX anchors
+
+Exterior dense regeneration uses the original sparse contour tessellation and
+inserts all saved surface witnesses lying on their original CAD contour before
+subdividing the intervening spans. The normal, nozzle and every geometry check
+are recomputed; no saved pose bypasses geometry checking. Both the nozzle and
+surface target, plus the spray axis, must match every saved exterior anchor
+within numerical tolerance. This avoids incorrectly rejecting curved surfaces
+where the dense TCP sample lattice is shifted relative to the sparse controls.
+Internal bore generation retains its existing dedicated entry/withdrawal and
+nearest-sample acceptance checks. Failure still prevents partial exports and
+now reports the pose, surface, group and nearest TCP distance.
+
+Existing compatible ATX JSON files can be reused with this change; no new IK
+scan is required. Offline regression:
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_dense_anchors.py
+```

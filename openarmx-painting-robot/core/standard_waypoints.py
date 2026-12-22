@@ -156,9 +156,33 @@ def _chains(segments, tol):
             yield walk(a,i)
 
 
+def _anchored_distances(chain,path,lengths,anchors,spacing,tol):
+    """Include saved CAD surface witnesses, then subdivide between anchors.
+    
+    Only anchors on their original face/chord can enter this contour. The
+    normal, nozzle and all geometry checks are recomputed by generate().
+    """
+    distances=[0.,float(path[-1])]
+    for k,(a,b,face) in enumerate(chain):
+        if face not in anchors:continue
+        edge=b-a
+        for point in anchors[face]:
+            t=float(np.clip(np.dot(point-a,edge)/(lengths[k]**2),0.,1.))
+            if np.linalg.norm(point-(a+t*edge))<=tol:
+                distances.append(float(path[k]+t*lengths[k]))
+    boundaries=[]
+    for distance in sorted(distances):
+        if not boundaries or distance-boundaries[-1]>1e-8:
+            boundaries.append(distance)
+    if len(boundaries)<2:return np.asarray(boundaries)
+    pieces=[np.linspace(a,b,max(1,int(math.ceil((b-a)/spacing)))+1)[:-1]
+            for a,b in zip(boundaries,boundaries[1:])]
+    return np.r_[np.concatenate(pieces),boundaries[-1]]
+
+
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False, independent_spacing_mm=None):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False, independent_spacing_mm=None, independent_anchors=None):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -182,9 +206,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     if d<50.:
         raise ValueError("Standard surface waypoints require the existing 50 mm minimum standoff")
     footprint=2*d*math.tan(math.radians(angle/2))
+    sparse_spacing=max(20.,6*spacing,footprint)
+    if independent_anchors is not None and (not independent_poses or independent_spacing_mm is None):
+        raise ValueError("ATX anchors require independent dense CAD generation")
     if independent_poses:
         # Direct sparse CAD samples, never a 5 mm trajectory resampling.
-        spacing=max(20.,6*spacing,footprint) if independent_spacing_mm is None else float(independent_spacing_mm)
+        spacing=sparse_spacing if independent_spacing_mm is None else float(independent_spacing_mm)
         if not np.isfinite(spacing) or spacing<=0: raise ValueError("Invalid independent CAD spacing")
     pitch=footprint*(1-overlap/100)
     if pitch<.01:
@@ -212,6 +239,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             progress_event(progress,"geometry",f"Surface {patch_index}/{len(patches)} (ID {patch}): no eligible triangles")
             continue
         patch_faces=allowed&(labels==patch)
+        anchors=defaultdict(list)
+        if independent_anchors is not None:
+            for pose in independent_anchors.get(patch,()):
+                anchors[int(pose["face"])].append(np.asarray(pose["surface_mm"],float))
         points=v[np.unique(f[ids])]
         _,eigen=np.linalg.eigh(np.cov(points.T))
         # Planar or shallow patches use long parallel passes; curved elongated
@@ -297,7 +328,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
             cancel()
             level=float(levels[line])
             if method=="planar_circle":
-                segments=circular_segments(pattern,tri,ids,level,spacing,tol,cancel)
+                # Preserve the original ATX contour tessellation when
+                # densifying; changing the chord lattice can shift sparse witnesses.
+                contour_spacing=sparse_spacing if independent_anchors is not None else spacing
+                segments=circular_segments(pattern,tri,ids,level,contour_spacing,tol,cancel)
             else:
                 segments=[]
                 for j in np.flatnonzero((face_min<=level)&(face_max>=level)):
@@ -346,7 +380,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 elif method=="cylindrical_circle" and np.linalg.norm(chain[0][0]-chain[-1][1])<=tol:
                     n=max(n,13)
                 distances=np.linspace(0.,path[-1],n)
-                if independent_poses and independent_spacing_mm is None:
+                if independent_anchors is not None:
+                    step=min(spacing,path[-1]/(n-1))
+                    distances=_anchored_distances(chain,path,lengths,anchors,step,max(1e-6,tol*8))
+                    n=len(distances)
+                elif independent_poses and independent_spacing_mm is None:
                     # Keep native contour vertices plus sparse CAD samples on
                     # long edges, without interpolating a waypoint trajectory.
                     distances=np.unique(np.r_[distances,path])

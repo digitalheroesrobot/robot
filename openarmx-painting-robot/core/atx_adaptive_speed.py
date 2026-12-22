@@ -7,6 +7,7 @@ import tempfile
 import time
 import numpy as np
 from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
 from core.atx_group_availability import group_availability
 from core.standard_waypoints import generate
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -24,14 +25,17 @@ def prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,til
     methods={int(k):v for k,v in catalogue["surface_methods"].items()}
     # Only now generate the denser direct CAD controls. Every knot passes the
     # same full-mesh independent geometry checks as ATX. No across-gap joins.
+    anchors={}
+    for pose in catalogue["poses"]:
+        anchors.setdefault(int(pose["surface_id"]),[]).append(pose)
     geometry=generate(vertices,faces,labels,allowed,selected,profile,spacing,
         methods=methods,geometry_tilt_deg=tilt,independent_poses=True,
-        independent_spacing_mm=spacing,cancel=stop,progress=progress)
+        independent_spacing_mm=spacing,independent_anchors=anchors,cancel=stop,progress=progress)
     if geometry["rejected"] and sum(geometry["rejected"].values()):
         raise ValueError(f"Dense geometry contains rejected samples: {geometry['rejected']}. "
                          "No complete schedule will be exported; refine selected surfaces or regenerate.")
     by_group={g["group"]:g for g in groups}
-    spatial={}
+    spatial={}; internal_patches=set()
     for i,raw in enumerate(geometry["strokes"],1):
         stop()
         patch=int(raw["patch_id"])
@@ -48,15 +52,32 @@ def prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,til
         if length<=0:raise ValueError("Degenerate dense stroke")
         by_group[assignments[patch]]["strokes"].append(dict(id=i,group=assignments[patch],surface=patch,
             length_mm=length,points=points,internal=raw.get("pattern","").startswith("internal_")))
-        spatial.setdefault(patch,[]).extend(local.tolist())
+        spatial.setdefault(patch,[]).extend(points)
+        if raw.get("pattern","").startswith("internal_"):internal_patches.add(patch)
     if set(spatial)!=set(selected):raise ValueError("Dense generation did not retain every selected surface")
-    # Require correspondence to every original sparse pose (not merely a
-    # successful subset of dense routes). Half-step nearest CAD sample bound.
-    trees={patch:cKDTree(pts) for patch,pts in spatial.items()}
+    # Require every exterior anchor to survive CAD regeneration exactly,
+    # including the target hit and spray axis (roll remains free in ATX).
+    # Internal bore generation has its own entry/withdrawal lattice; keep
+    # its existing nearest-sample acceptance bound, not a relaxed tolerance.
+    trees={patch:cKDTree([p["nozzle_mm"] for p in pts]) for patch,pts in spatial.items()}
     for pose in catalogue["poses"]:
         stop()
-        if trees[pose["surface_id"]].query(pose["nozzle_mm"])[0]>spacing*.55+.1:
-            raise ValueError(f"Dense geometry lost ATX pose {pose['pose_id']}; no partial export")
+        patch=pose["surface_id"]
+        distance,index=trees[patch].query(pose["nozzle_mm"])
+        if patch in internal_patches:
+            matched=distance<=spacing*.55+.1
+        else:
+            axis=Rotation.from_quat(pose["quat_xyzw"]).as_matrix()[:,2]
+            matched=False
+            for j in trees[patch].query_ball_point(pose["nozzle_mm"],1e-4):
+                p=spatial[patch][j]
+                if (np.linalg.norm(np.asarray(p["surface_mm"])-pose["surface_mm"])<=1e-4
+                    and np.linalg.norm(Rotation.from_quat(p["quat_xyzw"]).as_matrix()[:,2]-axis)<=1e-5):
+                    matched=True;break
+        if not matched:
+            raise ValueError(f"Dense geometry lost ATX pose {pose['pose_id']} (surface {patch}, "
+                f"group {pose['group_id']}, nearest TCP {distance:.4f} mm); no partial export")
+    progress(f"[ATX SPEED] All {len(catalogue['poses'])} saved sparse poses retained or matched by checked CAD geometry.")
     return groups
 
 
