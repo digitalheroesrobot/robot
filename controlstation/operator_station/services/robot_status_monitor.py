@@ -58,7 +58,7 @@ class RobotStatusMonitor(QThread):
             return 1, ""
 
     def _is_fake_hardware(self, robot):
-        node = f"/robot{robot}/robot_state_publisher"
+        node = f"/robot{robot}/robot{robot}_state_publisher"
         code, output = self._ros_command(
             f"ros2 param get {node} robot_description", 4.0
         )
