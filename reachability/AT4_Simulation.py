@@ -6,7 +6,8 @@ import sys
 import threading
 import numpy as np
 
-from AT3_Scene import Session, FRAME, JOINTS
+from AT3_Scene import FRAME, JOINTS
+from AT4_Scene import MovingScene, AnalysisBudget
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
@@ -46,16 +47,19 @@ def _run(directory,log,progress):
     from Reachability_Search import set_left_positions, GROUP_NAME, TCP_LINK
     directory=Path(directory)
     request=json.loads((directory/"request.json").read_text())
+    budget=AnalysisBudget()
+    log("[AT4 PERFORMANCE] 270s search/validation budget; remaining 30s reserved for mandatory cleanup")
     settings=request["settings"]
     groups=request["groups"]
     def stop():
         if (directory/"stop").exists(): raise Cancelled("AT4 cancelled")
+        budget.check()
     rclpy.init()
     node=rclpy.create_node("at4_moving_product_simulation")
     session=None
     try:
         with np.load(directory/"mesh.npz",allow_pickle=False) as mesh:
-            session=Session(node,mesh["vertices"],mesh["faces"],mesh["base"])
+            session=MovingScene(node,mesh["vertices"],mesh["faces"],mesh["base"],budget)
         for g in groups:
             expected=session.base.copy()
             expected[:3,3]+=np.asarray(settings["axis"])*(g["selected_x_m"]-settings["current_x"])
@@ -113,9 +117,13 @@ def _run(directory,log,progress):
             if session.call(param,req).values!=original_limits or model_signature(
                     AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS))!=signature:
                 raise PlanRejected("Live robot model/limits changed during AT4")
+        log(f"[AT4 PERFORMANCE] pose-only updates={session.moves}; complete mesh uploads={session.adds}")
+        budget.check()
         # Restore the original scene BEFORE publishing a result.
         with progress.stage("Restoring original planning scene"):
             session.restore()
+        budget.cleanup=False
+        budget.check()
         report=[]
         for start,plan,item in phases:
             report.append(dict(phase="PAINT" if item else "TRANSFER",group=item["group"] if item else None,

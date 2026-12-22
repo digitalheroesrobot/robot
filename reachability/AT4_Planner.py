@@ -553,6 +553,23 @@ def transfer(model,limits,q0,v0,a0,q1,v1,a1,duration):
             break
         else:
             raise original
+    # Tighten only the conservative derivative envelopes used by the
+    # existing sampler. A quintic is uniquely determined by q/v/a at both
+    # ends; subdivision reproduces the same polynomial, not a new path.
+    # No larger time, joint-angle or conveyor-motion sampling step is allowed.
+    ts=np.r_[np.concatenate([np.linspace(a,b,max(1,math.ceil((b-a)/.1))+1)[:-1]
+                             for a,b in zip(spline.x,spline.x[1:])]),spline.x[-1]]
+    refined=BPoly.from_derivatives(ts,np.stack([spline(ts,k) for k in range(3)],axis=1))
+    try:
+        check_bounds(refined,model,limits)
+        original=dict(times=spline.x,positions=spline(spline.x),spline=spline,duration=duration,paint=False)
+        candidate=dict(times=refined.x,positions=refined(refined.x),spline=refined,duration=duration,paint=False)
+        # Compare the same dense angular/time sample rule, without reducing
+        # the conveyor-specific refinement later in sample_times.
+        if len(sample_times(candidate,0.))<len(sample_times(original,0.)):
+            spline=refined
+    except PlanRejected:
+        pass  # original certified polynomial remains available
     ts=spline.x
     return dict(times=ts,positions=spline(ts),spline=spline,duration=duration,paint=False)
 
