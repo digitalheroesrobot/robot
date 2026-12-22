@@ -52,6 +52,8 @@ class OpenArmXCSVTcpJsonPath(Node):
         executed_csv_file=None,
         ready_file=None,
         trigger_file=None,
+        stop_ack_file=None,
+        phase_file=None,
         collision_checking=True,
         require_complete_preflight=False,
     ):
@@ -76,6 +78,8 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.csv_file = os.path.expanduser(csv_file or default_csv)
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
+        self.stop_ack_file = os.path.expanduser(stop_ack_file) if stop_ack_file else None
+        self.phase_file = os.path.expanduser(phase_file) if phase_file else None
         # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
             raise ValueError(
@@ -1159,6 +1163,21 @@ class OpenArmXCSVTcpJsonPath(Node):
         state.is_diff = True
         return state
 
+    def _write_control_phase(self, phase):
+        if not self.phase_file:
+            return
+        try:
+            parent = os.path.dirname(self.phase_file)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            temporary = self.phase_file + '.tmp'
+            with open(temporary, 'w', encoding='utf-8') as stream:
+                stream.write(str(phase) + '\\n')
+                stream.flush()
+            os.replace(temporary, self.phase_file)
+        except OSError as error:
+            self.get_logger().error(f'Could not write control phase {phase}: {error}')
+
     def _cancel_execution_goal(self, goal_handle, result_future, label):
         cancel_started = time.monotonic()
         self.get_logger().warning(
@@ -1229,6 +1248,18 @@ class OpenArmXCSVTcpJsonPath(Node):
 
         elapsed = time.monotonic() - cancel_started
         if result_future.done():
+            if self.stop_ack_file:
+                try:
+                    parent = os.path.dirname(self.stop_ack_file)
+                    if parent:
+                        os.makedirs(parent, exist_ok=True)
+                    with open(self.stop_ack_file, 'w', encoding='utf-8') as stream:
+                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\\n')
+                        stream.flush()
+                except OSError as error:
+                    self.get_logger().error(
+                        f'{label}: could not write STOP acknowledgement: {error}'
+                    )
             self._emit_status(
                 'EXEC_CANCELLED',
                 f'{label}: MoveIt reported a terminal trajectory state '
@@ -1578,6 +1609,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 stream.write('READY\n')
                 stream.flush()
 
+        self._write_control_phase('WAITING_FOR_TRIGGER')
         self._emit_status(
             'APPROACH_READY_WAITING_FOR_START_X',
             'Initial approach completed; waiting for the object-specific paint-start trigger.'
@@ -1627,6 +1659,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def run(self):
+        self._write_control_phase('PLANNING')
         self._emit_status('PROGRAM_START','OpenArmX CSV/JSON joint trajectory planner started.')
         try:
             self.plan_trajectories()
@@ -1638,14 +1671,17 @@ class OpenArmXCSVTcpJsonPath(Node):
             'PLAN_COMPLETED',
             'Initial approach and one integrated Remaining trajectory are ready.'
         )
+        self._write_control_phase('APPROACH_EXECUTING')
         if not self.execute_initial_approach():
             self._emit_status('JOB_EXECUTION_FAILED','Initial approach failed; Remaining was not started.')
             return False
         if not self.wait_for_paint_trigger():
             return False
+        self._write_control_phase('PAINT_EXECUTING')
         if not self.execute_remaining_trajectory():
             self._emit_status('JOB_EXECUTION_FAILED','Integrated Remaining execution failed.')
             return False
+        self._write_control_phase('COMPLETED')
         self._emit_status(
             'JOB_EXECUTION_COMPLETED',
             'Initial approach and one integrated Remaining trajectory completed.',
@@ -1669,6 +1705,8 @@ def main(args=None):
     parser.add_argument('--acceleration-scale', type=float, default=0.40)
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
+    parser.add_argument('--stop-ack-file', default=None)
+    parser.add_argument('--phase-file', default=None)
     options, ros_args = parser.parse_known_args(args)
 
     if not 0.0 < options.velocity_scale <= 1.0:
@@ -1688,6 +1726,8 @@ def main(args=None):
             tcp_speed=options.tcp_speed,
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
+            stop_ack_file=options.stop_ack_file,
+            phase_file=options.phase_file,
             collision_checking=True,
         )
         return 0 if node.run() else 1
