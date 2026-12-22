@@ -1,0 +1,215 @@
+"""Fixed-clock, trust-region spline proposals for AT4.
+
+Sequential linear programs enforce the spline derivative hull and linearized
+task-space constraints together. The nonlinear merit is evaluated after every
+step. Nothing here replaces AT4's independent dense certification.
+"""
+import math
+import time
+
+import numpy as np
+from scipy.interpolate import BSpline, BPoly, CubicHermiteSpline
+from scipy.optimize import linprog
+from scipy.sparse import bsr_matrix, csr_matrix, diags, eye, hstack, kron, vstack
+from scipy.spatial.transform import Rotation, Slerp
+
+from Compute_Backend import get_backend, optimizer_fk_batch
+
+
+def derivative_control_matrix(knots, degree, order):
+    """Map spline control coefficients to the order-th derivative hull."""
+    knots = np.asarray(knots, float)
+    count = len(knots)-degree-1
+    matrix = eye(count, format="csr")
+    for _ in range(order):
+        denom = knots[degree+1:degree+count] - knots[1:count]
+        if np.any(denom <= 0):
+            raise ValueError("Invalid spline derivative knot spacing")
+        difference = diags([-degree/denom, degree/denom], [0, 1],
+                           shape=(count-1, count), format="csr")
+        matrix = difference @ matrix
+        knots = knots[1:-1]
+        degree -= 1
+        count -= 1
+    return matrix
+
+
+def _block_jacobian(basis, local):
+    """Chain a per-sample FK Jacobian through sparse spline control weights."""
+    basis = csr_matrix(basis)
+    rows = np.repeat(np.arange(basis.shape[0]), np.diff(basis.indptr))
+    blocks = local[rows]*basis.data[:, None, None]
+    return bsr_matrix((blocks, basis.indices, basis.indptr),
+        shape=(basis.shape[0]*local.shape[1], basis.shape[1]*local.shape[2])).tocsr()
+
+
+def _linear_step(residual, jac, coeff, low, high, radius, deadline):
+    """Minimax feasibility with L1 trust-region tie-breaker.
+
+    One nonnegative slack is shared by all normalized constraints. Position
+    limits on spline control points are hard even during a proposal. Slack
+    is not a modification to the final joint or painting limits.
+    """
+    n = coeff.size
+    m = len(residual)
+    I = eye(n, format="csr")
+    zero = csr_matrix((n, 1))
+    aux = csr_matrix((m, n))
+    slack = csr_matrix(-np.ones((m, 1)))
+    A = vstack([hstack([jac, aux, slack]),
+                hstack([-jac, aux, slack]),
+                hstack([I, -I, zero]),
+                hstack([-I, -I, zero])], format="csr")
+    rhs = np.r_[1.-residual, 1.+residual, np.zeros(2*n)]
+    lower = np.maximum(np.tile(low, len(coeff))-coeff.ravel(), -radius)
+    upper = np.minimum(np.tile(high, len(coeff))-coeff.ravel(), radius)
+    bounds = list(zip(lower, upper))+[(0., radius)]*n+[(0., None)]
+    objective = np.r_[np.zeros(n), np.full(n, 1e-5/max(1, n)), 1.]
+    result = linprog(objective, A_ub=A, b_ub=rhs, bounds=bounds, method="highs",
+                     options={"time_limit": max(.1, deadline-time.monotonic())})
+    if not result.success:
+        return None
+    return result.x[:n].reshape(coeff.shape)
+
+
+def warp_clock(times, fraction):
+    """Small smooth arrival-time redistribution at unchanged group duration.
+
+    With |fraction| <= .03, dt_new/dt is in [.97,1.03]. No source
+    point is reordered or removed. Actual cruise is still certified.
+    """
+    times=np.asarray(times,float)
+    if (times.ndim!=1 or len(times)<2 or not np.isfinite(times).all()
+            or times[0]!=0 or np.any(np.diff(times)<=0)
+            or abs(fraction)>.03):
+        raise ValueError("Invalid AT4 source clock redistribution")
+    duration=times[-1]
+    result=times+fraction*duration/np.pi*np.sin(np.pi*times/duration)
+    result[0],result[-1]=0.,duration
+    return result
+
+
+def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
+                                  offset, speed, stop, log, deadline, *,
+                                  source_times=None, surface=None):
+    """Optimize all joints against paint pose, original aim and relative speed.
+
+    The source clock is immutable. Evaluate every source knot, intermediate
+    points, and exact endpoint constraints. Joint positions/derivatives use
+    spline control hulls; the speed Jacobian includes curvature of FK.
+    """
+    ts = np.asarray(ts, float)
+    seed = np.asarray(seed, float)
+    if len(ts)<4 or len(ts)>1500 or ts[-1]<=0 or speed<=0:
+        return
+    duration = ts[-1]
+    anchors = ts if source_times is None else np.asarray(source_times, float)
+    if len(anchors)<2 or anchors[0]!=0 or abs(anchors[-1]-duration)>1e-10:
+        return
+    # Neither the optimizer's grid nor its knots replace original witnesses.
+    grid = np.unique(np.r_[ts, anchors, np.linspace(0.,duration,
+                         min(1200,max(40,math.ceil(duration/.008)+1)))])
+    if len(grid)>3000:
+        return
+    xyz = np.asarray([p for p,_ in targets], float)
+    rotations = np.asarray([r for _,r in targets], float)
+    target_p = np.column_stack([np.interp(grid,ts,xyz[:,j]) for j in range(3)])
+    target_r = Slerp(ts,Rotation.from_matrix(rotations))(grid).as_matrix()
+    seed_grid = np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(7)])
+    low, high = model.lower+1e-9, model.upper-1e-9
+    velocity, offset = np.asarray(velocity,float),np.asarray(offset,float)
+    if surface is not None:
+        hits, distance = map(np.asarray, surface)
+        if hits.shape != (len(anchors),3) or distance.shape != (len(anchors),):
+            raise ValueError("Invalid AT4 surface optimization metadata")
+        aim = np.column_stack([np.interp(grid,anchors,hits[:,j]) for j in range(3)])
+        aim += offset+grid[:,None]*velocity
+        distance = np.interp(grid,anchors,distance)
+    backend = get_backend()
+    prior = None
+    counts = list(dict.fromkeys(min(150,max(5,math.ceil(duration/s)+3))
+                               for s in (.10,.055,.030,.018)))
+    # Tight component tolerances fit within the existing Euclidean pose and
+    # angle corridors. Final certification uses the original actual predicates.
+    pos_scale=np.full((len(grid),1),.00020)
+    pos_scale[[0,-1]]=.000002
+    rot_scale=np.full((len(grid),1),.003)
+    rot_scale[[0,-1]]=.00005
+    for stage,count in enumerate(counts):
+        stop()
+        if time.monotonic()>=deadline:
+            return
+        stage_deadline=min(deadline,time.monotonic()+max(4.,(deadline-time.monotonic())/(len(counts)-stage)))
+        breaks=np.linspace(0.,duration,count-2)
+        knots=np.r_[[0.]*4,breaks[1:-1],[duration]*4]
+        basis=BSpline(knots,np.eye(count),3)
+        B=csr_matrix(basis(grid)); D=csr_matrix(basis(grid,1))
+        initial=seed_grid if prior is None else prior(grid)
+        coeff=np.clip(np.linalg.lstsq(B.toarray(),initial,rcond=None)[0],low,high)
+        dynamic=[]
+        for order,limit in enumerate(limits,1):
+            limit=np.asarray(limit,float)
+            if not np.isfinite(limit).any(): continue
+            C=derivative_control_matrix(knots,3,order)
+            J=kron(C,eye(7),format="csr")
+            scales=np.tile(limit*.98,C.shape[0])
+            mask=np.isfinite(scales)
+            dynamic.append((J[mask].multiply((1./scales[mask])[:,None]).tocsr()))
+        def evaluate(c, with_jac):
+            stop()
+            q=B@c; qd=D@c
+            p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
+            vp=np.einsum("nij,nj->ni",jp,qd)-velocity
+            norm=np.linalg.norm(vp,axis=1)
+            residues=[((p-target_p)/pos_scale).ravel(),
+                      ((r-target_r).reshape(-1,9)/rot_scale).ravel(),
+                      (norm-speed)/(.04*speed)]
+            jacobians=[]
+            if with_jac:
+                jacobians.extend([_block_jacobian(B,jp/pos_scale[:,:,None]),
+                    _block_jacobian(B,jr/rot_scale[:,:,None])])
+                # For translational FK, the directional derivative of J
+                # along qdot equals d(J qdot)/dq (symmetric Hessians).
+                h=1e-5/max(1.,float(np.max(np.abs(qd))))
+                _,_,jp_plus,_=optimizer_fk_batch(model,q+h*qd,backend,stop)
+                _,_,jp_minus,_=optimizer_fk_batch(model,q-h*qd,backend,stop)
+                jdot=(jp_plus-jp_minus)/(2*h)
+                direction=vp/np.maximum(norm,1e-10)[:,None]
+                local_q=np.einsum("ni,nij->nj",direction,jdot)[:,None,:]/(.04*speed)
+                local_v=np.einsum("ni,nij->nj",direction,jp)[:,None,:]/(.04*speed)
+                jacobians.append(_block_jacobian(B,local_q)+_block_jacobian(D,local_v))
+            if surface is not None:
+                residues.append(((p+distance[:,None]*r[:,:,2]-aim)/.00005).ravel())
+                if with_jac:
+                    ja=jr.reshape(-1,3,3,7)[:,:,2,:]
+                    jacobians.append(_block_jacobian(B,(jp+distance[:,None,None]*ja)/.00005))
+            for J in dynamic:
+                residues.append(J@c.ravel())
+                if with_jac: jacobians.append(J)
+            return np.concatenate(residues), vstack(jacobians,format="csr") if with_jac else None
+        def merit(r):
+            excess=np.maximum(np.abs(r)-1.,0.)
+            return float(excess.max()+.02*np.mean(excess))
+        r,_=evaluate(coeff,False)
+        score=merit(r)
+        radius=.20
+        log(f"[AT4 CONSTRAINED] global fixed-time spline, {count} controls, {backend.name}; initial violation {score:.3g}")
+        for iteration in range(24):
+            stop()
+            if time.monotonic()>=stage_deadline or radius<.0003 or score<1e-6:
+                break
+            r,J=evaluate(coeff,True)
+            step=_linear_step(r,J,coeff,low,high,radius,stage_deadline)
+            if step is None: break
+            trial=coeff+step
+            actual,_=evaluate(trial,False)
+            candidate_score=merit(actual)
+            if candidate_score<score-1e-7:
+                coeff,score=trial,candidate_score
+                radius=min(.35,radius*1.35)
+            else:
+                radius*=.5
+        prior=BSpline(knots,coeff,3)
+        log(f"[AT4 CONSTRAINED] remaining normalized violation {score:.3g}; independent certification")
+        # Convert the same C2 cubic, not a new fit at tiny source intervals.
+        yield BPoly.from_power_basis(CubicHermiteSpline(breaks,prior(breaks),prior(breaks,1)))

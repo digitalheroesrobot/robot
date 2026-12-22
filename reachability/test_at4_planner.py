@@ -208,6 +208,76 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaises(PlanRejected):
             validate_paint_geometry(plan,self.model,bad,samples,source_times=ts)
 
+    def test_constrained_spline_derivative_hulls_and_clock(self):
+        from scipy.interpolate import BSpline
+        from AT4_Constrained_Recovery import derivative_control_matrix, warp_clock
+        knots=np.r_[[0.]*4,[.1,.35,.7],[1.]*4]
+        c=np.random.default_rng(41).uniform(-.3,.3,(7,7))
+        for d in (1,2,3):
+            np.testing.assert_allclose(derivative_control_matrix(knots,3,d)@c,
+                BSpline(knots,c,3).derivative(d).c[:len(c)-d],atol=1e-10)
+        ts=np.r_[np.linspace(0,1,100),1.000001,2.]
+        for fraction in (-.03,.03):
+            warped=warp_clock(ts,fraction)
+            self.assertEqual(warped[0],ts[0])
+            self.assertEqual(warped[-1],ts[-1])
+            self.assertTrue(np.all(np.diff(warped)>0))
+            ratios=np.diff(warped)/np.diff(ts)
+            self.assertGreaterEqual(ratios.min(),.97-1e-9)
+            self.assertLessEqual(ratios.max(),1.03+1e-9)
+
+    def test_constrained_optimizer_recovers_nonlinear_redundant_joint_peak(self):
+        import time
+        from scipy.spatial.transform import Rotation
+        from AT4_Constrained_Recovery import constrained_spline_candidates
+        from AT4_Planner import check_bounds, RelativeModel, RelativeSpline
+        from Painting_Timing import validate_paint_geometry
+        class RedundantRobot(LinearRobot):
+            def fk(self,q):
+                p=np.array(q[:3],float)
+                p[0]+=.04*np.sin(q[3])
+                jp=np.zeros((3,7)); jp[:3,:3]=np.eye(3)
+                jp[0,3]=.04*np.cos(q[3])
+                r=Rotation.from_rotvec([0.,0.,q[4]+q[5]]).as_matrix()
+                return p,r,jp,np.zeros((3,7))
+        robot=RedundantRobot()
+        ts=np.linspace(0.,1.,81)
+        targets=np.c_[.17*ts,np.full(len(ts),.01),np.full(len(ts),.2)]
+        # Preserve selected poses, but deliberately begin with a bad
+        # redundant branch and a 1-radian jump at the 79th source pose.
+        seed=np.zeros((len(ts),7))
+        seed[:,:3]=targets
+        seed[78,3]=1.
+        seed[78,0]-=.04*np.sin(1.)
+        seed[78,4]=.8; seed[78,5]=-.8
+        velocity=np.array([.03,0.,0.])
+        moving=targets+ts[:,None]*velocity
+        limits=(np.full(7,2.),np.full(7,25.),np.full(7,np.inf))
+        candidates=constrained_spline_candidates(ts,list(zip(moving,[np.eye(3)]*len(ts))),
+            seed,robot,limits,velocity,np.zeros(3),.17,lambda:None,lambda _:None,
+            time.monotonic()+25.,source_times=ts,
+            surface=(targets+[0,0,.05],np.full(len(ts),.05)))
+        accepted=None
+        poses=np.c_[targets,np.tile([0,0,0,1.],(len(ts),1))]
+        def check(i,alpha,q,p,r):
+            hit=(1-alpha)*targets[i]+alpha*targets[i+1]+[0,0,.05]
+            if np.linalg.norm(p+.05*r[:,2]-hit)>.0001:
+                raise PlanRejected("Aim violation")
+        for curve in candidates:
+            try:
+                check_bounds(curve,robot,limits)
+                plan=dict(spline=RelativeSpline(curve),cruise_speed=.17,ramp=0.,duration=1.)
+                grid=np.unique(np.r_[ts,np.linspace(0,1,501)])
+                validate_paint_geometry(plan,RelativeModel(robot,np.zeros(3),velocity),poses,
+                    [(t,np.r_[curve(t),t]) for t in grid],
+                    source_times=ts,sample_validator=lambda i,a,q,p,r:check(i,a,q[:-1],p,r))
+                accepted=curve
+                break
+            except PlanRejected:
+                continue
+        self.assertIsNotNone(accepted)
+        self.assertLessEqual(np.max(np.abs(accepted(np.linspace(0,1,501),2))),25.+1e-8)
+
     def test_full_orientation_batch_jacobian_matches_scalar_fk(self):
         from Compute_Backend import optimizer_fk_batch,ComputeBackend
         from Axial_IK import AxialIK

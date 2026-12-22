@@ -52,6 +52,7 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
     constraints = {}
     distances = []
     holes = []
+    hits = []
     for i, (r, selected) in enumerate(zip(source, poses)):
         p = transform[:3,:3] @ (np.asarray(r["nozzle_point_product"])*scale) + transform[:3,3]
         rot = transform[:3,:3] @ Rotation.from_quat(r["quaternion_product_xyzw"]).as_matrix()
@@ -65,6 +66,7 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
         if hole:
             continue
         hit = transform[:3,:3] @ (np.asarray(r["surface_point_product"])*scale) + transform[:3,3]
+        hits.append(hit)
         offset = rot.T @ (hit-p)
         gap = float(offset[2])
         if not np.isfinite(offset).all() or gap < .05-1e-8 or np.linalg.norm(offset[:2])>AIM_TOL_M:
@@ -84,7 +86,11 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
     targets=[SimpleNamespace(row_index=i,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
              for i,p in enumerate(original)]
     node=SimpleNamespace(check_stop=stop,args=SimpleNamespace(fixed_x_max_tilt_deg=tilt,orientation_limit_deg=180.))
-    return surface_sample_validator(node,targets,constraints,model,np.asarray(distances))
+    check=surface_sample_validator(node,targets,constraints,model,np.asarray(distances))
+    # Optimization receives the same immutable original surface witnesses
+    # used by dense certification; selected TCP alone is not enough.
+    check.at4_surface_fit=(np.asarray(hits),np.asarray(distances))
+    return check
 
 
 def full_pose_ik(model, position, rotation, seed):
@@ -317,17 +323,20 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
 def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None):
     # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
-    def certify(spline):
+    def certify(spline, source_times=None):
         check_bounds(spline,model,limits)
+        if source_times is None: source_times=ref.get("_at4_ordered_source_times")
         plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
-                  _at4_source_times=np.unique(np.r_[ts,ref.get("_at4_ordered_source_times",[])]))
+                  _at4_source_times=np.unique(np.r_[ts,[] if source_times is None else source_times]))
+        if source_times is not None:
+            plan["_at4_ordered_source_times"]=source_times
         samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
         relative=dict(plan,spline=RelativeSpline(spline))
         validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses,samples,
             sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
-            source_times=ref.get("_at4_ordered_source_times"))
+            source_times=source_times)
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
@@ -345,6 +354,25 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     reference_fk=ref["_at4_reference_fk"]
     targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,ts)]
     errors=[]
+    def constrained_recovery(seed, warp=0.):
+        from AT4_Constrained_Recovery import constrained_spline_candidates, warp_clock
+        deadline=time.monotonic()+(45. if warp else 90.)
+        source_times=ref.get("_at4_ordered_source_times")
+        fit_times,fit_targets=ts,targets
+        if warp:
+            fit_times=warp_clock(ts,warp)
+            if source_times is not None: source_times=warp_clock(source_times,warp)
+            fit_targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,fit_times)]
+            log(f"[AT4 CONSTRAINED] smooth within-window source clock redistribution {warp:+.1%}; start/end unchanged")
+        for spline in constrained_spline_candidates(fit_times,fit_targets,seed,model,limits,velocity,
+                offset,ref["cruise_speed"],stop,log,deadline,
+                source_times=source_times,surface=getattr(check,"at4_surface_fit",None)):
+            try:
+                return certify(spline,source_times)
+            except PlanRejected as exc:
+                errors.append(str(exc))
+                log(f"[AT4 CONSTRAINED] candidate rejected: {exc}")
+        return None
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
@@ -377,10 +405,17 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 # A first-feasible local IK may switch branches, and densely
                 # interpolating it creates velocity spikes. Fit a bounded
                 # whole-stroke curve before retrying individual projections.
-                if any(e.startswith(("Position limit","Velocity limit","Acceleration limit","Jerk limit"))
+                if any(e.startswith(("Position limit","Velocity limit","Acceleration limit","Jerk limit",
+                                     "Missing ordered source waypoint","Painting endpoints",
+                                     "TCP corridor","TCP cruise","TCP speed","Retimed spray geometry"))
                        for e in errors):
+                    # First recover using a whole-stroke constrained fit.
+                    # Avoid seeding a known discontinuous local IK branch;
+                    # the stationary AT2 solution is already continuous.
+                    global_seed=stationary if ratios[edge,joint]>2. else q
+                    recovered=constrained_recovery(global_seed)
+                    if recovered is not None: return recovered
                     if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
-                    global_seed=stationary if reverse and ratios[edge,joint]>2. else q
                     for spline in optimize_fixed_time_spline(ts,targets,global_seed,model,limits,stop,log,
                                                            optimization_deadline,source_times=ref.get("_at4_ordered_source_times")):
                         try:
@@ -402,6 +437,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         except PlanRejected as exc:
             errors.append(str(exc))
             if ref.get("_at4_pose_proposal") and str(exc).startswith("Moving pose IK failed"):
+                recovered=constrained_recovery(stationary)
+                if recovered is not None: return recovered
                 if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
                 for spline in optimize_fixed_time_spline(ts,targets,stationary,model,limits,stop,log,
                                                        optimization_deadline,source_times=ref.get("_at4_ordered_source_times")):
@@ -410,6 +447,12 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     except PlanRejected as rejected:
                         errors.append(str(rejected))
             if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
+    if ref.get("_at4_pose_proposal"):
+        # Try both small timing shifts, not a different start/end X, cruise
+        # target, or duration. All exact source witnesses are still checked.
+        for warp in (-.03,.03):
+            recovered=constrained_recovery(stationary,warp)
+            if recovered is not None: return recovered
     raise PlanRejected("Both AT2-joint continuation directions rejected: "+"; ".join(dict.fromkeys(errors)))
 
 
