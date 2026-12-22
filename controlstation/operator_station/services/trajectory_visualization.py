@@ -15,12 +15,15 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from ..config import ACTIVE_ROBOTS, CONVEYOR_MAX_X, MEGAPOSE_ENTRY_X
+
 
 class TrajectoryVisualizationManager(QObject):
     """Own the ROS publisher that feeds the Operator Station RViz displays."""
 
     error = Signal(str)
     status_changed = Signal(str)
+    entry_crossed = Signal(dict)
 
     # These frames match the existing Robot 1/2/3 CSV visualization launchers.
     ROBOT_FRAMES = {
@@ -34,7 +37,6 @@ class TrajectoryVisualizationManager(QObject):
         3: "/robot3/paint_visualization",
     }
     # Select which robot visualizations are active for the current test.
-    ACTIVE_ROBOTS = (1, 2, 3)
     PATH_COLORS = (
         (1.0, 0.15, 0.10),
         (0.10, 0.80, 1.00),
@@ -46,9 +48,6 @@ class TrajectoryVisualizationManager(QObject):
     PRODUCT_TF_FRAME = "operator_station_workpiece"
     INITIAL_PRODUCT_POSITION = (0.590, 0.005, 1.200)
     INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
-    MEGAPOSE_ENTRY_X = 0.1
-    CONVEYOR_SPEED_MPS = 0.03
-    CONVEYOR_MAX_X = 5.1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -69,14 +68,14 @@ class TrajectoryVisualizationManager(QObject):
         self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
         self._clear_pending = {robot: False for robot in self.ACTIVE_ROBOTS}
         self._selected_product_name = None
-        self._last_megapose_object_id = None
-        self._last_megapose_x = None
+        self._last_megapose_x_by_object = {}
         self._conveyor_motion_active = False
         self._conveyor_motion_x = None
         self._conveyor_motion_y = None
         self._conveyor_motion_z = None
         self._conveyor_motion_quaternion = None
         self._conveyor_motion_last_time = None
+        self._conveyor_velocity_x = None
 
     @property
     def selected_product_name(self):
@@ -170,8 +169,7 @@ class TrajectoryVisualizationManager(QObject):
                     self.INITIAL_PRODUCT_POSITION,
                     self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY),
                 )
-                self._last_megapose_object_id = None
-                self._last_megapose_x = None
+                self._last_megapose_x_by_object.clear()
                 self._conveyor_motion_active = False
                 self._conveyor_motion_x = None
                 self._conveyor_motion_last_time = None
@@ -214,7 +212,7 @@ class TrajectoryVisualizationManager(QObject):
         return True
 
     def update_megapose_pose(self, pose):
-        """Start internal conveyor animation when a new object crosses the entry point."""
+        """Detect each object's entry crossing and publish its captured MegaPose sample."""
         try:
             object_id = int(pose["object_id"])
             x = float(pose["x"])
@@ -224,40 +222,46 @@ class TrajectoryVisualizationManager(QObject):
             velocity = tuple(float(value) for value in pose["velocity"])
             if len(velocity) != 3:
                 raise ValueError("MegaPose velocity must contain three values.")
-            if not all(math.isfinite(value) for value in (x, y, z) + rpy + velocity):
-                raise ValueError("MegaPose pose contains non-finite values.")
             observed_time = float(pose["monotonic_timestamp"])
-            if not math.isfinite(observed_time):
-                raise ValueError("MegaPose timestamp is not finite.")
+            velocity_valid = pose.get("velocity_valid") is True
+            if not all(math.isfinite(value) for value in (x, y, z) + rpy + velocity + (observed_time,)):
+                raise ValueError("MegaPose pose or velocity contains a non-finite value.")
             quaternion = self._quaternion_from_rpy(*rpy)
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             self.error.emit(f"Invalid MegaPose visualization pose: {exc}")
             return False
 
+        entry_event = None
         with self._lock:
             if self._product_marker is None:
                 return False
-            if object_id != self._last_megapose_object_id:
-                self._last_megapose_object_id = object_id
-                self._last_megapose_x = x
+            previous_x = self._last_megapose_x_by_object.get(object_id)
+            self._last_megapose_x_by_object[object_id] = x
+            if previous_x is None or not (previous_x < MEGAPOSE_ENTRY_X <= x):
                 return True
 
-            previous_x = self._last_megapose_x
-            self._last_megapose_x = x
-            if previous_x is None or not (previous_x < self.MEGAPOSE_ENTRY_X <= x):
-                return True
+            entry_event = dict(pose)
+            entry_event["object_id"] = object_id
+            entry_event["x"] = x
+            entry_event["velocity"] = velocity
+            entry_event["velocity_valid"] = velocity_valid
+            entry_event["monotonic_timestamp"] = observed_time
 
-            self._product_pose = ((self.MEGAPOSE_ENTRY_X, y, z), quaternion)
-            self._conveyor_motion_x = self.MEGAPOSE_ENTRY_X
+            self._product_pose = ((MEGAPOSE_ENTRY_X, y, z), quaternion)
+            self._conveyor_motion_x = MEGAPOSE_ENTRY_X
             self._conveyor_motion_y = y
             self._conveyor_motion_z = z
             self._conveyor_motion_quaternion = quaternion
+            self._conveyor_velocity_x = velocity[0] if velocity_valid else None
             self._conveyor_motion_last_time = time.monotonic()
-            self._conveyor_motion_active = True
+            self._conveyor_motion_active = (
+                self._conveyor_velocity_x is not None and self._conveyor_velocity_x > 0.0
+            )
 
+        self.entry_crossed.emit(entry_event)
         self.status_changed.emit(
-            f"Object {object_id} entered at X={self.MEGAPOSE_ENTRY_X:.3f} m; "
-            "internal conveyor motion started."
+            f"Object {object_id} crossed entry X={MEGAPOSE_ENTRY_X:.3f} m; "
+            "captured its MegaPose pose and velocity."
         )
         return True
 
@@ -268,10 +272,10 @@ class TrajectoryVisualizationManager(QObject):
             self._product_pose = None
             self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
             self._selected_product_name = None
-            self._last_megapose_object_id = None
-            self._last_megapose_x = None
+            self._last_megapose_x_by_object.clear()
             self._conveyor_motion_active = False
             self._conveyor_motion_last_time = None
+            self._conveyor_velocity_x = None
             self._clear_pending = {robot: True for robot in self.ACTIVE_ROBOTS}
         self._publish_all()
 
@@ -452,9 +456,13 @@ class TrajectoryVisualizationManager(QObject):
                 now = time.monotonic()
                 previous_time = self._conveyor_motion_last_time or now
                 elapsed = max(0.0, now - previous_time)
-                next_x = self._conveyor_motion_x + self.CONVEYOR_SPEED_MPS * elapsed
-                if next_x >= self.CONVEYOR_MAX_X:
-                    self._conveyor_motion_x = self.CONVEYOR_MAX_X
+                speed_x = self._conveyor_velocity_x or 0.0
+                next_x = self._conveyor_motion_x + speed_x * elapsed
+                if speed_x <= 0.0:
+                    self._conveyor_motion_active = False
+                    self._conveyor_motion_last_time = None
+                elif next_x >= CONVEYOR_MAX_X:
+                    self._conveyor_motion_x = CONVEYOR_MAX_X
                     self._conveyor_motion_active = False
                     self._conveyor_motion_last_time = None
                 else:
@@ -500,7 +508,7 @@ class TrajectoryVisualizationManager(QObject):
                     array.markers.append(delete)
                     self._clear_pending[robot] = False
 
-                if robot == 1 and self._product_marker is not None:
+                if robot == ACTIVE_ROBOTS[0] and self._product_marker is not None:
                     self._product_marker.header.stamp = stamp
                     array.markers.append(self._product_marker)
 
