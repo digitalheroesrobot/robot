@@ -28,6 +28,11 @@ class ViewPane(QFrame):
         self.title_label.setObjectName("ViewTitle")
         bar.addWidget(self.title_label)
         bar.addStretch()
+        self.retry_button = QPushButton("RETRY")
+        self.retry_button.setObjectName("ExpandButton")
+        self.retry_button.setFixedSize(118, 40)
+        self.retry_button.hide()
+        bar.addWidget(self.retry_button)
         self.expand_button = QPushButton("EXPAND")
         self.expand_button.setObjectName("ExpandButton")
         self.expand_button.setFixedSize(118, 40)
@@ -40,11 +45,6 @@ class ViewPane(QFrame):
         self.view.setMargin(22)
         self.view.setMinimumWidth(0)
         layout.addWidget(self.view, 1)
-        self.retry_button = QPushButton("RETRY")
-        self.retry_button.setObjectName("ExpandButton")
-        self.retry_button.setFixedSize(150, 48)
-        self.retry_button.hide()
-        layout.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignCenter)
 
 
 class OperatorHMI(QMainWindow):
