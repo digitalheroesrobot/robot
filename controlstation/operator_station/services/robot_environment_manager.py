@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from ..config import ACTIVE_ROBOTS
+
 
 class RobotEnvironmentManager(QObject):
     state_changed = Signal(str, str, bool, bool)
@@ -287,7 +289,8 @@ class RobotEnvironmentManager(QObject):
             self._diag("MOVEIT_NODE_CHECK_ERROR", mode=self._mode, error=str(exc))
             nodes = set()
 
-        required_nodes = {"/move_group", "/robot2/move_group", "/robot3/move_group"}
+        move_group_nodes = {1: "/move_group", 2: "/robot2/move_group", 3: "/robot3/move_group"}
+        required_nodes = {move_group_nodes[robot] for robot in ACTIVE_ROBOTS}
         missing = sorted(required_nodes - nodes)
 
         if not missing:
@@ -297,7 +300,7 @@ class RobotEnvironmentManager(QObject):
                 self._diag("MOVEIT_READY", mode=self._mode, nodes=sorted(required_nodes))
                 self.state_changed.emit(
                     "READY",
-                    f"{self._mode} MOVEIT READY. All three move_group nodes are running.",
+                    f"{self._mode} MOVEIT READY. All active move_group nodes are running.",
                     False,
                     self.rviz.is_running,
                 )
