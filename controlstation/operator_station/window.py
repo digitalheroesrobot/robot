@@ -479,7 +479,14 @@ class OperatorHMI(QMainWindow):
         self.reset_button.setEnabled(state in ("STOPPED", "RESET_FAILED"))
 
         self.start_button.setText("START")
-        self.stop_button.setText("STOPPING..." if state == "STOPPING" else "STOP")
+        if state == "STOPPING":
+            self.stop_button.setText("STOPPING...")
+        elif state == "STOPPED":
+            self.stop_button.setText("STOPPED")
+        elif state == "STOP_FAILED":
+            self.stop_button.setText("STOP NOT VERIFIED")
+        else:
+            self.stop_button.setText("STOP")
         if state == "RESETTING":
             self.reset_button.setText("RESETTING...")
         elif state == "RESET_FAILED":
