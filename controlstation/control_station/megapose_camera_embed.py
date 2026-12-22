@@ -59,7 +59,6 @@ class MegaPoseCameraWidget(QWidget):
         self.last_stop_was_camera_disconnect = False
         self.last_stop_was_unexpected = False
         self._stop_requested = False
-        self._fake_pose_mode = False
 
     @property
     def is_embedded(self):
@@ -67,12 +66,10 @@ class MegaPoseCameraWidget(QWidget):
 
     @property
     def is_running(self):
-        return self._fake_pose_mode or (
-            self._process is not None and self._process.poll() is None
-        )
+        return self._process is not None and self._process.poll() is None
 
     def _send(self, action, **values):
-        if self._fake_pose_mode or not self.is_running or self._process is None or self._process.stdin is None:
+        if not self.is_running or self._process.stdin is None:
             return False
         try:
             self._process.stdin.write((json.dumps({"action": action, **values}) + "\n").encode())
@@ -116,21 +113,6 @@ class MegaPoseCameraWidget(QWidget):
 
     def start(self):
         if self.is_running or not self.isVisible() or self.width() <= 100 or self.height() <= 60:
-            return
-        if os.environ.get("OPENARMX_FAKE_MEGAPOSE", "0") == "1":
-            self._fake_pose_mode = True
-            self._pose = None
-            self._pose_mtime = 0
-            self._last_pose_terminal_time = 0.0
-            self._message = "FAKE MEGAPOSE INPUT / WAITING FOR POSE DATA"
-            self._announced = True
-            self._poll.start()
-            self.embedded.emit()
-            self.update()
-            self.log_output.emit(
-                "===== FAKE MEGAPOSE INPUT MODE =====\\n"
-                "Reading synthetic pose records from /tmp/openarmx_megapose_pose.json\\n"
-            )
             return
         script = self.camera_root / "megapose_realsense_integrated.py"
         if not script.is_file():
@@ -521,7 +503,6 @@ class MegaPoseCameraWidget(QWidget):
             self._health.start()
 
     def _finish_stop(self):
-        self._fake_pose_mode = False
         self._forward_log_output()
         self._log_read_offset = None
         self.log_output.emit("===== MEGAPOSE PROCESS STOPPED =====\n")
