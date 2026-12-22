@@ -1575,7 +1575,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             if ready_parent:
                 os.makedirs(ready_parent, exist_ok=True)
             with open(self.ready_file, 'w', encoding='utf-8') as stream:
-                stream.write('READY\\n')
+                stream.write('READY\n')
                 stream.flush()
 
         self._emit_status(
