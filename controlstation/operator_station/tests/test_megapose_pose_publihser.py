@@ -76,9 +76,9 @@ def main():
     parser.add_argument("--end-x", type=float, default=2.0)
     parser.add_argument("--speed", type=float, default=0.03,
                         help="Conveyor velocity in m/s.")
-    parser.add_argument("--rate", type=float, default=1.0,
+    parser.add_argument("--rate", type=float, default=5.0,
                         help="Pose update rate in Hz.")
-    parser.add_argument("--object-id", type=int, default=1001)
+    parser.add_argument("--object-id", type=int, default=1)
     parser.add_argument("--y", type=float, default=0.005)
     parser.add_argument("--z", type=float, default=1.2)
     parser.add_argument("--roll", type=float, default=126.2)
