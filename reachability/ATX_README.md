@@ -51,3 +51,16 @@ python3 -m unittest discover -s reachability -p test_waypoint_ui_workflow.py -k 
 
 Live ROS simulation and GPU verification require an installed MoveIt2 runtime
 and working CuPy/CUDA respectively.
+
+## Group availability graph
+
+The result dialog opens on **Group availability vs X**. Select a group in the
+dropdown or overview table to see the percentage of its generated sparse poses
+confirmed at each sampled World X. Solid green points indicate that all
+potentially reachable candidates for that group were checked; amber rings mark
+partial results (confirmed lower bounds); gaps mark untested samples. Hover for
+actual counts, click an X position, then choose **Show selected X in 3D**.
+The table lists the best sampled positions and contiguous sampled runs in
+which all generated poses in that group independently passed. These runs do
+not establish motion continuity, full selected-area coverage, or execution
+readiness. Groups without a generated sparse pose are listed separately.

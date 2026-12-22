@@ -215,6 +215,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     zone=intervals(grid,[s["index"] for s in complete_stations if max_pass and len(s["solutions"])>=.8*max_pass])
     return dict(status="ATX_POSE_FEASIBILITY_ONLY",executable=False,best_zone_sampled_m=zone,
         poses=poses,world_x_m=grid.tolist(),reach_bound_counts=scores,stations=stations,
+        reach_bound_x_m=[[float(a-1e-8),float(b+1e-8)] if ok else None
+                         for a,b,ok in zip(lower,upper,eligible)],
         complete=complete,best_x_m=best["x_m"] if best and best["solutions"] else None,
         best_pass_count=len(best["solutions"]) if best else 0,
         sampled_intervals=[intervals(grid,p) for p in passed],

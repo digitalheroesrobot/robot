@@ -5,9 +5,10 @@ import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
-    QPushButton,QFileDialog,QMessageBox)
+    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget)
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
+from ui.atx_group_graph import ATXGroupGraph
 
 
 class ATXPoseReport(QDialog):
@@ -39,8 +40,16 @@ class ATXPoseReport(QDialog):
             desc=f"{len(s['solutions'])}/{len(result['poses'])} passed" if s else "untested"
             self.station.addItem(f"X={x:.5f} m · {desc}",i)
         layout.addWidget(self.station)
-        self.info=QLabel(); layout.addWidget(self.info)
-        self.plot=QtInteractor(self); layout.addWidget(self.plot.interactor,1)
+        self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
+        self.graph=ATXGroupGraph(result,self)
+        self.tabs.addTab(self.graph,"Group availability vs X")
+        view=QWidget(self); view_layout=QVBoxLayout(view)
+        self.info=QLabel(); view_layout.addWidget(self.info)
+        self.plot=QtInteractor(view); view_layout.addWidget(self.plot.interactor,1)
+        self.tabs.addTab(view,"3D waypoints")
+        self.graph.station_selected.connect(self.station.setCurrentIndex)
+        self.graph.show_3d.connect(lambda:self.tabs.setCurrentIndex(1))
+        self.tabs.currentChanged.connect(lambda index:self.draw() if index==1 else None)
         controls=QHBoxLayout()
         for label,handler in (("Export pose CSV",self.export_csv),("Export pose JSON",self.export_json),("Close",self.accept)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
@@ -56,6 +65,8 @@ class ATXPoseReport(QDialog):
     def draw(self,*_):
         i=self.station.currentData()
         if i is None: return
+        self.graph.set_station(i)
+        if self.tabs.currentIndex()!=1: return
         x=self.result["world_x_m"][i]
         s=self.stations.get(i,{})
         passed={r["pose_index"] for r in s.get("solutions",[])}

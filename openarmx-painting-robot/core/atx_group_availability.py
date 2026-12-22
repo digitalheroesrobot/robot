@@ -1,0 +1,80 @@
+"""Summarize the exact ATX sampled pose catalogue, without rerunning any IK."""
+import numpy as np
+
+
+def _runs(grid, indexes):
+    runs=[]
+    for i in indexes:
+        if runs and i==runs[-1][-1]+1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    return [[float(grid[r[0]]),float(grid[r[-1]])] for r in runs]
+
+
+def group_availability(result):
+    """Count confirmed poses per group and X; unknown is never a failed pose.
+
+    A fully available group has all its generated sparse poses confirmed at
+    that same sampled X. This does not imply a continuous or paintable path.
+    """
+    grid=np.asarray(result["world_x_m"],float)
+    poses=result["poses"]
+    groups={int(gid):[] for gid in result.get("selected_group_ids",[])}
+    for i,p in enumerate(poses):
+        groups.setdefault(int(p["group_id"]),[]).append(i)
+    # Optional metadata from new ATX reports. Old reports remain conservative.
+    bounds=result.get("reach_bound_x_m")
+    candidate_counts={}
+    for gid,indices in groups.items():
+        total=len(indices)
+        if bounds is None:
+            candidate_counts[gid]=None
+            continue
+        delta=np.zeros(len(grid)+1,dtype=int)
+        for i in indices:
+            interval=bounds[i]
+            if interval is None: continue
+            a,b=interval
+            start=np.searchsorted(grid,a,side="left")
+            end=np.searchsorted(grid,b,side="right")
+            delta[start]+=1; delta[end]-=1
+        candidate_counts[gid]=np.cumsum(delta[:-1])
+    pose_group=[int(p["group_id"]) for p in poses]
+    counts={gid:np.zeros((len(grid),2),dtype=int) for gid in groups}
+    station_map={}
+    for s in result["stations"]:
+        i=s["index"]
+        station_map[i]=s
+        for j in set(s["checked_ids"]): counts[pose_group[j]][i,0]+=1
+        for j in {r["pose_index"] for r in s["solutions"]}: counts[pose_group[j]][i,1]+=1
+    output={}
+    for gid,indices in sorted(groups.items()):
+        total=len(indices); rows=[]
+        if not total:
+            output[gid]=dict(total=0,rows=[],best_pass_count=0,best_x_m=[],
+                fully_available_x_m=[],complete_positions=0)
+            continue
+        for i,x in enumerate(grid):
+            tested,passed=map(int,counts[gid][i])
+            station=station_map.get(i)
+            if candidate_counts[gid] is not None:
+                outside=total-int(candidate_counts[gid][i])
+            elif result["reach_bound_counts"][i]==0:
+                outside=total
+            elif station and len(set(station["checked_ids"]))==station["reach_bound_count"]:
+                outside=total-tested
+            else:
+                outside=0
+            # A positive result never comes from the reach bound itself.
+            unknown=max(0,total-tested-outside)
+            rows.append(dict(x_m=float(x),passed=passed,tested=tested,outside_bound=outside,
+                unknown=unknown,unresolved=tested-passed,total=total,
+                state="complete" if not unknown else "partial" if tested else "untested",
+                percent=100.*passed/total))
+        peak=max(r["passed"] for r in rows)
+        output[gid]=dict(total=total,rows=rows,best_pass_count=peak,
+            best_x_m=[r["x_m"] for r in rows if peak and r["passed"]==peak],
+            fully_available_x_m=_runs(grid,[i for i,r in enumerate(rows) if r["passed"]==total]),
+            complete_positions=sum(r["state"]=="complete" for r in rows))
+    return output
