@@ -123,24 +123,29 @@ def main():
 
     def request_return_home():
         if window.active_page == "REAL":
+            active_robots = ", ".join(str(robot) for robot in __import__(
+                ".config", fromlist=["ACTIVE_ROBOTS"]
+            ).ACTIVE_ROBOTS)
             answer = QMessageBox.warning(
                 window,
                 "REAL ROBOT HOME MOTION",
-                "RESET will move the real left arm to its home position using backhome.py.\n\n"
-                "Make sure the robot workspace is clear and it is safe to move.\n\n"
+                "RESET will move all active real robots to HOME simultaneously. "
+                f"Active robots: {active_robots}.\\n\\n"
+                "Make sure every robot workspace is clear and it is safe to move.\\n\\n"
                 "Continue?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        trajectory_runner.return_home()
+        painting_orchestrator.reset()
 
     trajectory_runner.state_changed.connect(on_trajectory_process_state)
     painting_orchestrator.state_changed.connect(on_trajectory_process_state)
     trajectory_runner.home_state_changed.connect(on_home_process_state)
     # window.start_requested.connect(trajectory_runner.start)
     window.start_requested.connect(painting_orchestrator.start)
+    window.stop_requested.connect(painting_orchestrator.stop)
     window.reset_requested.connect(request_return_home)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
