@@ -999,6 +999,18 @@ def main():
                                   if row.get("route_method")=="HOLE"}
         node.fixed_x_internal_rows = {i for i,row in enumerate(rows,1)
                                       if row.get("surface_point_source")=="INTERNAL_BORE_SURFACE"}
+        # The original tool-local hit is invariant under frame transformations.
+        # Use only explicit internal-bore provenance, never an inferred gap.
+        node.fixed_x_bore_surface_distances={}
+        for i in node.fixed_x_internal_rows:
+            row=rows[i-1]
+            offset=np.array([float(row["surface_tool_"+axis+"_m"]) for axis in ("x","y","z")])
+            nominal=float(row["working_distance_mm"])/1000.
+            if (not np.isfinite(offset).all() or not np.isfinite(nominal)
+                    or nominal<.05-1e-9 or np.linalg.norm(offset[:2])>1e-7
+                    or abs(offset[2]-nominal)>1e-7):
+                raise ValueError(f"Row {i}: internal bore surface speed requires verified axial standoff")
+            node.fixed_x_bore_surface_distances[i]=nominal
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
         if args.fixed_x_filter:

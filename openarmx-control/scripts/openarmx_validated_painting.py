@@ -26,7 +26,7 @@ from Painting_Plan import model_signature
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
                              validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve,
-                             validate_bounds, retime_paint, paint_timing_summary)
+                             validate_bounds, retime_paint, paint_timing_summary, bore_surface_distance)
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -730,6 +730,7 @@ def load_job(csv_path):
         if internal or "internal_bore" in section or "painting_speed_mm_s" in section:
             if section.get("internal_bore") is not internal or "painting_speed_mm_s" not in section:
                 raise PlanRejected("Painting group bore provenance mismatch; regenerate and reanalyse")
+        bore_surface_distance(section)
         if internal and data.get("internal_bore_speed_policy")!="configured_first_v1":
             raise PlanRejected("Old bore analysis; regenerate at configured speed first")
         gid=str(section["group_id"])
@@ -1724,16 +1725,17 @@ class Runtime:
         speed=float(section.get("painting_speed_mm_s",self.speed*1000.))/1000.
         # The selected speed has already passed the configured-first analysis.
         # Revalidate it exactly; never silently change a commissioned plan.
-        return self.prepare(points,section["poses"],paint_speed=speed,internal_bore=internal)
+        return self.prepare(points,section["poses"],paint_speed=speed,internal_bore=internal,
+                            surface_distance_m=bore_surface_distance(section))
 
-    def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False):
+    def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False,surface_distance_m=None):
         checked_lead=None
         maximum_speed=(paint_speed if paint_speed is not None else self.speed)*1.05 if internal_bore else None
         def check(plan):
             nonlocal checked_lead
             samples=list(validation_samples(plan))
             if poses is not None:
-                validate_paint_geometry(plan,self.model,poses,samples,maximum_speed=maximum_speed)
+                validate_paint_geometry(plan,self.model,poses,samples,maximum_speed=maximum_speed,surface_distance_m=surface_distance_m)
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()
@@ -1767,8 +1769,8 @@ class Runtime:
             except TransferPathRejected as exc:
                 raise ApproachCandidateRejected(str(exc)) from exc
         def geometry_check(candidate):
-            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=maximum_speed)
-        plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,
+            validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=maximum_speed,surface_distance_m=surface_distance_m)
+        plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,surface_distance_m=surface_distance_m,
                           minimum_speed=None if internal_bore else getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
                           short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check,
                           fixed_adaptive_speed=getattr(self,"at2_adaptive_speed",False) and not getattr(self,"real_preflight",False))
@@ -1869,7 +1871,8 @@ class Runtime:
                 pass_index[key]=index+1
                 validate_paint_geometry(plan,self.model,part["poses"],samples,
                     maximum_speed=float(part["painting_speed_mm_s"])/1000.*1.05
-                    if part.get("internal_bore",False) else None)
+                    if part.get("internal_bore",False) else None,
+                    surface_distance_m=bore_surface_distance(part))
             for t,q in samples:
                 self.check_cancel()
                 key=np.asarray(q,dtype=np.float64).tobytes()

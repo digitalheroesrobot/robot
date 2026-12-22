@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from AT4_Progress import NullProgress
 from Painting_Timing import (PlanRejected,
-    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path)
+    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
 from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M, axial_roll_deg
@@ -129,7 +129,7 @@ class RelativeModel:
     def fk(self, sample):
         p,r,jac,ja=self.model.fk(sample[:-1])
         if self.progress is not None: self.progress.advance()
-        return p-self.offset-self.velocity*sample[-1],r,np.column_stack((jac,-self.velocity)),ja
+        return p-self.offset-self.velocity*sample[-1],r,np.column_stack((jac,-self.velocity)),np.column_stack((ja,np.zeros(3)))
 
 
 class RelativeSpline:
@@ -363,6 +363,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         with progress.stage("Painting geometry / surface / speed validation",len(samples),"FK samples"):
             validate_paint_geometry(relative,RelativeModel(model,offset,velocity,progress),poses if revised_poses is None else revised_poses,samples,
                 sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
+                surface_distance_m=ref.get("paint_surface_distance_m"),
                 source_times=source_times)
         if candidate_validator is not None:
             candidate_validator(plan)
@@ -594,7 +595,7 @@ def atx_timing(source, x, settings):
     return dict(speed=speed/1000.,end_x=end,window=window,nominal=nominal)
 
 
-def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005):
+def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005, surface_distance_m=None):
     """Uncertified task-space proposal: exact selected AT2 poses with joint warm starts.
 
     The stationary path need not meet the new time law: only the fully
@@ -604,7 +605,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     """
     q=clean_positions(points)
     poses=np.asarray(poses,float)
-    ds=np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)
+    ds=np.linalg.norm(np.diff(surface_path_points(poses,surface_distance_m),axis=0),axis=1)
     if len(q)<2 or not np.isfinite(poses).all() or np.any(ds<1e-8) or duration<=0:
         raise PlanRejected("Degenerate selected AT2 pose path")
     length=float(ds.sum())
@@ -624,7 +625,8 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     fk=[]
     for row in q:
         stop()
-        fk.append(model.fk(row)[0])
+        p,r,*_=model.fk(row)
+        fk.append(p if surface_distance_m is None else p+surface_distance_m*r[:,2])
     arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(fk,axis=0),axis=1))]
     keep=np.r_[True,np.diff(arc)>1e-10]
     if arc[-1]<=1e-8 or keep.sum()<2: raise PlanRejected("Degenerate AT2 seed arc")
@@ -690,7 +692,14 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             ids=section["source_rows"]; covered.extend(ids)
             if len(ids)<2 or len(ids)!=len(section["poses"]) or any(not isinstance(i,int) or not 1<=i<=len(source) for i in ids):
                 raise PlanRejected("Incomplete source stroke or invalid source row mapping")
-            p=np.asarray([source[i-1]["nozzle_point_product"] for i in ids],float)
+            surface_distance=bore_surface_distance(section)
+            if surface_distance is not None:
+                if not math.isclose(surface_distance,settings["nominal_mm"]/1000.,abs_tol=1e-7) or any(
+                        source[i-1].get("surface_point_source")!="INTERNAL_BORE_SURFACE" for i in ids):
+                    raise PlanRejected("AT4 bore surface metric/source mismatch")
+                k="surface_point_product"
+            else:k="nozzle_point_product"
+            p=np.asarray([source[i-1][k] for i in ids],float)
             lengths.append(float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum())*settings["scale"])
             if not math.isclose(section["painting_speed_mm_s"],target,abs_tol=1e-7):
                 raise PlanRejected("AT2 must pass at the exact ATX speed")
@@ -707,9 +716,10 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
             try:
                 ref=moving_pose_reference(section["segments"][-1]["positions"],poses,model,
-                    duration,timing["speed"],stop)
+                    duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section))
             except PlanRejected as exc:
                 raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: {exc}") from exc
+            ref["paint_surface_distance_m"]=bore_surface_distance(section)
             ref["maximum_speed"]=timing["speed"]*1.05 if section["internal_bore"] else None
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
                 start_x=x,ref=ref,speed=timing["speed"],

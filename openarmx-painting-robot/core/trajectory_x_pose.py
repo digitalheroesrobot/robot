@@ -74,19 +74,76 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
     return poses,geometry["rejected"]
 
 
+def manual_group_records(raw,group_id,to_product):
+    """Convert the existing saved mouse controls, without materializing a route."""
+    import copy
+    rows=[]
+    for pose in raw:
+        if pose.get("_stroke_break",False):continue
+        local=to_product(copy.deepcopy(pose))
+        rows.append(dict(group_id=group_id,face_index=int(pose["cell_id"]),
+            nozzle_point_product=local["nozzle_point"],
+            surface_point_product=local["surface_point"],
+            quaternion_product_xyzw=local["quaternion_xyzw"],
+            _is_control_point=True,_hole_route=bool(pose.get("_hole_route",False))))
+    return rows
+
+
+def manual_controls(records,factor,vertices,faces,labels,allowed,profile,spacing,tilt,stop):
+    """Use existing mouse-drawn controls, in drawing order, with CAD checks."""
+    controls=[r for r in records if r.get("_is_control_point",True)]
+    if len(controls)<2:
+        raise ValueError("Draw and save at least two manual control points.")
+    poses=[]
+    for r in controls:
+        stop()
+        face=int(r["face_index"])
+        if not 0<=face<len(faces) or not allowed[face]:
+            raise ValueError("Manual ATX requires a real paintable CAD hit for every control.")
+        if r.get("_hole_route") or r.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+            raise ValueError("Use automatic ATX for insertion-plane or internal bore routes.")
+        poses.append(dict(pose_id=len(poses)+1,surface_id=int(labels[face]),group_id=int(r["group_id"]),
+            face=face,nozzle_mm=(np.asarray(r["nozzle_point_product"],float)*factor).tolist(),
+            surface_mm=(np.asarray(r["surface_point_product"],float)*factor).tolist(),
+            quat_xyzw=np.asarray(r["quaternion_product_xyzw"],float).tolist()))
+    validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop)
+    return poses
+
+
+def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop):
+    from core.atx_group_connection import ConnectionSearch
+    from core.atx_anchor_recovery import exact_anchor
+    if len(poses)<2 or len({p["group_id"] for p in poses})!=1:
+        raise ValueError("Manual ATX scans one drawn group at a time.")
+    search=ConnectionSearch(vertices,faces,labels,allowed,{p["surface_id"] for p in poses},
+        profile,spacing,tilt,stop)
+    for p in poses:
+        stop()
+        if exact_anchor(p,search) is None:
+            raise ValueError(f"Manual ATX control {p['pose_id']} failed existing CAD geometry/clearance checks.")
+    return search
+
+
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     standard_geometry=[]
-    poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
-        surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
-        geometry_callback=standard_geometry.append)
+    if manual_records is None:
+        poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+            surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
+            geometry_callback=standard_geometry.append)
+    else:
+        poses=manual_controls(manual_records,manual_factor,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
+        rejected=0
+        selected=sorted({p["surface_id"] for p in poses})
+        surface_groups={p["surface_id"]:p["group_id"] for p in poses}
+        methods={p:"auto" for p in selected}
     stop()
     # Emit exactly the sparse standard CAD poses that will be scanned.  The
     # GUI owns all rendering; this worker never touches Qt or VTK widgets.
     preview_callback(poses)
-    progress_callback(f"[ATX] Standard waypoints generated ({len(poses)}); automatically starting independent X analysis.")
+    progress_callback(f"[ATX] {'Manual' if manual_records is not None else 'Standard'} waypoints prepared ({len(poses)}); automatically starting independent X analysis.")
     stop()
     directory=Path(directory)
     request=dict(product=np.asarray(product).tolist(),robot=np.asarray(robot).tolist(),poses=poses,
@@ -134,6 +191,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     result["product_world_transform"]=request["product"]
     result["robot_world_transform"]=request["robot"]
     result["control_generation"]="Standard geometry and coverage repair; sparse control scan"
+    if manual_records is not None:
+        result["control_generation"]="Manual CAD controls"
+        result["manual_controls"]=True
     if standard_geometry:
         result["_standard_geometry"]=standard_geometry[0]
         result["standard_geometry_coverage"]={str(p):100.*v["covered_mm2"]/v["area_mm2"]

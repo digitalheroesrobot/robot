@@ -214,6 +214,7 @@ def select_sampled_groups(catalogue, *, availability=None):
                                         total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
     geometry=catalogue.get("_standard_geometry")
     for route in ready:
+        if catalogue.get("manual_controls") is True:route["manual_controls"]=True
         if geometry is not None:
             # Private, locally checked standard guides. Do not export as IK
             # results or accept guides from loaded JSON.
@@ -404,7 +405,18 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # Full groups use the standard CAD generator for contour closure and
         # bore validation. Its catalogue is a projection of the actual common
         # endpoint passes, not a new geometric reachability claim.
-        if all("standard_stroke_index" in p for p in route["source_poses"]):
+        if route.get("manual_controls") is True:
+            from core.trajectory_x_pose import validate_manual_controls
+            search=validate_manual_controls(route["poses"],vertices,faces,labels,allowed,profile,spacing,tilt,lambda:None)
+            anchors=[exact_anchor(p,search) for p in route["poses"]]
+            path=[anchors[0]]
+            for anchor in anchors[1:]:
+                bridge=search.connect(path[-1],anchor)
+                if bridge is None:
+                    raise ValueError(f"Group {gid}: no checked continuous connection between drawn ATX controls.")
+                path.extend([*bridge,anchor])
+            strokes=[dict(points=path,surface=path[0]["surface_id"],internal=False)]
+        elif all("standard_stroke_index" in p for p in route["source_poses"]):
             strokes,search=standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt)
         elif len(chosen)==len(route["source_poses"]) and not route.get("single_station"):
             n=len(route["poses"]); ids=list(range(n))
@@ -468,7 +480,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             stroke_id=rows[0]["stroke_id"] if index==0 else next_stroke
             if index:
                 next_group+=1;next_stroke+=1
-            length=arc(stroke["points"])
+            # AT2 and AT4 now use wall impact length for explicit bore arcs.
+            length=(float(np.linalg.norm(np.diff([p["surface_mm"] for p in stroke["points"]],axis=0),axis=1).sum())
+                    if stroke.get("internal") else arc(stroke["points"]))
             if length<=0 or not math.isfinite(length):raise ValueError(f"Group {gid}: invalid path length.")
             if single:
                 speed=minimum

@@ -191,6 +191,9 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(rejected==result["geometry_rejections"],"Legacy ATX geometry rejection counts changed")
         # Legacy data cannot prove the historical complete mesh/scene identity.
         # Keep it legacy on re-export and recheck sparse geometry next time.
+    if result.get("manual_controls") is True:
+        from core.trajectory_x_pose import validate_manual_controls
+        validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
     result["loaded_from_file"]=True
     progress_callback(f"[ATX LOAD] Loaded {n} controls, {len(seen)} sampled stations; no IK analysis. Historical results only.")
     return result

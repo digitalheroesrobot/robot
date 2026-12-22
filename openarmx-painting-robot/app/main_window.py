@@ -2183,7 +2183,7 @@ class MainWindow(QMainWindow):
         self.atx_button = QPushButton("ANALYSE TRAJECTORY X")
         self.atx_button.setObjectName("SecondaryButton")
         self.atx_button.setToolTip("Robot 1: independent collision-checked sparse nozzle poses over the configured World X range.")
-        self.atx_button.clicked.connect(lambda: self._generate_conveyor_native_waypoints(pose_x=True))
+        self.atx_button.clicked.connect(self._choose_atx_method)
         self.atx_button.hide()
         action_layout.addWidget(self.atx_button)
         self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
@@ -3208,6 +3208,7 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_downstream_results(self):
+        self._manual_atx_mesh=None
         self._clear_conveyor_overlay()
         self._conveyor_export_requested = False
         self._conveyor_export_state = None
@@ -3931,8 +3932,12 @@ class MainWindow(QMainWindow):
         self.zone_waypoints_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.atx_button.setVisible(route_page and self.selected_robot=="robot1")
+        manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
+                    and self.current_mesh is not None and self.selected_robot=="robot1")
+        self.atx_button.setText("ANALYSE TRAJECTORY X (MANUAL)" if manual_atx else "ANALYSE TRAJECTORY X")
         self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
-            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
+            and (not manual_atx or bool(self._manual_atx_groups())))
         self.atx_load_button.setVisible(route_page and self.selected_robot=="robot1")
         self.atx_load_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
@@ -6506,7 +6511,58 @@ class MainWindow(QMainWindow):
         self._zone_feedback=[combined[i] for i in np.linspace(
             0,len(combined)-1,min(256,len(combined)),dtype=int)]
 
-    def _generate_conveyor_native_waypoints(self, *, hybrid=False, dynamic=False, zone=False, pose_x=False):
+    def _manual_atx_groups(self):
+        """Read existing saved mouse-drawn groups, including sparse pending groups."""
+        if (getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]) or
+                getattr(self.viewer,"_interactive_spray_recording",False)):
+            return {}
+        groups={}
+        existing=getattr(self.viewer,"_interactive_spray_records",[])
+        for r in existing:
+            groups.setdefault(int(r["group_id"]),[]).append(r)
+        groups={gid:rows for gid,rows in groups.items() if
+            not any("_atx_sparse_control_id" in r or "_atx_target_speed_mm_s" in r or "_standard_guide" in r for r in rows)
+            and sum(bool(r.get("_is_control_point",True)) for r in rows)>=2}
+        # GROUP SAVE queues raw points; Finish normally interpolates them.
+        # ATX reads the raw controls directly, before any interpolation.
+        base=max([int(r["group_id"]) for r in existing]+
+                 [int(r["surface_group_id"]) for r in existing if "surface_group_id" in r and
+                  ("_atx_sparse_control_id" in r or "_atx_target_speed_mm_s" in r)],default=0)+1
+        from core.trajectory_x_pose import manual_group_records
+        for index,raw in enumerate(getattr(self.viewer,"_interactive_pending_spray_strokes",[])):
+            gid=base+index
+            rows=manual_group_records(raw,gid,self.viewer._interactive_pose_to_product_frame)
+            if len(rows)>=2:groups[gid]=rows
+        return groups
+
+    def _choose_atx_method(self):
+        """Auto generates controls; Manual draws with the normal viewer tools."""
+        from PySide6.QtWidgets import QInputDialog
+        if getattr(self,"_manual_atx_mesh",None) is self.current_mesh and self.current_mesh is not None:
+            groups=self._manual_atx_groups()
+            if not groups:return
+            choice=str(next(iter(groups)))
+            if len(groups)>1:
+                choice,ok=QInputDialog.getItem(self,"Manual ATX","Select a drawn group",
+                    [str(gid) for gid in sorted(groups)],0,False)
+                if not ok:return
+            self._manual_atx_mesh=None
+            self._generate_conveyor_native_waypoints(pose_x=True,manual_records=copy.deepcopy(groups[int(choice)]))
+            self._refresh_workflow_ui()
+            return
+        method,ok=QInputDialog.getItem(self,"Analyse Trajectory X","Waypoint generation",
+            ["Auto — generate from selected surfaces","Manual — use existing drawing tools"],0,False)
+        if not ok:return
+        if method.startswith("Auto"):
+            self._generate_conveyor_native_waypoints(pose_x=True)
+            return
+        self._manual_atx_mesh=self.current_mesh
+        if not self.viewer._interactive_spray_active:
+            self._start_interactive_spray_path(resume_existing=bool(getattr(self.viewer,"_interactive_spray_records",[])))
+        self._refresh_workflow_ui()
+        self.status_bar.showMessage("MANUAL ATX: Draw with the existing tools and GROUP SAVE. Analyse Trajectory X activates when ready.",15000)
+
+    def _generate_conveyor_native_waypoints(self, *, hybrid=False, dynamic=False, zone=False, pose_x=False, manual_records=None):
         """Scheduled geometry preview, never replacing or appending to an existing route."""
         dynamic=dynamic or zone
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
@@ -6536,15 +6592,20 @@ class MainWindow(QMainWindow):
             camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
-            dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
-                world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
             mode_title="Analyse Trajectory X" if pose_x else "Optimal Painting Zone & Trajectory V2" if zone else "Dynamic feasibility-first planner" if dynamic else "Hybrid conveyor-aware waypoints" if hybrid else "Conveyor-native waypoints"
-            dialog.setWindowTitle(mode_title+" — select surfaces and groups")
-            if dialog.exec()!=QDialog.Accepted:
-                return
-            selected=dialog.selected()
-            if not selected:
-                return
+            if manual_records is None:
+                dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
+                    world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
+                dialog.setWindowTitle(mode_title+" — select surfaces and groups")
+                if dialog.exec()!=QDialog.Accepted:
+                    return
+                selected=dialog.selected()
+                if not selected:
+                    return
+                surface_groups=dialog.selected_painting_groups()
+                methods=dialog.selected_methods()
+            else:
+                selected=[];surface_groups={};methods={}
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -6573,16 +6634,17 @@ class MainWindow(QMainWindow):
                 worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                     float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                     self._conveyor_native_stop,directory=self.project_root.parent/"reachability",
-                    surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
+                    surface_groups=surface_groups,methods=methods,
                     tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                     progress_callback=lambda line:self._worker.progress.emit(line),
-                    preview_callback=lambda poses:worker.preview.emit(poses))
+                    preview_callback=lambda poses:worker.preview.emit(poses),
+                    manual_records=manual_records,manual_factor=factor)
                 worker.preview.connect(self._show_atx_scan_preview)
             else:
                 worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 maximum,self._conveyor_native_stop,
-                surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
+                surface_groups=surface_groups,methods=methods,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),hybrid=hybrid,dynamic=dynamic,zone=zone,
                 at2_seeds=copy.deepcopy(getattr(self,"_zone_feedback",[])) if zone else (),
                 min_paint_speed_mm_s=minimum,
@@ -6621,7 +6683,7 @@ class MainWindow(QMainWindow):
             if mesh is not self.current_mesh or self.selected_robot!="robot1": return
             plot=QtInteractor(dialog)
             self._atx_scan_preview_plot=plot
-            label=QLabel(f"{len(poses)} standard sparse waypoints · independent IK scan running · not validated")
+            label=QLabel(f"{len(poses)} sparse waypoints · independent IK scan running · not validated")
             label.setWordWrap(True)
             dialog.layout().insertWidget(2,label)
             dialog.layout().insertWidget(3,plot.interactor,2)
@@ -6842,7 +6904,9 @@ class MainWindow(QMainWindow):
         from core.atx_route_draft import sparse_group_records
         from core.trajectory_csv_import import append_route_records
         from ui.world_robot_settings import _pose_record
-        if (getattr(self.viewer,"_interactive_pending_spray_strokes",[])
+        pending=list(getattr(self.viewer,"_interactive_pending_spray_strokes",[]))
+        manual=all(route.get("manual_controls") is True for route in results)
+        if ((pending and not manual)
                 or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[])
                 or getattr(self.viewer,"_interactive_spray_recording",False)):
             raise ValueError("Finish any pending manual groups first.")
@@ -6859,8 +6923,34 @@ class MainWindow(QMainWindow):
                   if ("_atx_target_speed_mm_s" in r or "_atx_sparse_control_id" in r) and "surface_group_id" in r}
         if existing.intersection(r["group"] for r in results):
             raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")
-        for records in drafts:
+        manual_groups=self._manual_atx_groups() if manual else {}
+        base=max([int(r["group_id"]) for r in merged]+list(existing),default=0)+1
+        consumed=set()
+        for route,records in zip(results,drafts):
+            if route.get("manual_controls") is True:
+                gid=route["group"]
+                controls=[r for r in manual_groups.get(gid,[]) if r.get("_is_control_point",True)]
+                source=route["source_poses"]
+                matches=len(controls)==len(source) and all(
+                    np.allclose(np.asarray(r["nozzle_point_product"])*factor,p["nozzle_mm"],atol=1e-6,rtol=0) and
+                    np.allclose(np.asarray(r["surface_point_product"])*factor,p["surface_mm"],atol=1e-6,rtol=0) and
+                    abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))>=1-1e-9
+                    for r,p in zip(controls,source))
+                if matches:
+                    if 0<=gid-base<len(pending):consumed.add(gid-base)
+                    else:merged=[r for r in merged if int(r["group_id"])!=gid]
+                elif pending or gid in manual_groups:
+                    raise ValueError("Drawn group changed since ATX. Run manual ATX again.")
             merged=append_route_records(merged,records,gap_s=.01)
+        if consumed:
+            self.viewer._interactive_pending_spray_strokes=[r for i,r in enumerate(pending) if i not in consumed]
+            # Clear old raw previews only after a successful handoff; leave
+            # other saved raw groups present for the ordinary Finish step.
+            if not self.viewer._interactive_pending_spray_strokes:
+                for preview in getattr(self.viewer,"_interactive_completed_stroke_preview_actors",[]):
+                    self.viewer._interactive_remove_preview_actor_group(preview)
+                self.viewer._interactive_completed_stroke_preview_actors=[]
+                self.viewer._interactive_route_undo_stack=[]
         self.world_robot_settings["product_world"]=_pose_record(target)
         self._save_product_transform(actor)
         self._clear_conveyor_overlay()
@@ -8015,7 +8105,9 @@ class MainWindow(QMainWindow):
     def _finish_interactive_spray_path(self):
         """Finalize only the groups explicitly committed with GROUP SAVE."""
         if self._operation_running or getattr(self,"_finishing_spray_route",False):return
-        if self._pending_atx_routes() and not getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
+        pending_atx=self._pending_atx_routes()
+        if pending_atx and (not getattr(self.viewer,"_interactive_pending_spray_strokes",[])
+                            or all(r.get("manual_controls") is True for r in pending_atx)):
             self._commit_atx_handoff(finish=True)
             return
         if not self.viewer._interactive_spray_active:return

@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
-                             validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary)
+                             validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary, bore_surface_distance, surface_path_points)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Waypoint_Alternatives import (pose_geometry, SurfaceConstraint,
@@ -109,6 +109,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
     timing = None
     internal=section.get("internal_bore",False)
     maximum_speed=speed*1.05 if internal else None
+    surface_distance=bore_surface_distance(section)
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
@@ -117,7 +118,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             nonlocal checked_lead
             samples=list(validation_samples(plan))
             if paint:
-                validate_paint_geometry(plan,model,section["poses"],samples,maximum_speed=maximum_speed,
+                validate_paint_geometry(plan,model,section["poses"],samples,maximum_speed=maximum_speed,surface_distance_m=surface_distance,
                                         sample_validator=(lead_sample_validator if "paint_window" in plan
                                             and lead_sample_validator is not None else sample_validator))
             for t,q in samples:
@@ -139,10 +140,10 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                 checked_lead=plan
         if paint:
             def geometry_check(candidate):
-                validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),maximum_speed=maximum_speed,
+                validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),maximum_speed=maximum_speed,surface_distance_m=surface_distance,
                                         sample_validator=(lead_sample_validator if "paint_window" in candidate
                                             and lead_sample_validator is not None else sample_validator))
-            plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,
+            plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check,
                               fixed_adaptive_speed=_adaptive_enabled(node))
@@ -153,6 +154,9 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             if checked_lead is not plan:
                 check(plan)
             timing=paint_timing_summary(plan)
+            if surface_distance is not None:
+                timing["speed_metric"]="BORE_SURFACE"
+                timing["paint_surface_distance_m"]=surface_distance
         else:
             checked_transfer(segment["positions"],model,v,a,jerk=j,check=check,
                              log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
@@ -223,6 +227,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             node._fixed_x_live_limits=get_limits(node)
         limits=node._fixed_x_live_limits
         section=capture_section(node,targets,result,1,method)
+        surface_distance=bore_surface_distance(section) if internal else None
     except (ValueError,TypeError,RuntimeError,TimeoutError,AttributeError) as exc:
         return result,method,str(exc)
     try:
@@ -269,6 +274,15 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
                            node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         reference=np.asarray(section["poses"],float)
+        # Numerical seed shaping may use equivalent TCP speed; the final
+        # timing and all admission tests always use the actual surface metric.
+        seed_speed=speed
+        if surface_distance is not None:
+            length=lambda p:float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum())
+            tcp=length(reference[:,:3]); wall=length(surface_path_points(reference,surface_distance))
+            if tcp>0 and wall>0:
+                seed_speed=speed*tcp/wall
+            bore_log(f"Surface cruise {speed*1000:.3f} mm/s; equivalent TCP seed {seed_speed*1000:.3f} mm/s")
         hole=bool(targets) and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
                                   and t.row_index not in constraints for t in targets)
         allowance=hole_corner_allowance(reference) if hole else None
@@ -282,7 +296,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             distance=np.array([np.linalg.norm(p[:3]-pose_geometry(t,constraints[t.row_index])[0])
                                if t.row_index in constraints else 0.
                                for t,p in zip(targets,reference)])
-            for path in continuous_paths(model,reference,seeds,v,a,speed if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
+            for path in continuous_paths(model,reference,seeds,v,a,seed_speed if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
                     node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
                 try:
                     # Roll is limited relative to the ORIGINAL pose, not an
@@ -325,8 +339,8 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                         # Reject bad numerical timing before making ROS calls.
                         def geometry_check(plan):
                             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
-                                                    maximum_speed=speed*1.05 if internal else None, sample_validator=check_surface)
-                        plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
+                                                    maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=check_surface)
+                        plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
                                           geometry_check=geometry_check,short_stroke=len(poses)<=3,spray_off_leads=True,
                                           fixed_adaptive_speed=_adaptive_enabled(node))
                         if plan is None:
@@ -356,8 +370,8 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             def bore_preflight(q,poses,distance,radius):
                 def geometry_check(plan):
                     validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
-                        maximum_speed=speed*1.05,sample_validator=corridor)
-                plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                        maximum_speed=speed*1.05,surface_distance_m=surface_distance,sample_validator=corridor)
+                plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                     minimum_speed=None,geometry_check=geometry_check,
                     short_stroke=len(poses)<=3,spray_off_leads=True,
                     fixed_adaptive_speed=_adaptive_enabled(node))
@@ -376,7 +390,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             try:
                 recover_strict_bore(model,targets,reference,
                     [seeds]+([alternate_seed] if alternate_seed is not None else []),
-                    v,a,speed,node.args.orientation_limit_deg,bore_preflight,node.check_stop,
+                    v,a,seed_speed,node.args.orientation_limit_deg,bore_preflight,node.check_stop,
                     log=bore_log)
                 candidate=accepted["candidate"]
                 return candidate,candidate[3],None
@@ -387,20 +401,20 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
-                    maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
-            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                    maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
+            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True,
                                           fixed_adaptive_speed=_adaptive_enabled(node))
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
-                maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
+                maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
         def optimize(seed):
             return optimize_configurations(model,targets,reference,seed,
-                constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                constraints,v,a,seed_speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
                 node.check_stop,corner_allowance=None if strict_bore else allowance,candidate_validator=numerical_preflight,
                 **({"strict_bore":True} if strict_bore else {}),
                 branch_start=np.asarray(left_positions(start)),
@@ -498,3 +512,4 @@ def certify_or_optimize(node,start,targets,result,method=None,*,optimize=True):
         return checked,selected_method,None
     finally:
         node.args.fixed_x_paint_speed_mm_s=maximum
+

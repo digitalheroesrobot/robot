@@ -421,13 +421,48 @@ def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_
     raise PlanRejected("Short-stroke ramps not certified: "+"; ".join(errors))
 
 
-def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None,
+def bore_surface_distance(section):
+    """Explicit, verified constant axial distance. Legacy plans use TCP speed."""
+    distance=section.get("paint_surface_distance_m")
+    if distance is None:
+        return None
+    if (section.get("internal_bore") is not True or isinstance(distance,bool)
+            or not isinstance(distance,(int,float)) or not math.isfinite(distance) or distance<.05-1e-9):
+        raise PlanRejected("Invalid internal bore surface speed metric")
+    return float(distance)
+
+
+def surface_path_points(poses,distance):
+    poses=np.asarray(poses,float)
+    return poses[:,:3] if distance is None else poses[:,:3]+distance*Rotation.from_quat(poses[:,3:]).as_matrix()[:,:,2]
+
+
+class SurfaceSpeedModel:
+    """Timing-only FK adapter: measured axial impact point and its Jacobian.
+    Never use this adapter for IK or original TCP corridor validation.
+    """
+    def __init__(self,model,distance):
+        self.model,self.distance=model,distance
+    def __getattr__(self,name):
+        return getattr(self.model,name)
+    def fk(self,q):
+        p,r,jac,axis_jac=self.model.fk(q)
+        return p+self.distance*r[:,2],r,jac+self.distance*axis_jac,axis_jac
+
+
+def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None, surface_distance_m=None,
                  minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
     Collision validation remains at the caller, on the selected exact spline.
     """
+    if surface_distance_m is not None:
+        model=SurfaceSpeedModel(model,bore_surface_distance(dict(internal_bore=True,
+            paint_surface_distance_m=surface_distance_m)))
+        # Existing lead planner assumes TCP targets. Do not apply it to a
+        # surface-metric path; rest-to-rest timing still uses all joint bounds.
+        spray_off_leads=False
     if minimum_speed is not None and (paint_speed != STANDARD_PAINT_SPEED_M_S or
             minimum_speed != MIN_ADAPTIVE_PAINT_SPEED_M_S):
         raise PlanRejected("Unsupported adaptive painting speed range")
@@ -881,7 +916,7 @@ def validation_samples(plan):
 
 
 def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
-                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None, source_times=None):
+                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None, source_times=None, surface_distance_m=None):
     """Require ordered coverage, full pose corridor and cruise TCP speed.
 
     Match every source waypoint to a monotonically ordered sample, then validate
@@ -957,30 +992,41 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 sample_validator(i,float(alpha),samples[j][1],fk[j][0],fk[j][1])
     target=plan["cruise_speed"]
     cruise=0
-    for (t,q),(_,_,jac,_) in zip(samples,fk):
+    metric="TCP"
+    if surface_distance_m is not None:
+        surface_distance_m=bore_surface_distance(dict(internal_bore=True,paint_surface_distance_m=surface_distance_m))
+        metric="surface"
+    for (t,q),(_,_,jac,axis_jac) in zip(samples,fk):
+        if surface_distance_m is not None:
+            # Keep the original bore TCP speed cap as well as the new surface
+            # cruise requirement. TCP position/orientation checks above are unchanged.
+            if maximum_speed is not None and np.linalg.norm(jac@plan["spline"](t,1))>maximum_speed+1e-10:
+                raise PlanRejected("Internal bore TCP speed exceeds existing cap")
+            jac=jac+surface_distance_m*axis_jac
         if maximum_speed is not None:
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
             if not math.isfinite(actual) or actual>maximum_speed+1e-10:
-                raise PlanRejected(f"Internal bore TCP speed {actual*1000:.3f} mm/s exceeds {maximum_speed*1000:.3f} mm/s cap")
+                raise PlanRejected(f"Internal bore {metric} speed {actual*1000:.3f} mm/s exceeds {maximum_speed*1000:.3f} mm/s cap")
         in_cruise=("paint_window" in plan or
                    plan["ramp"] <= t <= plan["duration"]-plan.get("ramp_end",plan["ramp"]))
         if plan.get("speed_profile")=="ADAPTIVE_LOCAL_C2":
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
             if actual>target*(1.+speed_tol):
-                raise PlanRejected(f"Adaptive TCP speed {actual*1000:.2f} mm/s exceeds target tolerance")
+                raise PlanRejected(f"Adaptive {metric} speed {actual*1000:.2f} mm/s exceeds target tolerance")
             if in_cruise:
                 cruise+=1
                 expected=float(np.interp(t,plan["adaptive_reference_times"],plan["adaptive_reference_speeds"]))
                 if abs(actual-expected)>speed_tol*expected:
-                    raise PlanRejected(f"Adaptive TCP speed {actual*1000:.2f} mm/s outside local target {expected*1000:.2f} mm/s tolerance")
+                    raise PlanRejected(f"Adaptive {metric} speed {actual*1000:.2f} mm/s outside local target {expected*1000:.2f} mm/s tolerance")
             continue
         if target>STANDARD_PAINT_SPEED_M_S or in_cruise:
             actual=float(np.linalg.norm(jac@plan["spline"](t,1)))
             if target>STANDARD_PAINT_SPEED_M_S and actual>target*(1.+speed_tol):
-                raise PlanRejected(f"TCP speed {actual*1000:.2f} mm/s exceeds target tolerance")
+                raise PlanRejected(f"{metric} speed {actual*1000:.2f} mm/s exceeds target tolerance")
         if in_cruise:
             cruise+=1
             if abs(actual-target)>speed_tol*target:
-                raise PlanRejected(f"TCP cruise speed {actual*1000:.2f} mm/s outside target tolerance")
+                raise PlanRejected(f"{metric} cruise speed {actual*1000:.2f} mm/s outside target tolerance")
     if not cruise:
         raise PlanRejected("No measurable constant-speed section")
+

@@ -46,6 +46,11 @@ def capture_section(node, targets, result, section, method):
     speed=getattr(node.args,"fixed_x_paint_speed_mm_s",None)
     if speed is not None:
         captured.update(internal_bore=True in flags, painting_speed_mm_s=float(speed))
+    if True in flags and hasattr(node,"fixed_x_bore_surface_distances"):
+        distances=[node.fixed_x_bore_surface_distances[t.row_index] for t in targets]
+        if not np.allclose(distances,distances[0],atol=1e-7,rtol=0):
+            raise ValueError("Inconsistent internal bore axial standoff")
+        captured["paint_surface_distance_m"]=float(distances[0])
     return captured
 
 
@@ -63,3 +68,4 @@ def write_candidate(node, sections, path):
     elif getattr(node.args,"fixed_x_paint_speed_mm_s",None)==150.:
         data["adaptive_min_paint_speed_mm_s"]=100.
     Path(path).write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+
