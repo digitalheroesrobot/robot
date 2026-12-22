@@ -10,6 +10,7 @@ not register collision objects or send commands to any robot.
 import csv
 import math
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -45,6 +46,8 @@ class TrajectoryVisualizationManager(QObject):
     PRODUCT_TF_FRAME = "operator_station_workpiece"
     INITIAL_PRODUCT_POSITION = (0.590, 0.005, 1.200)
     INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
+    MEGAPOSE_ENTRY_X = 0.1
+    CONVEYOR_SPEED_MPS = 0.03
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,6 +68,14 @@ class TrajectoryVisualizationManager(QObject):
         self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
         self._clear_pending = {robot: False for robot in self.ACTIVE_ROBOTS}
         self._selected_product_name = None
+        self._last_megapose_object_id = None
+        self._last_megapose_x = None
+        self._conveyor_motion_active = False
+        self._conveyor_motion_x = None
+        self._conveyor_motion_y = None
+        self._conveyor_motion_z = None
+        self._conveyor_motion_quaternion = None
+        self._conveyor_motion_last_time = None
 
     @property
     def selected_product_name(self):
