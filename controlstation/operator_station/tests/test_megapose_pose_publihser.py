@@ -72,7 +72,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Write synthetic MegaPose poses to the live Control Station pose bridge."
     )
-    parser.add_argument("--start-x", type=float, default=-0.5)
+    parser.add_argument("--start-x", type=float, default=-0.2)
     parser.add_argument("--end-x", type=float, default=2.0)
     parser.add_argument("--speed", type=float, default=0.03,
                         help="Conveyor velocity in m/s.")
@@ -107,11 +107,14 @@ def main():
     x = args.start_x
     interval = 1.0 / args.rate
     next_publish = time.monotonic()
+    previous_sample_time = None
 
     while RUNNING:
         now = time.monotonic()
-        if sequence > 0:
-            x += args.speed / args.rate
+        if previous_sample_time is not None:
+            elapsed = max(0.0, now - previous_sample_time)
+            x += args.speed * elapsed
+        previous_sample_time = now
         if x >= args.end_x:
             object_id += 1
             x = args.start_x
