@@ -50,7 +50,6 @@ class TrajectoryVisualizationManager(QObject):
         self._node = None
         self._executor = None
         self._thread = None
-        self._publish_timer = None
         self._pose_timer = None
         self._tf_broadcaster = None
         self._transform_stamped_type = None
@@ -112,9 +111,8 @@ class TrajectoryVisualizationManager(QObject):
             self._transform_stamped_type = TransformStamped
             self._tf_broadcaster = TransformBroadcaster(node)
 
-            # Marker data is static; TF carries the frequently changing product pose.
-            # A slow marker refresh also covers RViz subscribers that start later.
-            self._publish_timer = node.create_timer(1.0, self._publish_all)
+            # Publish marker data only when a product is selected or RViz becomes ready.
+            # TF carries the frequently changing product pose without reloading the STL.
             self._pose_timer = node.create_timer(0.05, self._publish_product_transform)
             self._thread = threading.Thread(
                 target=executor.spin,
@@ -166,6 +164,7 @@ class TrajectoryVisualizationManager(QObject):
                 # Remove markers from the previously selected product/path set.
                 self._clear_pending = {robot: True for robot in (1, 2, 3)}
 
+            self._publish_all()
             self.status_changed.emit(
                 f"Loaded {name}: STL and three robot CSV trajectories."
             )
@@ -394,8 +393,14 @@ class TrajectoryVisualizationManager(QObject):
             ) = quaternion
             self._tf_broadcaster.sendTransform(transform)
 
+    def publish_now(self):
+        """Re-send all cached markers when the embedded RViz display becomes ready."""
+        with self._lock:
+            self._clear_pending = {robot: True for robot in (1, 2, 3)}
+        self._publish_all()
+
     def _publish_all(self):
-        """Publish cached markers; the timer also serves late-starting RViz subscribers."""
+        """Publish the current product marker and all three fixed CSV path marker sets."""
         if self._node is None:
             return
         with self._lock:
@@ -420,9 +425,6 @@ class TrajectoryVisualizationManager(QObject):
 
     def _shutdown_ros_resources(self):
         """Stop the executor and release only this service's ROS context."""
-        if self._publish_timer is not None:
-            self._publish_timer.cancel()
-            self._publish_timer = None
         if self._pose_timer is not None:
             self._pose_timer.cancel()
             self._pose_timer = None
