@@ -67,6 +67,7 @@ def main():
     app.aboutToQuit.connect(visualization.stop)
 
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
+    rviz_widget.embedded.connect(visualization.publish_now)
     window.set_environment_widget(rviz_widget)
     environment = RobotEnvironmentManager(rviz_widget, window)
     environment.state_changed.connect(window.set_environment_state)
