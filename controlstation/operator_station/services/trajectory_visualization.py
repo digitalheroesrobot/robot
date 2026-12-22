@@ -213,7 +213,7 @@ class TrajectoryVisualizationManager(QObject):
             sample = stream.read(4096)
             stream.seek(0)
             try:
-                dialect = csv.Sniffer().sniff(sample, delimiters=",;\\t")
+                dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
             except csv.Error:
                 dialect = csv.excel
             reader = csv.DictReader(stream, dialect=dialect)
