@@ -41,6 +41,7 @@ READONLY_FEEDBACK_CHECKPOINTS=(READONLY_FEEDBACK_WINDOW,6.0,8.0)
 READONLY_FEEDBACK_MIN_SAMPLES=100
 READONLY_FEEDBACK_MAX_GAP=0.1  # seconds
 # Commissioning screens, NOT safety-rated speed or separation limits.
+MAX_EXPORTED_PAINT_SPEED_MM_S=300.  # Robot 1 approved nominal painting-speed policy.
 DRY_RUN_MAX_SPEED_FACTOR=0.1
 DRY_RUN_MAX_JOINT_VELOCITY=0.25  # rad/s
 DRY_RUN_MAX_JOINT_ACCELERATION=0.5  # rad/s²
@@ -250,11 +251,20 @@ def assert_scene_unchanged(expected,actual,context):
     if changed:
         raise PlanRejected(f"Planning scene changed {context}: "+", ".join(changed))
 
+def require_physical_painting_speed(job):
+    """Check the exported nominal speed, not the commissioning execution speed."""
+    speed=job["painting_speed_mm_s"]
+    values=[speed]+[section.get("painting_speed_mm_s",speed) for section in job["sections"]]
+    if any(isinstance(value,bool) or not isinstance(value,(int,float))
+           or not math.isfinite(value) or not 0<value<=MAX_EXPORTED_PAINT_SPEED_MM_S
+           for value in values):
+        raise PlanRejected(f"Physical motion requires exported painting speeds no greater than {MAX_EXPORTED_PAINT_SPEED_MM_S:g} mm/s")
+
+
 def require_one_dry_run_group(job):
     if len(job["sections"])!=1:
         raise PlanRejected("Real dry run requires exactly one exported, validated painting group")
-    if not 0<float(job["painting_speed_mm_s"])<=150.:
-        raise PlanRejected("Real dry run requires an exported painting speed no greater than 150 mm/s")
+    require_physical_painting_speed(job)
     return job["sections"][0]
 
 
@@ -2101,8 +2111,8 @@ class Runtime:
         real_dry_run=getattr(self,"real_dry_run",False)
         real_motion=getattr(self,"real_motion",False)
         physical_execution=real_dry_run or real_motion
-        if real_motion and not 0<float(job["painting_speed_mm_s"])<=150.:
-            raise PlanRejected("Physical motion requires exported painting speed no greater than 150 mm/s")
+        if real_motion:
+            require_physical_painting_speed(job)
         if real_dry_run:
             section=require_one_dry_run_group(job)
         if real_preflight:
@@ -2115,8 +2125,8 @@ class Runtime:
         self.base_state=scene.robot_state
         self.initial_scene_signature=self.scene_signature(scene)
         self.speed=float(job["painting_speed_mm_s"])/1000.
-        # Adaptive painting is simulation-only. Physical modes retain their
-        # existing strict speed policy and all existing commissioning gates.
+        # The legacy adaptive retiming profile is simulation-only. Certified
+        # AT2 section speeds are replayed with all existing commissioning gates.
         self.adaptive_min_speed=(float(job["adaptive_min_paint_speed_mm_s"])/1000.
                                  if not real_preflight and "adaptive_min_paint_speed_mm_s" in job else None)
         self.at2_adaptive_speed="at2_speed_range_mm_s" in job

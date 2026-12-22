@@ -1463,13 +1463,42 @@ class RealDryRunTests(unittest.TestCase):
             control.dry_run_plan(self.original,self.model,self.velocity,self.acceleration,self.jerk)
         self.assertEqual(self.model.lower[0],0.)
 
-    def test_one_group_and_150_or_lower_only(self):
-        for count,speed in [(0,150),(2,150),(1,250),(1,float("nan"))]:
+    def test_one_group_and_300_or_lower_only(self):
+        for count,speed in [(0,150),(2,150),(1,300.01),(1,0),(1,-1),
+                            (1,float("nan")),(1,float("inf")),(1,True)]:
             with self.subTest(count=count,speed=speed):
                 with self.assertRaises(PlanRejected):
                     control.require_one_dry_run_group({"sections":[{}]*count,"painting_speed_mm_s":speed})
-        self.assertEqual(control.require_one_dry_run_group({"sections":[{"group_id":1}],"painting_speed_mm_s":150}),
-                         {"group_id":1})
+        for speed in (50,150,250,300):
+            with self.subTest(speed=speed):
+                self.assertEqual(control.require_one_dry_run_group({"sections":[{"group_id":1}],"painting_speed_mm_s":speed}),
+                                 {"group_id":1})
+
+    def test_physical_nominal_speed_policy_checks_every_section(self):
+        job={"sections":[{"painting_speed_mm_s":250},{"painting_speed_mm_s":300}],
+             "painting_speed_mm_s":300}
+        control.require_physical_painting_speed(job)
+        job["sections"][1]["painting_speed_mm_s"]=301
+        with self.assertRaises(PlanRejected):
+            control.require_physical_painting_speed(job)
+        job["sections"][1]["painting_speed_mm_s"]=300
+        job["painting_speed_mm_s"]=301
+        with self.assertRaises(PlanRejected):
+            control.require_physical_painting_speed(job)
+
+    def test_real_motion_300_reaches_preflight_but_above_300_does_not(self):
+        from unittest.mock import Mock
+        runtime=SimpleNamespace(real_motion=True,real_preflight=True,
+            verify_real_preflight=Mock(side_effect=PlanRejected("preflight sentinel")))
+        for speed in (250,300):
+            job={"sections":[{"painting_speed_mm_s":speed}],"painting_speed_mm_s":speed}
+            with self.assertRaisesRegex(PlanRejected,"preflight sentinel"):
+                control.Runtime.run(runtime,job)
+        self.assertEqual(runtime.verify_real_preflight.call_count,2)
+        runtime.verify_real_preflight.reset_mock()
+        with self.assertRaisesRegex(PlanRejected,"300 mm/s"):
+            control.Runtime.run(runtime,{"sections":[{}],"painting_speed_mm_s":301})
+        runtime.verify_real_preflight.assert_not_called()
 
     def tracking(self):
         t=self.plan["duration"]/2

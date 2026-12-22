@@ -5702,8 +5702,6 @@ class MainWindow(QMainWindow):
                         lines.append(f"  Section {section['section']}: certified cruise "
                             f"{section['painting_speed_mm_s']:.1f} mm/s"
                             + (f"; {timing['duration_s']:.3f}s" if "duration_s" in timing else ""))
-                        if section["painting_speed_mm_s"]>150.:
-                            lines.append("    Simulation only: exceeds existing 150 mm/s physical motion gate.")
             complete=not result.get("stopped") and len(groups)==len(source_groups) and all(g.get("validated_job") for g in groups)
             # Preserve user route and its repeat metadata. Accepted alternatives
             # become the next confirmed X, not a silent change of product pose.
