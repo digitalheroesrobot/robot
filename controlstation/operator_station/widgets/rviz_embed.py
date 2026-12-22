@@ -47,6 +47,8 @@ class RvizRenderPanelWidget(QWidget):
         self._window_id = None
         self._viewport_window_id = None
         self._verified_embedded = False
+        self._reparent_succeeded = False
+        self._map_succeeded = False
         self._embed_attempts = 0
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(250)
@@ -118,6 +120,11 @@ class RvizRenderPanelWidget(QWidget):
             return
 
         self._viewport_window_id = int(self.winId())
+        self._window_id = None
+        self._verified_embedded = False
+        self._reparent_succeeded = False
+        self._map_succeeded = False
+        self._embed_attempts = 0
         self._placeholder.setText("STARTING 3D RENDERER...")
         self._deadline = time.monotonic() + 12.0
         self._poll_timer.start()
@@ -189,6 +196,17 @@ class RvizRenderPanelWidget(QWidget):
             "xdotool", "windowmove", hex(self._window_id), "0", "0",
         ])
 
+    def _complete_embedding(self):
+        self._verified_embedded = True
+        self._poll_timer.stop()
+        if self._placeholder is not None:
+            self._layout.removeWidget(self._placeholder)
+            self._placeholder.hide()
+            self._placeholder.deleteLater()
+            self._placeholder = None
+        self._run_x11_command(["xdotool", "windowraise", hex(self._window_id)])
+        self.embedded.emit()
+
     def _try_embed(self):
         if not self.is_running:
             self._poll_timer.stop()
@@ -202,38 +220,48 @@ class RvizRenderPanelWidget(QWidget):
 
         if self._window_id is None:
             self._window_id = self._find_host_window()
-            if self._window_id is not None:
+
+        if self._window_id is not None:
+            if not self._reparent_succeeded:
                 result = self._run_x11_command([
                     "xdotool", "windowreparent",
                     hex(self._window_id), hex(self._viewport_window_id),
                 ])
-                if result is None or result.returncode != 0:
+                self._reparent_succeeded = (
+                    result is not None and result.returncode == 0
+                )
+                if not self._reparent_succeeded:
                     self._window_id = None
                     return
-                self._run_x11_command([
+
+            if self._reparent_succeeded and not self._map_succeeded:
+                result = self._run_x11_command([
                     "xdotool", "windowmap", hex(self._window_id),
                 ])
+                self._map_succeeded = (
+                    result is not None and result.returncode == 0
+                )
 
-        if self._window_id is not None:
-            self._fit_host_window()
-            info = self._window_info(self._window_id)
-            self._embed_attempts += 1
-            if (
-                info is not None
-                and info["mapped"]
-                and info["width"] > 0
-                and info["height"] > 0
-            ):
-                self._verified_embedded = True
-                self._poll_timer.stop()
-                if self._placeholder is not None:
-                    self._layout.removeWidget(self._placeholder)
-                    self._placeholder.hide()
-                    self._placeholder.deleteLater()
-                    self._placeholder = None
-                self._run_x11_command(["xdotool", "windowraise", hex(self._window_id)])
-                self.embedded.emit()
-                return
+            if self._reparent_succeeded and self._map_succeeded:
+                self._fit_host_window()
+                info = self._window_info(self._window_id)
+                self._embed_attempts += 1
+
+                if info is None:
+                    # X11 accepted both operations; an unavailable xwininfo
+                    # query must not be treated as proof that the visible
+                    # child window failed to embed.
+                    self._complete_embedding()
+                    return
+
+                if (
+                    info["parent"] == self._viewport_window_id
+                    and info["mapped"]
+                    and info["width"] > 0
+                    and info["height"] > 0
+                ):
+                    self._complete_embedding()
+                    return
 
         if time.monotonic() >= self._deadline:
             self._poll_timer.stop()
@@ -241,12 +269,22 @@ class RvizRenderPanelWidget(QWidget):
                 self._window_info(self._window_id)
                 if self._window_id is not None else None
             )
-            detail = (
-                f"parent={hex(info['parent'])}, expected={hex(self._viewport_window_id)}"
-                if info is not None else "RViz X11 window was not found"
-            )
+            if self._window_id is None:
+                detail = "RViz X11 window was not found"
+            elif info is None:
+                detail = (
+                    "RViz X11 window was found, but reparenting or mapping "
+                    "could not be confirmed"
+                )
+            else:
+                detail = (
+                    f"parent={hex(info['parent'])}, "
+                    f"expected={hex(self._viewport_window_id)}, "
+                    f"mapped={info['mapped']}, "
+                    f"size={info['width']}x{info['height']}"
+                )
             message = (
-                "Direct X11 child embedding could not be verified: " + detail
+                "Direct X11 child embedding failed: " + detail
             )
             if self._placeholder is not None:
                 self._placeholder.setText(
@@ -324,6 +362,8 @@ class RvizRenderPanelWidget(QWidget):
         self._window_id = None
         self._viewport_window_id = None
         self._verified_embedded = False
+        self._reparent_succeeded = False
+        self._map_succeeded = False
         self._embed_attempts = 0
         try:
             os.unlink(self.WINDOW_ID_FILE)
