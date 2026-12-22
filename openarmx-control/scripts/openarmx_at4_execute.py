@@ -295,7 +295,7 @@ def verify_geometry(plan, samples, model):
             raise PlanRejected("Dense controller spline differs from compensated AT4 TCP")
 
 
-def paint_plan(samples, model, limits):
+def paint_plan(samples, model, limits, *, require_lead=False, require_stop=False):
     original_t, original_q, t,q = clock_knots(samples)
     zero=np.zeros(7)
     errors=[]
@@ -314,6 +314,12 @@ def paint_plan(samples, model, limits):
             plan=make_plan(t,q,v,a,paint=True,speed=samples[0].speed_mm_s/1000)
             bounds(plan,model,limits)
             verify_geometry(plan,samples,model)
+            # Endpoint derivatives are reconstructed, not saved in the AT4 pair.
+            # Try another valid reconstruction if the boundary cannot be joined.
+            if require_lead:
+                plan["lead"]=leading_plan(plan,model,limits)
+            if require_stop:
+                plan["stop"]=stopping_plan(plan,model,limits)
             return plan
         except (ValueError,RuntimeError) as exc:
             errors.append(f"{method}: {exc}")
@@ -361,41 +367,118 @@ def transfer_plan(points, model, limits, *, start=None,end=None, start_va=None,e
     raise PlanRejected(f"Joint transfer timing not certified: {last}")
 
 
-def stopping_plan(paint, model, limits):
-    q,v,a=(paint[key][-1] for key in ("positions","velocities","accelerations"))
+def boundary_ramp(q,v,a,model,limits,t,*,lead=False):
+    """C2 rest transition with independently timed joint acceleration ramps.
+
+    Work outwards from paint in a local clock. For the lead-in, time reversal
+    changes velocity sign but not acceleration. Linear acceleration ramps and
+    a constant acceleration segment stop each joint without extrapolating its
+    paint acceleration for the whole approach. Hold early-stopping joints at
+    rest; assemble the exact piecewise polynomial at common controller knots.
+    """
+    w=-v if lead else v
+    zero=np.zeros(7)
+    velocity,acceleration,jerk=limits
+    if np.any(np.abs(w)>velocity+1e-9) or np.any(np.abs(a)>acceleration+1e-9):
+        raise PlanRejected("Paint boundary derivatives exceed joint limits")
+    errors=[]
+    # Millisecond-aligned intervals keep ROS times exact and avoid near-zero
+    # intervals when different joints stop at almost the same time.
+    quantum=.002
+    for ramp_ticks in (2,3,5,8,12,20,32,50,75,125,250):
+        r=ramp_ticks*quantum
+        for scale in (.95,.8,.6,1.):
+            axes=[]
+            for j in range(7):
+                if abs(w[j])<=1e-12 and abs(a[j])<=1e-12:
+                    axes.append(None)
+                    continue
+                p_ticks=max(0,math.ceil((abs(w[j]+.5*a[j]*r)/(scale*acceleration[j])-r)/quantum))
+                p=p_ticks*quantum
+                peak=-(w[j]+.5*a[j]*r)/(r+p)
+                ticks=[0,ramp_ticks]
+                acc=[a[j],peak]
+                if p_ticks:
+                    ticks.append(ramp_ticks+p_ticks)
+                    acc.append(peak)
+                ticks.append(2*ramp_ticks+p_ticks)
+                acc.append(0.)
+                u=np.array(ticks)*quantum
+                pos=[q[j]]; vel=[w[j]]
+                for i,h in enumerate(np.diff(u)):
+                    pos.append(pos[-1]+vel[-1]*h+(2*acc[i]+acc[i+1])*h*h/6)
+                    vel.append(vel[-1]+(acc[i]+acc[i+1])*h/2)
+                vel[-1]=0.
+                poly=BPoly.from_derivatives(u,np.stack((pos,vel,acc),axis=1))
+                axes.append((ticks,poly,pos[-1]))
+            ticks=sorted({0,*[k for axis in axes if axis is not None for k in axis[0]]})
+            if len(ticks)<2 or ticks[-1]*quantum>5.:
+                continue
+            u=np.array(ticks)*quantum
+            positions=np.empty((len(u),7)); velocities=np.zeros_like(positions); accelerations=np.zeros_like(positions)
+            for j,axis in enumerate(axes):
+                if axis is None:
+                    positions[:,j]=q[j]
+                    continue
+                end=axis[0][-1]*quantum
+                active=u<end
+                positions[:,j]=axis[2]
+                positions[active,j]=axis[1](u[active])
+                velocities[active,j]=axis[1](u[active],1)
+                accelerations[active,j]=axis[1](u[active],2)
+            positions[0],velocities[0],accelerations[0]=q,w,a
+            if lead:
+                times=t-u[::-1]
+                positions,velocities,accelerations=positions[::-1],-velocities[::-1],accelerations[::-1]
+            else:
+                times=t+u
+            try:
+                result=make_plan(np.rint(times*NANO)/NANO,positions,velocities,accelerations)
+                bounds(result,model,limits)
+                return result
+            except PlanRejected as exc:
+                errors.append(str(exc))
+    raise PlanRejected("Independent joint acceleration ramps not certified: "+
+                       (errors[0] if errors else "no admissible ramp duration"))
+
+
+def rest_transition(paint, model, limits, *, lead=False):
+    idx=0 if lead else -1
+    q,v,a=(paint[key][idx] for key in ("positions","velocities","accelerations"))
     if np.max(np.abs(v))<=1e-9 and np.max(np.abs(a))<=1e-7:
         return None
-    t=paint["times"][-1]
+    t=paint["times"][idx]
     zero=np.zeros(7)
-    last=None
+    # Use the new bounded ramp first, then retain the original taper as a
+    # fallback. Neither path may change the paint endpoint or clock.
+    try:
+        return boundary_ramp(q,v,a,model,limits,t,lead=lead)
+    except PlanRejected as exc:
+        ramp_error=str(exc)
+    errors=[]
     for duration in np.geomspace(.02,5.,45):
         d=math.ceil(duration*NANO)/NANO
-        # Integral of cubic velocity taper with initial v,a and final 0,0.
-        target=q+.5*d*v+d*d*a/12
+        target=q+(-.5 if lead else .5)*d*v+d*d*a/12
         try:
-            result=make_plan([t,round((t+d)*NANO)/NANO],[q,target],[v,zero],[a,zero])
+            if lead:
+                result=make_plan([round((t-d)*NANO)/NANO,t],[target,q],[zero,v],[zero,a])
+            else:
+                result=make_plan([t,round((t+d)*NANO)/NANO],[q,target],[v,zero],[a,zero])
             bounds(result,model,limits)
             return result
-        except PlanRejected as exc: last=exc
-    raise PlanRejected(f"Joint braking trajectory not certified: {last}")
+        except PlanRejected as exc:
+            errors.append(str(exc))
+    name="lead-in" if lead else "braking trajectory"
+    raise PlanRejected(f"Joint {name} not certified: {ramp_error}; original taper first rejection: {errors[0]}; "
+                       f"boundary q={q.tolist()}, dq={v.tolist()}, ddq={a.tolist()}")
+
+
+def stopping_plan(paint, model, limits):
+    return rest_transition(paint,model,limits)
 
 
 def leading_plan(paint, model, limits):
-    q,v,a=(paint[key][0] for key in ("positions","velocities","accelerations"))
-    if np.max(np.abs(v))<=1e-9 and np.max(np.abs(a))<=1e-7:
-        return None
-    t=paint["times"][0]
-    zero=np.zeros(7); last=None
-    for duration in np.geomspace(.02,5.,45):
-        d=math.ceil(duration*NANO)/NANO
-        # Time reversal of the stopping taper.
-        source=q-.5*d*v+d*d*a/12
-        try:
-            result=make_plan([round((t-d)*NANO)/NANO,t],[source,q],[zero,v],[zero,a])
-            bounds(result,model,limits)
-            return result
-        except PlanRejected as exc: last=exc
-    raise PlanRejected(f"Joint lead-in not certified: {last}")
+    return rest_transition(paint,model,limits,lead=True)
 
 
 class CollisionRejected(PlanRejected):
@@ -448,15 +531,15 @@ def prepare(samples, initial, model, limits, conveyor, collision, *, route=None,
     moving_start=first.t
     def x(t): return first.world_x+(max(t,moving_start)-first.t)*conveyor
     paints=[]
-    for g in groups:
-        p=paint_plan(g,model,limits)
+    for idx,g in enumerate(groups):
+        p=paint_plan(g,model,limits,require_lead=idx==0,require_stop=idx==len(groups)-1)
         paints.append(p)
         log(f"[AT4 EXEC] Group {g[0].group}: saved timing {p['duration']:.6f}s, {len(g)} samples")
     phases=[]
     # Pre-position at rest while the virtual conveyor is parked at the
     # lead-in origin. Only the short validated lead-in and paint schedule
     # consume forward conveyor travel. ATX painting times remain unchanged.
-    lead=leading_plan(paints[0],model,limits)
+    lead=paints[0]["lead"]
     if lead is not None:
         moving_start=lead["times"][0]
         entry=lead["positions"][0]
@@ -522,7 +605,7 @@ def prepare(samples, initial, model, limits, conveyor, collision, *, route=None,
         log(f"[AT4 EXEC] Paint group {groups[idx][0].group}: {count} moving-scene checks passed")
         phases.append(p)
         previous=p
-    stop=stopping_plan(previous,model,limits)
+    stop=previous["stop"]
     if stop is not None:
         count=dense_check(stop,collision,x,conveyor)
         log(f"[AT4 EXEC] stopping motion certified: {stop['duration']:.3f}s, {count} collision samples")

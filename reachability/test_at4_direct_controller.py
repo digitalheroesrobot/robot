@@ -11,7 +11,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from openarmx_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
     direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX,
-    wait_for_direct_graph,GraphNotReady,cell_product_transform,matrix_from_pose,verify_product_in_frame)
+    wait_for_direct_graph,GraphNotReady,cell_product_transform,matrix_from_pose,verify_product_in_frame,
+    boundary_ramp,make_plan,bounds,leading_plan,stopping_plan)
 from openarmx_at4_replay import Sample
 
 
@@ -49,6 +50,66 @@ class DirectControllerTests(unittest.TestCase):
         np.testing.assert_allclose(plan["velocities"][-1],0.,atol=1e-9)
         self.assertTrue(any(abs(c-.41)<1e-9 for c in checks))
         self.assertAlmostEqual(x(origin),x(origin+.001),places=9)
+        self.assertGreater(len(checks),len(source))
+
+    def test_joint6_near_limit_lead_in_old_taper_fails(self):
+        self.limits[0][5]=20.943946
+        q=np.zeros(7); v=q.copy(); a=q.copy()
+        q[5]=1.9; v[5]=-2.; a[5]=20.
+        # Reproduce the original single-polynomial search: every duration fails.
+        for d in np.geomspace(.02,5.,45):
+            d=np.ceil(d*1e9)/1e9
+            with self.assertRaises(PlanRejected):
+                bounds(make_plan([-d,0.],[q-.5*d*v+d*d*a/12,q],
+                    [np.zeros(7),v],[np.zeros(7),a]),self.model,self.limits)
+        p=boundary_ramp(q,v,a,self.model,self.limits,0.,lead=True)
+        bounds(p,self.model,self.limits)
+        np.testing.assert_allclose(p["positions"][-1],q,atol=1e-12)
+        np.testing.assert_allclose(p["velocities"][-1],v,atol=1e-12)
+        np.testing.assert_allclose(p["accelerations"][-1],a,atol=1e-12)
+        np.testing.assert_allclose(p["velocities"][0],0.,atol=1e-12)
+        np.testing.assert_allclose(p["accelerations"][0],0.,atol=1e-12)
+        self.assertLess(p["duration"],.15)
+
+    def test_independent_axis_ramps_and_time_reversal(self):
+        q=np.zeros(7); v=np.array([.2,-.8,1.5,0.,.4,-2.,0.])
+        a=np.array([2.,-5.,12.,-20.,0.,20.,0.])
+        stop=boundary_ramp(q,v,a,self.model,self.limits,1.)
+        lead=boundary_ramp(q,-v,a,self.model,self.limits,0.,lead=True)
+        for p in (lead,stop):
+            bounds(p,self.model,self.limits)
+        self.assertGreater(len(stop["times"]),3)
+        np.testing.assert_allclose(stop["positions"],lead["positions"][::-1],atol=1e-12)
+        np.testing.assert_allclose(stop["velocities"],-lead["velocities"][::-1],atol=1e-12)
+        np.testing.assert_allclose(stop["accelerations"],lead["accelerations"][::-1],atol=1e-12)
+        self.assertAlmostEqual(stop["times"][0],1.)
+        self.assertAlmostEqual(lead["times"][-1],0.)
+
+    def test_impossible_outward_boundary_not_relaxed(self):
+        q=np.zeros(7); v=q.copy(); a=q.copy()
+        q[5]=self.model.upper[5]; v[5]=-1.
+        with self.assertRaises(PlanRejected):
+            boundary_ramp(q,v,a,self.model,self.limits,0.,lead=True)
+        with self.assertRaises(PlanRejected):
+            boundary_ramp(q,-v,a,self.model,self.limits,0.)
+
+    def test_prepare_preserves_joint6_paint_samples_and_timing(self):
+        self.limits[0][5]=20.943946
+        source=[]
+        for t in np.linspace(0.,.1,21):
+            q=np.zeros(7); q[0]=.1+.01*t; q[5]=1.9-2*t+10*t*t
+            source.append(Sample(float(t),.41+.03*t,(*q[:3],0.,0.,0.,1.),
+                                 "1",tuple(q),170.))
+        initial=np.zeros(7)
+        checks=[]
+        plan,origin,x=prepare(source,initial,self.model,self.limits,.03,
+                            lambda px,q:checks.append((px,q.copy())) or True,log=lambda _:None)
+        bounds(plan,self.model,self.limits)
+        for s in source:
+            np.testing.assert_allclose(plan["spline"](s.t-origin),s.joints,atol=1e-7)
+            self.assertAlmostEqual(x(s.t),s.world_x,places=9)
+        self.assertAlmostEqual(x(0.),.41)
+        self.assertAlmostEqual(x(.1),.413)
         self.assertGreater(len(checks),len(source))
 
     def test_bad_tcp_rejected(self):
