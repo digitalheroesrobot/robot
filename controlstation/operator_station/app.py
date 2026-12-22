@@ -7,6 +7,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .window import OperatorHMI
+from .config import ACTIVE_ROBOTS
 from .services.robot_environment_manager import RobotEnvironmentManager
 from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
@@ -123,15 +124,13 @@ def main():
 
     def request_return_home():
         if window.active_page == "REAL":
-            active_robots = ", ".join(str(robot) for robot in __import__(
-                ".config", fromlist=["ACTIVE_ROBOTS"]
-            ).ACTIVE_ROBOTS)
+            active_robots = ", ".join(str(robot) for robot in ACTIVE_ROBOTS)
             answer = QMessageBox.warning(
                 window,
                 "REAL ROBOT HOME MOTION",
                 "RESET will move all active real robots to HOME simultaneously. "
-                f"Active robots: {active_robots}.\\n\\n"
-                "Make sure every robot workspace is clear and it is safe to move.\\n\\n"
+                f"Active robots: {active_robots}.\n\n"
+                "Make sure every robot workspace is clear and it is safe to move.\n\n"
                 "Continue?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
