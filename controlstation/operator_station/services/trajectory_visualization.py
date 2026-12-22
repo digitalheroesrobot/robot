@@ -32,6 +32,8 @@ class TrajectoryVisualizationManager(QObject):
         2: "/robot2/paint_visualization",
         3: "/robot3/paint_visualization",
     }
+    # Select which robot visualizations are active for the current test.
+    ACTIVE_ROBOTS = (1,)
     PATH_COLORS = (
         (1.0, 0.15, 0.10),
         (0.10, 0.80, 1.00),
@@ -60,8 +62,8 @@ class TrajectoryVisualizationManager(QObject):
         self._point_type = None
         self._lock = threading.RLock()
         self._product_marker = None
-        self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
-        self._clear_pending = {robot: False for robot in (1, 2, 3)}
+        self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
+        self._clear_pending = {robot: False for robot in self.ACTIVE_ROBOTS}
         self._selected_product_name = None
 
     @property
@@ -98,7 +100,7 @@ class TrajectoryVisualizationManager(QObject):
                 robot: node.create_publisher(
                     MarkerArray, self.ROBOT_TOPICS[robot], qos
                 )
-                for robot in (1, 2, 3)
+                for robot in self.ACTIVE_ROBOTS
             }
             executor = SingleThreadedExecutor(context=context)
             executor.add_node(node)
@@ -142,7 +144,7 @@ class TrajectoryVisualizationManager(QObject):
             # Validate and cache each robot path without applying product/world transforms.
             points_by_robot = {}
             trajectory_paths = product_data["trajectories"]
-            for robot in (1, 2, 3):
+            for robot in self.ACTIVE_ROBOTS:
                 csv_path = Path(trajectory_paths[robot]).expanduser().resolve()
                 if not csv_path.is_file():
                     raise FileNotFoundError(
@@ -159,10 +161,10 @@ class TrajectoryVisualizationManager(QObject):
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
-                    for robot in (1, 2, 3)
+                    for robot in self.ACTIVE_ROBOTS
                 }
                 # Remove markers from the previously selected product/path set.
-                self._clear_pending = {robot: True for robot in (1, 2, 3)}
+                self._clear_pending = {robot: True for robot in self.ACTIVE_ROBOTS}
 
             self._publish_all()
             self.status_changed.emit(
@@ -199,9 +201,9 @@ class TrajectoryVisualizationManager(QObject):
         with self._lock:
             self._product_marker = None
             self._product_pose = None
-            self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
+            self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
             self._selected_product_name = None
-            self._clear_pending = {robot: True for robot in (1, 2, 3)}
+            self._clear_pending = {robot: True for robot in self.ACTIVE_ROBOTS}
         self._publish_all()
 
     @staticmethod
@@ -396,7 +398,7 @@ class TrajectoryVisualizationManager(QObject):
     def publish_now(self):
         """Re-send all cached markers when the embedded RViz display becomes ready."""
         with self._lock:
-            self._clear_pending = {robot: True for robot in (1, 2, 3)}
+            self._clear_pending = {robot: True for robot in self.ACTIVE_ROBOTS}
         self._publish_all()
 
     def _publish_all(self):
@@ -405,7 +407,7 @@ class TrajectoryVisualizationManager(QObject):
             return
         with self._lock:
             stamp = self._node.get_clock().now().to_msg()
-            for robot in (1, 2, 3):
+            for robot in self.ACTIVE_ROBOTS:
                 array = self._marker_array_type()
                 if self._clear_pending[robot]:
                     delete = self._marker_type()
@@ -459,7 +461,7 @@ class TrajectoryVisualizationManager(QObject):
         self._marker_array_type = None
         self._point_type = None
         self._product_marker = None
-        self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
+        self._trajectory_markers = {robot: [] for robot in self.ACTIVE_ROBOTS}
 
     def stop(self):
         self._shutdown_ros_resources()
