@@ -61,6 +61,7 @@ def main():
     status_monitor.status_changed.connect(window.set_robot_status)
     window.page_selected.connect(status_monitor.set_requested_mode)
     environment.state_changed.connect(status_monitor.set_environment_state)
+    status_monitor.set_requested_mode(window.active_page)
     status_monitor.start()
     app.aboutToQuit.connect(status_monitor.stop)
     window.page_selected.connect(
