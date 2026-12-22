@@ -30,6 +30,69 @@ def simulation_limits(model, original_limits, parameter_type, runtime_mode):
     return (velocity,acceleration,jerk),live_acceleration
 
 
+def limit_snapshot(names, values, PT):
+    """Compare the typed ROS parameter value, never unused variant fields.
+
+    ROS ParameterValue has one active value chosen by its type. Other fields
+    can contain arbitrary defaults, including NaN, and are not parameter data.
+    Preserve types and exact finite doubles, and canonicalize nonfinite values
+    for deterministic comparison. resolve_joint_limits still rejects invalid
+    enabled motion limits.
+    """
+    if len(names)!=len(values) or len(set(names))!=len(names):
+        raise PlanRejected("Incomplete or duplicate live joint limit parameters")
+    result={}
+    for name,value in zip(names,values):
+        kind=value.type
+        if kind==PT.PARAMETER_NOT_SET:
+            active=None
+        elif kind==PT.PARAMETER_BOOL:
+            active=bool(value.bool_value)
+        elif kind==PT.PARAMETER_INTEGER:
+            active=int(value.integer_value)
+        elif kind==PT.PARAMETER_DOUBLE:
+            active=float(value.double_value).hex()
+        else:
+            raise PlanRejected(f"Unsupported live joint limit parameter type: {name} (type {kind})")
+        result[name]=(kind,active)
+    return result
+
+
+def verify_live_limits(names, initial_snapshot, final_values, PT):
+    """Reject any actual named parameter change, with a useful diagnostic."""
+    final=limit_snapshot(names,final_values,PT)
+    changed=[name for name in names if initial_snapshot[name]!=final[name]]
+    if changed:
+        details="; ".join(f"{name}: {initial_snapshot[name]!r} -> {final[name]!r}"
+                          for name in changed)
+        raise PlanRejected("Live joint limit parameters changed during AT4: "+details)
+
+
+def effective_limit_snapshot(model, limits, live_acceleration):
+    """Independent exact copy of all numerical limits used for certification."""
+    return tuple(tuple(float(v).hex() for v in array) for array in
+                 (model.lower,model.upper,limits[0],live_acceleration,limits[1],limits[2]))
+
+
+def verify_final_configuration(session, param, req, initial_parameters,
+                               original_signature, initial_effective, PT, tcp_link):
+    final_values=session.call(param,req).values
+    verify_live_limits(req.names,initial_parameters,final_values,PT)
+    fresh=AxialIK(session.read_description("move_group"),FRAME,tcp_link,JOINTS)
+    final_signature=model_signature(fresh)
+    if final_signature!=original_signature:
+        raise PlanRejected("Live robot TCP-chain model changed during AT4: "
+                           f"{original_signature[:12]} -> {final_signature[:12]}")
+    limits,live_acceleration=simulation_limits(fresh,final_values,PT,session.runtime_mode)
+    final_effective=effective_limit_snapshot(fresh,limits,live_acceleration)
+    labels=("lower joint position","upper joint position","joint velocity",
+            "live joint acceleration","simulation joint acceleration","joint jerk")
+    changed=[label for label,before,after in zip(labels,initial_effective,final_effective)
+             if before!=after]
+    if changed:
+        raise PlanRejected("Effective live robot limits changed during AT4: "+", ".join(changed))
+
+
 def run(directory):
     output_lock=threading.Lock()
     def log(message):
@@ -74,7 +137,9 @@ def _run(directory,log,progress):
         req=GetParameters.Request()
         req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS]
         original_limits=session.call(param,req).values
+        initial_parameters=limit_snapshot(req.names,original_limits,ParameterType)
         limits,live_acceleration=simulation_limits(model,original_limits,ParameterType,session.runtime_mode)
+        initial_effective=effective_limit_snapshot(model,limits,live_acceleration)
         log("[AT4 LIMITS] SIMULATION ONLY; velocity uses 100% of live MoveIt limits; "
             f"acceleration rad/s²={limits[1].tolist()} "
             f"(live configured acceleration={live_acceleration.tolist()}, unchanged); "
@@ -114,9 +179,9 @@ def _run(directory,log,progress):
         settings=selected
         stop()
         with progress.stage("Final live model and limits verification"):
-            if session.call(param,req).values!=original_limits or model_signature(
-                    AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS))!=signature:
-                raise PlanRejected("Live robot model/limits changed during AT4")
+            verify_final_configuration(session,param,req,initial_parameters,signature,
+                                       initial_effective,ParameterType,TCP_LINK)
+            log("[AT4] Final live robot TCP chain and typed joint limits match initial configuration")
         log(f"[AT4 PERFORMANCE] pose-only updates={session.moves}; complete mesh uploads={session.adds}")
         budget.check()
         # Restore the original scene BEFORE publishing a result.
