@@ -26,7 +26,7 @@ class RobotStatusMonitor(QThread):
     def set_environment_state(self, state, _message, _retry=False, _show_rviz=False):
         with self._lock:
             self._environment_ready = (
-                str(state).upper() == "READY"
+                str(state).upper() in ("READY", "WARNING")
                 and self._requested_mode == "REAL"
             )
 
