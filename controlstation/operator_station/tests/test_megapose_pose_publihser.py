@@ -110,7 +110,8 @@ def main():
 
     while RUNNING:
         now = time.monotonic()
-        x += args.speed / args.rate
+        if sequence > 0:
+            x += args.speed / args.rate
         if x >= args.end_x:
             object_id += 1
             x = args.start_x
