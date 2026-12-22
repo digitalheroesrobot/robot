@@ -87,7 +87,7 @@ class MegaPosePoseReceiver(QObject):
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             try:
                 with open("/tmp/operator_station_work_orchestrator.log", "a", encoding="utf-8") as stream:
-                    stream.write("{} MEGAPOSE_INPUT_ERROR {}\\n".format(
+                    stream.write("{} MEGAPOSE_INPUT_ERROR {}\n".format(
                         time.strftime("%Y-%m-%d %H:%M:%S"), exc
                     ))
                     stream.flush()
