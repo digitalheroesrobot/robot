@@ -48,6 +48,7 @@ class TrajectoryVisualizationManager(QObject):
     INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
     MEGAPOSE_ENTRY_X = 0.1
     CONVEYOR_SPEED_MPS = 0.03
+    CONVEYOR_MAX_X = 5.1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -451,8 +452,14 @@ class TrajectoryVisualizationManager(QObject):
                 now = time.monotonic()
                 previous_time = self._conveyor_motion_last_time or now
                 elapsed = max(0.0, now - previous_time)
-                self._conveyor_motion_x += self.CONVEYOR_SPEED_MPS * elapsed
-                self._conveyor_motion_last_time = now
+                next_x = self._conveyor_motion_x + self.CONVEYOR_SPEED_MPS * elapsed
+                if next_x >= self.CONVEYOR_MAX_X:
+                    self._conveyor_motion_x = self.CONVEYOR_MAX_X
+                    self._conveyor_motion_active = False
+                    self._conveyor_motion_last_time = None
+                else:
+                    self._conveyor_motion_x = next_x
+                    self._conveyor_motion_last_time = now
                 self._product_pose = (
                     (self._conveyor_motion_x, self._conveyor_motion_y, self._conveyor_motion_z),
                     self._conveyor_motion_quaternion,
