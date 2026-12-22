@@ -51,6 +51,7 @@ class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
     product_selected = Signal(object)
     start_requested = Signal()
+    reset_requested = Signal()
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
             ("ADMIN", "🛠️"), ("GUIDE", "📘"))
@@ -207,6 +208,7 @@ class OperatorHMI(QMainWindow):
             self.control_buttons.append(button)
         self.start_button, self.stop_button, self.reset_button = self.control_buttons
         self.start_button.clicked.connect(self.start_requested.emit)
+        self.reset_button.clicked.connect(self.reset_requested.emit)
         controls.addStretch()
         center_layout.addLayout(controls)
 
@@ -449,9 +451,9 @@ class OperatorHMI(QMainWindow):
 
     def _refresh_start_enabled(self):
         if hasattr(self, "start_button"):
-            self.start_button.setEnabled(
-                bool(self.selected_product) and self._environment_ready
-            )
+            ready = bool(self.selected_product) and self._environment_ready
+            self.start_button.setEnabled(ready)
+            self.reset_button.setEnabled(ready)
 
     def set_trajectory_process_state(self, state, message=""):
         if str(state).upper() == "RUNNING":
@@ -462,6 +464,16 @@ class OperatorHMI(QMainWindow):
             self._refresh_start_enabled()
         if message:
             self.start_button.setToolTip(message)
+
+    def set_reset_process_state(self, state, message=""):
+        if str(state).upper() == "RUNNING":
+            self.reset_button.setText("RESETTING...")
+            self.reset_button.setEnabled(False)
+        else:
+            self.reset_button.setText("RESET")
+            self._refresh_start_enabled()
+        if message:
+            self.reset_button.setToolTip(message)
 
     def _select_page(self, page):
         self.active_page = page
