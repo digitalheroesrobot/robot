@@ -201,7 +201,7 @@ def _run(directory,log,progress):
         with progress.stage("Exporting validated AT4 result"):
             export_csv(directory/"result.csv",phases,model,settings)
             (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
-        log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Analysis CSV only; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
+        log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Compensated painting samples ready for CSV and joint JSON export; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
     finally:
         try:
             if session is not None:

@@ -102,7 +102,11 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                 p.get("phase")!="PAINT" or p.get("validation_scope")!="PAINT_ONLY_SIMULATION"
                 or p.get("execution_preflight_required") is not True for p in phases)):
             raise RuntimeError("AT4 did not produce a painting-only validation result; no export. Update and restart the Control Station.")
-        return dict(phases=phases,csv=(root/"result.csv").read_bytes())
+        result=dict(phases=phases,csv=(root/"result.csv").read_bytes())
+        log("[AT4 EXPORT] Preparing matched compensated CSV and joint JSON")
+        result["_export_payload"]=build_at4_export_payload(result)
+        if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
+        return result
 
 
 def save_at4_csv(path, data):
@@ -116,3 +120,151 @@ def save_at4_csv(path, data):
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+
+
+AT4_WAYPOINT_COLUMNS = ("t", "world_x_m", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id")
+
+
+def compensated_export_rows(result):
+    """Convert the certified diagnostic samples without re-solving or resampling.
+
+    These are independent spray-on samples, in robot base coordinates (metres).
+    The matching convenience joint JSON keeps the existing group/velocity/joints
+    shape, plus the exact common clock and explicit simulation-only scope.
+    """
+    import csv
+    import io
+    from decimal import Decimal
+    phases = result["phases"]
+    if not isinstance(phases, list) or not phases:
+        raise ValueError("No complete AT4 painting validation")
+    expected = {}
+    for p in phases:
+        gid = str(p["group"])
+        bounds = np.asarray([p["start_s"], p["end_s"], p["start_x_m"], p["end_x_m"],
+                             p["target_mm_s"]], dtype=float)
+        if (gid in expected or p.get("phase") != "PAINT"
+                or p.get("validation_scope") != "PAINT_ONLY_SIMULATION"
+                or p.get("execution_preflight_required") is not True
+                or not np.isfinite(bounds).all() or bounds[1] <= bounds[0]
+                or bounds[3] <= bounds[2] or not 50 <= bounds[4] <= 300):
+            raise ValueError("Invalid or incomplete AT4 painting group")
+        expected[gid] = p
+
+    source = csv.DictReader(io.StringIO(result["csv"].decode("utf-8")))
+    pose_fields = ("robot_tcp_x_m", "robot_tcp_y_m", "robot_tcp_z_m", "qx", "qy", "qz", "qw")
+    joint_fields = tuple(f"joint{i}_rad" for i in range(1, 8))
+    required = {"at4_time_s", "product_world_x_m", "surface_group_id", "stroke_id",
+                "phase", "spray_on", "conveyor_mm_s", "target_paint_mm_s",
+                "validation_scope", "execution_preflight_required", *pose_fields, *joint_fields}
+    if (not required.issubset(source.fieldnames or [])
+            or len(set(source.fieldnames)) != len(source.fieldnames)):
+        raise ValueError("Missing or duplicate AT4 diagnostic CSV columns")
+    rows, groups = [], {}
+    expected_order = list(expected)
+    first_conveyor = None
+    previous_time = -float("inf")
+    previous_group = None
+    for row in source:
+        gid = row["surface_group_id"]
+        p = expected.get(gid)
+        if (p is None or row["phase"] != "PAINT" or row["spray_on"] != "1"
+                or row["validation_scope"] != "PAINT_ONLY_SIMULATION"
+                or row["execution_preflight_required"] != "1"
+                or row["stroke_id"] != str(p["stroke"])):
+            raise ValueError("AT4 export contains an unvalidated or unexpected sample")
+        t, world_x, conveyor, speed, *values = map(float,
+            [row["at4_time_s"], row["product_world_x_m"], row["conveyor_mm_s"],
+             row["target_paint_mm_s"], *(row[k] for k in (*pose_fields, *joint_fields))])
+        if (not np.isfinite([t, world_x, conveyor, speed, *values]).all()
+                or conveyor <= 0 or not np.isclose(speed, p["target_mm_s"], atol=1e-7, rtol=0)
+                or not np.isclose(np.linalg.norm(values[3:7]), 1., atol=1e-7, rtol=0)
+                or not p["start_s"]-1e-10 <= t <= p["end_s"]+1e-10
+                or not np.isclose(world_x, p["start_x_m"]+(t-p["start_s"])*conveyor/1000.,
+                                  atol=2e-9, rtol=0)
+                or t < previous_time-1e-10):
+            raise ValueError("AT4 sample timing, position or pose does not match the certified result")
+        if first_conveyor is None:
+            first_conveyor = conveyor
+        elif not np.isclose(conveyor, first_conveyor, atol=1e-9, rtol=0):
+            raise ValueError("AT4 conveyor speed changed within the export")
+        if gid != previous_group:
+            if gid in groups or gid != expected_order[len(groups)]:
+                raise ValueError("AT4 painting group order changed")
+            groups[gid] = dict(group_id=gid,
+                velocity=format((Decimal(str(p["target_mm_s"]))/Decimal(1000)).normalize(), "f"),
+                joints=[], time_s=[], world_x_m=[], validation_scope="PAINT_ONLY_SIMULATION",
+                execution_preflight_required=True, executable=False)
+        group = groups[gid]
+        if group["time_s"] and t <= group["time_s"][-1]:
+            raise ValueError("AT4 sample times must increase within a painting group")
+        group["joints"].append(values[7:])
+        group["time_s"].append(t)
+        group["world_x_m"].append(world_x)
+        rows.append([row["at4_time_s"], row["product_world_x_m"],
+                     *(row[k] for k in pose_fields), gid])
+        previous_time, previous_group = t, gid
+    if list(groups) != list(expected):
+        raise ValueError("AT4 export is missing a validated painting group")
+    for gid, group in groups.items():
+        p = expected[gid]
+        times, xs = group["time_s"], group["world_x_m"]
+        if (len(times) < 2 or not np.allclose([times[0], times[-1]],
+                [p["start_s"], p["end_s"]], atol=1e-9, rtol=0)
+                or not np.allclose([xs[0], xs[-1]],
+                [p["start_x_m"], p["end_x_m"]], atol=2e-9, rtol=0)):
+            raise ValueError(f"Group {gid}: missing AT4 painting endpoints")
+    return rows, list(groups.values())
+
+
+def build_at4_export_payload(result):
+    """Serialize the paired export in the analysis worker, not on the UI thread."""
+    import csv
+    import io
+    rows, groups = compensated_export_rows(result)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(AT4_WAYPOINT_COLUMNS)
+    writer.writerows(rows)
+    return (stream.getvalue().encode("utf-8"),
+            json.dumps(groups, allow_nan=False, indent=2).encode("utf-8"),
+            result["csv"])
+
+
+def save_at4_exports(path, result):
+    """Publish one matched CSV/joint-JSON pair and the original analysis CSV.
+
+    Never replace an existing file or generate a controller .plan.json:
+    AT4 used the simulation envelope and did not validate transfers.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".csv":
+        raise ValueError("Select a CSV filename")
+    joint_path = Path(str(path)+".joints.json")
+    analysis_path = path.with_name(path.stem+"_analysis.csv")
+    targets = (path, joint_path, analysis_path)
+    reserved = (*targets, Path(str(path)+".plan.json"),
+                Path(str(analysis_path)+".plan.json"), Path(str(analysis_path)+".joints.json"))
+    if any(p.exists() or p.is_symlink() for p in reserved):
+        raise ValueError("Choose a new export filename; existing CSV or JSON files will not be overwritten")
+    payload = result.get("_export_payload")
+    if payload is None:
+        payload = build_at4_export_payload(result)
+    # Write all files first, then publish with exclusive creation. Roll back
+    # this batch if another process creates a destination or a write fails.
+    published = []
+    with tempfile.TemporaryDirectory(prefix=".at4-export-", dir=path.parent) as temp:
+        stage = Path(temp)
+        csv_tmp, joint_tmp, diagnostic_tmp = (stage/p.name for p in targets)
+        for dest, data in zip((csv_tmp, joint_tmp, diagnostic_tmp), payload):
+            dest.write_bytes(data)
+        try:
+            for src, dest in zip((joint_tmp, diagnostic_tmp, csv_tmp),
+                                 (joint_path, analysis_path, path)):
+                os.link(src, dest)
+                published.append(dest)
+        except BaseException:
+            for dest in published:
+                dest.unlink(missing_ok=True)
+            raise
+    return path, joint_path, analysis_path

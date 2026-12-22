@@ -688,7 +688,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,"Stationary group export",
                 f"Saved separate stationary CSV and joint-plan files in {path}. "
                 "Live controller preflight remains required for every job. "
-                "ATX-derived groups can also be independently validated and exported as a painting-only conveyor-compensated CSV.")
+                "ATX-derived groups can also be independently validated and exported as a painting-only conveyor-compensated CSV and joint JSON.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Confirmed World X export",str(exc))
             return False
@@ -698,7 +698,7 @@ class MainWindow(QMainWindow):
                 self._analyse_trajectory_4(export_directory=path)
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.warning(self,"Conveyor-compensated export",
-                f"Stationary files were saved. No additional moving CSV: {exc}")
+                f"Stationary files were saved. No additional moving CSV/JSON: {exc}")
         return True
 
     def _export_analysis_route_csv(self, *, offer_revalidation=True):
@@ -5300,8 +5300,8 @@ class MainWindow(QMainWindow):
                 "solve smooth joints using 100% of live MoveIt velocity limits and a 25 rad/s² simulation-only acceleration limit. Physical controller limits remain unchanged. No X or speed search. "
                 "Validate only the assigned painting windows. Approach, inter-group transfers and stopping are excluded and require a separate execution preflight. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
-                "No hardware or conveyor commands. Output is a timed painting-only analysis CSV with independent groups, not a controller-ready plan. "
-                + (f"If every stroke passes, save robot1_conveyor_compensated.csv in {export_directory}. "
+                "No hardware or conveyor commands. Output is a timed painting-only CSV, matching solved joint JSON and diagnostic CSV with independent groups, not a controller-ready plan. "
+                + (f"If every stroke passes, save the robot1_conveyor_compensated CSV/JSON pair and analysis CSV in {export_directory}. "
                    if export_directory is not None else "")
                 + "Continue?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
@@ -5339,7 +5339,7 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self,"Analyse Trajectory 4",message)
 
     def _on_at4_complete(self,result):
-        from core.trajectory_4 import save_at4_csv
+        from core.trajectory_4 import save_at4_exports
         from ui.world_robot_settings import workspace_motion_settings
         mesh,snapshot,motion,export_directory=self._at4_context
         try:
@@ -5359,24 +5359,31 @@ class MainWindow(QMainWindow):
                 lines.append(f"{label}: {p['start_s']:.3f}–{p['end_s']:.3f}s; "
                     f"X {p['start_x_m']:.6f}–{p['end_x_m']:.6f}m; target {p['target_mm_s']:.1f} mm/s")
             self._append_reachability_log("\n".join(lines))
+            self._finish_operation_ui(True)
             if export_directory is not None:
                 path=Path(export_directory)/"robot1_conveyor_compensated.csv"
-                save_at4_csv(path,result["csv"])
-                self._finish_operation_ui(True)
-                QMessageBox.information(self,"Conveyor-compensated export",
-                    f"Saved {path}. All source strokes passed sampled moving-conveyor painting validation. "
-                    "Stationary CSV and joint-plan files are unchanged. "
-                    "This painting-only CSV is not controller-ready; separate execution preflight required.")
+            else:
+                path,_=QFileDialog.getSaveFileName(self,
+                    "AT4 passed — save conveyor-compensated CSV and joints JSON",
+                    "robot1_conveyor_compensated.csv","CSV (*.csv)")
+                if not path:
+                    return
+                if not path.lower().endswith(".csv"): path+=".csv"
+            try:
+                csv_path,joint_path,analysis_path=save_at4_exports(path,result)
+            except (OSError,ValueError) as exc:
+                self._append_reachability_log("[AT4 EXPORT FAILED] "+str(exc))
+                QMessageBox.warning(self,"AT4 passed — export failed",str(exc))
                 return
-            self._finish_operation_ui(True)
-            if QMessageBox.question(self,"Analyse Trajectory 4 — complete",
-                    "\n".join(lines)+"\n\nExport the timed painting-only analysis CSV?",
-                    QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)==QMessageBox.Yes:
-                path,_=QFileDialog.getSaveFileName(self,"Save AT4 analysis CSV","robot1_at4_analysis.csv","CSV (*.csv)")
-                if path:
-                    if not path.lower().endswith(".csv"): path+=".csv"
-                    save_at4_csv(path,result["csv"])
-                    QMessageBox.information(self,"Analyse Trajectory 4","Painting-only analysis CSV saved.")
+            message=(f"Conveyor-compensated waypoints: {csv_path}\n"
+                     f"Compensated solved joints: {joint_path}\n"
+                     f"Detailed analysis: {analysis_path}\n\n"
+                     "All source strokes passed sampled moving-conveyor painting validation. "
+                     "These independent group paths are simulation-only. "
+                     "Approach, inter-group transfers and stopping require separate execution preflight. "
+                     "No controller-ready .plan.json was created.")
+            self._append_reachability_log("[AT4 EXPORT] "+message)
+            QMessageBox.information(self,"Conveyor-compensated export",message)
         except Exception as exc:
             self._on_at4_failed(str(exc))
 
